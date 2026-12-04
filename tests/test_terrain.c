@@ -1202,6 +1202,17 @@ static void add_foliage_rules(Fix *f) {
     kly_terrain_settings_to_world(f->w, &s);
 }
 
+/* Instances as a hash of their fields (not their padding). */
+static uint64_t foliage_hash(const KlyFoliageInstance *inst, uint32_t n) {
+    uint64_t h = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        float v[5] = { inst[i].pos.x, inst[i].pos.y, inst[i].pos.z, inst[i].yaw, inst[i].scale };
+        h = kly_hash_bytes(v, sizeof v, h);
+        h = kly_hash_combine(h, ((uint64_t)inst[i].type << 1) | inst[i].pinned);
+    }
+    return h;
+}
+
 KLY_TEST(terrain_foliage_scatter_is_deterministic_and_follows_the_rules) {
     Fix f;
     fix_init(&f, 65);
@@ -1220,7 +1231,7 @@ KLY_TEST(terrain_foliage_scatter_is_deterministic_and_follows_the_rules) {
         uint32_t n;
         const KlyFoliageInstance *inst = kly_terrain_foliage(t, f.zones[1][1], &n);
         KLY_REQUIRE(n == counts[run] && n > 100);
-        hashes[run] = kly_hash_bytes(inst, sizeof *inst * n, 0);
+        hashes[run] = foliage_hash(inst, n);
         uint32_t tufts_on_rock = 0, pines_on_grass = 0, in_hole = 0, off_ground = 0;
         for (uint32_t i = 0; i < n; ++i) {
             /* zone-local == world here (the zone's origin is 0) */
@@ -1593,5 +1604,213 @@ KLY_TEST(terrain_static_offsets_move_physics_foliage_and_hlods) {
     kly_physics_destroy(phys);
     kly_free(with);
     kly_free(alone);
+    fix_free(&f);
+}
+
+/* ---- editing settings, pinned foliage, scatter on workers ----------------- */
+
+/* Rough ground with rock on the east half over the nine zones' columns. */
+static KlyTerrain *meadow_terrain(Fix *f) {
+    KlyTerrain *t = terrain_new(f, NULL);
+    for (int z = -1; z <= 1; ++z)
+        for (int x = -1; x <= 1; ++x) kly_terrain_tile_create(t, kly_terrain_column(x, z), 2.0);
+    KlyTerrainBrush n = brush(KLY_TERRAIN_NOISE, 90, 1);
+    n.noise_scale = 6;
+    kly_terrain_apply(t, &n, 0, 0, NULL);
+    for (double x = 20; x <= 120; x += 6)
+        for (double z = -60; z <= 120; z += 6)
+            kly_terrain_apply(t, &(KlyTerrainBrush){ .tool = KLY_TERRAIN_PAINT, .falloff = KLY_FALLOFF_CONSTANT, .radius = 7,
+                                                     .strength = 1, .layer = 2 }, x, z, NULL);
+    return t;
+}
+
+KLY_TEST(terrain_scatter_is_the_same_on_any_worker_count) {
+    Fix f;
+    fix_init(&f, 65);
+    add_foliage_rules(&f);
+    KlyZoneKey zones[9];
+    for (int i = 0; i < 9; ++i) zones[i] = f.zones[i / 3][i % 3];
+    uint64_t want[9] = { 0 };
+    uint32_t want_total = 0;
+    const uint32_t workers[] = { 0, 1, 4 };
+    for (size_t run = 0; run < KLY_ARRAY_COUNT(workers); ++run) {
+        KlyTerrain *t = meadow_terrain(&f);
+        KlyJobSystem *js = workers[run] ? kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = workers[run], .name = "scatter-test" }) : NULL;
+        uint32_t total = kly_terrain_scatter_zones(t, zones, 9, js);
+        if (js) kly_jobs_destroy(js);
+        KLY_EXPECT(total > 1000);
+        for (int i = 0; i < 9; ++i) {
+            uint32_t n;
+            const KlyFoliageInstance *inst = kly_terrain_foliage(t, zones[i], &n);
+            uint64_t h = foliage_hash(inst, n);
+            if (run == 0) want[i] = h;
+            else KLY_EXPECT_EQ_U64(h, want[i]);
+        }
+        if (run == 0) want_total = total;
+        else KLY_EXPECT_EQ_INT(total, want_total);
+        /* zone by zone gives the same as all at once */
+        if (run == 0) {
+            for (int i = 0; i < 9; ++i) kly_terrain_scatter_zone(t, zones[i]);
+            for (int i = 0; i < 9; ++i) {
+                uint32_t n;
+                const KlyFoliageInstance *inst = kly_terrain_foliage(t, zones[i], &n);
+                KLY_EXPECT_EQ_U64(foliage_hash(inst, n), want[i]);
+            }
+        }
+        kly_terrain_destroy(t);
+    }
+    fix_free(&f);
+}
+
+KLY_TEST(terrain_scatter_keeps_pinned_instances_and_their_clearance) {
+    Fix f;
+    fix_init(&f, 65);
+    add_foliage_rules(&f);
+    KlyTerrainSettings s;
+    KLY_REQUIRE(kly_terrain_settings_from_world(f.w, &s));
+    s.foliage[0].clearance = 5.0f; /* tufts keep 5 m from planted ones */
+    kly_terrain_settings_to_world(f.w, &s);
+    KlyTerrain *t = meadow_terrain(&f);
+    KlyZoneKey z = f.zones[1][1];
+    float h;
+    KLY_REQUIRE(kly_terrain_height_at(t, 10, 12, &h));
+    KlyFoliageInstance planted[2] = { { kly_v3(10, h, 12), 1.0f, 1.5f, 1, true }, { kly_v3(30, 0, 30), 0.5f, 1.0f, 0, true } };
+    kly_terrain_set_foliage(t, z, planted, 2);
+    uint32_t scattered = kly_terrain_scatter_zone(t, z);
+    uint32_t n;
+    const KlyFoliageInstance *inst = kly_terrain_foliage(t, z, &n);
+    KLY_REQUIRE(n == scattered + 2);
+    /* the pinned ones stay, after the scattered ones, in their order */
+    KLY_EXPECT(inst[n - 2].pinned && inst[n - 1].pinned);
+    KLY_EXPECT_NEAR(inst[n - 2].pos.x, 10, 0.01);
+    KLY_EXPECT_NEAR(inst[n - 1].pos.z, 30, 0.01);
+    KLY_EXPECT_EQ_INT(inst[n - 2].type, 1);
+    uint32_t near_tufts = 0, other_pinned = 0, tufts = 0;
+    for (uint32_t i = 0; i + 2 < n; ++i) {
+        other_pinned += inst[i].pinned;
+        if (inst[i].type != 0) continue;
+        tufts++;
+        for (int k = 0; k < 2; ++k) {
+            float dx = inst[i].pos.x - planted[k].pos.x, dz = inst[i].pos.z - planted[k].pos.z;
+            near_tufts += dx * dx + dz * dz < 25.0f;
+        }
+    }
+    KLY_EXPECT(tufts > 100);
+    KLY_EXPECT_EQ_INT(near_tufts, 0);
+    KLY_EXPECT_EQ_INT(other_pinned, 0);
+    /* rescattering gives the same zone */
+    uint64_t h1 = foliage_hash(inst, n);
+    kly_terrain_scatter_zone(t, z);
+    inst = kly_terrain_foliage(t, z, &n);
+    KLY_EXPECT_EQ_U64(foliage_hash(inst, n), h1);
+    /* written as `p` rows, read back pinned */
+    KlyKdlDoc d;
+    kly_kdl_init(&d);
+    KlyKdlNode *sec = kly_kdl_add(&d, &d.root, "section");
+    kly_terrain_foliage_write(inst, n, &s, &d, sec);
+    KlyStrBuf text = { 0 };
+    kly_kdl_write(&d.root, &text);
+    KLY_EXPECT(strstr(kly_sb_cstr(&text), "p 1000 ") != NULL);
+    KlyFoliageVec back = { 0 };
+    KLY_EXPECT(kly_terrain_foliage_read(sec, &s, &back, NULL));
+    KLY_EXPECT_EQ_INT(back.len, n);
+    uint32_t pinned_back = 0;
+    kly_vec_foreach(KlyFoliageInstance, b, &back) pinned_back += b->pinned;
+    KLY_EXPECT_EQ_INT(pinned_back, 2);
+    kly_vec_free(&back);
+    kly_sb_free(&text);
+    kly_kdl_free(&d);
+    kly_terrain_destroy(t);
+    fix_free(&f);
+}
+
+KLY_TEST(terrain_layers_remap_with_their_weights) {
+    Fix f;
+    fix_init(&f, 33);
+    KlyTerrain *t = terrain_new(&f, NULL);
+    kly_terrain_tile_create(t, kly_terrain_column(0, 0), 0.0);
+    kly_terrain_apply(t, &(KlyTerrainBrush){ .tool = KLY_TERRAIN_PAINT, .falloff = KLY_FALLOFF_CONSTANT, .radius = 10, .strength = 1,
+                                             .layer = 2 }, 20, 20, NULL);
+    int64_t gx, gz;
+    kly_terrain_sample_of(t, 20, 20, &gx, &gz);
+    uint8_t w0[KLY_TERRAIN_MAX_LAYERS], w1[KLY_TERRAIN_MAX_LAYERS];
+    KLY_REQUIRE(kly_terrain_get_splat(t, gx, gz, w0));
+    KLY_REQUIRE(w0[2] == 255);
+    /* rock first, then grass and dirt; sand removed; a new "mud" layer */
+    KlyTerrainSettings s = *kly_terrain_settings(t), n = s;
+    n.layer_count = 4;
+    n.layers[0] = s.layers[2], n.layers[1] = s.layers[0], n.layers[2] = s.layers[1];
+    snprintf(n.layers[3].name, sizeof n.layers[3].name, "mud");
+    int32_t from[4] = { 2, 0, 1, -1 };
+    uint64_t uid = kly_terrain_tile_uid(kly_terrain_tile(t, kly_terrain_column(0, 0)));
+    KLY_REQUIRE(kly_terrain_remap_layers(t, &n, from));
+    KLY_EXPECT(kly_terrain_tile_uid(kly_terrain_tile(t, kly_terrain_column(0, 0))) != uid);
+    KLY_REQUIRE(kly_terrain_get_splat(t, gx, gz, w1));
+    KLY_EXPECT_EQ_INT(w1[0], 255);
+    KLY_EXPECT_EQ_INT(w1[3], 0);
+    KLY_REQUIRE(kly_terrain_get_splat(t, gx + 12, gz + 12, w1)); /* untouched: grass */
+    KLY_EXPECT_EQ_INT(w1[1], 255);
+    /* a sample on a removed layer only goes to the first layer */
+    n = *kly_terrain_settings(t);
+    KlyTerrainSettings one = n;
+    one.layer_count = 1;
+    one.layers[0] = n.layers[3];
+    int32_t only_mud[1] = { 3 };
+    KLY_REQUIRE(kly_terrain_remap_layers(t, &one, only_mud));
+    KLY_REQUIRE(kly_terrain_get_splat(t, gx, gz, w1));
+    KLY_EXPECT_EQ_INT(w1[0], 255);
+    /* the resolution can't change under tiles */
+    one.resolution = 65;
+    KLY_EXPECT(!kly_terrain_remap_layers(t, &one, only_mud));
+    KLY_EXPECT(!kly_terrain_set_settings(t, &one));
+    /* exact weights back */
+    uint8_t *splat = kly_alloc(33 * 33 * 4);
+    memset(splat, 0, 33 * 33 * 4);
+    for (int i = 0; i < 33 * 33; ++i) splat[i * 4 + (i % 4)] = 255;
+    KLY_REQUIRE(kly_terrain_remap_layers(t, &s, (int32_t[4]){ 0, -1, -1, -1 }));
+    KLY_EXPECT(kly_terrain_tile_set_splat(t, kly_terrain_column(0, 0), splat));
+    KLY_EXPECT(memcmp(kly_terrain_tile_data(kly_terrain_tile(t, kly_terrain_column(0, 0)))->splat, splat, 33 * 33 * 4) == 0);
+    kly_free(splat);
+    kly_terrain_destroy(t);
+    /* with no tiles, anything may change */
+    t = terrain_new(&f, NULL);
+    KlyTerrainSettings big = s;
+    big.resolution = 129, big.height_min = -10, big.height_max = 10;
+    KLY_EXPECT(kly_terrain_set_settings(t, &big));
+    KLY_EXPECT_EQ_INT(kly_terrain_settings(t)->resolution, 129);
+    kly_terrain_destroy(t);
+    fix_free(&f);
+}
+
+KLY_TEST(terrain_stroke_heights_writes_a_grid_into_editable_columns) {
+    Fix f;
+    fix_init(&f, 33);
+    KlyTerrain *t = terrain_new(&f, NULL);
+    kly_terrain_set_editable(t, (KlyTerrainColumn[]){ kly_terrain_column(0, 0) }, 1);
+    /* 2 x 1 columns of samples: the second isn't editable */
+    uint32_t w = 65, h = 33;
+    float *hv = kly_alloc(sizeof *hv * w * h);
+    for (uint32_t j = 0; j < h; ++j)
+        for (uint32_t i = 0; i < w; ++i) hv[j * w + i] = (float)i * 0.25f;
+    hv[5 * w + 5] = NAN; /* skipped */
+    KlyTerrainStroke *st = kly_terrain_stroke_begin(t);
+    KlyTerrainDabResult r = kly_terrain_stroke_heights(st, 0, 0, w, h, hv);
+    KlyTerrainUndo *u = kly_terrain_stroke_end(st);
+    KLY_EXPECT(u != NULL);
+    /* the inner 31 x 31 samples (gx 0 was 0 already); the tile's edges are
+     * shared with columns that aren't editable */
+    KLY_EXPECT_EQ_INT(r.changed, 31 * 31 - 1);
+    KLY_EXPECT(r.blocked > 0);
+    float got;
+    KLY_REQUIRE(kly_terrain_get_height(t, 10, 7, &got));
+    KLY_EXPECT_NEAR(got, 2.5, 0.01);
+    KLY_REQUIRE(kly_terrain_get_height(t, 5, 5, &got));
+    KLY_EXPECT_NEAR(got, 0.0, 0.01);
+    KLY_EXPECT(kly_terrain_tile(t, kly_terrain_column(1, 0)) == NULL);
+    kly_terrain_undo_apply(t, u, false); /* removes the tile it made */
+    KLY_EXPECT_EQ_INT(kly_terrain_tile_count(t), 0);
+    kly_terrain_undo_free(u);
+    kly_free(hv);
+    kly_terrain_destroy(t);
     fix_free(&f);
 }

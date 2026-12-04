@@ -26,6 +26,8 @@ pub const files = [_][]const u8{
     "engine/editor/ed_zonemap.c",
     "engine/editor/ed_build.c",
     "engine/editor/ed_terrain.c",
+    "engine/editor/ed_terrain_edit.c",
+    "engine/editor/ed_foliage.c",
     "engine/editor/ed_ipc.c",
     "engine/editor/ed_modules.c",
     "engine/editor/ed_play.c",

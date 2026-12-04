@@ -13,8 +13,9 @@
  * (atomically) with the project; foliage is stored in the zones it stands
  * in, so scattering marks those zones dirty. */
 #include "ed_imgui.h"
-#include "ed_internal.h"
+#include "ed_terrain.h"
 #include "kly/editor_undo.h"
+#include "kly/job.h"
 #include "kly/log.h"
 #include "kly/shader_graph.h"
 #include "kly/terrain.h"
@@ -23,45 +24,7 @@
 
 #include <stdio.h>
 
-#define MAX_EDITABLE 128
-
-typedef struct EdTerrainWorld {
-    KlyWorld *world;
-    KlyTerrain *terrain;
-} EdTerrainWorld;
-
-struct EdTerrain {
-    KlyEditor *ed;
-    KlyVec(EdTerrainWorld) worlds;
-    int tool;                 /* KlyTerrainTool, -1 = none */
-    KlyTerrainBrush brush;
-    float spacing;            /* dab spacing as a fraction of the radius */
-    /* stroke */
-    KlyTerrainStroke *stroke;
-    KlyTerrain *stroke_terrain;
-    KlyWorld *stroke_world;
-    double last_x, last_z;
-    KlyDVec3 ramp_start;
-    uint32_t stroke_changed, stroke_blocked;
-    double stroke_ms;
-    /* hover */
-    bool hover;
-    KlyDVec3 hover_point;     /* world */
-    bool hover_editable;
-    /* editable area */
-    KlyTerrainColumn editable[MAX_EDITABLE];
-    uint32_t editable_count;
-    KlyZoneKey area_zone;
-    KlyWorld *area_world;
-    uint64_t area_stamp;
-    void *section_glue;
-    bool section;
-    /* The last foliage section read and what it replaced, for discard. */
-    KlyZoneKey read_zone;
-    KlyTerrain *read_terrain;
-    KlyFoliageVec read_before;
-    char status[160];
-};
+#define MAX_EDITABLE ED_TERRAIN_MAX_EDITABLE
 
 /* ---- terrains per world ---- */
 
@@ -69,7 +32,7 @@ struct EdTerrain {
  * graph open in the Shader Graph panel from its live (unsaved) edits, so
  * the viewport's terrain, its picking and scattered foliage follow an edit
  * at once, and match what physics has in play mode once it is saved. */
-static void terrain_offsets_refresh(EdTerrain *et, KlyTerrain *t) {
+void ed_terrain_offsets_refresh(EdTerrain *et, KlyTerrain *t) {
     if (!t) return;
     uint64_t graph = 0;
     const KlyMaterialShaderData *live = ed_shader_live_data(et->ed, &graph);
@@ -80,19 +43,19 @@ static void terrain_offsets_refresh(EdTerrain *et, KlyTerrain *t) {
 
 void ed_terrain_shader_changed(KlyEditor *ed) {
     if (!ed->terrain) return;
-    kly_vec_foreach(EdTerrainWorld, tw, &ed->terrain->worlds) terrain_offsets_refresh(ed->terrain, tw->terrain);
+    kly_vec_foreach(EdTerrainWorld, tw, &ed->terrain->worlds) ed_terrain_offsets_refresh(ed->terrain, tw->terrain);
 }
 
 static void settings_to_world(EdTerrainWorld *tw);
 
-static KlyTerrain *terrain_for(EdTerrain *et, KlyWorld *w) {
+KlyTerrain *ed_terrain_for(EdTerrain *et, KlyWorld *w) {
     if (!w) return NULL;
     kly_vec_foreach(EdTerrainWorld, tw, &et->worlds) if (tw->world == w) return tw->terrain;
     /* The world file gets the terrain's settings (defaults included) on
      * save; that normalization alone isn't an unsaved change. */
     bool clean = ed_files_world_clean(et->ed, w);
     KlyTerrain *t = kly_terrain_create(&(KlyTerrainDesc){ .world = w, .root = et->ed->root });
-    terrain_offsets_refresh(et, t);
+    ed_terrain_offsets_refresh(et, t);
     kly_vec_push(&et->worlds, (EdTerrainWorld){ w, t });
     settings_to_world(&kly_vec_last(&et->worlds)); /* not into a world without terrain (it keeps no terrain node) */
     if (clean) ed_files_world_rebase(et->ed, w);
@@ -120,7 +83,7 @@ void ed_terrain_forget_world(KlyEditor *ed, KlyWorld *w) {
 }
 
 KlyTerrain *ed_terrain_current(KlyEditor *ed) {
-    return ed->terrain ? terrain_for(ed->terrain, ed->zones.world) : NULL;
+    return ed->terrain ? ed_terrain_for(ed->terrain, ed->zones.world) : NULL;
 }
 
 KlyTerrain *kly_editor_terrain(KlyEditor *ed) { return ed_terrain_current(ed); }
@@ -140,7 +103,7 @@ static void section_write(void *user, KlyZoneKey zone, KlyKdlDoc *doc, KlyKdlNod
     EdTerrain *et = user;
     KlyWorld *w = NULL;
     if (!kly_project_zone_resolve(et->ed->project, zone, &w)) return;
-    KlyTerrain *t = terrain_for(et, w);
+    KlyTerrain *t = ed_terrain_for(et, w);
     if (!t) return;
     uint32_t n;
     const KlyFoliageInstance *inst = kly_terrain_foliage(t, zone, &n);
@@ -151,7 +114,7 @@ static bool section_read(void *user, KlyZoneKey zone, const KlyKdlNode *node, Kl
     EdTerrain *et = user;
     KlyWorld *w = NULL;
     if (!kly_project_zone_resolve(et->ed->project, zone, &w)) return true;
-    KlyTerrain *t = terrain_for(et, w);
+    KlyTerrain *t = ed_terrain_for(et, w);
     if (!t) return true;
     KlyFoliageVec v = { 0 };
     bool ok = kly_terrain_foliage_read(node, kly_terrain_settings(t), &v, err);
@@ -177,6 +140,12 @@ static void section_discard(void *user, KlyZoneKey zone) {
     et->read_terrain = NULL;
 }
 
+void ed_terrain_ensure_section(EdTerrain *et) {
+    if (et->section) return;
+    et->section_glue = ed_register_zone_section(et->ed, "foliage", section_write, section_read, section_discard, et);
+    et->section = true;
+}
+
 EdTerrain *ed_terrain_create(KlyEditor *ed) {
     EdTerrain *et = KLY_NEW(EdTerrain);
     et->ed = ed;
@@ -184,13 +153,16 @@ EdTerrain *ed_terrain_create(KlyEditor *ed) {
     et->spacing = 0.25f;
     et->brush = (KlyTerrainBrush){ .tool = KLY_TERRAIN_RAISE, .falloff = KLY_FALLOFF_SMOOTH, .radius = 8, .strength = 0.5f,
                                    .hardness = 0.3f, .seed = 1, .iterations = 8 };
-    /* Worlds with foliage rules store instances in their zones. */
+    et->place_random = true;
+    et->place_scale = 1.0f;
+    et->erase_radius = 1.0f;
+    et->auto_scatter = true;
+    et->hm_range = 32.0;
+    /* Worlds with foliage rules store instances in their zones (a world
+     * that gets its first type registers the section then). */
     for (uint32_t i = 0; i < kly_project_world_count(ed->project) && !et->section; ++i) {
         KlyTerrainSettings s;
-        if (kly_terrain_settings_from_world(kly_project_world_at(ed->project, i), &s) && s.foliage_count) {
-            et->section_glue = ed_register_zone_section(ed, "foliage", section_write, section_read, section_discard, et);
-            et->section = true;
-        }
+        if (kly_terrain_settings_from_world(kly_project_world_at(ed->project, i), &s) && s.foliage_count) ed_terrain_ensure_section(et);
     }
     return et;
 }
@@ -205,7 +177,38 @@ void ed_terrain_destroy(EdTerrain *et) {
     kly_vec_free(&et->worlds);
     kly_free(et->section_glue);
     kly_vec_free(&et->read_before);
+    ed_zone_foliage_free(&et->edit_fol);
+    ed_zone_foliage_free(&et->erase_before);
+    kly_jobs_destroy(et->jobs);
     kly_free(et);
+}
+
+/* ---- foliage snapshots ---- */
+
+void ed_zone_foliage_take(KlyTerrain *t, KlyZoneKey zone, EdZoneFoliageVec *out) {
+    kly_vec_foreach(EdZoneFoliage, z, out) if (z->zone == zone) return;
+    EdZoneFoliage z = { .zone = zone };
+    uint32_t n;
+    const KlyFoliageInstance *inst = kly_terrain_foliage(t, zone, &n);
+    for (uint32_t i = 0; i < n; ++i) kly_vec_push(&z.inst, inst[i]);
+    kly_vec_push(out, z);
+}
+
+void ed_zone_foliage_free(EdZoneFoliageVec *v) {
+    kly_vec_foreach(EdZoneFoliage, z, v) kly_vec_free(&z->inst);
+    kly_vec_free(v);
+}
+
+uint32_t ed_terrain_editable_zones(KlyEditor *ed, KlyZoneKey *out, uint32_t cap) {
+    uint32_t n = 0;
+    kly_vec_foreach(EdResident, r, &ed->zones.resident) {
+        if (r->tier < KLY_EDITOR_TIER_FULL || !r->loaded) continue;
+        KlyWorld *rw = NULL;
+        if (!kly_project_zone_resolve(ed->project, r->key, &rw) || rw != ed->zones.world) continue;
+        if (out && n < cap) out[n] = r->key;
+        n++;
+    }
+    return n;
 }
 
 static void settings_text(const KlyTerrainSettings *s, KlyStrBuf *out) {
@@ -232,6 +235,10 @@ static void settings_to_world(EdTerrainWorld *tw) {
         if (same) return;
     }
     kly_terrain_settings_to_world(tw->world, s);
+}
+
+void ed_terrain_settings_to_world(EdTerrain *et, KlyWorld *w) {
+    kly_vec_foreach(EdTerrainWorld, tw, &et->worlds) if (tw->world == w && tw->terrain) settings_to_world(tw);
 }
 
 bool ed_terrain_save(KlyEditor *ed) {
@@ -311,7 +318,7 @@ typedef struct TerrainCmd {
 } TerrainCmd;
 
 static void cmd_apply(TerrainCmd *c, bool redo) {
-    KlyTerrain *t = terrain_for(c->et, c->world);
+    KlyTerrain *t = ed_terrain_for(c->et, c->world);
     if (!t) return;
     if (c->foliage) {
         const KlyFoliageVec *v = redo ? &c->after : &c->before;
@@ -329,6 +336,35 @@ static void cmd_free(void *d) {
     kly_vec_free(&c->before);
     kly_vec_free(&c->after);
     kly_free(c);
+}
+
+static bool fol_same(const KlyFoliageInstance *a, uint32_t na, const KlyFoliageInstance *b, uint32_t nb) {
+    if (na != nb) return false;
+    for (uint32_t i = 0; i < na; ++i)
+        if (memcmp(&a[i].pos, &b[i].pos, sizeof a[i].pos) || a[i].yaw != b[i].yaw || a[i].scale != b[i].scale ||
+            a[i].type != b[i].type || a[i].pinned != b[i].pinned)
+            return false;
+    return true;
+}
+
+void ed_terrain_push_foliage(KlyEditor *ed, KlyWorld *w, EdZoneFoliageVec *before, const char *label) {
+    KlyTerrain *t = ed->terrain ? ed_terrain_for(ed->terrain, w) : NULL;
+    if (t) {
+        kly_undo_begin(ed->undo, label);
+        kly_vec_foreach(EdZoneFoliage, z, before) {
+            uint32_t n;
+            const KlyFoliageInstance *now = kly_terrain_foliage(t, z->zone, &n);
+            if (fol_same(z->inst.data, z->inst.len, now, n)) continue;
+            TerrainCmd *c = KLY_NEW(TerrainCmd);
+            *c = (TerrainCmd){ .et = ed->terrain, .world = w, .zone = z->zone, .foliage = true, .before = z->inst };
+            memset(&z->inst, 0, sizeof z->inst);
+            for (uint32_t i = 0; i < n; ++i) kly_vec_push(&c->after, now[i]);
+            ed_zones_mark_dirty(ed, z->zone);
+            kly_undo_push(ed->undo, &(KlyUndoCommandDesc){ .label = label, .redo = cmd_redo, .undo = cmd_undo, .free = cmd_free, .data = c });
+        }
+        kly_undo_end(ed->undo);
+    }
+    ed_zone_foliage_free(before);
 }
 
 /* ---- strokes ---- */
@@ -411,52 +447,24 @@ uint32_t kly_editor_terrain_stroke(KlyEditor *ed, const KlyTerrainBrush *b, cons
 void kly_editor_terrain_set_tool(KlyEditor *ed, int tool) {
     if (!ed->terrain) return;
     ed->terrain->tool = tool >= 0 && tool < KLY_TERRAIN_TOOL_COUNT ? tool : -1;
-    if (ed->terrain->tool >= 0) ed->terrain->brush.tool = (KlyTerrainTool)tool;
+    if (ed->terrain->tool >= 0) {
+        ed->terrain->brush.tool = (KlyTerrainTool)tool;
+        ed->terrain->foliage_tool = ED_FOLIAGE_TOOL_NONE;
+    }
 }
 
 const char *kly_editor_terrain_status(const KlyEditor *ed) { return ed->terrain ? ed->terrain->status : ""; }
 
 /* Rescatters foliage over every editable zone as one undo step. */
-uint32_t kly_editor_terrain_scatter(KlyEditor *ed) {
-    EdTerrain *et = ed->terrain;
-    KlyTerrain *t = ed_terrain_current(ed);
-    if (!et || !t || !kly_terrain_settings(t)->foliage_count) return 0;
-    ed_terrain_update(ed);
-    terrain_offsets_refresh(et, t);
-    KlyWorld *w = ed->zones.world;
-    uint32_t total = 0;
-    kly_undo_begin(ed->undo, "Scatter foliage");
-    KlyVec(KlyZoneKey) zones = { 0 };
-    kly_vec_foreach(EdResident, r, &ed->zones.resident) {
-        if (r->tier < KLY_EDITOR_TIER_FULL) continue;
-        KlyWorld *rw = NULL;
-        if (!kly_project_zone_resolve(ed->project, r->key, &rw) || rw != w) continue;
-        kly_vec_push(&zones, r->key);
-    }
-    kly_vec_foreach(KlyZoneKey, z, &zones) {
-        TerrainCmd *c = KLY_NEW(TerrainCmd);
-        *c = (TerrainCmd){ .et = et, .world = w, .zone = *z, .foliage = true };
-        uint32_t n;
-        const KlyFoliageInstance *before = kly_terrain_foliage(t, *z, &n);
-        for (uint32_t i = 0; i < n; ++i) kly_vec_push(&c->before, before[i]);
-        total += kly_terrain_scatter_zone(t, *z);
-        const KlyFoliageInstance *after = kly_terrain_foliage(t, *z, &n);
-        for (uint32_t i = 0; i < n; ++i) kly_vec_push(&c->after, after[i]);
-        ed_zones_mark_dirty(ed, *z);
-        kly_undo_push(ed->undo, &(KlyUndoCommandDesc){ .label = "Scatter foliage", .redo = cmd_redo, .undo = cmd_undo, .free = cmd_free, .data = c });
-    }
-    kly_undo_end(ed->undo);
-    kly_vec_free(&zones);
-    snprintf(et->status, sizeof et->status, "Scattered %u foliage instances", total);
-    return total;
-}
+uint32_t kly_editor_terrain_scatter(KlyEditor *ed) { return ed_foliage_scatter(ed, true, "Scatter foliage"); }
 
 /* ---- viewport ---- */
 
-bool ed_terrain_tool_active(const KlyEditor *ed) { return ed->terrain && ed->terrain->tool >= 0; }
+bool ed_terrain_tool_active(const KlyEditor *ed) { return ed->terrain && (ed->terrain->tool >= 0 || ed->terrain->foliage_tool); }
 
 bool ed_terrain_viewport_input(KlyEditor *ed, KlyVec3 origin, KlyVec3 dir, bool pressed, bool down, bool released) {
     EdTerrain *et = ed->terrain;
+    if (et && et->foliage_tool) return ed_foliage_viewport_input(ed, origin, dir, pressed, down, released);
     KlyTerrain *t = ed_terrain_current(ed);
     if (!et || et->tool < 0 || !t) return false;
     ed_terrain_update(ed);
@@ -531,6 +539,7 @@ static void surface_line(KlyEditor *ed, KlyTerrain *t, ImDrawList *dl, double ax
 
 void ed_terrain_overlay(KlyEditor *ed, void *draw_list) {
     EdTerrain *et = ed->terrain;
+    ed_foliage_overlay(ed, draw_list);
     KlyTerrain *t = ed_terrain_current(ed);
     if (!et || !t || (et->tool < 0 && !kly_editor_panel_open(ed, "Terrain"))) return;
     ImDrawList *dl = draw_list;
@@ -548,7 +557,7 @@ void ed_terrain_overlay(KlyEditor *ed, void *draw_list) {
             surface_line(ed, t, dl, ax, az, bx, bz, ed_alpha(accent, 0.6f), 1.5f);
         }
     }
-    if (et->tool < 0 || !et->hover) return;
+    if (et->tool < 0 || !et->hover || et->foliage_tool) return;
     /* Brush gizmo: the radius ring and the hard core on the surface. */
     ImU32 col = et->hover_editable ? accent : err;
     float r = et->brush.radius;
@@ -641,24 +650,8 @@ void ed_terrain_panel(KlyEditor *ed, void *user) {
         }
         kui_props_end();
     }
-    /* Layer palette */
-    kui_text_dim(KUI_ICON_LAYERS " Layers");
-    for (uint32_t l = 0; l < s->layer_count; ++l) {
-        char lab[64];
-        snprintf(lab, sizeof lab, "%s##layer%u", s->layers[l].name, l);
-        ImVec2 p = igGetCursorScreenPos();
-        uint32_t rgba = ed_v4_rgba(ed_v4(s->layers[l].color.x, s->layers[l].color.y, s->layers[l].color.z, 1.0f));
-        ImDrawList_AddRectFilled(igGetWindowDrawList(), p, ed_v2(p.x + 14, p.y + 14), ed_rgba(rgba), 3.0f, 0);
-        igDummy(ed_v2(16, 14));
-        igSameLine(0, 4);
-        if (kui_selectable(lab, et->brush.layer == l)) {
-            et->brush.layer = l;
-            kly_editor_terrain_set_tool(ed, KLY_TERRAIN_PAINT);
-        }
-        char anchor[48];
-        snprintf(anchor, sizeof anchor, "terrain.layer.%u", l);
-        ed_kui_anchor(anchor);
-    }
+    ed_terrain_layers_ui(ed, t);
+    s = kly_terrain_settings(t); /* the layer list may have changed them */
     kui_separator();
     /* Status and feedback */
     uint32_t tiles = kly_terrain_tile_count(t);
@@ -673,11 +666,14 @@ void ed_terrain_panel(KlyEditor *ed, void *user) {
     if (s->foliage_count) {
         if (kui_button(KUI_ICON_DICE " Scatter foliage")) kly_editor_terrain_scatter(ed);
         ed_kui_anchor("terrain.scatter");
+        kui_tooltip("Rescatters the active zone and its Full neighbours; hand-placed (pinned) plants stay");
     }
     if (et->status[0]) {
-        if (strstr(et->status, "Outside")) kui_text_error(KUI_ICON_WARNING " %s", et->status);
+        if (strstr(et->status, "Outside") || strstr(et->status, "Can't") || strstr(et->status, "can't"))
+            kui_text_error(KUI_ICON_WARNING " %s", et->status);
         else kui_text_dim("%s", et->status);
     }
+    ed_terrain_heightmap_ui(ed);
 }
 
 /* ---- unsaved changes (ed_files.c) ---- */

@@ -2799,14 +2799,19 @@ static KlyTerrainLayer layer(const char *name, float r, float g, float b, float 
     return l;
 }
 
+/* Types that aren't grass or flowers keep 6 m clear of the plants placed
+ * by hand (KlyFoliageType.clearance), so Scatter doesn't crowd the groves. */
 static KlyFoliageType foliage(const char *name, KlyFoliageShape shape, uint32_t layer_index, float density, float max_slope,
                               float min_height, float size, float r, float g, float b, bool hlod) {
     KlyFoliageType f = { .layer = layer_index, .density = density, .max_slope_deg = max_slope, .min_height = min_height,
                          .max_height = 96.0f, .min_scale = 0.75f, .max_scale = 1.3f, .size = size, .shape = (uint32_t)shape,
-                         .color = { r, g, b, 1.0f }, .hlod = hlod };
+                         .color = { r, g, b, 1.0f }, .hlod = hlod,
+                         .clearance = shape == KLY_FOLIAGE_GRASS || shape == KLY_FOLIAGE_FLOWER ? 0.0f : 6.0f };
     snprintf(f.name, sizeof f.name, "%s", name);
     return f;
 }
+
+#define DRY (-0.1f)
 
 static KlyTerrainSettings outdoor_settings(void) {
     KlyTerrainSettings s = kly_terrain_settings_default();
@@ -2820,20 +2825,21 @@ static KlyTerrainSettings outdoor_settings(void) {
     s.layers[2] = layer("rock", 0.45f, 0.44f, 0.42f, 0.50f, KLY_TERRAIN_STYLE_ROCK);
     s.layers[3] = layer("meadow", 0.36f, 0.47f, 0.15f, 0.40f, KLY_TERRAIN_STYLE_GRASS);
     s.layers[4] = layer("mud", 0.33f, 0.2f, 0.09f, 0.30f, KLY_TERRAIN_STYLE_DIRT);
-    /* the built-in procedural plants: grass clumps, flowers, bushes,
+    /* the built-in procedural plants (DRY: only reeds and marigolds grow
+     * below the pond's water, at -0.2 m): grass clumps, flowers, bushes,
      * pines and spruces on the hills, a few oaks, birches and small round
      * trees, boulders on the rock; trees from young to mature */
     s.foliage_count = 8;
-    s.foliage[0] = foliage("tuft", KLY_FOLIAGE_GRASS, 0, 0.3f, 30, -32, 0.55f, 0.27f, 0.50f, 0.13f, false);
-    s.foliage[1] = foliage("flower", KLY_FOLIAGE_FLOWER, 3, 0.2f, 25, -32, 0.5f, 0.95f, 0.78f, 0.22f, false);
-    s.foliage[2] = foliage("bush", KLY_FOLIAGE_BUSH, 0, 0.002f, 25, -32, 1.3f, 0.20f, 0.40f, 0.13f, true);
+    s.foliage[0] = foliage("tuft", KLY_FOLIAGE_GRASS, 0, 0.3f, 30, DRY, 0.55f, 0.27f, 0.50f, 0.13f, false);
+    s.foliage[1] = foliage("flower", KLY_FOLIAGE_FLOWER, 3, 0.2f, 25, DRY, 0.5f, 0.95f, 0.78f, 0.22f, false);
+    s.foliage[2] = foliage("bush", KLY_FOLIAGE_BUSH, 0, 0.002f, 25, DRY, 1.3f, 0.20f, 0.40f, 0.13f, true);
     s.foliage[3] = foliage("pine", KLY_FOLIAGE_PINE, 0, 0.0009f, 35, 5, 10.0f, 0.12f, 0.27f, 0.12f, true);
     s.foliage[3].min_scale = 0.5f, s.foliage[3].max_scale = 1.2f;
-    s.foliage[4] = foliage("boulder", KLY_FOLIAGE_ROCK, 2, 0.004f, 60, -32, 1.2f, 0.52f, 0.50f, 0.47f, true);
+    s.foliage[4] = foliage("boulder", KLY_FOLIAGE_ROCK, 2, 0.004f, 60, DRY, 1.2f, 0.52f, 0.50f, 0.47f, true);
     s.foliage[5] = foliage("oak", KLY_FOLIAGE_TREE, 0, 0.0007f, 25, 2, 8.5f, 0.22f, 0.42f, 0.12f, true);
     s.foliage[5].min_scale = 0.55f, s.foliage[5].max_scale = 1.25f;
-    s.foliage[6] = foliage("meadow grass", KLY_FOLIAGE_GRASS, 3, 0.4f, 25, -32, 0.45f, 0.36f, 0.54f, 0.14f, false);
-    s.foliage[7] = foliage("bluebell", KLY_FOLIAGE_FLOWER, 3, 0.08f, 25, -32, 0.4f, 0.45f, 0.48f, 0.95f, false);
+    s.foliage[6] = foliage("meadow grass", KLY_FOLIAGE_GRASS, 3, 0.4f, 25, DRY, 0.45f, 0.36f, 0.54f, 0.14f, false);
+    s.foliage[7] = foliage("bluebell", KLY_FOLIAGE_FLOWER, 3, 0.08f, 25, DRY, 0.4f, 0.45f, 0.48f, 0.95f, false);
     /* spruces higher up among the pines */
     s.foliage_count = 10;
     s.foliage[8] = foliage("spruce", KLY_FOLIAGE_SPRUCE, 0, 0.0006f, 30, 8, 11.0f, 0.09f, 0.22f, 0.13f, true);
@@ -2842,7 +2848,7 @@ static KlyTerrainSettings outdoor_settings(void) {
      * stones on the rock; their size multiplies the hexagon-board-sized
      * models. Without the packs (zig build example-assets -Dfetch-art)
      * this type draws nothing. */
-    s.foliage[9] = foliage("kaykit stone", KLY_FOLIAGE_ROCK, 2, 0.002f, 60, -32, 6.0f, 1, 1, 1, true);
+    s.foliage[9] = foliage("kaykit stone", KLY_FOLIAGE_ROCK, 2, 0.002f, 60, DRY, 6.0f, 1, 1, 1, true);
     s.foliage[9].mesh = art_guid("rock_single_E");
     /* the pond: reeds in its shallows and on the wet bank below the
      * meadow's level, marsh marigolds among them */
@@ -3018,31 +3024,17 @@ static const Planting meadow_plants[] = {
     { PLANT_BOULDER, 26.3f, 52.4f, 3.0f, 0.3f, 0.06f }, { PLANT_BOULDER, 28.8f, 47.9f, 1.2f, 0.35f, 0.08f },
 };
 
-/* The Meadow's foliage: the scatter without what would stand in the pond
- * (only reeds and marigolds grow there) or crowd the planted trees (its
- * trees, bushes and rocks within 6 m of one), and the plantings above. */
-static void meadow_foliage(KlyTerrain *t, KlyZoneKey zone) {
-    uint32_t n;
-    const KlyFoliageInstance *have = kly_terrain_foliage(t, zone, &n);
+/* The Meadow's plantings, pinned (KlyFoliageInstance.pinned) before it is
+ * scattered: Scatter keeps them, and the clearance of the trees, bushes
+ * and rocks keeps scattered ones from crowding them, so rescattering in
+ * the editor gives the same Meadow. */
+static void meadow_plantings(KlyTerrain *t, KlyZoneKey zone) {
     KlyFoliageVec all = { 0 };
-    for (uint32_t i = 0; i < n; ++i) {
-        const KlyFoliageInstance *f = &have[i];
-        if (f->pos.y <= -0.1f && f->type != PLANT_REED && f->type != PLANT_MARIGOLD) continue;
-        bool crowded = false;
-        const KlyFoliageType *ft = &kly_terrain_settings(t)->foliage[f->type];
-        bool big = ft->shape != KLY_FOLIAGE_GRASS && ft->shape != KLY_FOLIAGE_FLOWER;
-        for (size_t k = 0; big && k < KLY_ARRAY_COUNT(meadow_plants); ++k) {
-            const Planting *p = &meadow_plants[k];
-            float dx = f->pos.x - p->x, dz = f->pos.z - p->z;
-            crowded |= p->type != PLANT_BOULDER && dx * dx + dz * dz < 36.0f;
-        }
-        if (!crowded) kly_vec_push(&all, *f);
-    }
     for (size_t i = 0; i < KLY_ARRAY_COUNT(meadow_plants); ++i) {
         const Planting *p = &meadow_plants[i];
         float h;
         if (!kly_terrain_height_at(t, (double)p->x, (double)p->z, &h)) continue;
-        KlyFoliageInstance fi = { kly_v3(p->x, h - p->sink, p->z), p->yaw, p->scale, p->type };
+        KlyFoliageInstance fi = { kly_v3(p->x, h - p->sink, p->z), p->yaw, p->scale, p->type, true };
         kly_vec_push(&all, fi);
     }
     kly_terrain_set_foliage(t, zone, all.data, all.len);
@@ -3111,8 +3103,8 @@ static bool outdoors(const char *root, KlyProject *p) {
         outdoor_shape(t);
         ok = kly_terrain_save(t);
         for (uint32_t i = 0; i < n && ok; ++i) {
+            if (keys[i] == kly_world_zone_at_cell(w, kly_iv3(0, 0, 0))) meadow_plantings(t, keys[i]);
             kly_terrain_scatter_zone(t, keys[i]);
-            if (keys[i] == kly_world_zone_at_cell(w, kly_iv3(0, 0, 0))) meadow_foliage(t, keys[i]);
             ok = write_outdoor_zone(root, w, keys[i], t);
         }
     }

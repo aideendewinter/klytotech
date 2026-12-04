@@ -189,6 +189,9 @@ EdResident *ed_zones_find(KlyEditor *ed, KlyZoneKey key);
 /* Makes sure the active zone exists as a real zone (first edit). Returns
  * its key. */
 KlyZoneKey ed_zones_materialize_active(KlyEditor *ed);
+/* Loads a zone that isn't loaded (any tier) and keeps it, marked changed,
+ * until it is saved: so the editor can rewrite what its file stores. */
+bool ed_zones_hold(KlyEditor *ed, KlyZoneKey key);
 void ed_zones_mark_dirty(KlyEditor *ed, KlyZoneKey key);
 /* Hands kept (raw) components to the components that now read them; zones
  * that had nothing unsaved before stay saved (their serialization moves,
@@ -389,6 +392,7 @@ typedef enum EdDialogPurpose {
     ED_DIALOG_OPEN_PROJECT,
     ED_DIALOG_NEW_LOCATION,
     ED_DIALOG_IMPORT_ASSETS,
+    ED_DIALOG_HEIGHTMAP,       /* the Terrain panel's heightmap file */
 } EdDialogPurpose;
 void ed_dialog_request(KlyEditor *ed, EdDialogPurpose purpose);
 /* The default folder for new projects (Documents/Klytotech Projects). */
@@ -1028,6 +1032,12 @@ bool ed_terrain_tool_active(const KlyEditor *ed);
 bool ed_terrain_viewport_input(KlyEditor *ed, KlyVec3 origin, KlyVec3 dir, bool pressed, bool down, bool released);
 void ed_terrain_overlay(KlyEditor *ed, void *draw_list);
 void ed_terrain_panel(KlyEditor *ed, void *user);
+/* The Foliage panel (ed_foliage.c). */
+void ed_foliage_panel(KlyEditor *ed, void *user);
+/* World Settings' terrain rows: resolution, height range, wind. */
+void ed_terrain_world_settings(KlyEditor *ed, KlyWorld *w);
+/* A heightmap file picked in the native dialog. */
+void ed_terrain_heightmap_picked(KlyEditor *ed, const char *path);
 
 /* Game modules in the editor (ed_modules.c; kly/editor_modules.h). */
 EdModules *ed_modules_create(KlyEditor *ed);

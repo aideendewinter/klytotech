@@ -10,6 +10,7 @@
  * they stand in. */
 #include "terrain_internal.h"
 
+#include "kly/job.h"
 #include "kly/rng.h"
 #include "kly/world.h"
 
@@ -204,43 +205,114 @@ void kly_terrain_scatter_column(const KlyTerrain *t, KlyTerrainColumn c, KlyFoli
     }
 }
 
-uint32_t kly_terrain_scatter_zone(KlyTerrain *t, KlyZoneKey zone) {
+/* Columns scattered once each, on workers when there are any: every
+ * column's instances land in their own vector, so the order of the
+ * workers never shows. */
+typedef struct ScatterJob {
+    const KlyTerrain *t;
+    const KlyTerrainColumn *cols;
+    KlyFoliageVec *out;
+} ScatterJob;
+
+static void scatter_range(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    (void)chunk;
+    ScatterJob *j = ctx;
+    for (uint32_t i = begin; i < end; ++i) kly_terrain_scatter_column(j->t, j->cols[i], &j->out[i]);
+}
+
+/* A zone's scattered instances (from the column results), its pinned ones
+ * kept after them; scattered instances of a type with a clearance too
+ * close to a pinned one are dropped. Returns the scattered count. */
+static uint32_t zone_gather(KlyTerrain *t, KlyZoneKey zone, const KlyTerrainColumn *cols, const KlyFoliageVec *res,
+                            uint32_t ncols) {
     KlyWorld *w = t->world;
-    if (!w || !(zone = kly_world_zone_resolve(w, zone))) return 0;
     KlyIVec3 anchor = kly_world_zone_anchor(w, zone), cs = kly_world_cell_size(w);
     KlyDVec3 zo = kly_world_cell_origin(w, anchor);
-    KlyTerrainColumn local[64], *cols = local;
+    KlyTerrainColumn local[64], *mine_cols = local;
     uint32_t nc = kly_terrain_zone_columns(w, zone, local, 64);
     if (nc > 64) { /* a large zone */
-        cols = KLY_NEW_ARRAY(KlyTerrainColumn, nc);
-        kly_terrain_zone_columns(w, zone, cols, nc);
+        mine_cols = KLY_NEW_ARRAY(KlyTerrainColumn, nc);
+        kly_terrain_zone_columns(w, zone, mine_cols, nc);
     }
-    KlyFoliageVec all = { 0 }, mine = { 0 };
+    KlyFoliageVec pinned = { 0 }, mine = { 0 };
+    uint32_t have;
+    const KlyFoliageInstance *old = kly_terrain_foliage(t, zone, &have);
+    for (uint32_t i = 0; i < have; ++i)
+        if (old[i].pinned && old[i].type < t->s.foliage_count) kly_vec_push(&pinned, old[i]);
     for (uint32_t i = 0; i < nc; ++i) {
-        kly_vec_clear(&all);
-        kly_terrain_scatter_column(t, cols[i], &all);
-        KlyDVec3 co = kly_terrain_column_origin(t, cols[i]);
-        kly_vec_foreach(KlyFoliageInstance, fi, &all) {
+        uint32_t k = 0; /* the column's results (both lists are sorted by key) */
+        while (k < ncols && !kly_terrain_column_eq(cols[k], mine_cols[i])) k++;
+        if (k == ncols) continue;
+        KlyDVec3 co = kly_terrain_column_origin(t, mine_cols[i]);
+        kly_vec_foreach(const KlyFoliageInstance, fi, &res[k]) {
             double wx = co.x + fi->pos.x, wy = fi->pos.y, wz = co.z + fi->pos.z;
             /* the zone of the cell it stands in; below a column's lowest
              * zone or above its highest (a hollow under the ground floor),
              * the column's nearest, as for the column's HLOD */
-            KlyIVec3 cell = kly_iv3(cols[i].x, (int32_t)floor(wy / cs.y), cols[i].z);
+            KlyIVec3 cell = kly_iv3(mine_cols[i].x, (int32_t)floor(wy / cs.y), mine_cols[i].z);
             KlyZoneKey at = kly_world_zone_at_cell(w, cell);
-            if (!at) at = kly_terrain_column_hlod_zone(w, cols[i], wy);
+            if (!at) at = kly_terrain_column_hlod_zone(w, mine_cols[i], wy);
             if (at != zone) continue;
             KlyFoliageInstance z = *fi;
             z.pos = kly_v3((float)(wx - zo.x), (float)(wy - zo.y), (float)(wz - zo.z));
-            kly_vec_push(&mine, z);
+            float clear = t->s.foliage[z.type].clearance;
+            bool crowded = false;
+            for (uint32_t p = 0; clear > 0 && p < pinned.len && !crowded; ++p) {
+                float dx = z.pos.x - pinned.data[p].pos.x, dz = z.pos.z - pinned.data[p].pos.z;
+                crowded = dx * dx + dz * dz < clear * clear;
+            }
+            if (!crowded) kly_vec_push(&mine, z);
         }
     }
-    if (cols != local) kly_free(cols);
-    kly_terrain_set_foliage(t, zone, mine.data, mine.len);
+    if (mine_cols != local) kly_free(mine_cols);
     uint32_t n = mine.len;
-    kly_vec_free(&all);
+    kly_vec_foreach(const KlyFoliageInstance, p, &pinned) kly_vec_push(&mine, *p);
+    kly_terrain_set_foliage(t, zone, mine.data, mine.len);
+    kly_vec_free(&pinned);
     kly_vec_free(&mine);
     return n;
 }
+
+uint32_t kly_terrain_scatter_zones(KlyTerrain *t, const KlyZoneKey *zones, uint32_t count, KlyJobSystem *js) {
+    KlyWorld *w = t->world;
+    if (!w || !count) return 0;
+    /* every column of the zones, sorted by key, once */
+    KlyVec(uint64_t) keys = { 0 };
+    KlyVec(KlyZoneKey) real = { 0 };
+    for (uint32_t z = 0; z < count; ++z) {
+        KlyZoneKey zone = kly_world_zone_resolve(w, zones[z]);
+        if (!zone) continue;
+        kly_vec_push(&real, zone);
+        uint32_t nc = kly_terrain_zone_columns(w, zone, NULL, 0);
+        KlyTerrainColumn *cols = KLY_NEW_ARRAY(KlyTerrainColumn, nc ? nc : 1);
+        kly_terrain_zone_columns(w, zone, cols, nc);
+        for (uint32_t i = 0; i < nc; ++i) {
+            uint64_t k = kly_terrain_column_key(cols[i]);
+            bool dup = false;
+            kly_vec_foreach(uint64_t, e, &keys) dup |= *e == k;
+            if (!dup) kly_vec_push(&keys, k);
+        }
+        kly_free(cols);
+    }
+    qsort(keys.data, keys.len, sizeof *keys.data, key_cmp);
+    uint32_t ncols = keys.len;
+    KlyTerrainColumn *cols = KLY_NEW_ARRAY(KlyTerrainColumn, ncols ? ncols : 1);
+    for (uint32_t i = 0; i < ncols; ++i) cols[i] = kly_terrain_column_of_key(keys.data[i]);
+    KlyFoliageVec *res = KLY_NEW_ARRAY(KlyFoliageVec, ncols ? ncols : 1);
+    ScatterJob job = { t, cols, res };
+    if (js && ncols > 1) kly_job_parallel_for(js, ncols, 1, scatter_range, &job);
+    else scatter_range(&job, 0, ncols, 0);
+    uint32_t total = 0;
+    kly_vec_foreach(KlyZoneKey, z, &real) total += zone_gather(t, *z, cols, res, ncols);
+    for (uint32_t i = 0; i < ncols; ++i) kly_vec_free(&res[i]);
+    kly_free(res);
+    kly_free(cols);
+    kly_vec_free(&keys);
+    kly_vec_free(&real);
+    return total;
+}
+
+uint32_t kly_terrain_scatter_zone(KlyTerrain *t, KlyZoneKey zone) { return kly_terrain_scatter_zones(t, &zone, 1, NULL); }
 
 /* ---- the zone section ---- */
 
@@ -258,7 +330,7 @@ void kly_terrain_foliage_write(const KlyFoliageInstance *inst, uint32_t count, c
                 kly_kdl_arg(doc, tn, kly_kdl_str(doc, s->foliage[f].name));
             }
             KlyFoliageInstance q = quantize(inst[i]);
-            KlyKdlNode *n = kly_kdl_add(doc, tn, "i");
+            KlyKdlNode *n = kly_kdl_add(doc, tn, q.pinned ? "p" : "i");
             kly_kdl_arg(doc, n, kly_kdl_int(lrintf(q.pos.x * 100.0f)));
             kly_kdl_arg(doc, n, kly_kdl_int(lrintf(q.pos.y * 100.0f)));
             kly_kdl_arg(doc, n, kly_kdl_int(lrintf(q.pos.z * 100.0f)));
@@ -287,7 +359,8 @@ bool kly_terrain_foliage_read(const KlyKdlNode *section, const KlyTerrainSetting
             continue;
         }
         kly_kdl_foreach_child(tn, n) {
-            if (strcmp(n->name, "i") != 0) continue;
+            bool pinned = strcmp(n->name, "p") == 0;
+            if (strcmp(n->name, "i") != 0 && !pinned) continue;
             if (n->arg_count != 5) {
                 if (err) kly_sb_appendf(err, "line %u: a foliage instance needs 5 values\n", n->line);
                 return false;
@@ -299,6 +372,7 @@ bool kly_terrain_foliage_read(const KlyKdlNode *section, const KlyTerrainSetting
                 .yaw = (float)v[3] / 10.0f * (KLY_PI / 180.0f),
                 .scale = (float)v[4] / 100.0f,
                 .type = f,
+                .pinned = pinned,
             };
             kly_vec_push(out, fi);
         }

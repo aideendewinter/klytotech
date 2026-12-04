@@ -114,7 +114,8 @@ bool kly_terrain_settings_valid(const KlyTerrainSettings *s, KlyStrBuf *err) {
         const KlyFoliageType *f = &s->foliage[i];
         if (f->layer >= s->layer_count || !(f->density >= 0) || f->density > 100 || f->shape >= KLY_FOLIAGE_SHAPE_COUNT ||
             !(f->min_scale > 0) || f->max_scale < f->min_scale || !(f->size > 0) || !(f->lod_distance[0] >= 0) ||
-            !(f->lod_distance[1] >= 0) || !(f->max_distance >= 0) || !(f->wind > -1e9f)) {
+            !(f->lod_distance[1] >= 0) || !(f->max_distance >= 0) || !(f->wind > -1e9f) || !(f->clearance >= 0) ||
+            f->clearance > 1e4f) {
             if (err) kly_sb_appendf(err, "foliage \"%s\" is invalid", f->name);
             return false;
         }
@@ -190,6 +191,7 @@ void kly_terrain_settings_write(const KlyTerrainSettings *s, KlyKdlDoc *doc, Kly
         if (f->lod_distance[0] > 0) kly_kdl_prop(doc, l, "lod1", fval(f->lod_distance[0]));
         if (f->lod_distance[1] > 0) kly_kdl_prop(doc, l, "lod2", fval(f->lod_distance[1]));
         if (f->max_distance > 0) kly_kdl_prop(doc, l, "distance", fval(f->max_distance));
+        if (f->clearance > 0) kly_kdl_prop(doc, l, "clearance", fval(f->clearance));
         color_node(doc, l, f->color);
         if (f->stem_color.w > 0) stem_node(doc, l, f->stem_color);
     }
@@ -264,6 +266,7 @@ bool kly_terrain_settings_read(KlyTerrainSettings *out, const KlyKdlNode *node, 
             f->lod_distance[0] = prop_f(c, "lod1", 0);
             f->lod_distance[1] = prop_f(c, "lod2", 0);
             f->max_distance = prop_f(c, "distance", 0);
+            f->clearance = prop_f(c, "clearance", 0);
         } else if (strcmp(c->name, "wind") == 0) {
             s.wind.strength = prop_f(c, "strength", s.wind.strength);
             s.wind.direction_deg = prop_f(c, "direction", s.wind.direction_deg);
@@ -291,25 +294,19 @@ bool kly_terrain_settings_from_world(KlyWorld *w, KlyTerrainSettings *out) {
 }
 
 void kly_terrain_settings_to_world(KlyWorld *w, const KlyTerrainSettings *s) {
-    kly_project_write_lock(kly_world_project(w)); /* job threads may read the extras */
-    KlyKdlDoc *doc = kly_world_extras(w);
-    KlyKdlNode *root = &doc->root;
-    /* Unlink any previous `terrain` node (arena memory stays with the doc). */
-    KlyKdlNode *prev = NULL;
-    for (KlyKdlNode *c = root->first_child; c;) {
-        KlyKdlNode *next = c->next;
-        if (strcmp(c->name, "terrain") == 0) {
-            if (prev) prev->next = next;
-            else root->first_child = next;
-            if (root->last_child == c) root->last_child = prev;
-            root->child_count--;
-        } else {
-            prev = c;
-        }
-        c = next;
-    }
-    kly_terrain_settings_write(s, doc, root);
+    /* in the old node's place, else last */
+    KlyKdlDoc d;
+    kly_kdl_init(&d);
+    kly_terrain_settings_write(s, &d, NULL);
+    const char *after[64];
+    uint32_t n = 0;
+    kly_project_write_lock(kly_world_project(w));
+    bool have = kly_kdl_child(&kly_world_extras(w)->root, "terrain") != NULL;
+    if (!have)
+        for (KlyKdlNode *c = kly_world_extras(w)->root.first_child; c && n < KLY_ARRAY_COUNT(after); c = c->next) after[n++] = c->name;
     kly_project_write_unlock(kly_world_project(w));
+    kly_world_extras_set(w, "terrain", d.root.first_child, after, n);
+    kly_kdl_free(&d);
 }
 
 uint16_t kly_terrain_quantize(const KlyTerrainSettings *s, double h) {
@@ -446,6 +443,8 @@ KlyTerrainTile *terrain_insert(KlyTerrain *t, KlyTerrainTileData *d) {
     return tile;
 }
 
+static void terrain_layout(KlyTerrain *t);
+
 KlyTerrain *kly_terrain_create(const KlyTerrainDesc *desc) {
     KlyTerrainSettings s;
     if (desc->settings) s = *desc->settings;
@@ -461,15 +460,7 @@ KlyTerrain *kly_terrain_create(const KlyTerrainDesc *desc) {
     t->world = desc->world;
     t->s = s;
     t->root = desc->root ? kly_strdup(desc->root) : NULL;
-    t->res = s.resolution;
-    t->q = s.resolution - 1;
-    t->chunk_q = kly_terrain_chunk_quads(s.resolution);
-    t->chunks = t->q / t->chunk_q;
-    KlyIVec3 cs = desc->world ? kly_world_cell_size(desc->world) : kly_iv3(128, 64, 128);
-    t->tile_x = cs.x;
-    t->tile_z = cs.z;
-    t->sx = (double)cs.x / t->q;
-    t->sz = (double)cs.z / t->q;
+    terrain_layout(t);
     kly_mutex_init(&t->offsets_lock);
     return t;
 }
@@ -492,21 +483,111 @@ void kly_terrain_destroy(KlyTerrain *t) {
 
 const KlyTerrainSettings *kly_terrain_settings(const KlyTerrain *t) { return &t->s; }
 
+static int key_cmp(const void *a, const void *b);
+
+/* Derived sizes of a resolution and the world's cell size. */
+static void terrain_layout(KlyTerrain *t) {
+    t->res = t->s.resolution;
+    t->q = t->s.resolution - 1;
+    t->chunk_q = kly_terrain_chunk_quads(t->s.resolution);
+    t->chunks = t->q / t->chunk_q;
+    KlyIVec3 cs = t->world ? kly_world_cell_size(t->world) : kly_iv3(128, 64, 128);
+    t->tile_x = cs.x;
+    t->tile_z = cs.z;
+    t->sx = (double)cs.x / t->q;
+    t->sz = (double)cs.z / t->q;
+}
+
 bool kly_terrain_set_settings(KlyTerrain *t, const KlyTerrainSettings *s) {
     KlyStrBuf err = { 0 };
     bool ok = kly_terrain_settings_valid(s, &err);
-    if (ok && (s->resolution != t->s.resolution || s->height_min != t->s.height_min ||
-               s->height_max != t->s.height_max || s->layer_count != t->s.layer_count)) {
-        kly_sb_appendf(&err, "resolution, height range and layer count can't change on a live terrain");
+    if (ok && t->tiles.len &&
+        (s->resolution != t->s.resolution || s->height_min != t->s.height_min || s->height_max != t->s.height_max ||
+         s->layer_count != t->s.layer_count)) {
+        kly_sb_appendf(&err, "resolution, height range and layer count can't change on a terrain with tiles");
         ok = false;
     }
     if (!ok) kly_log_error("terrain: %s", kly_sb_cstr(&err));
     kly_sb_free(&err);
     if (!ok) return false;
     t->s = *s;
+    if (!t->tiles.len) terrain_layout(t);
     kly_vec_foreach(KlyTerrainTile *, tp, &t->tiles) (*tp)->splat_rev++; /* layer colours */
     t->foliage_rev++;
     return true;
+}
+
+bool kly_terrain_remap_layers(KlyTerrain *t, const KlyTerrainSettings *s, const int32_t *from) {
+    KlyStrBuf err = { 0 };
+    bool ok = kly_terrain_settings_valid(s, &err);
+    if (ok && (s->resolution != t->s.resolution || s->height_min != t->s.height_min || s->height_max != t->s.height_max)) {
+        kly_sb_appendf(&err, "resolution and height range can't change on a live terrain");
+        ok = false;
+    }
+    for (uint32_t k = 0; ok && k < s->layer_count; ++k)
+        if (from[k] >= (int32_t)t->s.layer_count) {
+            kly_sb_appendf(&err, "layer %u comes from layer %d, which doesn't exist", k, from[k]);
+            ok = false;
+        }
+    if (!ok) kly_log_error("terrain: %s", kly_sb_cstr(&err));
+    kly_sb_free(&err);
+    if (!ok) return false;
+    uint32_t L0 = t->s.layer_count, L1 = s->layer_count;
+    size_t n = (size_t)t->res * t->res;
+    kly_vec_foreach(KlyTerrainTile *, tp, &t->tiles) {
+        KlyTerrainTile *tile = *tp;
+        uint8_t *dst = KLY_NEW_ARRAY(uint8_t, n * L1);
+        for (size_t i = 0; i < n; ++i) {
+            const uint8_t *src = &tile->data.splat[i * L0];
+            float w[KLY_TERRAIN_MAX_LAYERS];
+            for (uint32_t k = 0; k < L1; ++k) w[k] = from[k] >= 0 ? (float)src[from[k]] : 0.0f;
+            terrain_splat_normalize(w, L1, &dst[i * L1]);
+        }
+        kly_free(tile->data.splat);
+        tile->data.splat = dst;
+        tile->data.layer_count = L1;
+        tile->uid = ++t->next_uid; /* GPU copies are laid out per layer count */
+        tile->dirty = true;
+        terrain_tile_touch_all(tile);
+    }
+    t->s = *s;
+    t->foliage_rev++;
+    return true;
+}
+
+bool kly_terrain_tile_set_splat(KlyTerrain *t, KlyTerrainColumn c, const uint8_t *splat) {
+    KlyTerrainTile *tile = kly_terrain_tile(t, c);
+    if (!tile || !splat) return false;
+    size_t n = (size_t)t->res * t->res * t->s.layer_count;
+    if (memcmp(tile->data.splat, splat, n) == 0) return true;
+    memcpy(tile->data.splat, splat, n);
+    tile->dirty = true;
+    terrain_tile_touch_all(tile); /* layer materials' offsets follow the weights */
+    return true;
+}
+
+uint32_t kly_terrain_file_columns(const KlyWorld *w, const char *root, KlyTerrainColumn *out, uint32_t cap) {
+    if (!w || !root) return 0;
+    KlyStrBuf dir = { 0 };
+    kly_sb_appendf(&dir, "%s/worlds/%s/terrain", root, kly_world_key(w));
+    KlyPathList names = { 0 };
+    uint32_t n = 0;
+    if (kly_fs_is_dir(kly_sb_cstr(&dir)) && kly_fs_list(kly_sb_cstr(&dir), &names)) {
+        KlyVec(uint64_t) keys = { 0 };
+        kly_vec_foreach(char *, name, &names) {
+            KlyStr f = kly_str(*name);
+            KlyTerrainColumn c;
+            if (!kly_str_eq_c(kly_path_extension(f), "kterr") || !kly_terrain_column_parse(kly_path_stem(f), &c)) continue;
+            kly_vec_push(&keys, kly_terrain_column_key(c));
+        }
+        qsort(keys.data, keys.len, sizeof *keys.data, key_cmp);
+        n = keys.len;
+        for (uint32_t i = 0; out && i < n && i < cap; ++i) out[i] = kly_terrain_column_of_key(keys.data[i]);
+        kly_vec_free(&keys);
+    }
+    kly_fs_list_free(&names);
+    kly_sb_free(&dir);
+    return n;
 }
 
 KlyWorld *kly_terrain_world(const KlyTerrain *t) { return t->world; }

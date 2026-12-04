@@ -345,10 +345,69 @@ void kly_editor_terrain_set_tool(KlyEditor *ed, int tool);
 uint32_t kly_editor_terrain_stroke(KlyEditor *ed, const KlyTerrainBrush *brush, const KlyVec2 *points, uint32_t count,
                                    uint32_t *blocked);
 /* Rescatters foliage over the active zone and its Full neighbours (one
- * undo step); returns the instances placed. */
+ * undo step); pinned (hand-placed) instances stay. Returns the instances
+ * scattered. */
 uint32_t kly_editor_terrain_scatter(KlyEditor *ed);
-/* The panel's last status line ("Raise: 120 samples changed, ..."). */
+/* The panel's last status line ("Raise: 120 samples changed, ..."), and
+ * the reason when an edit below was refused. */
 const char *kly_editor_terrain_status(const KlyEditor *ed);
+
+/* ---- terrain settings, layers and foliage types (Terrain, Foliage and
+ * World Settings panels) ---------------------------------------------------------------
+ * Each call is one undo step that changes the world's terrain live (the
+ * viewport re-shades, foliage follows) and its `terrain` node, written with
+ * the world file. Refusals return false with the reason in the status. */
+typedef struct KlyTerrainSettings KlyTerrainSettings;
+typedef struct KlyTerrainLayer KlyTerrainLayer;
+typedef struct KlyFoliageType KlyFoliageType;
+/* A world's terrain settings (world NULL = the active one). */
+bool kly_editor_terrain_settings(KlyEditor *ed, const char *world, KlyTerrainSettings *out);
+/* Settings with the same layers and foliage types in the same order (their
+ * properties and names may change: renaming a type renames its instances
+ * in every zone file). Resolution and height range change only while the
+ * world has no terrain tiles. */
+bool kly_editor_set_terrain_settings(KlyEditor *ed, const char *world, const KlyTerrainSettings *s);
+/* Splat layers of a world: added last (returns its index, UINT32_MAX when
+ * refused), removed (not while a foliage type grows on it) and moved; the
+ * tiles' weights move with their layers (every tile file of the world is
+ * loaded to be rewritten). */
+uint32_t kly_editor_terrain_add_layer(KlyEditor *ed, const char *world, const KlyTerrainLayer *layer);
+bool kly_editor_terrain_remove_layer(KlyEditor *ed, const char *world, uint32_t index);
+bool kly_editor_terrain_move_layer(KlyEditor *ed, const char *world, uint32_t from, uint32_t to);
+/* Foliage types of a world: added last, removed (its instances go from
+ * every zone) and moved. */
+uint32_t kly_editor_foliage_add_type(KlyEditor *ed, const char *world, const KlyFoliageType *type);
+bool kly_editor_foliage_remove_type(KlyEditor *ed, const char *world, uint32_t index);
+bool kly_editor_foliage_move_type(KlyEditor *ed, const char *world, uint32_t from, uint32_t to);
+/* Whether a change to a type's placement rules rescatters the active zone
+ * and its Full neighbours at once, in the same undo step (on by default). */
+void kly_editor_foliage_set_auto_scatter(KlyEditor *ed, bool on);
+/* The Foliage panel's tool: 0 none, 1 place, 2 erase (clicks in the
+ * viewport); it replaces any terrain brush. */
+void kly_editor_foliage_set_tool(KlyEditor *ed, int tool);
+/* Plants one pinned instance of a type (scattering keeps it): pos is
+ * active-zone local; y NaN puts it on the ground. It is stored in the zone
+ * whose cell holds it, which must be the active zone or a Full neighbour.
+ * yaw in radians; scale <= 0 picks yaw and scale from the position (within
+ * the type's scale range). One undo step. */
+bool kly_editor_foliage_place(KlyEditor *ed, uint32_t type, KlyVec3 pos, float yaw, float scale);
+/* Removes the instances (pinned or scattered) within radius metres of an
+ * active-zone local (x, z) in the editable zones, of one type (type < 0:
+ * every type). One undo step; returns how many went. */
+uint32_t kly_editor_foliage_erase(KlyEditor *ed, KlyVec2 xz, float radius, int32_t type);
+/* Imports a heightmap into the active zone's columns: a 16-bit (or 8-bit)
+ * greyscale PNG, or RAW 16-bit little-endian samples (.raw / .r16; square
+ * unless raw_width is given), stretched over the zone's footprint (corner
+ * to corner); a sample's height is offset + value / 65535 * range metres.
+ * Samples shared with columns that aren't editable stay. One undo step;
+ * returns the samples changed (0 with the reason in the status). */
+typedef struct KlyEditorHeightmap {
+    const char *path;
+    float offset;          /* metres at value 0 */
+    float range;           /* metres from value 0 to 65535 */
+    uint32_t raw_width;    /* RAW only; 0 = square */
+} KlyEditorHeightmap;
+uint32_t kly_editor_terrain_import_heightmap(KlyEditor *ed, const KlyEditorHeightmap *desc);
 
 /* ---- assets (Assets panel) -----------------------------------------------------------
  * The editor owns the project's asset database (kly/assets.h) and cooks in
