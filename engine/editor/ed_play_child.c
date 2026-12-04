@@ -183,6 +183,10 @@ static bool start_runtime(Child *c, KlyStr text) {
         kly_runtime_zone_override(c->rt, z, kly_kdl_as_str(kly_kdl_get_arg(n, 1), ""));
         zones++;
     }
+    /* Play from here: the zone the editor had active */
+    const char *start = h ? kly_kdl_as_str(kly_kdl_get_prop(h, "start"), NULL) : NULL;
+    KlyZoneKey sz = start ? kly_project_zone_find(p, kly_str(start), NULL) : 0;
+    if (start && !sz) kly_log_warn("play: start zone %s is not in the saved world file", start);
     kly_kdl_free(&doc);
     KlyModuleHost *mh = kly_runtime_modules(c->rt);
     for (uint32_t i = 0; mh && i < kly_project_module_count(p); i++) {
@@ -192,6 +196,7 @@ static bool start_runtime(Child *c, KlyStr text) {
         else snprintf(msg, sizeof msg, "%s is not running (see the log)", name);
         ed_ring_send(&c->sh->to_editor, ED_MSG_RELOAD, msg, (uint32_t)strlen(msg) + 1);
     }
+    if (sz) kly_project_set_start_zone(p, sz);
     kly_runtime_new_game(c->rt);
     kly_log_info("play: %u zone(s) and %u terrain tile(s) from the editor, %u entities", zones, tiles,
                  kly_entity_count(c->ecs));

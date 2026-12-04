@@ -134,12 +134,13 @@ uint64_t ed_files_text_hash(const KlyStrBuf *text) { return hash_bytes(text->dat
 
 /* ---- the editor's own serializations ---- */
 
-typedef enum GenKind { GEN_NONE, GEN_PROJECT, GEN_LINKS, GEN_WORLD, GEN_ZONE } GenKind;
+typedef enum GenKind { GEN_NONE, GEN_PROJECT, GEN_LINKS, GEN_INPUT, GEN_WORLD, GEN_ZONE } GenKind;
 
 /* What a project-relative path is to the editor. */
 static GenKind classify(KlyEditor *ed, const char *rel, KlyWorld **world, KlyZoneKey *zone) {
     if (!strcmp(rel, "project.kproj")) return GEN_PROJECT;
     if (!strcmp(rel, "links.klinks")) return GEN_LINKS;
+    if (!strcmp(rel, "input.kdl")) return GEN_INPUT;
     if (strncmp(rel, "worlds/", 7) != 0 || !ed->project) return GEN_NONE;
     const char *wk = rel + 7, *slash = strchr(wk, '/');
     if (!slash) return GEN_NONE;
@@ -171,6 +172,7 @@ static bool gen_text(KlyEditor *ed, const char *rel, KlyStrBuf *out) {
     switch (classify(ed, rel, &w, &z)) {
     case GEN_PROJECT: kly_project_write_kproj(ed->project, out); return true;
     case GEN_LINKS: kly_project_write_links(ed->project, out); return true;
+    case GEN_INPUT: return ed_input_text(ed, out); /* none: the runtime's built-in map */
     case GEN_WORLD: kly_world_write_kworld(w, out); return true;
     case GEN_ZONE: {
         EdResident *r = z ? ed_zones_find(ed, z) : NULL;
@@ -183,6 +185,7 @@ static bool gen_text(KlyEditor *ed, const char *rel, KlyStrBuf *out) {
 static void project_file_rels(KlyEditor *ed, KlyVec(char *) *out) {
     kly_vec_push(out, kly_strdup("project.kproj"));
     kly_vec_push(out, kly_strdup("links.klinks"));
+    kly_vec_push(out, kly_strdup("input.kdl"));
     for (uint32_t i = 0; i < kly_project_world_count(ed->project); i++) {
         KlyStrBuf p = { 0 };
         kly_project_world_path(kly_project_world_at(ed->project, i), "", &p);
@@ -356,6 +359,7 @@ bool ed_files_write(KlyEditor *ed, const char *abs, const void *data, size_t len
 
 bool ed_files_save_project(KlyEditor *ed, uint32_t *written, uint32_t *blocked) {
     if (!ed->project) return false;
+    ed_settings_flush_deleted(ed); /* deleted worlds' folders go to the trash */
     ed_terrain_apply_settings(ed); /* terrain settings live in the world files */
     KlyVec(char *) rels = { 0 };
     project_file_rels(ed, (void *)&rels);
@@ -438,6 +442,10 @@ uint32_t ed_unsaved(KlyEditor *ed, KlyStrBuf *names, bool deep) {
     n += ed_terrain_unsaved(ed, names);
     n += ed_anim_unsaved(ed, names);
     n += ed_graph_view_unsaved(ed, names);
+    n += ed_char_doc_unsaved(ed, names);
+    if (ed->settings) {
+        n += ed_settings_deleted_count(ed, names);
+    }
     kly_sb_free(&p);
     kly_sb_free(&t);
     return n;
@@ -501,11 +509,13 @@ static void changed(KlyEditor *ed, FileRec *rec) {
         }
     } else {
         bool dirty = false;
-        if (ed_anim_holds(ed, kly_sb_cstr(&p), &dirty) || ed_graph_view_holds(ed, kly_sb_cstr(&p), &dirty)) {
+        if (ed_anim_holds(ed, kly_sb_cstr(&p), &dirty) || ed_graph_view_holds(ed, kly_sb_cstr(&p), &dirty) ||
+            ed_char_doc_holds(ed, kly_sb_cstr(&p), &dirty)) {
             if (dirty) {
                 add_conflict(ed, rel, ED_CONFLICT_DOC, true, 0);
             } else {
-                bool ok = ed_anim_reload_file(ed, kly_sb_cstr(&p)) || ed_graph_view_reload(ed, kly_sb_cstr(&p));
+                bool ok = ed_anim_reload_file(ed, kly_sb_cstr(&p)) || ed_graph_view_reload(ed, kly_sb_cstr(&p)) ||
+                          ed_char_doc_reload(ed, kly_sb_cstr(&p));
                 adopt(ed, rec_get(f, rel));
                 if (ok) {
                     f->stats.reloads++;

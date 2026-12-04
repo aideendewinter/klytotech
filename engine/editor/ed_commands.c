@@ -85,6 +85,18 @@ static bool cmd_layout_reset(KlyEditor *ed, void *u) {
     kly_vec_foreach(EdPanel, p, &ed->panels) p->open = strcmp(p->name, "Graph") != 0;
     return true;
 }
+static bool cmd_new_world(KlyEditor *ed, void *u) {
+    (void)u;
+    if (!ed->project) return false;
+    ed_settings_new_world_form(ed);
+    return true;
+}
+
+static bool cmd_show_panel(KlyEditor *ed, void *u) {
+    kly_editor_show_panel(ed, (const char *)u, true);
+    return true;
+}
+
 static bool cmd_panel(KlyEditor *ed, void *u) {
     EdPanel *p = ed_find_panel(ed, (const char *)u);
     if (!p) return false;
@@ -137,6 +149,8 @@ void ed_builtin_commands(KlyEditor *ed) {
         ImGuiMod_Ctrl | ImGuiMod_Shift);
     reg(ed, "file.import_assets", KUI_ICON_FILE "  Import Assets...", "File", NULL, cmd_import, NULL, 0, 0);
     reg(ed, "file.close_project", KUI_ICON_FOLDER "  Close Project", "File", NULL, cmd_close, NULL, 0, 0);
+    reg(ed, "file.project_settings", KUI_ICON_GEAR "  Project Settings...", "File", NULL, cmd_show_panel, (void *)"Project Settings", 0, 0);
+    reg(ed, "file.new_world", KUI_ICON_GLOBE "  New World...", "File", NULL, cmd_new_world, NULL, 0, 0);
     reg(ed, "file.quit", "Quit", "File", "Ctrl+Q", cmd_quit, NULL, KLY_KEY_Q, ImGuiMod_Ctrl);
     reg(ed, "edit.undo", KUI_ICON_UNDO "  Undo", "Edit", "Ctrl+Z", cmd_undo, NULL, KLY_KEY_Z, ImGuiMod_Ctrl);
     reg(ed, "edit.redo", KUI_ICON_REDO "  Redo", "Edit", "Ctrl+Y", cmd_redo, NULL, KLY_KEY_Y, ImGuiMod_Ctrl);
@@ -152,7 +166,8 @@ void ed_builtin_commands(KlyEditor *ed) {
         { "view.viewport", "Viewport" }, { "view.outliner", "Outliner" }, { "view.inspector", "Inspector" },
         { "view.zone_map", "Zone Map" }, { "view.zone_settings", "Zone Settings" }, { "view.build", "Build" },
         { "view.console", "Console" }, { "view.play", "Play" }, { "view.extensions", "Extensions" },
-        { "view.graph", "Graph" }, { "view.shader_graph", "Shader Graph" },
+        { "view.graph", "Graph" }, { "view.shader_graph", "Shader Graph" }, { "view.project_settings", "Project Settings" },
+        { "view.world_settings", "World Settings" }, { "view.environment", "Environment" }, { "view.input_map", "Input Map" },
     };
     for (uint32_t i = 0; i < KLY_ARRAY_COUNT(panels); i++)
         reg(ed, panels[i][0], panels[i][1], NULL, NULL, cmd_panel, (void *)panels[i][1], 0, 0);

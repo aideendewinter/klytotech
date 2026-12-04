@@ -83,6 +83,8 @@ void ed_terrain_shader_changed(KlyEditor *ed) {
     kly_vec_foreach(EdTerrainWorld, tw, &ed->terrain->worlds) terrain_offsets_refresh(ed->terrain, tw->terrain);
 }
 
+static void settings_to_world(EdTerrainWorld *tw);
+
 static KlyTerrain *terrain_for(EdTerrain *et, KlyWorld *w) {
     if (!w) return NULL;
     kly_vec_foreach(EdTerrainWorld, tw, &et->worlds) if (tw->world == w) return tw->terrain;
@@ -92,9 +94,29 @@ static KlyTerrain *terrain_for(EdTerrain *et, KlyWorld *w) {
     KlyTerrain *t = kly_terrain_create(&(KlyTerrainDesc){ .world = w, .root = et->ed->root });
     terrain_offsets_refresh(et, t);
     kly_vec_push(&et->worlds, (EdTerrainWorld){ w, t });
-    kly_terrain_settings_to_world(w, kly_terrain_settings(t));
+    settings_to_world(&kly_vec_last(&et->worlds)); /* not into a world without terrain (it keeps no terrain node) */
     if (clean) ed_files_world_rebase(et->ed, w);
     return t;
+}
+
+void ed_terrain_forget_world(KlyEditor *ed, KlyWorld *w) {
+    EdTerrain *et = ed->terrain;
+    if (!et) return;
+    for (uint32_t i = 0; i < et->worlds.len; i++) {
+        EdTerrainWorld *tw = &et->worlds.data[i];
+        if (tw->world != w) continue;
+        if (et->stroke && et->stroke_terrain == tw->terrain) {
+            kly_terrain_undo_free(kly_terrain_stroke_end(et->stroke));
+            et->stroke = NULL;
+            et->stroke_terrain = NULL;
+        }
+        if (et->read_terrain == tw->terrain) et->read_terrain = NULL;
+        if (et->area_world == w) et->area_world = NULL, et->area_zone = 0;
+        ed_gpu_release_terrain(ed->gpu, tw->terrain);
+        kly_terrain_destroy(tw->terrain);
+        kly_vec_remove_at(&et->worlds, i);
+        return;
+    }
 }
 
 KlyTerrain *ed_terrain_current(KlyEditor *ed) {
@@ -663,7 +685,7 @@ void ed_terrain_panel(KlyEditor *ed, void *user) {
 void ed_terrain_apply_settings(KlyEditor *ed) {
     EdTerrain *et = ed->terrain;
     if (!et) return;
-    kly_vec_foreach(EdTerrainWorld, tw, &et->worlds) if (tw->terrain) kly_terrain_settings_to_world(tw->world, kly_terrain_settings(tw->terrain));
+    kly_vec_foreach(EdTerrainWorld, tw, &et->worlds) if (tw->terrain) settings_to_world(tw);
 }
 
 uint32_t ed_terrain_unsaved(KlyEditor *ed, KlyStrBuf *names) {
