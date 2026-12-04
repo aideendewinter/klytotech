@@ -49,8 +49,8 @@ static void use_engine_headers(void) {
 }
 
 static bool have_zig(void) {
-    const char *z = getenv("ZIG");
-    return z && *z && kly_fs_exists(z);
+    const char *z = getenv("ZIG"), *p = getenv("KLY_PLAYERS_DIR"), *l = getenv("KLY_LICENSES_DIR");
+    return z && *z && kly_fs_exists(z) && p && *p && l && *l; /* players: build.zig's --players= */
 }
 
 static void build_editor(EdT *t, const char *name) {
@@ -76,7 +76,7 @@ static KlyEditorGameBuildStatus wait_build(EdT *t) {
 
 KLY_TEST_SLOW(editor_builds_the_example_and_the_game_matches_the_source) {
     if (!have_zig()) {
-        fprintf(stderr, "    skip: zig not found (set ZIG)\n");
+        fprintf(stderr, "    skip: no zig (ZIG) or no players (--players=, --licenses=)\n");
         return;
     }
     use_engine_headers();
@@ -137,7 +137,7 @@ KLY_TEST_SLOW(editor_builds_the_example_and_the_game_matches_the_source) {
 
 KLY_TEST_SLOW(editor_build_errors_go_to_problems) {
     if (!have_zig()) {
-        fprintf(stderr, "    skip: zig not found (set ZIG)\n");
+        fprintf(stderr, "    skip: no zig (ZIG) or no players (--players=, --licenses=)\n");
         return;
     }
     use_engine_headers();

@@ -90,9 +90,11 @@ static void use_engine_headers(void) {
     set_env("KLY_INCLUDE_DIR", inc);
 }
 
+/* zig for the game modules, and the players and licences build.zig passes
+ * (tools/sanitize.sh builds no players: the build cases skip there). */
 static bool have_zig(void) {
-    const char *z = getenv("ZIG");
-    return z && *z && kly_fs_exists(z);
+    const char *z = getenv("ZIG"), *p = getenv("KLY_PLAYERS_DIR"), *l = getenv("KLY_LICENSES_DIR");
+    return z && *z && kly_fs_exists(z) && p && *p && l && *l;
 }
 
 /* Runs the built game with its arguments; output in out. */
@@ -198,7 +200,7 @@ KLY_TEST(gamebuild_names_targets_and_titles) {
     KLY_EXPECT(kly_build_target_parse("Windows x86_64", &t) && t == KLY_BUILD_WINDOWS_X64);
     KLY_EXPECT(!kly_build_target_parse("macos", &t));
     KLY_EXPECT_STR(kly_build_target_lib_ext(KLY_BUILD_WINDOWS_X64), ".dll");
-    for (uint32_t i = 0; i < KLY_BUILD_TARGET_COUNT; i++) {
+    for (uint32_t i = 0; getenv("KLY_PLAYERS_DIR") && i < KLY_BUILD_TARGET_COUNT; i++) {
         KlyStrBuf p = { 0 };
         KLY_EXPECT(kly_game_build_find_player((KlyBuildTarget)i, &p)); /* build.zig's --players= */
         kly_sb_free(&p);
@@ -240,7 +242,7 @@ static void source_session(const char *root, const char *rec, uint64_t *idle_dig
 
 KLY_TEST_SLOW(gamebuild_example_runs_cooked_without_toolchain_and_replays_the_source) {
     if (!have_zig()) {
-        fprintf(stderr, "    skip: zig not found (set ZIG)\n");
+        fprintf(stderr, "    skip: no zig (ZIG) or no players (--players=, --licenses=)\n");
         return;
     }
     use_engine_headers();
@@ -357,7 +359,7 @@ KLY_TEST_SLOW(gamebuild_example_runs_cooked_without_toolchain_and_replays_the_so
 
 KLY_TEST_SLOW(gamebuild_example_cross_builds_for_the_other_target) {
     if (!have_zig()) {
-        fprintf(stderr, "    skip: zig not found (set ZIG)\n");
+        fprintf(stderr, "    skip: no zig (ZIG) or no players (--players=, --licenses=)\n");
         return;
     }
     use_engine_headers();
