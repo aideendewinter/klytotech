@@ -180,7 +180,38 @@ KLY_TEST(editor_graph_collapse_to_subgraph_keeps_the_output) {
     /* collapse multiply, sin and remap (as the Graph panel's menu / Ctrl+G) */
     KlyGraphId sel[3] = { 4, 5, 6 };
     kly_editor_graph_select(t.ed, sel, 3);
-    KlyGraphId sub = kly_editor_graph_collapse(t.ed, "pulse");
+    /* the name prompt first, filled with the first free name */
+    KlyGraphId sub = 0;
+    if (t.rhi) {
+        kly_editor_graph_name_prompt(t.ed, 0);
+        edt_frames(&t, 3);
+        KLY_EXPECT(kly_editor_graph_name_prompt_open(t.ed));
+        KLY_EXPECT(kly_editor_ui_find(t.ed, "graph.subgraph.name", NULL));
+        edt_shot(&t, "graph_subgraph_name");
+        KLY_REQUIRE(edt_click(&t, "graph.subgraph.ok", false));
+        edt_frames(&t, 3);
+        KLY_EXPECT(!kly_editor_graph_name_prompt_open(t.ed));
+        KLY_REQUIRE(kly_graph_subgraph_count(g) == 1);
+        sub = kly_graph_subgraph_id(kly_graph_subgraph_at(g, 0));
+        KLY_EXPECT_STR(kly_graph_subgraph_name(kly_graph_subgraph_at(g, 0)), "subgraph_1");
+        /* renamed later: undoable on the root */
+        KLY_EXPECT(kly_editor_graph_rename_subgraph(t.ed, sub, "pulse"));
+        KLY_EXPECT_STR(kly_graph_subgraph_name(kly_graph_subgraph(g, sub)), "pulse");
+        KLY_EXPECT(kly_graph_undo(g));
+        KLY_EXPECT_STR(kly_graph_subgraph_name(kly_graph_subgraph(g, sub)), "subgraph_1");
+        KLY_EXPECT(kly_graph_redo(g));
+        KLY_EXPECT_STR(kly_graph_subgraph_name(kly_graph_subgraph(g, sub)), "pulse");
+        KLY_EXPECT(!kly_editor_graph_rename_subgraph(t.ed, sub, "")); /* refused */
+        /* the rename prompt (breadcrumb / instance menu) opens with its name */
+        kly_editor_graph_name_prompt(t.ed, sub);
+        edt_frames(&t, 3);
+        KLY_EXPECT(kly_editor_graph_name_prompt_open(t.ed));
+        KLY_REQUIRE(edt_click(&t, "graph.subgraph.cancel", false));
+        edt_frames(&t, 2);
+        KLY_EXPECT(!kly_editor_graph_name_prompt_open(t.ed));
+    } else {
+        sub = kly_editor_graph_collapse(t.ed, "pulse"); /* no GPU: no frames drawn, the API */
+    }
     KLY_REQUIRE(sub);
     KLY_EXPECT_EQ_INT(kly_graph_subgraph_count(g), 1);
     KlyGraph *sg = kly_graph_subgraph(g, sub);
@@ -204,6 +235,7 @@ KLY_TEST(editor_graph_collapse_to_subgraph_keeps_the_output) {
     KlyGraphId inst = kly_editor_graph_add_instance(t.ed, sub, kly_v2(300, 500));
     KLY_EXPECT(inst != 0);
     KLY_EXPECT(kly_graph_undo(g)); /* the instance */
+    if (t.rhi) KLY_EXPECT(kly_graph_undo(g)); /* the rename */
     /* one undo step back to the inline graph */
     KLY_EXPECT(kly_graph_undo(g));
     KlyStrBuf back = { 0 };

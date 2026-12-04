@@ -89,6 +89,7 @@ typedef struct Group {
 typedef struct Subgraph {
     KlyGraphId id;
     KlyGraph *graph;            /* owned by the root's all_subgraphs list */
+    char *name;                 /* owned; setting the item names the graph (undoable rename) */
 } Subgraph;
 
 typedef enum ItemKind { ITEM_NODE, ITEM_LINK, ITEM_COMMENT, ITEM_GROUP, ITEM_SUBGRAPH, ITEM_KIND_COUNT } ItemKind;
