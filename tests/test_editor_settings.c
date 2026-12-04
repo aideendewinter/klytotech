@@ -1,0 +1,661 @@
+/* Editor tests: Project Settings, worlds (New World, settings, delete,
+ * pairs), the Environment panel, the Input Map panel (with key capture
+ * through fed events) and character assets. Each edit is checked in the
+ * file the editor writes, through undo and redo, and after reopening; the
+ * last test recreates the jac example's project, world and input files the
+ * way the walkthrough now does it, in the editor. */
+#include "test_editor_util.h"
+
+#include "../engine/editor/ed_internal.h"
+#include "kly/assets.h"
+#include "kly/ecs.h"
+#include "kly/platform.h"
+#include "kly/render.h"
+#include "kly/terrain.h"
+#include "kly/world.h"
+
+/* ---- helpers ---- */
+
+static char *read_text(const char *root, const char *rel) {
+    KlyStrBuf p = { 0 };
+    kly_path_join(&p, root, rel);
+    size_t n = 0;
+    char *s = kly_fs_read(kly_sb_cstr(&p), &n);
+    kly_sb_free(&p);
+    return s;
+}
+
+static bool file_has(const char *root, const char *rel, const char *what) {
+    char *s = read_text(root, rel);
+    bool has = s && strstr(s, what) != NULL;
+    if (!has) fprintf(stderr, "    (%s lacks \"%s\")\n%s\n", rel, what, s ? s : "(missing)");
+    kly_free(s);
+    return has;
+}
+
+static bool file_exists(const char *root, const char *rel) {
+    KlyStrBuf p = { 0 };
+    kly_path_join(&p, root, rel);
+    bool e = kly_fs_exists(kly_sb_cstr(&p));
+    kly_sb_free(&p);
+    return e;
+}
+
+static uint32_t unsaved(EdT *t) {
+    KlyStrBuf names = { 0 };
+    uint32_t n = kly_editor_unsaved(t->ed, &names);
+    if (n) fprintf(stderr, "    (unsaved: %s)\n", kly_sb_cstr(&names));
+    kly_sb_free(&names);
+    return n;
+}
+
+static void new_project(EdT *t, const char *name, char *root, size_t cap) {
+    KLY_CHECK(kly_editor_new_project(t->ed, name, t->dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    edt_frames(t, 3);
+    snprintf(root, cap, "%s", kly_editor_project_root(t->ed));
+}
+
+static void reopen(EdT *t, const char *root) {
+    kly_editor_close_project(t->ed);
+    KLY_CHECK(kly_editor_open_project(t->ed, root));
+    edt_frames(t, 3);
+}
+
+/* The example's file, for comparisons. */
+static char *example_text(const char *rel) {
+    KlyStr tests = kly_path_dirname(kly_str(__FILE__));
+    KlyStr repo = kly_path_dirname(tests);
+    char root[512];
+    snprintf(root, sizeof root, "%.*s%sexamples/jac", (int)repo.len, repo.ptr, repo.len ? "/" : "");
+    return read_text(root, rel);
+}
+
+/* A file's top-level node as text (parsed and written back). */
+static char *node_text(const char *text, const char *name) {
+    KlyKdlDoc d;
+    kly_kdl_init(&d);
+    char *out = NULL;
+    if (text && kly_kdl_parse(&d, kly_str(text))) {
+        const KlyKdlNode *n = kly_kdl_child(&d.root, name);
+        if (n) {
+            KlyKdlNode one = *n;
+            one.next = NULL;
+            KlyKdlNode root = { 0 };
+            root.first_child = root.last_child = &one;
+            root.child_count = 1;
+            KlyStrBuf t = { 0 };
+            kly_kdl_write(&root, &t);
+            out = kly_strdup(kly_sb_cstr(&t));
+            kly_sb_free(&t);
+        }
+    }
+    kly_kdl_free(&d);
+    return out;
+}
+
+/* The first `lines` lines of a text. */
+static void head(const char *text, uint32_t lines, char *out, size_t cap) {
+    size_t n = 0;
+    for (uint32_t l = 0; text && text[n] && l < lines; n++)
+        if (text[n] == '\n') l++;
+    snprintf(out, cap, "%.*s", (int)n, text ? text : "");
+}
+
+/* The walkthrough's Outdoors environment. */
+static KlyEnvironmentDesc outdoors_env(void) {
+    KlyEnvironmentDesc e;
+    kly_environment_default(&e);
+    e.exposure = 1.45f;
+    e.fog = (KlyRenderFog){ .density = 0.002f, .height_falloff = 0.05f, .base_height = 0.0f, .anisotropy = 0.6f, .distance = 160.0f,
+                          .albedo = e.fog.albedo, .color = e.fog.color };
+    e.sky.time_of_day = 16.0f;
+    e.sky.sun_azimuth = 20.0f;
+    e.sky.sun_elevation = 55.0f;
+    e.sky.turbidity = 2.8f;
+    e.sky.sun_intensity = 1.0f;
+    e.sky.ambient = 0.7f;
+    e.sky.sun_direction = kly_v3(0.35f, 1.0f, 0.55f);
+    e.sky.sun_tint = e.sky.zenith_tint = e.sky.horizon_tint = kly_v3(1, 1, 1);
+    e.sky.ground_albedo = kly_v3(0.16f, 0.21f, 0.1f);
+    e.sky.cloud_coverage = 0.32f;
+    e.sky.cloud_scale = 0.75f;
+    e.sky.cloud_speed = 6.0f;
+    e.sky.cloud_direction = 30.0f;
+    e.grading = true;
+    e.grade.saturation = 1.06f;
+    e.grade.contrast = 0.9f;
+    e.grade.temperature = 0.12f;
+    e.grade.tint = 0.02f;
+    e.grade.lut_strength = 1.0f;
+    e.grade.lift = kly_v3(0.012f, 0.01f, 0.016f);
+    e.grade.gamma = kly_v3(1, 1, 1);
+    e.grade.gain = kly_v3(1.0f, 0.99f, 0.97f);
+    return e;
+}
+
+static KlyEditorWorldDesc world_desc(const char *key, uint64_t seed, KlyIVec3 cell, float overlap, const char *tileset) {
+    KlyEditorWorldDesc d;
+    kly_editor_world_desc_default(&d);
+    d.key = key;
+    d.name = key;
+    d.seed = seed;
+    d.cell_size = cell;
+    d.overlap_m = overlap;
+    d.tileset = tileset;
+    return d;
+}
+
+/* ---- project settings ---- */
+
+KLY_TEST(editor_settings_project_title_modules_start_undo_and_reopen) {
+    EdT t;
+    edt_init(&t, "settings_project", 1280, 800, false);
+    char root[600];
+    new_project(&t, "jac", root, sizeof root);
+    KLY_EXPECT_EQ_INT(unsaved(&t), 0);
+    /* New Project wrote the .gitignore and the default input map */
+    KLY_EXPECT(file_has(root, ".gitignore", ".klyto/\n"));
+    KLY_EXPECT(file_has(root, ".gitignore", "settings.user\n"));
+    KLY_EXPECT(file_has(root, "input.kdl", "action \"look_x\" kind=\"axis\" clamp=#false"));
+    /* title and version: one undo step each, written on save */
+    KLY_EXPECT(kly_editor_set_project_title(t.ed, "Jac's First Session"));
+    KLY_EXPECT(kly_editor_set_project_version(t.ed, "0.1.0"));
+    KLY_EXPECT(!kly_editor_set_project_title(t.ed, ""));
+    KLY_EXPECT(kly_editor_settings_error(t.ed)[0] != 0);
+    KLY_EXPECT_EQ_INT(unsaved(&t), 1);
+    KLY_EXPECT(kly_editor_save(t.ed));
+    KLY_EXPECT(file_has(root, "project.kproj", "project \"Jac's First Session\" version=\"0.1.0\"\n"));
+    KLY_EXPECT(kly_editor_set_project_version(t.ed, "0.2.0"));
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_STR(kly_project_version(kly_editor_project(t.ed)), "0.1.0");
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    KLY_EXPECT_STR(kly_project_version(kly_editor_project(t.ed)), "0.2.0");
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    /* modules: add, rename, refuse a duplicate or a bad name, remove */
+    KLY_EXPECT(kly_editor_add_module(t.ed, "game"));
+    KLY_EXPECT(kly_editor_add_module(t.ed, "extra"));
+    KLY_EXPECT(!kly_editor_add_module(t.ed, "game"));
+    KLY_EXPECT(!kly_editor_add_module(t.ed, "bad name"));
+    KLY_EXPECT(kly_editor_rename_module(t.ed, "game", "jac_game"));
+    KLY_EXPECT(!kly_editor_rename_module(t.ed, "extra", "jac_game"));
+    KLY_EXPECT(kly_editor_remove_module(t.ed, "extra"));
+    KLY_EXPECT_EQ_INT(kly_project_module_count(kly_editor_project(t.ed)), 1);
+    KLY_EXPECT_STR(kly_project_module(kly_editor_project(t.ed), 0), "jac_game");
+    KLY_EXPECT(kly_editor_undo(t.ed)); /* the removal */
+    KLY_EXPECT_EQ_INT(kly_project_module_count(kly_editor_project(t.ed)), 2);
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    /* the start zone: a second zone, then back */
+    KlyProject *p = kly_editor_project(t.ed);
+    KlyWorld *w = kly_project_world(p, "Main");
+    KlyIVec3 c = kly_iv3(1, 0, 0);
+    KlyZoneKey gallery = 0;
+    KLY_REQUIRE(kly_world_zone_create(w, &c, 1, "Gallery", &gallery));
+    KlyZoneKey hall = kly_project_start_zone(p);
+    KLY_EXPECT(kly_editor_set_start_zone(t.ed, gallery));
+    KLY_EXPECT_EQ_U64(kly_project_start_zone(p), gallery);
+    KLY_EXPECT(!kly_editor_set_start_zone(t.ed, 12345));
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_U64(kly_project_start_zone(p), hall);
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    KLY_EXPECT(kly_editor_set_project_content(t.ed, true, false));
+    KLY_EXPECT(kly_editor_save(t.ed));
+    KLY_EXPECT_EQ_INT(unsaved(&t), 0);
+    KLY_EXPECT(file_has(root, "project.kproj", "module \"jac_game\"\n"));
+    KLY_EXPECT(file_has(root, "project.kproj", "start \"w:Main/x+0001.y+0000.z+0000\"\n"));
+    /* reopened: everything as set, nothing unsaved */
+    reopen(&t, root);
+    p = kly_editor_project(t.ed);
+    KLY_EXPECT_STR(kly_project_name(p), "Jac's First Session");
+    KLY_EXPECT_STR(kly_project_version(p), "0.1.0");
+    KLY_EXPECT_EQ_INT(kly_project_module_count(p), 1);
+    KLY_EXPECT(kly_project_content(p).nudity);
+    KLY_EXPECT_EQ_U64(kly_project_start_zone(p), gallery);
+    KLY_EXPECT_EQ_INT(unsaved(&t), 0);
+    edt_fini(&t);
+}
+
+/* An unknown project node survives the editor's rewrite. */
+KLY_TEST(editor_settings_project_keeps_unknown_nodes) {
+    EdT t;
+    edt_init(&t, "settings_unknown", 1280, 800, false);
+    char root[600];
+    new_project(&t, "Keep", root, sizeof root);
+    char *kp = read_text(root, "project.kproj");
+    KLY_REQUIRE(kp != NULL);
+    KlyStrBuf more = { 0 };
+    kly_sb_append_c(&more, kp);
+    kly_sb_append_c(&more, "studio \"Example\" {\n    note \"kept\"\n}\n");
+    KlyStrBuf p = { 0 };
+    kly_path_join(&p, root, "project.kproj");
+    kly_fs_write(kly_sb_cstr(&p), more.data, more.len);
+    kly_free(kp);
+    kly_sb_free(&more);
+    kly_sb_free(&p);
+    reopen(&t, root);
+    KLY_EXPECT(kly_editor_set_project_version(t.ed, "2.0"));
+    KLY_EXPECT(kly_editor_save(t.ed));
+    KLY_EXPECT(file_has(root, "project.kproj", "version=\"2.0\""));
+    KLY_EXPECT(file_has(root, "project.kproj", "studio \"Example\" {\n    note \"kept\"\n}\n"));
+    edt_fini(&t);
+}
+
+/* ---- worlds ---- */
+
+KLY_TEST(editor_settings_world_settings_write_the_world_file) {
+    EdT t;
+    edt_init(&t, "settings_world", 1280, 800, false);
+    char root[600];
+    new_project(&t, "Grid", root, sizeof root);
+    KlyEditorWorldDesc d;
+    KLY_REQUIRE(kly_editor_world_desc(t.ed, "Main", &d));
+    KLY_EXPECT_EQ_INT(d.cell_size.x, 128);
+    KlyEditorWorldDesc nd = world_desc("Main", 1, kly_iv3(32, 16, 32), 4.0f, NULL);
+    /* refused: not powers of two; an overlap past half the smallest side */
+    KlyEditorWorldDesc bad = nd;
+    bad.cell_size = kly_iv3(30, 16, 32);
+    KLY_EXPECT(!kly_editor_set_world(t.ed, "Main", &bad));
+    bad = nd;
+    bad.overlap_m = 9.0f;
+    KLY_EXPECT(!kly_editor_set_world(t.ed, "Main", &bad));
+    KLY_EXPECT(strstr(kly_editor_settings_error(t.ed), "overlap") != NULL);
+    KLY_EXPECT(kly_editor_set_world(t.ed, "Main", &nd));
+    KLY_EXPECT_EQ_INT(kly_world_cell_size(kly_editor_world(t.ed)).x, 32);
+    KLY_EXPECT_EQ_INT(unsaved(&t), 1);
+    KLY_EXPECT(kly_editor_save(t.ed));
+    char *text = read_text(root, "worlds/Main/Main.kworld"), *ex = example_text("worlds/Main/Main.kworld");
+    char a[256], b[256];
+    head(text, 4, a, sizeof a);
+    head(ex, 4, b, sizeof b);
+    KLY_EXPECT_STR(a, b); /* world "Main" name="Main" seed=1, cell-size 32 16 32, overlap 4.0, hlod-levels 4 */
+    kly_free(text);
+    kly_free(ex);
+    /* undo and redo, then reopened */
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_world_cell_size(kly_editor_world(t.ed)).x, 128);
+    KLY_EXPECT_NEAR(kly_world_overlap(kly_editor_world(t.ed)), 16.0, 1e-6);
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    KLY_EXPECT_EQ_U64(kly_world_seed(kly_editor_world(t.ed)), 1);
+    reopen(&t, root);
+    KLY_EXPECT_EQ_INT(kly_world_cell_size(kly_editor_world(t.ed)).y, 16);
+    KLY_EXPECT_EQ_INT(unsaved(&t), 0);
+    /* a display name only: the key and its zone keys stay */
+    KlyZoneKey start = kly_project_start_zone(kly_editor_project(t.ed));
+    KLY_REQUIRE(kly_editor_world_desc(t.ed, "Main", &d));
+    d.name = "Interior";
+    KLY_EXPECT(kly_editor_set_world(t.ed, "Main", &d));
+    KLY_EXPECT_STR(kly_world_display_name(kly_editor_world(t.ed)), "Interior");
+    KLY_EXPECT_EQ_U64(kly_project_start_zone(kly_editor_project(t.ed)), start);
+    KLY_EXPECT(kly_editor_save(t.ed));
+    KLY_EXPECT(file_has(root, "worlds/Main/Main.kworld", "world \"Main\" name=\"Interior\" seed=1\n"));
+    edt_fini(&t);
+}
+
+KLY_TEST(editor_settings_new_world_then_paint_a_zone) {
+    EdT t;
+    edt_init(&t, "settings_newworld", 1280, 800, false);
+    char root[600];
+    new_project(&t, "Outside", root, sizeof root);
+    KlyEditorWorldDesc d = world_desc("Outdoors", 8, kly_iv3(64, 32, 64), 16.0f, "terrain");
+    KlyEditorWorldDesc bad = d;
+    bad.key = "Main";
+    KLY_EXPECT(!kly_editor_new_world(t.ed, &bad)); /* taken */
+    bad.key = "9lives";
+    KLY_EXPECT(!kly_editor_new_world(t.ed, &bad)); /* not a key */
+    KLY_REQUIRE(kly_editor_new_world(t.ed, &d));
+    KlyProject *p = kly_editor_project(t.ed);
+    KLY_EXPECT_EQ_INT(kly_project_world_count(p), 2);
+    KLY_EXPECT(kly_editor_world(t.ed) == kly_project_world(p, "Outdoors")); /* it opens */
+    KLY_EXPECT(kly_editor_active_is_implicit(t.ed));
+    /* the environment, live and one undo step */
+    KlyEnvironmentDesc env = outdoors_env();
+    KLY_EXPECT(kly_editor_set_environment(t.ed, "Outdoors", &env));
+    KlyEnvironmentDesc back;
+    KLY_EXPECT(kly_editor_environment(t.ed, "Outdoors", &back));
+    KLY_EXPECT_NEAR(back.exposure, 1.45, 1e-6);
+    edt_frames(&t, 2);
+    /* a terrain stroke in the empty cell creates the Meadow's zone */
+    KlyTerrainBrush raise = { .tool = KLY_TERRAIN_RAISE, .falloff = KLY_FALLOFF_SMOOTH, .radius = 8, .strength = 1, .hardness = 0.3f };
+    KlyVec2 pts[2] = { { 20, 20 }, { 40, 30 } };
+    uint32_t blocked = 0;
+    KLY_EXPECT(kly_editor_terrain_stroke(t.ed, &raise, pts, 2, &blocked) > 0);
+    KLY_EXPECT(!kly_editor_active_is_implicit(t.ed));
+    KLY_EXPECT_EQ_INT(kly_world_zone_count(kly_project_world(p, "Outdoors")), 1);
+    KLY_EXPECT(kly_editor_save(t.ed));
+    KLY_EXPECT_EQ_INT(unsaved(&t), 0);
+    KLY_EXPECT(file_has(root, "project.kproj", "world \"Main\"\nworld \"Outdoors\"\n"));
+    char *text = read_text(root, "worlds/Outdoors/Outdoors.kworld"), *ex = example_text("worlds/Outdoors/Outdoors.kworld");
+    char a[512], b[512];
+    head(text, 5, a, sizeof a);
+    head(ex, 5, b, sizeof b);
+    KLY_EXPECT_STR(a, b); /* world, cell-size, overlap, hlod-levels, tileset "terrain" */
+    char *ea = node_text(text, "environment"), *eb = node_text(ex, "environment");
+    KLY_EXPECT(ea && eb);
+    if (ea && eb) KLY_EXPECT_STR(ea, eb);
+    kly_free(ea);
+    kly_free(eb);
+    kly_free(text);
+    kly_free(ex);
+    KLY_EXPECT(file_exists(root, "worlds/Outdoors/zones/x+0000.y+0000.z+0000.kzone"));
+    KLY_EXPECT(kly_fs_is_dir(kly_editor_project_root(t.ed)));
+    /* reopened, the world, its zone and its terrain are back */
+    reopen(&t, root);
+    p = kly_editor_project(t.ed);
+    KlyWorld *ow = kly_project_world(p, "Outdoors");
+    KLY_REQUIRE(ow != NULL);
+    KLY_EXPECT_EQ_U64(kly_world_seed(ow), 8);
+    KLY_EXPECT_EQ_INT(kly_world_zone_count(ow), 1);
+    KLY_EXPECT(file_exists(root, "worlds/Outdoors/terrain/x+0000.z+0000.kterr"));
+    KLY_EXPECT(kly_editor_set_active_zone(t.ed, "Outdoors", kly_iv3(0, 0, 0)));
+    edt_frames(&t, 1);
+    kly_editor_show_panel(t.ed, "Terrain", true); /* the panel loads the editable columns */
+    edt_frames(&t, 2);
+    KLY_EXPECT(kly_terrain_tile_count(kly_editor_terrain(t.ed)) > 0);
+    KLY_EXPECT_EQ_INT(unsaved(&t), 0);
+    edt_fini(&t);
+}
+
+KLY_TEST(editor_settings_new_world_undo_and_delete_to_trash) {
+    EdT t;
+    edt_init(&t, "settings_delete", 1280, 800, false);
+    char root[600];
+    new_project(&t, "Trash", root, sizeof root);
+    KlyEditorWorldDesc d = world_desc("Extra", 2, kly_iv3(64, 32, 64), 8.0f, NULL);
+    KLY_REQUIRE(kly_editor_new_world(t.ed, &d));
+    KlyProject *p = kly_editor_project(t.ed);
+    /* undo removes it (and goes back to Main), redo brings it back */
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT(kly_project_world(p, "Extra") == NULL);
+    KLY_EXPECT(kly_editor_world(t.ed) == kly_project_world(p, "Main"));
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    KLY_EXPECT(kly_project_world(p, "Extra") != NULL);
+    KlyIVec3 c = kly_iv3(0, 0, 0);
+    KLY_REQUIRE(kly_world_zone_create(kly_project_world(p, "Extra"), &c, 1, "Room", NULL));
+    KLY_EXPECT(kly_editor_save(t.ed));
+    KLY_EXPECT(file_exists(root, "worlds/Extra/Extra.kworld"));
+    /* deleting: gone from the project now, the folder goes at the save */
+    KLY_EXPECT(!kly_editor_delete_world(t.ed, "Nope"));
+    KLY_EXPECT(kly_editor_delete_world(t.ed, "Extra"));
+    KLY_EXPECT(kly_project_world(p, "Extra") == NULL);
+    KLY_EXPECT(unsaved(&t) >= 1);
+    KLY_EXPECT(!kly_editor_delete_world(t.ed, "Main")); /* the last one */
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT(kly_project_world(p, "Extra") != NULL);
+    KLY_EXPECT_EQ_INT(kly_world_zone_count(kly_project_world(p, "Extra")), 1);
+    KLY_EXPECT_EQ_INT(unsaved(&t), 0);
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    KLY_EXPECT(kly_editor_save(t.ed));
+    KLY_EXPECT(!file_exists(root, "worlds/Extra"));
+    KLY_EXPECT(file_exists(root, ".klyto/trash/worlds-Extra-0/Extra.kworld"));
+    char *kp = read_text(root, "project.kproj");
+    KLY_EXPECT(kp && !strstr(kp, "Extra"));
+    kly_free(kp);
+    KLY_EXPECT_EQ_INT(unsaved(&t), 0);
+    /* the key is free again */
+    KLY_EXPECT(kly_editor_new_world(t.ed, &d));
+    reopen(&t, root); /* not saved: gone */
+    KLY_EXPECT(kly_project_world(kly_editor_project(t.ed), "Extra") == NULL);
+    edt_fini(&t);
+}
+
+KLY_TEST(editor_settings_pair_worlds_share_a_cell_size) {
+    EdT t;
+    edt_init(&t, "settings_pair", 1280, 800, false);
+    char root[600];
+    new_project(&t, "Pairs", root, sizeof root);
+    KlyEditorWorldDesc d = world_desc("Spirit", 3, kly_iv3(32, 16, 32), 4.0f, NULL);
+    KLY_REQUIRE(kly_editor_new_world(t.ed, &d));
+    KLY_EXPECT(!kly_editor_pair_worlds(t.ed, "Main", "Spirit", false)); /* 128 x 64 x 128 vs 32 x 16 x 32 */
+    KLY_EXPECT(strstr(kly_editor_settings_error(t.ed), "cell size") != NULL);
+    KlyEditorWorldDesc m = world_desc("Main", 1, kly_iv3(32, 16, 32), 4.0f, NULL);
+    KLY_EXPECT(kly_editor_set_world(t.ed, "Main", &m));
+    KLY_EXPECT(kly_editor_pair_worlds(t.ed, "Main", "Spirit", false));
+    KLY_EXPECT(!kly_editor_pair_worlds(t.ed, "Main", "Spirit", false)); /* already */
+    KLY_EXPECT(kly_editor_save(t.ed));
+    KLY_EXPECT(file_has(root, "project.kproj", "world \"Main\"\nworld \"Spirit\"\npair \"Main\" \"Spirit\" mirror=\"prefetch\"\n"));
+    /* a paired world's cell size takes its partner along (one undo step) */
+    m.cell_size = kly_iv3(64, 16, 64);
+    KLY_EXPECT(kly_editor_set_world(t.ed, "Main", &m));
+    KlyProject *p = kly_editor_project(t.ed);
+    KLY_EXPECT_EQ_INT(kly_world_cell_size(kly_project_world(p, "Spirit")).x, 64);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_world_cell_size(kly_project_world(p, "Spirit")).x, 32);
+    KLY_EXPECT_EQ_INT(kly_world_cell_size(kly_project_world(p, "Main")).x, 32);
+    KLY_EXPECT(kly_editor_unpair_world(t.ed, "Spirit"));
+    KLY_EXPECT_EQ_INT(kly_project_pair_count(p), 0);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_project_pair_count(p), 1);
+    KLY_EXPECT_EQ_INT(unsaved(&t), 0);
+    reopen(&t, root);
+    KLY_EXPECT_EQ_INT(kly_project_pair_count(kly_editor_project(t.ed)), 1);
+    edt_fini(&t);
+}
+
+/* ---- input ---- */
+
+static KlyEvent key_ev(KlyEventType type, KlyKey k) {
+    KlyEvent e = { .type = type };
+    e.key.key = k;
+    return e;
+}
+
+KLY_TEST(editor_settings_input_map_capture_and_edit) {
+    EdT t;
+    edt_init(&t, "settings_input", 1280, 800, false);
+    char root[600];
+    new_project(&t, "Controls", root, sizeof root);
+    const KlyInputMap *m = kly_editor_input_map(t.ed);
+    KLY_REQUIRE(m != NULL);
+    uint32_t jump = kly_input_map_find(m, "jump");
+    KLY_REQUIRE(jump != KLY_ACTION_NONE);
+    KLY_EXPECT_EQ_INT(kly_input_map_binding_count(m, jump), 2);
+    /* capture: the next key the editor gets becomes a binding, and doesn't reach the UI */
+    KLY_EXPECT(kly_editor_input_capture(t.ed, jump, 2));
+    KLY_EXPECT(kly_editor_input_capturing(t.ed));
+    edt_frames(&t, 1);
+    KlyEvent e = key_ev(KLY_EVENT_KEY_DOWN, KLY_KEY_J);
+    kly_editor_feed(t.ed, &e);
+    e.type = KLY_EVENT_KEY_UP;
+    kly_editor_feed(t.ed, &e);
+    edt_frames(&t, 1);
+    KLY_EXPECT(!kly_editor_input_capturing(t.ed));
+    m = kly_editor_input_map(t.ed);
+    KLY_REQUIRE(kly_input_map_binding_count(m, jump) == 3);
+    KlyBinding b = kly_input_map_binding(m, jump, 2);
+    KLY_EXPECT_EQ_INT(b.source, KLY_BIND_KEY);
+    KLY_EXPECT_EQ_INT(b.code, KLY_KEY_J);
+    /* Escape cancels */
+    KLY_EXPECT(kly_editor_input_capture(t.ed, jump, 3));
+    edt_frames(&t, 1);
+    e = key_ev(KLY_EVENT_KEY_DOWN, KLY_KEY_ESCAPE);
+    kly_editor_feed(t.ed, &e);
+    edt_frames(&t, 1);
+    KLY_EXPECT(!kly_editor_input_capturing(t.ed));
+    KLY_EXPECT_EQ_INT(kly_input_map_binding_count(kly_editor_input_map(t.ed), jump), 3);
+    /* a gamepad stick past half way replaces a binding's control, keeping its settings */
+    uint32_t mx = kly_input_map_find(kly_editor_input_map(t.ed), "move_x");
+    KLY_EXPECT(kly_editor_input_capture(t.ed, mx, 2));
+    edt_frames(&t, 1);
+    KlyEvent g = { .type = KLY_EVENT_GAMEPAD_AXIS };
+    g.gamepad.button = KLY_PAD_RIGHT_X;
+    g.gamepad.value = 0.2f; /* resting: ignored */
+    kly_editor_feed(t.ed, &g);
+    edt_frames(&t, 1);
+    KLY_EXPECT(kly_editor_input_capturing(t.ed));
+    g.gamepad.value = 0.9f;
+    kly_editor_feed(t.ed, &g);
+    edt_frames(&t, 1);
+    KLY_EXPECT(!kly_editor_input_capturing(t.ed));
+    b = kly_input_map_binding(kly_editor_input_map(t.ed), mx, 2);
+    KLY_EXPECT_EQ_INT(b.source, KLY_BIND_GAMEPAD_AXIS);
+    KLY_EXPECT_EQ_INT(b.code, KLY_PAD_RIGHT_X);
+    KLY_EXPECT_NEAR(b.deadzone, 0.2, 1e-6);
+    /* actions: add, rename, axis settings, remove */
+    uint32_t crouch = kly_editor_input_add_action(t.ed, "crouch", KLY_ACTION_BUTTON);
+    KLY_REQUIRE(crouch != KLY_ACTION_NONE);
+    KLY_EXPECT(kly_editor_input_add_action(t.ed, "crouch", KLY_ACTION_BUTTON) == KLY_ACTION_NONE);
+    KlyBinding c = { .source = KLY_BIND_KEY, .code = KLY_KEY_C, .gamepad = -1, .scale = 1, .threshold = 0.5f };
+    KLY_EXPECT(kly_editor_input_add_binding(t.ed, crouch, &c));
+    KLY_EXPECT(kly_editor_input_rename_action(t.ed, crouch, "duck"));
+    uint32_t lx = kly_input_map_find(kly_editor_input_map(t.ed), "look_x");
+    KLY_EXPECT(kly_editor_input_set_action(t.ed, lx, KLY_ACTION_AXIS, true));
+    KLY_EXPECT(kly_editor_save(t.ed));
+    KLY_EXPECT(file_has(root, "input.kdl", "action \"jump\" kind=\"button\" {\n    key \"Space\"\n    gamepad-button \"south\"\n    key \"J\"\n}\n"));
+    KLY_EXPECT(file_has(root, "input.kdl", "action \"duck\" kind=\"button\" {\n    key \"C\"\n}\n"));
+    KLY_EXPECT(file_has(root, "input.kdl", "gamepad-axis \"right_x\" deadzone=0.2"));
+    KLY_EXPECT(file_has(root, "input.kdl", "action \"look_x\" kind=\"axis\" {"));
+    /* undo all the way back to the default map: the file's text again */
+    for (int i = 0; i < 6; i++) KLY_EXPECT(kly_editor_undo(t.ed));
+    KlyStrBuf now = { 0 };
+    KLY_EXPECT(ed_input_text(t.ed, &now));
+    char *ex = example_text("input.kdl");
+    KLY_EXPECT(ex != NULL);
+    if (ex) KLY_EXPECT_STR(kly_sb_cstr(&now), ex);
+    kly_free(ex);
+    kly_sb_free(&now);
+    KLY_EXPECT(kly_editor_input_remove_action(t.ed, kly_input_map_find(kly_editor_input_map(t.ed), "move_y")));
+    KLY_EXPECT(kly_editor_save(t.ed));
+    reopen(&t, root);
+    KLY_EXPECT(kly_input_map_find(kly_editor_input_map(t.ed), "move_y") == KLY_ACTION_NONE);
+    KLY_EXPECT_EQ_INT(unsaved(&t), 0);
+    edt_fini(&t);
+}
+
+/* Through the panel: Capture binding is a button, the key comes as an event. */
+KLY_TEST(editor_settings_input_panel_capture_button) {
+    EdT t;
+    edt_init(&t, "settings_input_ui", 1280, 800, false);
+    char root[600];
+    new_project(&t, "ControlsUi", root, sizeof root);
+    KLY_EXPECT(kly_editor_show_panel(t.ed, "Input Map", true));
+    edt_frames(&t, 4);
+    KLY_REQUIRE(edt_click(&t, "input.jump.capture", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_input_capturing(t.ed));
+    edt_key(&t, KLY_KEY_K, 0);
+    edt_frames(&t, 2);
+    KLY_EXPECT(!kly_editor_input_capturing(t.ed));
+    const KlyInputMap *m = kly_editor_input_map(t.ed);
+    uint32_t jump = kly_input_map_find(m, "jump");
+    KLY_EXPECT_EQ_INT(kly_input_map_binding_count(m, jump), 3);
+    KLY_EXPECT_EQ_INT(kly_input_map_binding(m, jump, 2).code, KLY_KEY_K);
+    edt_fini(&t);
+}
+
+/* ---- characters ---- */
+
+KLY_TEST(editor_settings_character_asset_and_player_character) {
+    EdT t;
+    edt_init(&t, "settings_char", 1280, 800, false);
+    char root[600];
+    new_project(&t, "Look", root, sizeof root);
+    kly_editor_assets_wait(t.ed);
+    uint64_t guid = kly_editor_new_character(t.ed, "jac");
+    KLY_REQUIRE(guid != 0);
+    KLY_EXPECT_EQ_U64(kly_editor_character_asset(t.ed), guid);
+    KLY_EXPECT(kly_editor_new_character(t.ed, "jac") == 0); /* exists */
+    KLY_EXPECT(file_exists(root, "assets/characters/jac.kchar"));
+    KLY_EXPECT_EQ_INT(unsaved(&t), 0);
+    KLY_EXPECT(kly_editor_character_set_seed(t.ed, 4866371));
+    KLY_EXPECT_EQ_INT(unsaved(&t), 1);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(unsaved(&t), 0);
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    KLY_EXPECT(kly_editor_set_player_character(t.ed, guid));
+    KLY_EXPECT(!kly_editor_set_player_character(t.ed, 77));
+    KLY_EXPECT(kly_editor_save(t.ed));
+    KLY_EXPECT(file_has(root, "assets/characters/jac.kchar", "seed=4866371"));
+    char want[64];
+    snprintf(want, sizeof want, "player character=%llu\n", (unsigned long long)guid);
+    KLY_EXPECT(file_has(root, "project.kproj", want));
+    KLY_EXPECT_EQ_INT(unsaved(&t), 0);
+    reopen(&t, root);
+    KLY_EXPECT_EQ_U64(kly_project_player_character(kly_editor_project(t.ed)), guid);
+    KLY_EXPECT(kly_editor_character_open(t.ed, guid));
+    KLY_EXPECT_EQ_U64(kly_editor_character_asset(t.ed), guid);
+    edt_fini(&t);
+}
+
+/* ---- the walkthrough's files, made in the editor ---- */
+
+KLY_TEST(editor_settings_recreate_jac_project_files) {
+    EdT t;
+    edt_init(&t, "settings_jac", 1280, 800, false);
+    char root[600];
+    new_project(&t, "jac", root, sizeof root);
+    /* chapter 1: the grid, the title, the input map (New Project's default) */
+    KlyEditorWorldDesc m = world_desc("Main", 1, kly_iv3(32, 16, 32), 4.0f, NULL);
+    KLY_EXPECT(kly_editor_set_world(t.ed, "Main", &m));
+    KLY_EXPECT(kly_editor_set_project_title(t.ed, "Jac's First Session"));
+    KLY_EXPECT(kly_editor_set_project_version(t.ed, "0.1.0"));
+    /* chapter 3: Outdoors with its environment */
+    KlyEditorWorldDesc o = world_desc("Outdoors", 8, kly_iv3(64, 32, 64), 16.0f, "terrain");
+    KLY_EXPECT(kly_editor_new_world(t.ed, &o));
+    KlyEnvironmentDesc env = outdoors_env();
+    KLY_EXPECT(kly_editor_set_environment(t.ed, "Outdoors", &env));
+    /* chapter 5: Spirit, paired with Main */
+    KlyEditorWorldDesc s = world_desc("Spirit", 3, kly_iv3(32, 16, 32), 4.0f, NULL);
+    KLY_EXPECT(kly_editor_new_world(t.ed, &s));
+    KLY_EXPECT(kly_editor_pair_worlds(t.ed, "Main", "Spirit", false));
+    /* chapter 4: the game module */
+    KLY_EXPECT(kly_editor_add_module(t.ed, "jac_game"));
+    KLY_EXPECT(kly_editor_save(t.ed));
+    char *mine = read_text(root, "project.kproj"), *ex = example_text("project.kproj");
+    KLY_EXPECT(mine && ex);
+    if (mine && ex) KLY_EXPECT_STR(mine, ex);
+    kly_free(mine);
+    kly_free(ex);
+    mine = read_text(root, "input.kdl");
+    ex = example_text("input.kdl");
+    if (mine && ex) KLY_EXPECT_STR(mine, ex);
+    kly_free(mine);
+    kly_free(ex);
+    mine = read_text(root, "worlds/Spirit/Spirit.kworld");
+    ex = example_text("worlds/Spirit/Spirit.kworld");
+    char a[256], b[256];
+    head(mine, 4, a, sizeof a);
+    head(ex, 4, b, sizeof b);
+    KLY_EXPECT_STR(a, b);
+    kly_free(mine);
+    kly_free(ex);
+    edt_fini(&t);
+}
+
+/* ---- the panels (screenshots) ---- */
+
+KLY_TEST(editor_settings_panel_shots) {
+    EdT t;
+    edt_init(&t, "settings_shots", 1600, 1000, true);
+    char root[600];
+    new_project(&t, "jac", root, sizeof root);
+    KlyEditorWorldDesc o = world_desc("Outdoors", 8, kly_iv3(64, 32, 64), 16.0f, "terrain");
+    KLY_EXPECT(kly_editor_new_world(t.ed, &o));
+    KlyEnvironmentDesc env = outdoors_env();
+    KLY_EXPECT(kly_editor_set_environment(t.ed, "Outdoors", &env));
+    KlyEditorWorldDesc s = world_desc("Spirit", 3, kly_iv3(128, 64, 128), 16.0f, NULL);
+    KLY_EXPECT(kly_editor_new_world(t.ed, &s));
+    KLY_EXPECT(kly_editor_pair_worlds(t.ed, "Main", "Spirit", false));
+    KLY_EXPECT(kly_editor_add_module(t.ed, "jac_game"));
+    KLY_EXPECT(kly_editor_set_active_zone(t.ed, "Outdoors", kly_iv3(0, 0, 0)));
+    /* Project Settings with the New World form open */
+    KLY_EXPECT(kly_editor_run_command(t.ed, "file.new_world"));
+    edt_frames(&t, 6);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "Create World", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "Play from here", NULL));
+    edt_shot(&t, "settings-project");
+    KLY_EXPECT(kly_editor_show_panel(t.ed, "World Settings", true));
+    edt_frames(&t, 6);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "cell.x", NULL));
+    edt_shot(&t, "settings-world");
+    KLY_EXPECT(kly_editor_show_panel(t.ed, "Environment", true));
+    edt_frames(&t, 6);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "Use defaults", NULL));
+    edt_shot(&t, "settings-environment");
+    KLY_EXPECT(kly_editor_show_panel(t.ed, "Input Map", true));
+    edt_frames(&t, 4);
+    edt_shot(&t, "settings-input-map");
+    kly_editor_assets_wait(t.ed);
+    KLY_EXPECT(kly_editor_new_character(t.ed, "jac") != 0);
+    edt_frames(&t, 30);
+    edt_shot(&t, "settings-character-asset");
+    edt_fini(&t);
+}
