@@ -61,6 +61,30 @@ bool kly_editor_modules_wait(KlyEditor *ed, uint32_t timeout_ms);
  * no_game_modules). */
 KlyModuleHost *kly_editor_module_host(const KlyEditor *ed);
 
+/* ---- component scripts (kly/script.h) ----
+ * The project's scripts/ folder is the scripts module (KLY_SCRIPTS_MODULE):
+ * hosted like the listed modules as soon as it has a source, rebuilt and
+ * reloaded when a file in it changes, is added or removed. */
+
+/* New Script: writes scripts/<name>.c from the template (every callback
+ * stubbed), builds the scripts module and, once it has loaded, adds the
+ * new component to entity e (0: none) as an undoable edit. False (why
+ * says it, may be NULL) for a name that isn't a C identifier, starts with
+ * Kly, or is taken. */
+bool kly_editor_new_script(KlyEditor *ed, const char *name, KlyEntity e, char *why, size_t why_cap);
+/* New Script components still waiting for their build. */
+uint32_t kly_editor_scripts_pending(const KlyEditor *ed);
+/* File names of scripts/ *.c, appended (unsorted: sort if needed). */
+uint32_t kly_editor_scripts(const KlyEditor *ed, KlyPathList *names);
+/* Opens a source file (absolute, or relative to the project) at a line:
+ * the opener set below first (a built-in code editor), then
+ * KlyEditorHost.open_file, then the system's handler. */
+bool kly_editor_open_source(KlyEditor *ed, const char *path, uint32_t line);
+void kly_editor_set_source_opener(KlyEditor *ed, KlyEditorOpenSourceFn fn, void *user);
+/* Errors and warnings of every module's last build (the Problems panel
+ * lists them; clicking one opens its file:line). */
+uint32_t kly_editor_problem_count(const KlyEditor *ed, uint32_t *errors);
+
 KLY_EXTERN_C_END
 
 #endif
