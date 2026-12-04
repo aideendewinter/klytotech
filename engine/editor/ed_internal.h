@@ -395,8 +395,21 @@ typedef enum EdDialogPurpose {
     ED_DIALOG_NEW_LOCATION,
     ED_DIALOG_IMPORT_ASSETS,
     ED_DIALOG_HEIGHTMAP,       /* the Terrain panel's heightmap file */
+    ED_DIALOG_BUILD_OUTPUT,    /* the Build Game panel's output folder */
 } EdDialogPurpose;
 void ed_dialog_request(KlyEditor *ed, EdDialogPurpose purpose);
+
+/* ---- Build Game panel (ed_gamebuild.c) ---- */
+void ed_gamebuild_panel(KlyEditor *ed, void *user);
+void ed_gamebuild_update(KlyEditor *ed);
+void ed_gamebuild_free(KlyEditor *ed);
+/* The output folder: the panel's, and the native dialog's answer. */
+const char *ed_gamebuild_output(KlyEditor *ed);
+void ed_gamebuild_output_picked(KlyEditor *ed, const char *path);
+/* The last build's diagnostics in the Problems panel: count (errors in
+ * *errors), and its rows drawn (row numbers ImGui ids). */
+uint32_t ed_gamebuild_problem_count(const KlyEditor *ed, uint32_t *errors);
+void ed_gamebuild_problems(KlyEditor *ed, int *row);
 /* The default folder for new projects (Documents/Klytotech Projects). */
 const char *ed_projects_dir(KlyEditor *ed);
 /* Copies files into <project>/assets/<subdir> (a glTF with the buffers
@@ -942,6 +955,7 @@ struct KlyEditor {
     EdPortals *portals;             /* portal index, link tool, Add Portal (ed_portals.c) */
     EdFields *fields;               /* point picks and box handles (ed_fields.c) */
     EdFx *fx;                       /* Effects panel (ed_fx.c) */
+    struct EdGameBuild *gamebuild;  /* Build Game panel (ed_gamebuild.c) */
     KlyMap kgraph_types;            /* asset GUID -> hash of a .kgraph's graph type (pickers) */
     uint64_t kgraph_types_gen;      /* asset generation the cache is for */
 };

@@ -124,6 +124,15 @@ typedef struct KlyEditorDesc {
     uint32_t play_build_timeout_ms;
     uint32_t play_start_timeout_ms;
     bool play_no_zero_copy;     /* play frames as pixels in shared memory even when textures could be shared */
+    /* Executable and arguments that run a game build (Build Game panel,
+     * kly_editor_build_game) in a child process; the build's command line
+     * (klyto-build's) is in $KLY_BUILD_ARGS, one argument per line, and
+     * also follows these arguments when build_child_exe is NULL: then this
+     * process's executable runs with "--build-game" and the build's
+     * arguments. Tests point it at themselves. */
+    const char *build_child_exe;
+    const char *const *build_child_args;
+    uint32_t build_child_arg_count;
     /* Directories scanned for extensions (<dir>/<name>.so|.dll). */
     const char *const *extension_dirs;
     uint32_t extension_dir_count;
@@ -538,6 +547,50 @@ bool kly_editor_has_command(const KlyEditor *ed, const char *name);
 /* Opens/closes a panel by name ("Zone Map", "Inspector", "Build", ...). */
 bool kly_editor_show_panel(KlyEditor *ed, const char *name, bool open);
 bool kly_editor_panel_open(const KlyEditor *ed, const char *name);
+
+/* ---- building the game (Build Game panel; kly/gamebuild.h) -----------------------------
+ * File > Build Game... opens the panel: target (Windows or Linux x86_64),
+ * configuration (release / debug), output folder (native folder dialog;
+ * default <project>/builds), zip, Build with progress and the build log.
+ * Compile errors and failed cooks go to the Problems panel (click to open
+ * the source); "Open Output Folder" shows the game folder and "Run" starts
+ * a host-target build. Unsaved changes are saved first. The build runs in a
+ * child process (KlyEditorDesc.build_child_exe), so a failing build never
+ * takes the editor down. Settings persist in <project>/.klyto/gamebuild.kdl. */
+typedef enum KlyEditorGameBuildState {
+    KLY_EDITOR_GAME_BUILD_IDLE,
+    KLY_EDITOR_GAME_BUILD_RUNNING,
+    KLY_EDITOR_GAME_BUILD_SUCCEEDED,
+    KLY_EDITOR_GAME_BUILD_FAILED,
+} KlyEditorGameBuildState;
+typedef struct KlyEditorGameBuildSettings {
+    uint32_t target;           /* KlyBuildTarget */
+    uint32_t config;           /* KlyBuildConfig */
+    bool zip;
+    const char *output_dir;    /* NULL: keep the panel's */
+} KlyEditorGameBuildSettings;
+typedef struct KlyEditorGameBuildStatus {
+    KlyEditorGameBuildState state;
+    float progress;            /* 0..1 */
+    const char *stage;         /* "Cooking assets", ... */
+    const char *log;           /* the build log so far */
+    uint32_t errors;           /* error lines in the log (the Problems panel's) */
+    const char *game_dir, *executable, *zip; /* after a successful build ("" otherwise) */
+} KlyEditorGameBuildStatus;
+/* The panel's settings (strings valid until they change). */
+KlyEditorGameBuildSettings kly_editor_game_build_settings(KlyEditor *ed);
+void kly_editor_set_game_build_settings(KlyEditor *ed, const KlyEditorGameBuildSettings *s);
+/* Starts a build with the panel's settings (the Build button); false when
+ * one is running, there is no project, or the child didn't start. */
+bool kly_editor_build_game(KlyEditor *ed);
+/* Collects the child's progress (also done every frame). */
+KlyEditorGameBuildStatus kly_editor_game_build_status(KlyEditor *ed);
+/* Waits up to timeout_ms for a running build; true once it has finished. */
+bool kly_editor_game_build_wait(KlyEditor *ed, uint32_t timeout_ms);
+/* Stops a running build (its folder is left incomplete: the player refuses it). */
+void kly_editor_game_build_cancel(KlyEditor *ed);
+/* Starts the built game (host target only); false otherwise. */
+bool kly_editor_game_build_run(KlyEditor *ed);
 
 /* ---- UI testing hooks ------------------------------------------------------------------
  * Widgets drawn through the kui_ layer record their screen rectangle under

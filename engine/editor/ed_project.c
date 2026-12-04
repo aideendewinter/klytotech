@@ -422,6 +422,7 @@ void kly_editor_close_project(KlyEditor *ed) {
     if (!ed->project) return;
     ed_layout_save(ed);
     ed_files_close(ed);
+    ed_gamebuild_free(ed); /* stops a game build in flight */
     ed_modules_destroy(ed->modules); /* joins a build in flight */
     ed->modules = NULL;
     ed_build_destroy(ed->build);
