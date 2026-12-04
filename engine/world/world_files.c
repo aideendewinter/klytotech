@@ -13,18 +13,7 @@
 /* ---- KDL helpers ---- */
 
 KlyKdlNode *kdl_copy_node(KlyKdlDoc *dst, KlyKdlNode *parent, const KlyKdlNode *src) {
-    KlyKdlNode *n = kly_kdl_add(dst, parent, src->name);
-    if (src->annotation) n->annotation = kly_intern_c(src->annotation);
-    for (const KlyKdlEntry *e = src->entries; e; e = e->next) {
-        KlyKdlValue v = e->value;
-        if (v.type == KLY_KDL_STRING) v = kly_kdl_str(dst, e->value.s);
-        if (e->value.annotation) v.annotation = kly_intern_c(e->value.annotation);
-        if (e->key) kly_kdl_prop(dst, n, e->key, v);
-        else kly_kdl_arg(dst, n, v);
-    }
-    kly_kdl_foreach_child(src, c) kdl_copy_node(dst, n, c);
-    n->line = src->line;
-    return n;
+    return kly_kdl_copy_node(dst, parent, src);
 }
 
 void kdl_err(KlyStrBuf *err, const char *file, uint32_t line, const char *fmt, ...) {
