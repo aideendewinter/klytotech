@@ -586,8 +586,9 @@ typedef struct KlyFoliageInstance {
     uint32_t type;            /* index into the settings' foliage */
     /* Placed by hand: scattering keeps it (and keeps scattered instances of
      * types with a clearance away from it). Stored as a `p` row instead of
-     * `i`. */
-    bool pinned;
+     * `i`. 0 or 1; a full word so the struct has no padding (instances
+     * are hashed and compared as bytes). */
+    uint32_t pinned;
 } KlyFoliageInstance;
 typedef KlyVec(KlyFoliageInstance) KlyFoliageVec;
 

@@ -1202,6 +1202,17 @@ static void add_foliage_rules(Fix *f) {
     kly_terrain_settings_to_world(f->w, &s);
 }
 
+/* Instances as a hash of their fields (not their padding). */
+static uint64_t foliage_hash(const KlyFoliageInstance *inst, uint32_t n) {
+    uint64_t h = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        float v[5] = { inst[i].pos.x, inst[i].pos.y, inst[i].pos.z, inst[i].yaw, inst[i].scale };
+        h = kly_hash_bytes(v, sizeof v, h);
+        h = kly_hash_combine(h, ((uint64_t)inst[i].type << 1) | inst[i].pinned);
+    }
+    return h;
+}
+
 KLY_TEST(terrain_foliage_scatter_is_deterministic_and_follows_the_rules) {
     Fix f;
     fix_init(&f, 65);
@@ -1220,7 +1231,7 @@ KLY_TEST(terrain_foliage_scatter_is_deterministic_and_follows_the_rules) {
         uint32_t n;
         const KlyFoliageInstance *inst = kly_terrain_foliage(t, f.zones[1][1], &n);
         KLY_REQUIRE(n == counts[run] && n > 100);
-        hashes[run] = kly_hash_bytes(inst, sizeof *inst * n, 0);
+        hashes[run] = foliage_hash(inst, n);
         uint32_t tufts_on_rock = 0, pines_on_grass = 0, in_hole = 0, off_ground = 0;
         for (uint32_t i = 0; i < n; ++i) {
             /* zone-local == world here (the zone's origin is 0) */
@@ -1597,17 +1608,6 @@ KLY_TEST(terrain_static_offsets_move_physics_foliage_and_hlods) {
 }
 
 /* ---- editing settings, pinned foliage, scatter on workers ----------------- */
-
-/* Instances as a hash of their fields (not their padding). */
-static uint64_t foliage_hash(const KlyFoliageInstance *inst, uint32_t n) {
-    uint64_t h = 0;
-    for (uint32_t i = 0; i < n; ++i) {
-        float v[5] = { inst[i].pos.x, inst[i].pos.y, inst[i].pos.z, inst[i].yaw, inst[i].scale };
-        h = kly_hash_bytes(v, sizeof v, h);
-        h = kly_hash_combine(h, ((uint64_t)inst[i].type << 1) | inst[i].pinned);
-    }
-    return h;
-}
 
 /* Rough ground with rock on the east half over the nine zones' columns. */
 static KlyTerrain *meadow_terrain(Fix *f) {
