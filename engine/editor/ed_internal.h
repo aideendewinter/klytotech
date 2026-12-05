@@ -569,6 +569,11 @@ typedef struct EdSceneSkin {
     uint32_t texture_count;
     const int8_t (*mat_texture)[3];
     KlyMat4 object;        /* the entity's transform in its zone (the palette's) */
+    /* levels of detail (characters' hair, as the runtime's
+     * rt_anim_set_material_lod): the materials left out at each, by the
+     * share of the view's height lod_size covers (0: always full) */
+    uint64_t lod_hide[3];
+    float lod_size, lod_screen[2];
 } EdSceneSkin;
 typedef struct EdSceneZone {
     KlyZoneKey key;
