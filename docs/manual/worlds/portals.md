@@ -28,10 +28,10 @@ caption: The Meadow's portal, showing the Entrance Hall in the Main world.
   `KLY_PORTAL`. The rest of the model is the frame. The example's
   `kit/portal.gltf` is a stone arch with such a face. The face must be
   flat; a face that isn't is dropped on import, with a warning.
-- **A portal object** in a zone: the model, plus a **KlyPortal** component
+- **A portal object** in a zone: the model, plus a **Portal** component
   that says which face is the portal.
 - **A link** between two portal objects, in any zones of any worlds.
-- **Travellers**: only objects with a **KlyPortalTraveller** component go
+- **Travellers**: only objects with a **Portal Traveller** component go
   through. The example's player gets one from its controller script.
 
 ## Look at the example's portal
@@ -44,7 +44,7 @@ is outlined, green because it is linked, with an arrow showing its
 **front**: the side you walk in from.
 
 ### Read the Inspector
-Under the portal's **KlyPortal** component, **Linked to** names its
+Under the portal's **Portal** component, **Linked to** names its
 partner (*portal_to_hall (Outdoors / Meadow (x+0000.y+0000.z+0000))*),
 with **One-way** off. Buttons
 below: **Pick partner**, **Unlink** and **Look through**.
@@ -137,16 +137,17 @@ the player can't reach yet.
 ### Making things travel
 
 The player in the example travels because its script adds a
-**KlyPortalTraveller**. Any object can: select it and **Add Component >
-KlyPortalTraveller**, or do it from a script. This script makes the player a
+**Portal Traveller**. Any object can: select it and **Add Component >
+Portal Traveller**, or do it from a script. This script makes the player a
 traveller and prints a line every time it goes through a portal:
 
 :::snippet snippets/worlds-portals.c#script
 :::
 
-Create it with **Add Component > New Script...** named `Wanderer`, paste
-the code, and save. Because of `.player = true` it is added to the player
-by itself when the game starts. See [Your first script](gameplay/first-module).
+Create it with **File > New Script...** named `Wanderer` (a script that
+isn't attached to anything yet), paste the code, and save. Because of
+`.player = true` it is added to the player by itself when the game
+starts. See [Your first script](gameplay/first-module).
 
 ### Cost and quality
 
@@ -154,7 +155,7 @@ Each visible portal draws the scene a second time from the other side.
 Players control the cost in the game's settings (portal quality,
 portals seen through portals, how many per frame; see
 [Settings and performance](ship/performance)). For a portal that must
-always look its best, set its KlyPortal **quality** to **Full** in the
+always look its best, set its Portal's **Quality** to **Full** in the
 Inspector.
 
 ## Troubleshooting
@@ -165,8 +166,8 @@ Inspector.
 | An orange outline instead of green | The portal isn't linked yet. |
 | *A portal takes part in one link: unlink it first* | Each portal has one partner. Add another portal for another link. |
 | *Both portals must be in a zone of the project (save a new zone first)* | Save, then link. |
-| You walk through the frame and nothing happens | Walk in from the front (the arrow's side), and check the walker has a **KlyPortalTraveller**. |
-| The view through the portal is a flat colour | Too many portals on screen for the player's settings; raise them or the portal's **quality**. |
+| You walk through the frame and nothing happens | Walk in from the front (the arrow's side), and check the walker has a **Portal Traveller**. |
+| The view through the portal is a flat colour | Too many portals on screen for the player's settings; raise them or the portal's **Quality**. |
 | *portal face ... is not planar* when importing | Flatten the face in your modelling tool. |
 
 ## Next

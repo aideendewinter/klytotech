@@ -141,22 +141,24 @@ look.
 
 ## Override the environment with a component
 
-A **KlyEnvironment** component changes the environment while its entity
-is loaded: a storm that rolls in, a dark cave zone, or a day cycle. If
-several are loaded, the one with the highest `priority` wins.
+An **Environment** component (`KlyEnvironment` in scripts) changes the
+environment while its entity is loaded: a storm that rolls in, a dark
+cave zone, or a day cycle. If several are loaded, the one with the
+highest **Priority** wins.
 
 It has two kinds of fields:
 
-- **Fog and exposure replace the world's.** `fog_density`,
-  `fog_height_falloff`, `fog_base_height`, `fog_anisotropy`,
-  `fog_albedo`, `fog_distance` and `exposure` are used as they are:
-  `fog_density` 0 means no fog. Copy the world's values in if you want to
+- **Fog and exposure replace the world's.** **Fog Density**, **Fog
+  Height Falloff**, **Fog Base Height**, **Fog Anisotropy**, **Fog
+  Albedo**, **Fog Distance** and **Exposure** are used as they are: **Fog
+  Density** 0 means no fog. Copy the world's values in if you want to
   keep them.
 - **Sky and grade fields change the world's only where they aren't 0.**
-  `time_of_day` (use 24 for midnight, since 0 means "keep"),
-  `sun_direction`, `turbidity`, `sun_intensity`, `sun_tint`, `ambient`,
-  `cloud_coverage` (below 0 for a clear sky), `fog_color`,
-  `grade_saturation`, `grade_contrast` and `grade_temperature`.
+  **Time Of Day** (use 24 for midnight, since 0 means "keep"), **Sun
+  Direction**, **Turbidity**, **Sun Intensity**, **Sun Tint**,
+  **Ambient**, **Cloud Coverage** (below 0 for a clear sky), **Fog
+  Color**, **Grade Saturation**, **Grade Contrast** and **Grade
+  Temperature**.
 
 :::steps
 ### Create an entity in the Meadow
@@ -164,17 +166,17 @@ In the Outdoors world, double-click the Meadow's zone on the **Zone Map**
 to make it active. Choose **Edit > Create Entity** (Ctrl+N). A new entity
 named `Entity` appears in the Outliner, selected.
 
-### Add KlyEnvironment
-In the Inspector, click **Add Component** and choose **KlyEnvironment**.
+### Add Environment
+In the Inspector, click **Add Component** and choose **Environment**.
 Its fields start at 0.
 
 ### Keep the fog and exposure
-Set `exposure` to 1.45, `fog_density` to 0.002, `fog_height_falloff` to
-0.05, `fog_anisotropy` to 0.6 and `fog_distance` to 160: the Meadow's own
+Set **Exposure** to 1.45, **Fog Density** to 0.002, **Fog Height Falloff** to
+0.05, **Fog Anisotropy** to 0.6 and **Fog Distance** to 160: the Meadow's own
 values.
 
 ### Make it overcast
-Set `cloud_coverage` to 0.9 and `sun_intensity` to 0.5. Leave the other
+Set **Cloud Coverage** to 0.9 and **Sun Intensity** to 0.5. Leave the other
 sky fields at 0 to keep the world's.
 
 ### Play
@@ -185,14 +187,14 @@ component.
 
 ## A day-night cycle
 
-A script can write the KlyEnvironment's fields like any component's. This
-one advances the hour every tick and writes it into the KlyEnvironment on
-the same entity. The hour is a field, so a saved game keeps the time of
-day.
+A script can write the environment's fields like any component's (as
+`time_of_day` and so on). This one advances the hour every tick and
+writes it into the `KlyEnvironment` on the same entity. The hour is a
+field, so a saved game keeps the time of day.
 
 :::steps
 ### Create the script
-Select the entity with the KlyEnvironment, click **Add Component** and
+Select the entity with the Environment, click **Add Component** and
 choose **New Script...**. Type `DayCycle` and press Enter. The script
 opens in the **Code** panel.
 
@@ -202,12 +204,12 @@ Replace the text with:
 :::snippet snippets/look-sky-day-cycle.c#script
 :::
 
-Press **Ctrl+S**. The editor builds the script and adds **DayCycle** to
+Press **Ctrl+S**. The editor builds the script and adds **Day Cycle** to
 the entity.
 
 ### Set the speed
-In the Inspector, **DayCycle** starts at `hours_per_minute` 60 (a day in
-24 minutes) and `hour` 15.
+In the Inspector, **Day Cycle** starts at **Hours Per Minute** 60 (a day in
+24 minutes) and **Hour** 15.
 
 ### Play
 Press F5. The sun crosses the sky, sets in the west, and night falls.
@@ -258,7 +260,7 @@ shadows](look/lights)).
 volumetric fog Off hides fog and colour grading Off skips the grade.
 Views through a portal at reduced quality skip fog too.
 
-**A KlyEnvironment removed my fog.** Its fog and exposure replace the
+**An Environment component removed my fog.** Its fog and exposure replace the
 world's; copy the world's fog values into the component.
 
 ## Next

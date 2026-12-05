@@ -18,11 +18,11 @@ are still there after loading.
 ## What a save keeps
 
 Each entity's **save profile** decides. Set it in the Inspector with **Add
-Component > SaveProfile**, then pick its **kind**:
+Component > Save Profile**, then pick its **Kind**:
 
 | Kind | What a save keeps |
 | --- | --- |
-| *None* (no `SaveProfile`) | Nothing while the entity is untouched. If a script changes it (a field, a component added or removed, the entity destroyed), the change is kept, as for *ZoneLocal*. **An entity made while playing, without a profile, isn't saved.** |
+| *None* (no **Save Profile**) | Nothing while the entity is untouched. If a script changes it (a field, a component added or removed, the entity destroyed), the change is kept, as for *ZoneLocal*. **An entity made while playing, without a profile, isn't saved.** |
 | *ZoneLocal* | What differs from the zone as you built it, saved with its zone. Entities made while playing are saved whole. |
 | *Global* | The whole entity, wherever it is, even while its zone isn't loaded. The player is *Global*; use it for characters who travel or items the player carries. |
 
@@ -49,13 +49,13 @@ Open **View > Input Map**. Type `drop` into the *action name* field, click
 
 ### Make the crumb to copy
 Drag `crate` from the Assets panel's `kit` folder into the hall, out of the
-way. Name it `crumb`, set its **scale** to `0.25`, and add **KlyDynamic**.
-Then **Add Component > SaveProfile** and set **kind** to *ZoneLocal*.
+way. Name it `crumb`, set its **Scale** to `0.25`, and add **Dynamic**.
+Then **Add Component > Save Profile** and set **Kind** to *ZoneLocal*.
 Copies of it will have the same profile, so a save keeps them.
 
 ### Write the script
-Select any entity, choose **Add Component > New Script...**, name it
-`CrumbDropper`, and replace the file with:
+Choose **File > New Script...**, name it `CrumbDropper` and click
+**Create**, then replace the file with:
 
 :::snippet snippets/gameplay-crumbs.c#script
 :::
@@ -63,8 +63,8 @@ Select any entity, choose **Add Component > New Script...**, name it
 `KLY_SCRIPT_OPTIONS(..., .player = true)` puts it on the player when the
 game starts. `kly_spawn` copies the `crumb` entity, with all its
 components, into the player's zone at the player's feet (Unity's
-`Instantiate`). Remove the `CrumbDropper` that New Script added to the
-entity you had selected: it only needs to be on the player.
+`Instantiate`). Made with **File > New Script...**, the script isn't on
+any entity you placed: it only needs to be on the player.
 
 `dropped` is saved with the player; `glow` is `KLY_TRANSIENT`, worked out
 again every tick, so it isn't.

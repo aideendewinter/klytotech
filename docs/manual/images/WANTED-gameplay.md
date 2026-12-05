@@ -11,7 +11,7 @@ entities, build graphs on the open graph (`kly_editor_open_graph` plus the
 
 - Page: gameplay/first-module (the result, at the top)
 - Shows: the bobbing crate selected in the Entrance Hall; the Inspector with
-  its `Bobber` component (height 0.5, period 2) and the **Edit Script**
+  its `Bobber` component (Height 0.5, Period 2) and the **Edit Script**
   button on its header; the Code panel along the bottom on
   `scripts/Bobber.c` (the snippet's `script` region), its header reading
   *Built: hot reloaded*.
@@ -32,9 +32,8 @@ Captured: docs_gameplay.c shot_code_panel
   script*, the name `Bobber`, `scripts/Bobber.c` under it, **Create and
   Add** and **Cancel**, over the crate (without Bobber) selected.
 - How: as gameplay-code-panel without the script; click `Add Component`,
-  then put the popup in New Script mode with the name `Bobber` directly
-  (`new_script_mode`, `new_script`): clicking the `New Script...` menu
-  item closes the popup today. Don't create it.
+  then its `New Script...` item (the popup stays open as the name field),
+  and set the name `Bobber` (`new_script`). Don't create it.
 
 Captured: docs_gameplay.c shot_new_script
 
@@ -67,6 +66,35 @@ Captured: docs_gameplay.c shot_problems
 - World / zone: Main, Entrance Hall active.
 
 Captured: docs_gameplay.c shot_play_running
+
+## gameplay-new-script-dialog
+
+- Page: gameplay/components
+- Shows: the New Script dialog (File > New Script...) over the editor:
+  the radios `Script (.c)` / `Header (.h)` with Header picked, the name
+  `score`, `scripts/score.h` under it, **Create** and **Cancel**.
+- How: as gameplay-new-script (no script on the crate);
+  `kly_editor_new_script_dialog(ed, true)`, then the name in
+  `new_source`. Don't create it.
+- Panels: Outliner left, Viewport, Inspector right, Code in the bottom
+  dock.
+
+Captured: docs_gameplay.c shot_new_script_dialog
+
+## gameplay-replay-verified
+
+- Page: gameplay/replays
+- Shows: the Play panel at the end of a replay of the example (Running,
+  the game holding the recording's last frame) with the status *Replay
+  verified: N ticks match the recording*; the Console with the `[play]`
+  lines. (Record and Replay show beside Play while no session runs.)
+- How: open `examples/jac` (Entrance Hall active),
+  `kly_editor_play_record`, run about 180 ticks, stop, then
+  `kly_editor_play_replay` and wait for the replay status
+  (`kly_editor_play_replay_status`) to say it verified.
+- Panels: as gameplay-play-running.
+
+Captured: docs_gameplay.c shot_replay_verified
 
 ## gameplay-extensions-panel
 

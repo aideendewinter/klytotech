@@ -112,8 +112,9 @@ project and the same input, it plays out exactly the same way, tick for
 tick, on any run. That gives you:
 
 - **Replays**: a recording is only the player's input, and playing it
-  back reproduces the whole session. A bug report with a recording
-  reproduces the bug.
+  back reproduces the whole session. The **Play** panel's **Record** and
+  **Replay** buttons check it tick by tick, and a bug report with a
+  recording reproduces the bug.
 - **Small saves**: a save stores only what changed from your level as
   you built it.
 - **Hot reload that keeps the game going**: a rebuilt script picks up
@@ -129,14 +130,13 @@ For this to hold, your scripts follow a few rules:
 - **Keep state in fields**, never in `static` or global variables. Fields
   are saved, replayed and kept across a reload; globals aren't.
 - **Use the game's time**: `dt` and `s->time`, never the computer's clock.
-- **No `rand()`.** Randomness has to come from a seed the game controls
-  (for example the entity's GUID), with the generator's state in a field.
+- **No `rand()`.** Roll dice with `kly_random` and its friends, which
+  give the same numbers in every run.
 - **Do the work in callbacks.** Callbacks run one at a time in a fixed
   order, so don't start threads of your own.
 
-The scripting guide has the details, and
-[Deterministic replays](gameplay/replays) shows how to record and check a
-session.
+[Deterministic replays](gameplay/replays) has the details, and shows how
+to record and check a session.
 
 ## Saves
 

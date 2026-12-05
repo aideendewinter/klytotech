@@ -41,10 +41,10 @@ caption: The welcome screen.
 
 **The menu bar.** **File** has New Project, Open Project, Open Recent,
 Save (**Ctrl+S**), Save All (**Ctrl+Shift+S**), Import Assets, Add Starter
-Content, Project Settings, Build Game, New World and Quit. **Edit** has
+Content, Project Settings, Build Game, New World, New Script and Quit. **Edit** has
 Undo (**Ctrl+Z**), Redo (**Ctrl+Y**), Delete, Create Entity (**Ctrl+N**),
 Focus Selection (**F**) and the portal commands. **View** lists every
-panel. **Play** runs the game. **Tools** has the gizmos, the animation
+panel. **Play** runs the game, and records and replays it. **Tools** has the gizmos, the animation
 commands, Toggle Light / Dark, Reset Layout and **Script API Docs**.
 **Help** has About Klytotech.
 
@@ -104,9 +104,15 @@ The selected entity's name and components, like Unity's Inspector.
 Numbers drag, colours open a picker, and references to assets or other
 entities have a picker you click and then point at the thing you want.
 
+Components and fields show by readable names: **Rigid Body**, **Half
+Extents**, your script `JacDoor` as **Jac Door**. Hover over one to see
+the name your code uses (`KlyRigidBody`, `half_extents`).
+
 - **Add Component** lists your project's scripts first, then the
-  engine's components. **New Script...** at the top writes a new script
-  and adds it (see [Your first script](gameplay/first-module)).
+  engine's components. **New Script...** at the top asks for a name,
+  writes a new script and adds it (see [Your first
+  script](gameplay/first-module)). A new **Rigid Body** falls with gravity
+  and may sleep when it comes to rest.
 - A script's header has **Edit Script**, which opens it in the Code panel.
 - Each component's menu has **Remove component** and **Reset to
   defaults**.
@@ -115,12 +121,18 @@ entities have a picker you click and then point at the thing you want.
 ### Assets
 
 Your project's `assets/` folder, like Unity's Project window: folders,
-thumbnails, a search box and a type filter. Your scripts are the tiles at
-the top. Select a tile to see its details, with **Rename / Move** (its
-references keep working), **Reimport** and **Open**; double-click a
-script, material or shader graph to edit it. Files you save from other
-programs, such as Blender, show up on their own. **File > Import
-Assets...** copies files in.
+thumbnails, a search box and a type filter. Your scripts, UI layouts
+(`ui/`) and tilesets (`tilesets/`) are the tiles at the top. Select a
+tile to see its details, with **Rename / Move** (its references keep
+working), **Reimport** and **Open**. Double-click a file to open it in its
+editor: a script in **Code**, a material in **Material**, a shader or
+animation graph in **Graph**, a UI layout or style in **UI Layout**, an
+effect in **Effects**, a spline in **Splines**, a timeline in
+**Timeline**, a tileset in **Tileset**, a character in **Character**.
+Double-clicking a model tells you to drag it into the viewport. **New
+Script** makes a script or a header. Files you save from other programs,
+such as Blender, show up on their own. **File > Import Assets...** copies
+files in.
 
 :::shot start-assets
 The Assets panel on assets/kit with the crate model selected and its details below
@@ -264,7 +276,9 @@ caption: The intro cutscene in the Timeline panel.
 
 The built-in code editor for your scripts, with tabs, completion of
 script functions and of your component's fields, documentation on hover,
-find and replace, and **API Docs**. Saving a script rebuilds it and
+find and replace, and **API Docs**. **New** (like **File > New
+Script...**) makes a script that isn't attached to anything yet, or a
+header (`scripts/<name>.h`) for code your scripts share. Saving a script rebuilds it and
 reloads it, even while the game is playing. Prefer your own editor? The
 gear button takes the command that opens it. See [Your first
 script](gameplay/first-module).
@@ -293,7 +307,10 @@ takes the next key or button you press. Scripts read actions by name.
 **Shift+F5**, **Pause / Resume** **F6** and **Step** (one tick) **F7**.
 The Play panel shows what the game is doing (*Preparing*, *Starting*,
 *Running*), a profiler line, and the selected entity's position as the
-game sees it.
+game sees it. **Record** plays and records the session; **Replay** plays
+the last recording again and checks every tick against it, then says
+*Replay verified* or where the two first differ (see [Deterministic
+replays](gameplay/replays)).
 
 The game runs as a separate program, so stopping it never changes your
 scene, and a crash in your code only ends the game: the Play panel shows

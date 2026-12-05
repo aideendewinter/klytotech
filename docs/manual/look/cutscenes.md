@@ -26,12 +26,12 @@ caption: The intro in the Timeline panel, previewed through its camera.
 Cameras work the way Cinemachine does in Unity:
 
 - The **camera brain** is the camera a view renders: an entity with a
-  `KlyCamera` (the lens) and a `KlyCameraBrain`. In the example it is
+  **Camera** (the lens) and a **Camera Brain**. In the example it is
   `main_camera`. The brain shows the live **virtual camera** and blends
   when that changes.
-- A **virtual camera** (`KlyVirtualCamera`) is a shot: where a camera
-  could be and what it looks at. The brain picks the enabled one with the
-  highest **priority**. `player_camera` (priority 10) follows Jac over the
+- A **virtual camera** (**Virtual Camera** in the Inspector) is a shot:
+  where a camera could be and what it looks at. The brain picks the
+  enabled one with the highest **Priority**. `player_camera` (priority 10) follows Jac over the
   shoulder.
 - A cutscene shot is a virtual camera that is **disabled**, so the brain
   never picks it on its own. A timeline's camera track switches to it
@@ -80,7 +80,7 @@ track towards the greeter. The Cameras panel marks that camera
 
 ### Play it
 Press **Play** (F5). The intro runs when the game starts, because the
-director's **playing** box is ticked in the Inspector.
+director's **Playing** box is ticked in the Inspector.
 :::
 
 :::shot look-cutscenes-cameras
@@ -141,8 +141,8 @@ entity.
 ### Create the camera
 In the Splines panel (with `greeting_dolly` open), press **Create Dolly
 Camera**. The editor adds `dolly_camera` at the start of the track:
-disabled, a 50 degree field of view, with a `KlyCamDolly` on the spline
-and a `KlyCamHardLookAt` aimed at the greeter.
+disabled, a 50 degree field of view, with a **Dolly Camera** on the
+spline and a **Camera Hard Look At** aimed at the greeter.
 
 The same cameras come from the Edit menu (**Create Camera Brain**,
 **Create Third-Person Camera**, **Create Dolly Camera**, **Create Look-At
@@ -158,8 +158,8 @@ Camera**) and from the Cameras panel's **+ Camera** list:
 Each is one undo step, created in the active zone.
 
 ### Rename it
-In the Inspector, set the camera's `KlyName` to `greeting_camera`. Its
-`KlyCamDolly` **position** (0 at the start of the track, 1 at the end) is
+In the Inspector, type `greeting_camera` into the name field. Its
+**Dolly Camera**'s **Position** (0 at the start of the track, 1 at the end) is
 where it sits on the track; the timeline will animate it.
 :::
 
@@ -172,9 +172,9 @@ director entity playing it** and press **Create**. The editor makes the
 timeline (5 seconds long), opens it, and adds an entity named `greeting`
 with a director that plays it.
 
-That director starts with **playing** ticked, so the scene would run as
-soon as the game starts. Select `greeting` and untick **playing** in its
-`KlyDirector`: the script below starts it instead. Leave **wrap** at
+That director starts with **Playing** ticked, so the scene would run as
+soon as the game starts. Select `greeting` and untick **Playing** in its
+**Director**: the script below starts it instead. Leave **Wrap** at
 **None**, so it stops at the end and hands the camera back.
 
 ### Set the length
@@ -277,8 +277,8 @@ Save (Ctrl+S). The editor builds the script and adds the component to the
 entity.
 
 ### Pick the director
-In the Inspector, set `CutsceneTrigger`'s **director** to the `greeting`
-entity with the picker, and **radius** to 1.5.
+In the Inspector, set **Cutscene Trigger**'s **Director** to the
+`greeting` entity with the picker, and **Radius** to 1.5.
 
 ### Play
 Press **Play** (F5) and walk Jac to the spot. The view blends into the
@@ -315,25 +315,25 @@ Add these to a virtual camera with **Add Component**. A camera uses one
 
 | Component | Kind | What it does |
 | --- | --- | --- |
-| `KlyCamDolly` | body | rides a spline; **position** 0 to 1, or **auto_dolly** to the point nearest the follow target |
-| `KlyCamThirdPerson` | body | over the follow target's shoulder, turned by input, pulled in by walls |
-| `KlyCamOrbital` | body | circles the follow target, turned by input |
-| `KlyCamFraming` | body | keeps the follow target at a point on screen |
-| `KlyCamFollow` | body | an offset from the follow target |
-| `KlyCamHardLookAt` | aim | looks straight at the look-at target |
-| `KlyCamComposer` | aim | keeps the target in a screen zone, easing it back |
-| `KlyCamGroupFraming` | aim | frames a group of targets (`KlyCamTargetGroup`) |
-| `KlyCamDeoccluder` | extra | keeps the target in sight when something gets in the way |
-| `KlyCamConfiner` | extra | keeps the camera inside a box or volume |
-| `KlyCamNoise` | extra | handheld shake |
+| **Dolly Camera** | body | rides a spline; **Position** 0 to 1, or **Auto Dolly** to the point nearest the follow target |
+| **Third Person Camera** | body | over the follow target's shoulder, turned by input, pulled in by walls |
+| **Orbital Camera** | body | circles the follow target, turned by input |
+| **Framing Camera** | body | keeps the follow target at a point on screen |
+| **Follow Camera** | body | an offset from the follow target |
+| **Camera Hard Look At** | aim | looks straight at the look-at target |
+| **Camera Composer** | aim | keeps the target in a screen zone, easing it back |
+| **Camera Group Framing** | aim | frames a group of targets (**Camera Target Group**) |
+| **Camera Deoccluder** | extra | keeps the target in sight when something gets in the way |
+| **Camera Confiner** | extra | keeps the camera inside a box or volume |
+| **Camera Noise** | extra | handheld shake |
 
-A **damping** time works as in Cinemachine: after that many seconds the
+A **Damping** time works as in Cinemachine: after that many seconds the
 camera has covered nearly all the way to where it should be; 0 is instant.
 
-The brain's **default_style** and **default_time** say how it blends when
+The brain's **Default Style** and **Default Time** say how it blends when
 the live camera changes. The Inspector shows the styles by name: **Cut**,
 **Linear**, **EaseInOut**, **EaseIn**, **EaseOut**, **HardIn**,
-**HardOut** and **Custom** (a curve of your own). Rules in its **blends**
+**HardOut** and **Custom** (a curve of your own). Rules in its **Blends**
 list override that for particular pairs of cameras.
 
 ## Troubleshooting
@@ -343,7 +343,7 @@ Nothing is open. Select a director entity, or pick a timeline from the
 list next to **+ New**.
 
 **"No director plays this timeline" under Director bindings.** Select an
-entity, add a `KlyDirector` and set its **timeline**, or create the
+entity, add a **Director** and set its **Timeline**, or create the
 timeline with **With a director entity playing it** ticked.
 
 **The scene plays but nothing moves.** A track whose role isn't bound
@@ -351,11 +351,11 @@ drives nothing. Every role the timeline uses is listed under **Director
 bindings** and needs an entity.
 
 **The camera doesn't change.** The camera track must drive the entity with
-the `KlyCameraBrain` (the `brain` role, bound to `main_camera`), and view 0
+the **Camera Brain** (the `brain` role, bound to `main_camera`), and view 0
 must follow that brain (`kly_follow_camera`, which the example does in
 `JacController`).
 
-**The scene plays as soon as the game starts.** The director's **playing**
+**The scene plays as soon as the game starts.** The director's **Playing**
 box is ticked. Untick it and start the scene from a script.
 
 **The scene plays once and never again.** The trigger fires once per game

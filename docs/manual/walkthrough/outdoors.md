@@ -139,20 +139,20 @@ edges you see at a glancing angle, and see-through.
 1. Open **View > Shader Graph** and click **New**. Name it `pond_water`.
    The graph opens with a **PBR Output** node and a colour parameter;
    delete the colour parameter.
-2. Select **PBR Output**. In the Inspector set **roughness** to `0.06`
-   (glassy) and **blend** to `transparent`.
+2. Select **PBR Output**. In the Inspector set **Roughness** to `0.06`
+   (glassy) and **Blend** to `transparent`.
 3. Right-click the canvas and add two **Color Parameter** nodes: `deep_color`
    `0.02`, `0.1`, `0.14` and `shallow_color` `0.12`, `0.42`, `0.46`, both
    in the group `Water`.
-4. Add a **Fresnel** node (**power** `3`), a **Lerp** and a **Remap**
-   (**out_min** `0.7`, **out_max** `0.95`).
+4. Add a **Fresnel** node (**Power** `3`), a **Lerp** and a **Remap**
+   (**Out Min** `0.7`, **Out Max** `0.95`).
 5. Wire `deep_color` to the Lerp's **a**, `shallow_color` to **b** and the
    Fresnel to **t**; the Lerp to the output's **base_color**. Wire the
    Fresnel into the Remap and the Remap to **alpha**.
 6. Press `Ctrl+S`, then click **New material**. The material
    `materials/pond_water.kmat` appears in the Assets panel.
 7. Make the Meadow active. Drag `kit/pond.gltf` in, name it `pond_water`,
-   and set **pos** `32`, `-0.18`, `52` and **scale** `3.5`, `0.1`, `3.5`:
+   and set **Pos** `32`, `-0.18`, `52` and **Scale** `3.5`, `0.1`, `3.5`:
    a thin sheet over the hollow.
 8. Drag `pond_water.kmat` from the Assets panel onto the sheet.
 9. Press `Ctrl+S`.

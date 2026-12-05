@@ -121,8 +121,8 @@ the mouse.
 
 ### Add a parameter for the rim colour
 Press **Space** again and choose **Color Parameter**. With the new node
-selected, the **Inspector** shows its properties: set `name` to
-`rim_color`, `group` to `Rim`, and `value` to a warm orange.
+selected, the **Inspector** shows its properties: set **Name** to
+`rim_color`, **Group** to `Rim`, and **Value** to a warm orange.
 
 ### Multiply them
 Add a **Multiply** node. Drag from the Fresnel node's output pin to the
@@ -135,7 +135,7 @@ Drag from the Multiply's `out` pin to the PBR Output's `emissive` input.
 The preview shows an orange rim around the sphere.
 
 ### Tune the rim
-Select the Fresnel node and raise `power` in the Inspector (the example's
+Select the Fresnel node and raise **Power** in the Inspector (the example's
 water uses 3). An input with nothing connected takes the value the
 Inspector shows for it. A higher power gives a thinner rim.
 
@@ -174,6 +174,11 @@ Press **Space** on the canvas: the search lists the graph's subgraphs
 under **Subgraphs of this graph**, so you can place the same subgraph
 again. To rename it, right-click a subgraph node and choose **Rename
 subgraph...**.
+
+Inside, each input and output is a node named after the pin it came from.
+Select one and change its **Name** in the Inspector: the subgraph node's
+pin takes the new name everywhere it's placed, and its wires stay
+connected.
 :::
 
 ## Make a material and assign it
@@ -190,7 +195,7 @@ shader. Drag it onto a mesh in the Viewport, one of the hall's crates for
 example. The mesh gets the material and becomes the selection.
 
 ### Check the Inspector
-The crate's **KlyStaticMesh** now has its `material` field set to
+The crate's **Static Mesh** now has its **Material** field set to
 `materials/shader_1.kmat`. The field is a picker of the project's
 materials: choose another there, drop one from the Assets panel onto it,
 or clear it to go back to the model's own materials. The pencil button
@@ -203,8 +208,8 @@ draws the crate with your material.
 :::
 
 :::shot look-shader-inspector-material
-The Inspector with the portal frame selected, its KlyStaticMesh material field set to materials/portal_glow.kmat
-caption: A mesh's material is a field of its KlyStaticMesh.
+The Inspector with the portal frame selected, its Static Mesh's Material field set to materials/portal_glow.kmat
+caption: A mesh's material is a field of its Static Mesh.
 :::
 
 ## Make a variant in the Material panel
@@ -244,9 +249,9 @@ the new graph has no parameter for are kept and listed under
 
 | Geometry | Where you pick the material |
 | --- | --- |
-| Static meshes | Drop it on the mesh in the viewport, or the `material` field of **KlyStaticMesh** in the Inspector |
-| Skinned meshes | The `material` field of **KlySkinnedMesh** |
-| Characters | Add **KlyCharacterMaterials** to the character: one field per region (`skin`, `eyes`, `mouth`, `teeth`, `tongue`, `hair`, `garments`, `accessories`); empty keeps the stylized default |
+| Static meshes | Drop it on the mesh in the viewport, or the **Material** field of **Static Mesh** in the Inspector |
+| Skinned meshes | The **Material** field of **Skinned Mesh** |
+| Characters | Add **Character Materials** to the character: one field per region (**Skin**, **Eyes**, **Mouth**, **Teeth**, **Tongue**, **Hair**, **Garments**, **Accessories**); empty keeps the stylized default |
 | Tiles | **Tileset** panel: the selected tile's **Material** |
 | Terrain layers | **Terrain** panel: the layer's **Layer material** |
 | Foliage types | **Foliage** panel: the type's **Material** |

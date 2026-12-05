@@ -19,18 +19,22 @@ you meet every part of a script you'll use day to day.
 ## Components you already have
 
 **Add Component** in the Inspector lists the project's scripts first, then
-the engine's components. The ones gameplay touches most:
+the engine's components. The Inspector shows each by a readable name; the
+name in code, which your scripts use, shows when you hover over it. The
+ones gameplay touches most:
 
-| Component | What it is for |
-| --- | --- |
-| `KlyTransform` | Position, rotation and scale, in metres, relative to the entity's zone. |
-| `KlyStaticMesh` | Draws a model. Dragging a model from Assets onto the viewport adds it. |
-| `KlyDynamic` | Says the entity moves: it is drawn where it is each frame, and changes zone when it crosses a border. |
-| `KlyRigidBody` and `KlyCollider` | Physics: a body (**motion** Static, Kinematic or Dynamic; **sensor** for a trigger) and its shape. |
-| `KlyLight`, `KlyCamera`, `KlyAnimator`, ... | Lights, cameras and animation; see the Look and content guides. |
-| `SaveProfile` | Whether and how a save keeps the entity: see [Saves](gameplay/saves). |
+| In the Inspector | In code | What it is for |
+| --- | --- | --- |
+| **Transform** | `KlyTransform` | Position, rotation and scale, in metres, relative to the entity's zone. |
+| **Static Mesh** | `KlyStaticMesh` | Draws a model. Dragging a model from Assets onto the viewport adds it. |
+| **Dynamic** | `KlyDynamic` | Says the entity moves: it is drawn where it is each frame, and changes zone when it crosses a border. |
+| **Rigid Body** and **Collider** | `KlyRigidBody`, `KlyCollider` | Physics: a body (**Motion** Static, Kinematic or Dynamic; **Sensor** for a trigger) and its shape. A new Rigid Body falls with gravity. |
+| **Light**, **Camera**, **Animator**, ... | `KlyLight`, `KlyCamera`, `KlyAnimator` | Lights, cameras and animation; see the Look and content guides. |
+| **Save Profile** | `SaveProfile` | Whether and how a save keeps the entity: see [Saves](gameplay/saves). |
 
-Your scripts read and change all of these with the same few calls.
+Fields work the same way: **Half Extents** in the Inspector is
+`half_extents` in code. Your scripts read and change all of these with the
+same few calls.
 
 
 ## Make a coin
@@ -38,17 +42,17 @@ Your scripts read and change all of these with the same few calls.
 :::steps
 ### Place it
 Drag `crate` from the Assets panel's `kit` folder into the hall, a few
-metres in front of where Jac starts. Name it `coin`. In its `KlyTransform`,
-set **scale** to `0.3` on all three axes.
+metres in front of where Jac starts. Name it `coin`. In its **Transform**,
+set **Scale** to `0.3` on all three axes.
 
 ### Make it a trigger
-Add **KlyRigidBody**, set **motion** to *Static* and tick **sensor**. Add
-**KlyCollider**, set **type** to *Sphere* and **radius** to `1`. A sensor
+Add **Rigid Body**, set **Motion** to *Static* and tick **Sensor**. Add
+**Collider**, set **Type** to *Sphere* and **Radius** to `1`. A sensor
 doesn't block anything; it only reports what walks into it, like a Unity
 collider with *Is Trigger* ticked.
 
 ### Let it turn
-Add **KlyDynamic**, so the coin is drawn wherever its rotation is.
+Add **Dynamic**, so the coin is drawn wherever its rotation is.
 :::
 
 ## Write the scripts
@@ -61,11 +65,19 @@ With the coin selected, choose **Add Component > New Script...**, name it
 :::snippet snippets/gameplay-pickups.c#spin
 :::
 
-Save. One field, **speed**, in degrees per second, 90 to start with.
+Save. One field, **Speed**, in degrees per second, 90 to start with.
 
 ### A header for Score
 `Pickup` changes the player's `Score`, so `Score`'s fields go in a header
-that both scripts include, `scripts/score.h`:
+that both scripts include. Choose **File > New Script...**, pick **Header
+(.h)**, name it `score` and click **Create**.
+
+:::shot gameplay-new-script-dialog
+The New Script dialog over the editor: Header (.h) picked, the name score typed, scripts/score.h under it, and the Create and Cancel buttons
+caption: File > New Script... makes a script or, here, a header.
+:::
+
+Replace the new `scripts/score.h` with:
 
 :::snippet snippets/gameplay-pickups.c#header
 :::
@@ -73,15 +85,11 @@ that both scripts include, `scripts/score.h`:
 `KLY_SCRIPT_TYPE` declares the component's type, so any script that
 includes the header can use it.
 
-:::note
-**The editor can't make a header yet.** The Code panel opens scripts but
-can't create other files. Make `score.h` in the project's `scripts` folder
-with a text editor (or your file manager), then carry on in the editor.
-:::
-
 ### Score
-Make the `Score` script (**New Script...** again). Its first line is
-`#include "score.h"` instead of `#include "kly/script.h"`, then:
+`Score` belongs on the player, not the coin, so make it with **File > New
+Script...** (**Script (.c)**, named `Score`): a script made there is
+attached to nothing. Its first line is `#include "score.h"` instead of
+`#include "kly/script.h"`, then:
 
 :::snippet snippets/gameplay-pickups.c#score
 :::
@@ -91,12 +99,9 @@ Because the header already declares the type, `Score.c` uses
 `KLY_SCRIPT_OPTIONS(Score, .player = true)` puts `Score` on the player when
 the game starts, as if the player had been built with it.
 
-New Script also added `Score` to the coin. Remove it there: the menu on the
-component's header has **Remove component**.
-
 ### Pickup
-Make the `Pickup` script the same way, also starting with
-`#include "score.h"`:
+With the coin selected, make the `Pickup` script with **Add Component >
+New Script...**, also starting with `#include "score.h"`:
 
 :::snippet snippets/gameplay-pickups.c#pickup
 :::
@@ -107,12 +112,12 @@ player's `Score` to change it (Unity's `GetComponent`), or `NULL` if there
 is none. `kly_destroy` removes the coin.
 
 ### Set its value
-In the Inspector, set the coin's **Pickup > value** to `10`.
+In the Inspector, set the coin's **Pickup > Value** to `10`.
 :::
 
 There is no duplicate command yet, so make a second coin the same way:
 place a crate, add the rigid body, collider and `Pickup` (from the
-*Scripts* part of Add Component), leave out `Spin`, and keep **value** at
+*Scripts* part of Add Component), leave out `Spin`, and keep **Value** at
 `5`.
 
 Press **F5** and walk Jac into each coin. Each one disappears, and the
@@ -147,8 +152,14 @@ once. Each `F(type, name, options)` line takes a type and options:
 | `KLY_READ_ONLY` | Shown, not editable: values the script computes. |
 | `KLY_HIDDEN` | Not shown. Still saved. |
 | `KLY_TRANSIENT` | Not saved either: values the script recomputes every tick. |
+| `KLY_DISPLAY("Field of View")` | The label, instead of the name made readable. |
 
 Write options one after the other: `KLY_RANGE(0, 10) KLY_UNITS("m")`.
+
+The Inspector labels a field with its name made readable: `jump_height`
+shows as **Jump Height**, and your script `JacDoor` as **Jac Door**.
+Hovering shows the name itself. `KLY_DISPLAY` picks another label; the
+field keeps its name in code and in saved files.
 
 ## Callbacks
 
@@ -164,13 +175,13 @@ compile error.
 | `on_fixed_update(s, self, dt)` | Every tick, before `on_update`. | `FixedUpdate` |
 | `on_update(s, self, dt)` | Every tick (60 a second). | `Update` |
 | `on_late_update(s, self, dt)` | Every tick, after every script's `on_update`. | `LateUpdate` |
-| `on_disable(s, self)` | **enabled** is cleared, or before `on_destroy`. | `OnDisable` |
+| `on_disable(s, self)` | **Enabled** is cleared, or before `on_destroy`. | `OnDisable` |
 | `on_destroy(s, self)` | The component or its entity goes away, or its zone unloads. | `OnDestroy` |
 | `on_trigger_enter/stay/exit(s, self, other)` | A sensor and something else start, keep, stop touching. | `OnTrigger...` |
 | `on_collision_enter/stay/exit(s, self, c)` | Solid contact: `c->other`, `c->point`, `c->normal`. | `OnCollision...` |
 | `on_shift(s, self, ev)` | A world shift starts or ends ([Author a world shift](worlds/shifts)). | |
 
-Every script also gets an **enabled** checkbox in the Inspector
+Every script also gets an **Enabled** checkbox in the Inspector
 (`self->enabled` in code): clear it and the script's updates stop.
 
 Callbacks always run in the same order: script by script (by name, or by
@@ -191,6 +202,7 @@ what makes [replays](gameplay/replays) exact.
 | Copy an entity (Instantiate) | `kly_spawn(s, original, position)` |
 | Remove an entity | `kly_destroy(s, e)` |
 | Measure | `kly_distance(s, a, b)`, even across zones |
+| Roll random numbers | `kly_random(s)` (0 to 1), `kly_random_range(s, lo, hi)`, `kly_random_int(s, lo, hi)`, `kly_random_chance(s, p)`: the same in every run ([replays](gameplay/replays#random)) |
 | Read input | `kly_action(s, "move_x")`, `kly_action_pressed(s, "jump")` (actions from **View > Input Map**) |
 | Log | `kly_print`, `kly_warn`, `kly_error` (to the Console, prefixed with the script's name) |
 
@@ -213,8 +225,8 @@ zones can have the same `pos` and be a hundred metres apart; use
 
 ## Troubleshooting
 
-**`Pickup` never fires.** The coin needs a `KlyRigidBody` with **sensor**
-ticked and a `KlyCollider`; walking through it must actually overlap the
+**`Pickup` never fires.** The coin needs a **Rigid Body** with **Sensor**
+ticked and a **Collider**; walking through it must actually overlap the
 sphere. Check the Console for the build: a script that didn't build isn't
 running.
 
@@ -222,7 +234,7 @@ running.
 (yet): `Score` is added when the player appears, and a component you just
 added lands at the end of the step.
 
-**The coin doesn't turn.** It needs `KlyDynamic`, or it is drawn where it
+**The coin doesn't turn.** It needs **Dynamic**, or it is drawn where it
 was when the zone loaded.
 
 ## Next

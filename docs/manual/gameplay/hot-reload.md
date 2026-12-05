@@ -34,8 +34,8 @@ the Code panel) and replace the file with this version:
 :::snippet snippets/gameplay-bobber-v2.c#script
 :::
 
-Compared with the first version: **period** is a `double` now, and
-**sway**, **spin** and `base_x` are new.
+Compared with the first version: **Period** is a `double` now, and
+**Sway**, **Spin** and `base_x` are new.
 
 ### Save
 Press **Ctrl+S**. After a moment's build, the crate goes on bobbing from
@@ -43,7 +43,7 @@ where it was, and now also sways and turns. The Inspector shows the new
 fields with their defaults.
 
 ### Tune it
-Stop with **Shift+F5**, change **sway** and **spin** in the Inspector, and
+Stop with **Shift+F5**, change **Sway** and **Spin** in the Inspector, and
 play again.
 :::
 

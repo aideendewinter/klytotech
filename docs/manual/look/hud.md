@@ -80,17 +80,15 @@ binding showed the new value.
 
 :::steps
 ### Write the Stamina script
-Select any entity in the Outliner (`hall_lamp_0` will do), click **Add
-Component** in the Inspector and choose **New Script...**. Type `Stamina`
-and press Enter. Replace the script's text in the **Code** panel with:
+Choose **File > New Script...**, type `Stamina` and press Enter.
+Replace the script's text in the **Code** panel with:
 
 :::snippet snippets/look-hud-stamina.c#script
 :::
 
-Press **Ctrl+S**. The editor builds the script and adds **Stamina** to
-the entity you selected. Stamina belongs on the player, which the line
-`.player = true` takes care of, so right-click the **Stamina** header in
-the Inspector and choose **Remove component**.
+Press **Ctrl+S**. The editor builds the script. Stamina belongs on the
+player, which the line `.player = true` takes care of, so it doesn't go
+on anything in the scene.
 
 ### Add a row for the bar
 Back in **UI Layout** on `ui/hud.kui`, select `box #hud` in the tree and

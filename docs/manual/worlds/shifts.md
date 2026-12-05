@@ -33,15 +33,15 @@ Jac is alive again.
 
 ### Find the death zone
 Stop the game (**Shift+F5**), go to the **Meadow** and select
-`death_by_the_pond` in the Outliner. Its **JacDeathZone** script has:
-- **half_extents**: the size of the box, drawn round the object in the
+`death_by_the_pond` in the Outliner. Its **Jac Death Zone** script has:
+- **Half Extents**: the size of the box, drawn round the object in the
   viewport with a handle on each face to drag;
-- **respawn_zone**: the zone to wake up in, picked from every zone of the
+- **Respawn Zone**: the zone to wake up in, picked from every zone of the
   project;
-- **respawn_pos**: where in that zone; the pick button next to it jumps to
+- **Respawn Pos**: where in that zone; the pick button next to it jumps to
   the zone so you can click the spot;
-- **effect**: the shift effect, `fx/shift_death.kfx`;
-- **duration**: how long the blend takes, in seconds.
+- **Effect**: the shift effect, `fx/shift_death.kfx`;
+- **Duration**: how long the blend takes, in seconds.
 :::
 
 :::shot worlds-shifts-spirit-hall
@@ -144,9 +144,8 @@ Open **View > Input Map**. Type `spirit` in the action name field, press
 says *Bound key "T" to spirit*.
 
 ### Write the script
-In the Inspector, choose **Add Component > New Script...**, name it
-`SpiritSight` and press Enter. Replace the code in the **Code** panel
-with:
+Choose **File > New Script...**, name it `SpiritSight` and press Enter.
+Replace the code in the **Code** panel with:
 
 :::snippet snippets/worlds-shifts.c#script
 :::

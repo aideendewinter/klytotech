@@ -46,7 +46,8 @@ entity that uses it gets its look.
 ### Open the Character panel
 Choose **View > Character**. At the top of the panel are the
 **Character asset** field, a *new character name* box and the **New
-Character** button.
+Character** button. (To open a character asset you already have, pick
+it in **Character asset**, or double-click it in the **Assets** panel.)
 
 ### Create the character
 Type a name, for example `hero`, and click **New Character**. The panel
@@ -124,8 +125,8 @@ field.
 There are two ways to give an entity a body.
 
 **Use a character asset** (the prefab way). Select the entity, click
-**Add Component** in the **Inspector**, add `KlyCharacterAsset` and pick
-the `.kchar` in its **asset** field (or drag it there from the **Assets**
+**Add Component** in the **Inspector**, add **Character Asset** and pick
+the `.kchar` in its **Asset** field (or drag it there from the **Assets**
 panel). Every entity that names the same asset gets the same look, and
 changing the asset changes all of them.
 
@@ -162,7 +163,7 @@ Save All**. The character's settings are saved with the entity.
 
 :::note
 **The viewport draws only characters of their own while you edit.** An
-entity with just `KlyCharacterAsset` shows its look when you press
+entity with just a **Character Asset** shows its look when you press
 **Play** and in the game, not while editing.
 :::
 
@@ -199,9 +200,9 @@ needs no code.
 ## Different looks for a crowd
 
 Scripts can give an entity a look too. This one gives each villager one
-of three character assets. It picks by the entity's GUID rather than at
-random, so a villager always gets the same look, in every run and every
-replay.
+of three character assets, picked with `kly_random_int`. Script random
+numbers are the same in every run, so a villager always gets the same
+look, in every run and every replay.
 
 :::snippet snippets/look-characters-villager.c#script
 :::
@@ -215,13 +216,13 @@ save (Ctrl+S). The editor builds it and adds the **Villager** component to
 the entity.
 
 ### Pick the looks
-In the Inspector, set **look_a**, **look_b** and **look_c** to three
+In the Inspector, set **Look A**, **Look B** and **Look C** to three
 character assets (make them with **New Character**, or **Save as
 preset** from three randomized characters).
 
 ### Add it to every villager
 Select each villager and add the **Villager** component (under
-*Scripts* in **Add Component**). Leave `KlyCharacterAsset` off them:
+*Scripts* in **Add Component**). Leave **Character Asset** off them:
 the script skips an entity that already has one.
 
 ### Play
@@ -275,10 +276,10 @@ names) need no conversion.
 :::
 
 **Materials.** To draw parts of a character with your own
-[shader-graph materials](look/shader-graphs), add `KlyCharacterMaterials`
-in the Inspector and pick a material for any of its regions: **skin**,
-**eyes**, **mouth**, **teeth**, **tongue**, **hair**, **garments**,
-**accessories**. An empty region keeps the built-in look.
+[shader-graph materials](look/shader-graphs), add **Character
+Materials** in the Inspector and pick a material for any of its regions:
+**Skin**, **Eyes**, **Mouth**, **Teeth**, **Tongue**, **Hair**,
+**Garments**, **Accessories**. An empty region keeps the built-in look.
 
 ## A creator screen for players
 
@@ -362,13 +363,9 @@ character in it. **Save as preset** says the same for preset names.
 **New Character says *assets/characters/NAME.kchar already exists*.** Pick
 the existing one in **Character asset**, or choose another name.
 
-**Double-clicking a `.kchar` in the Assets panel says *No editor is
-registered*.** Open character assets with the Character panel's
-**Character asset** field.
-
-**An entity with `KlyCharacterAsset` doesn't follow the asset.** It also
+**An entity with a Character Asset doesn't follow the asset.** It also
 has a character of its own (the Character panel shows its controls when
-you select it), which wins. Remove that `KlyCharacter` component in the
+you select it), which wins. Remove its **Character** component in the
 Inspector.
 
 **The Genitals section never appears.** **Allow nudity** is off in

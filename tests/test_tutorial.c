@@ -823,7 +823,9 @@ static KlyEntity lamp(Tut *u, const char *name, KlyVec3 pos, float intensity, fl
     return e;
 }
 
-/* Create Entity, then a static box under the zone's floor. */
+/* Create Entity, then a static box under the zone's floor. The rigid
+ * body's gravity_factor 1 and allow_sleeping are what Add Component
+ * starts one with; the walkthrough sets motion and friction only. */
 static void floor_slab(Tut *u) {
     KlyEntity e = kly_editor_create_entity(u->t.ed, "floor", kly_v3(16, -0.3f, 16));
     KLY_REQUIRE(e);
@@ -865,6 +867,7 @@ static void ch2_rooms(Tut *u) {
     drop(u, "kit/painting_hills.gltf", "painting_hills", kly_v3(17, 2.2f, 5.2f), 0, 1.2f);
     drop(u, "kit/painting_sea.gltf", "painting_sea", kly_v3(17, 2.2f, 26.8f), 180, 1.2f);
     KlyEntity crate = drop(u, "kit/crate.gltf", "crate", kly_v3(10, 0.7f, 10), 0, 1);
+    /* gravity and sleeping as Add Component starts a rigid body */
     inspect(u, crate, "KlyRigidBody motion=2 friction=0.5 linear_damping=0.05 angular_damping=0.05 gravity_factor=1.0 allow_sleeping=#true");
     inspect(u, crate, "KlyCollider type=1 { half_extents 0.5 0.5 0.5; }");
     inspect(u, crate, "SaveProfile kind=\"ZoneLocal\"");

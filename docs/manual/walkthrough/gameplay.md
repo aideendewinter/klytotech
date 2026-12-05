@@ -36,12 +36,12 @@ caption: A script in the Code panel. Saving rebuilds it.
 ## A shared header
 
 `JacVitals`, Jac's health, is read by three scripts and the HUD, so its
-fields go in a small header the scripts share. The editor can't make a
-header file yet, so this one step happens outside it:
+fields go in a small header the scripts share.
 
-1. In your file manager or any text editor, make a file named `jac.h` in
-   the project's `scripts` folder (next to where the scripts will go, in
-   the project folder you chose in chapter 1), with this text:
+1. Choose **File > New Script...**. In the dialog, pick **Header (.h)**,
+   type `jac` and click **Create**. The editor writes `scripts/jac.h` and
+   opens it in the **Code** panel.
+2. Select all (`Ctrl+A`), paste this text over it, and press `Ctrl+S`:
 
    ```c
    /* Types more than one of Jac's scripts reads. */
@@ -67,24 +67,25 @@ edit, `KLY_HIDDEN` doesn't show). `KLY_TRANSIENT` fields aren't saved.
 
 ## Make a script
 
-Every script starts the same way:
+A script starts in one of two ways:
 
-1. Select the entity the script belongs on. In the Inspector, click **Add
-   Component**, pick **New Script...**, type the name and click **Create
-   and Add**. The editor writes `scripts/<name>.c` from a template, builds
-   it and adds it to the entity.
-2. The script opens in the **Code** panel (**View > Code**). Select all
-   (`Ctrl+A`), type or paste the script's text below, and press `Ctrl+S`.
-   The editor rebuilds; problems show under the code.
+- **On an entity you placed**: select it, click **Add Component** in the
+  Inspector, pick **New Script...**, type the name and click **Create and
+  Add**. The editor writes `scripts/<name>.c` from a template, builds it
+  and adds it to the entity.
+- **On no entity yet**: choose **File > New Script...**, leave **Script
+  (.c)** picked, type the name and click **Create**. Two of the scripts
+  belong on the player, who only exists while the game runs, and one on
+  the doors, which come with the tiles; these scripts find their own
+  entities.
 
-Two of the scripts belong on the player, who only exists while the game
-runs, and one on the doors, which come with the tiles. For those, make the
-script on a scratch entity (`Ctrl+N`) and delete the scratch entity
-afterwards: the script stays in `scripts/` and finds its own entities.
+Either way the script opens in the **Code** panel (**View > Code**).
+Select all (`Ctrl+A`), type or paste the script's text below, and press
+`Ctrl+S`. The editor rebuilds; problems show under the code.
 
 ## JacVitals: Jac's health
 
-Make it on a scratch entity:
+Make it with **File > New Script...**:
 
 ```c
 /* JacVitals: on the player (added when it appears): health, deaths and the
@@ -114,7 +115,7 @@ static void JacVitals_on_late_update(KlyScript *s, JacVitals *self, float dt) {
 
 ## JacController: walking and the look
 
-Make it on a scratch entity:
+Make it with **File > New Script...**:
 
 :::snippet ../../examples/jac/scripts/JacController.c
 :::
@@ -136,17 +137,17 @@ Select the greeter and make it there:
 
 Every tick it measures how far Jac is, across the floor, and hands the
 greeter's animation graph its two parameters: `near` and `distance`
-(chapter 7). In the Inspector, set its **radius** to `4`.
+(chapter 7). In the Inspector, set **Jac Greeter**'s **Radius** to `4`.
 
 ## JacDoor: sliding doors
 
-Make it on a scratch entity:
+Make it with **File > New Script...**:
 
 :::snippet ../../examples/jac/scripts/JacDoor.c
 :::
 
-Each door tile spawns a door panel that already has `JacDoor` with a
-**radius** of 3 metres and an **open_height** of 2.7. `on_start` remembers
+Each door tile spawns a door panel that already has **Jac Door** with a
+**Radius** of 3 metres and an **Open Height** of 2.7. `on_start` remembers
 where the door rests; `on_update` slides it up while Jac is within the
 radius and down again when Jac leaves. The door's collider moves with it.
 
@@ -165,10 +166,10 @@ point inside it, and `KLY_ASSET_REF_OF("kfx")` an effect.
 
 Set its fields in the Inspector:
 
-1. **half_extents** `3`, `2`, `3`: a 6 by 6 metre box over the pond.
-2. **respawn_zone**: the `Spirit Hall`.
-3. **respawn_pos** `17`, `0.2`, `17`: the same spot as the hall's start.
-4. **effect**: `fx/shift_death.kfx`. **duration** `1.5`.
+1. **Half Extents** `3`, `2`, `3`: a 6 by 6 metre box over the pond.
+2. **Respawn Zone**: the `Spirit Hall`.
+3. **Respawn Pos** `17`, `0.2`, `17`: the same spot as the hall's start.
+4. **Effect**: `fx/shift_death.kfx`. **Duration** `1.5`.
 5. Press `Ctrl+S`.
 
 ## Play the session

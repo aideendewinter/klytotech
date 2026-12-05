@@ -38,10 +38,10 @@ and the engine keeps the partner ready so a shift is instant.
    it `Spirit Hall`, and make the two east of it, `Spirit Gallery` and
    `Spirit Library`.
 2. In each one, make a floor the same way as Main's (chapter 2): **Create
-   Entity** at **pos** `16`, `-0.3`, `16` with a static `KlyRigidBody`
-   (**friction** `0.6`, **gravity_factor** `1`, **allow_sleeping** ticked)
-   and a box `KlyCollider` (**half_extents** `16`, `0.5`, `16`).
-3. In each one, drag `kit/pillar.gltf` in four times, to **pos** `8`,
+   Entity** at **Pos** `16`, `-0.3`, `16` with a static **Rigid Body**
+   (**Friction** `0.6`) and a box **Collider** (**Half Extents** `16`,
+   `0.5`, `16`).
+3. In each one, drag `kit/pillar.gltf` in four times, to **Pos** `8`,
    `0.2`, `8`, then `24`, `0.2`, `8`, `8`, `0.2`, `24` and `24`, `0.2`,
    `24`.
 
@@ -63,7 +63,7 @@ and the engine keeps the partner ready so a shift is instant.
 ## Where Jac dies
 
 1. Make the Meadow active (world **Outdoors**).
-2. Press `Ctrl+N`, name the entity `death_by_the_pond` and set **pos** to
+2. Press `Ctrl+N`, name the entity `death_by_the_pond` and set **Pos** to
    `32`, `0`, `52`, the middle of the pond.
 3. Press `Ctrl+S`.
 

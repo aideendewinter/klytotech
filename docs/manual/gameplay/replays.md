@@ -1,6 +1,6 @@
 ---
 title: Deterministic replays
-summary: What determinism gives your game, the rules your scripts follow to keep it, a script with random numbers that replays exactly, and how to record and verify a session.
+summary: What determinism gives your game, the rules your scripts follow to keep it, a script with random numbers that replays exactly, and how to record and verify a session in the Play panel.
 time: 25 minutes
 needs: Scripts and components (gameplay/components)
 ---
@@ -25,9 +25,8 @@ following a few rules.
 
 1. **Time comes from the game.** Use `dt`, `s->time` and `s->tick`, never
    the computer's clock (`time()`, `clock()` and friends).
-2. **Random numbers come from a field.** Don't use `rand()`. Keep a small
-   generator's state in a `KLY_HIDDEN` field and seed it from something
-   that is the same every run, such as the entity's GUID (below).
+2. **Random numbers come from `kly_random`.** Don't use `rand()`; the
+   script functions below give the same numbers in every run.
 3. **Keep state in fields.** `static` variables aren't saved, aren't
    checked by replays and reset on every hot reload.
 4. **No threads of your own.** Callbacks already run in a fixed order.
@@ -40,13 +39,23 @@ Floating-point maths gives the same bits for the same build on the same
 platform; a replay recorded on Windows may not verify on Linux. The full
 list is in [Determinism rules](reference/determinism).
 
-## Random numbers that replay
+## Random numbers that replay {#random}
 
-:::note
-**Scripts have no random-number functions yet.** The engine's own
-generators can't be called from a script. Until they can, use a few lines
-of your own, as here.
-:::
+A script rolls dice with these:
+
+| Call | Gives |
+| --- | --- |
+| `kly_random(s)` | A number from 0 up to 1. |
+| `kly_random_range(s, lo, hi)` | A number from `lo` up to `hi`. |
+| `kly_random_int(s, lo, hi)` | A whole number from `lo` to `hi`, both included (a die: `kly_random_int(s, 1, 6)`). |
+| `kly_random_chance(s, p)` | True with probability `p` (`0.25`: one time in four). |
+| `kly_random_u32(s)`, `kly_random_u64(s)` | Raw 32 or 64 random bits. |
+
+They are like Unity's `Random.value` and `Random.Range`, with one
+difference: the numbers are the same in every run. Each entity, script
+and tick draws its own numbers, so two enemies don't move in step, a
+replay draws exactly what the recording did, and a loaded save draws what
+the original game would have.
 
 :::steps
 ### Write the script
@@ -56,22 +65,16 @@ replace it with:
 :::snippet snippets/gameplay-wander.c#script
 :::
 
-:::snippet snippets/gameplay-wander.c#random
-:::
-
 :::snippet snippets/gameplay-wander.c#callbacks
 :::
 
-The generator's whole state is the `rng` field. Because it is a field, a
-save keeps it (a loaded game draws the same numbers the saved one would
-have), a replay checks it, and a hot reload keeps it. Seeding from the
-entity's GUID gives every wanderer its own sequence, the same in every
-run, whatever order the entities were loaded in.
+Each time the entity arrives, it picks its next point with
+`kly_random_range`, up to **Radius** metres from home.
 
 ### Add two wanderers
 Drag two crates from the Assets panel's `kit` folder into the hall, set
-their **scale** to `0.4`, add **KlyDynamic** and the `Wander` script to
-each. Give one a **radius** of `4`.
+their **Scale** to `0.4`, add **Dynamic** and the `Wander` script to
+each. Give one a **Radius** of `4`.
 
 ### Play
 Press **F5**. The two crates walk to random points around where they
@@ -80,70 +83,76 @@ started, the same points every time you play.
 
 ## Record and verify a session
 
-:::warn
-**Recording and replaying are outside the editor for now.** Play mode has no
-record or replay button; your built game does it from its command line.
-See [Known issues](reference/known-issues).
-:::
+The **Play** panel records a session and plays it back, checking every
+tick against the recording.
 
 :::steps
-### Build the game
-**File > Build Game...**, then **Build** (see
-[Package your game](ship/package)), and open the output folder.
-
 ### Record
-From a terminal in that folder (the executable is named after your game):
+Click **Record** in the Play panel (or **Play > Play and Record**). The
+game starts as with **Play**, and the panel says *Recording*. Walk
+around for a while, push a crate, then press **Shift+F5** to stop. The
+panel says how many ticks it recorded.
 
-```powershell
-.\Jacs-First-Session.exe --record walk.rec
-```
-
-Walk around for a while, push the crate, then close the window. The game
-writes `walk.rec` (your input) and `walk.rec.khash` (a fingerprint of the
-game's state for every tick).
-
-### Replay and verify
-```powershell
-.\Jacs-First-Session.exe --replay walk.rec --verify --headless
-```
-
-The replay runs without a window, as fast as it can, and compares every
-tick with the recording:
+### Replay
+Click **Replay** (**Play > Replay Last Recording**). The game starts
+again from the beginning and plays your recorded input by itself, while
+the engine compares the game's state with the recording every tick. When
+the recording ends, the game holds its last frame and the panel says:
 
 ```text
-replay verified: 1342 ticks
+Replay verified: 1342 ticks match the recording
 ```
 
-Leave out `--headless` to watch it.
+Press **Shift+F5** to stop.
+
+:::shot gameplay-replay-verified
+The Play panel at the end of a replay: Running, holding the last frame, with the status Replay verified: 181 ticks match the recording, and the same line in the Console
+caption: A replay that matched its recording, tick for tick.
 :::
+:::
+
+The editor keeps one recording per project, the last one you made; each
+**Record** replaces it. A replay runs the project as it is now, so after
+you change a script or the scene, record again.
+
+Your built game records and replays too, from its command line
+(`--record`, `--replay` and `--verify`), so a tester can send you a
+recording of a bug: see [Command line](reference/cli).
 
 ## Break it on purpose
 
 :::steps
-### Seed from the clock
-In `Wander.c`, change the seed line in `Wander_on_start` to use the clock,
-which breaks rule 1:
+### Use rand()
+In `Wander.c`, add `#include <stdlib.h>` and `#include <time.h>` at the
+top, seed C's own generator from the clock in `Wander_on_start`, which
+breaks rules 1 and 2:
 
 ```c
-self->rng = kly_guid(s, kly_self(s)) ^ (uint64_t)time(NULL);
+srand((unsigned)time(NULL));
 ```
 
-Add `#include <time.h>` at the top, save, and build the game again.
+and pick the next point with `rand()` in `Wander_on_update`:
+
+```c
+self->target.x = self->home.x + self->radius * (rand() / (float)RAND_MAX * 2 - 1);
+```
+
+Save.
 
 ### Record and replay
-Record a short session and replay it as above. This time the replay stops
-at the first tick that differs and names what differed:
+**Record** a short session and **Replay** it. This time the Play panel
+says, as soon as it happens, where the replay first differs from the
+recording:
 
 ```text
-klyto-player: replay diverged at tick 1: Wander of entity 657256451c1b0014 (expected 3f0c..., got 91a2...)
+Replay diverged at tick 1: Wander of entity 657256451c1b0014 (expected 3f0c..., got 91a2...)
 ```
 
 The tick, the component and the entity's GUID tell you where to look. The
 Inspector shows each entity's **GUID** at the top.
 
 ### Put it back
-Remove the clock from the seed. A recording verifies only against the game
-that recorded it, so record again after any change to your scripts.
+Go back to `kly_random_range`, remove `srand`, and record again.
 :::
 
 ## Troubleshooting
@@ -152,15 +161,18 @@ that recorded it, so record again after any change to your scripts.
 breaks a rule above: the clock, `rand()`, a `static` variable, or the order
 of a loop over pointers.
 
-**The replay warns that the input map differs.** You changed the Input Map
-since recording; actions are matched by name, so renamed actions don't
-replay.
+**`Replay diverged` after you changed something.** A replay runs the
+project as it is now. Record again after changing a script, the scene or
+the Input Map.
 
-**A replay started from a save.** Pass the same `--load` file to the replay
-as to the recording.
+**Replay is greyed out.** There is no recording yet: click **Record**
+first.
+
+**A built game's replay started from a save.** Pass the same `--load`
+file to the replay as to the recording.
 
 ## Next
 
 - [Saves](gameplay/saves): what a save keeps.
 - [Determinism rules](reference/determinism): every rule, in full.
-- [Command line](reference/cli): every option of the game executable.
+- [Command line](reference/cli): recording and replaying a built game.

@@ -93,8 +93,8 @@ see `--bench` in [Reference > Command line](reference/cli#klyto-player).
 
 ## What costs the most in your content
 
-**Lights with shadows.** Each light with **shadows** ticked in its
-`KlyLight` renders the scene again for its shadow. Tick it on the lights
+**Lights with shadows.** Each light with **Shadows** ticked in its
+**Light** component renders the scene again for its shadow. Tick it on the lights
 that matter: the main lamp in a room, not every candle.
 
 **Portals.** Every portal on screen draws the world on its other side.
