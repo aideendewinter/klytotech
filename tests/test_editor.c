@@ -4,6 +4,7 @@
 #include "kly/camera.h"
 
 #include "kly/ecs.h"
+#include "kly/fs.h"
 #include "kly/physics.h"
 #include "kly/rhi.h"
 #include "kly/world.h"
@@ -102,6 +103,105 @@ KLY_TEST(editor_zone_map_tiers_edges_and_activation) {
     /* The first edit creates it. */
     KLY_EXPECT(kly_editor_create_entity(t.ed, "First", kly_v3(1, 1, 1)) != 0);
     KLY_EXPECT(!kly_editor_active_is_implicit(t.ed));
+    edt_fini(&t);
+}
+
+static bool zone_file(EdT *t, KlyIVec3 anchor) {
+    KlyStrBuf p = { 0 };
+    kly_project_zone_path(kly_editor_world(t->ed), anchor, kly_editor_project_root(t->ed), &p);
+    bool e = kly_fs_exists(kly_sb_cstr(&p));
+    kly_sb_free(&p);
+    return e;
+}
+
+static KlyVec3 pos_of(EdT *t, const char *name, KlyZoneKey *zone) {
+    KlyEcs *ecs = kly_editor_ecs(t->ed);
+    KlyEntity e = find_named(ecs, name);
+    KLY_CHECK(e);
+    KlyEntity z = kly_target(ecs, e, KLY_ID(InZone), 0);
+    *zone = z ? kly_entity_guid(ecs, z) : 0;
+    return kly_get(ecs, e, KlyTransform)->pos;
+}
+
+/* Zone cells: add and take out a cell, merge a neighbour in (its entities
+ * move with it), split it off again, each undoable, and the files follow
+ * at save. */
+KLY_TEST(editor_zone_cells_merge_and_split) {
+    EdT t;
+    edt_init(&t, "zonecells", 1280, 800, false);
+    KlyEntity east_box;
+    KlyZoneKey east = two_zones(&t, &east_box);
+    KlyZoneKey home = kly_editor_active_zone(t.ed);
+    KlyWorld *w = kly_editor_world(t.ed);
+    KLY_REQUIRE(kly_editor_save(t.ed));
+    KLY_EXPECT(zone_file(&t, kly_iv3(1, 0, 0)));
+    uint32_t n;
+    /* add a cell, undo, redo; a cell that isn't next to the zone is refused */
+    KLY_EXPECT(!kly_editor_zone_add_cell(t.ed, home, kly_iv3(0, 0, 2)));
+    KLY_EXPECT(kly_editor_zone_add_cell(t.ed, home, kly_iv3(0, 0, 1)));
+    kly_world_zone_cells(w, home, &n);
+    KLY_EXPECT_EQ_INT(n, 2);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    kly_world_zone_cells(w, home, &n);
+    KLY_EXPECT_EQ_INT(n, 1);
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    KLY_EXPECT_EQ_U64(kly_world_zone_at_cell(w, kly_iv3(0, 0, 1)), home);
+    /* a cell with something in it stays; an empty one comes out */
+    KlyEntity far = kly_editor_create_entity(t.ed, "Far Crate", kly_v3(64, 2, 64 + 128));
+    KLY_REQUIRE(far);
+    KLY_EXPECT(!kly_editor_zone_remove_cell(t.ed, home, kly_iv3(0, 0, 1)));
+    KLY_EXPECT(kly_editor_undo(t.ed)); /* the crate */
+    KLY_EXPECT(kly_editor_zone_remove_cell(t.ed, home, kly_iv3(0, 0, 1)));
+    KLY_EXPECT_EQ_U64(kly_world_zone_at_cell(w, kly_iv3(0, 0, 1)), 0);
+    KLY_EXPECT(!kly_editor_zone_remove_cell(t.ed, home, kly_iv3(0, 0, 0))); /* the last cell */
+
+    /* merge the East Hall in: its crate moves 128 m along X with it */
+    KlyZoneKey in;
+    KlyVec3 p = pos_of(&t, "East Crate", &in);
+    KLY_EXPECT_EQ_U64(in, east);
+    KLY_EXPECT(kly_editor_zone_merge(t.ed, home, east));
+    KLY_EXPECT_EQ_INT(kly_world_zone_count(w), 1);
+    KLY_EXPECT_EQ_U64(kly_world_zone_resolve(w, east), home); /* its ID lives on as an alias */
+    KlyVec3 q = pos_of(&t, "East Crate", &in);
+    KLY_EXPECT_EQ_U64(in, home);
+    KLY_EXPECT_NEAR(q.x, p.x + 128.0f, 1e-4);
+    KLY_EXPECT(kly_editor_save(t.ed));
+    KLY_EXPECT(!zone_file(&t, kly_iv3(1, 0, 0))); /* the absorbed zone's file is gone */
+    /* undo brings the zone, its crate and (at save) its file back */
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_world_zone_count(w), 2);
+    KLY_EXPECT_STR(kly_world_zone_display_name(w, east), "East Hall");
+    q = pos_of(&t, "East Crate", &in);
+    KLY_EXPECT_EQ_U64(in, east);
+    KLY_EXPECT_NEAR(q.x, p.x, 1e-4);
+    KLY_EXPECT(kly_editor_save(t.ed));
+    KLY_EXPECT(zone_file(&t, kly_iv3(1, 0, 0)));
+    /* merged again, then split off: the cell takes its old ID back */
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    KlyIVec3 cell = kly_iv3(1, 0, 0), origin = kly_iv3(0, 0, 0);
+    KLY_EXPECT_EQ_U64(kly_editor_zone_split(t.ed, home, &origin, 1), 0); /* the ID's own cell stays */
+    KlyZoneKey split = kly_editor_zone_split(t.ed, home, &cell, 1);
+    KLY_EXPECT_EQ_U64(split, east);
+    q = pos_of(&t, "East Crate", &in);
+    KLY_EXPECT_EQ_U64(in, east);
+    KLY_EXPECT_NEAR(q.x, p.x, 1e-4);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_world_zone_count(w), 1);
+    q = pos_of(&t, "East Crate", &in);
+    KLY_EXPECT_EQ_U64(in, home);
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    /* saved and reopened: two zones, the crate where it was */
+    KLY_EXPECT(kly_editor_save(t.ed));
+    char root[600];
+    snprintf(root, sizeof root, "%s", kly_editor_project_root(t.ed));
+    kly_editor_close_project(t.ed);
+    KLY_REQUIRE(kly_editor_open_project(t.ed, root));
+    w = kly_editor_world(t.ed);
+    KLY_EXPECT_EQ_INT(kly_world_zone_count(w), 2);
+    kly_editor_set_active_zone(t.ed, "Main", kly_iv3(1, 0, 0));
+    q = pos_of(&t, "East Crate", &in);
+    KLY_EXPECT_EQ_U64(in, east);
+    KLY_EXPECT_NEAR(q.x, p.x, 1e-4);
     edt_fini(&t);
 }
 

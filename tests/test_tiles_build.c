@@ -1,4 +1,5 @@
 #include "kly_test.h"
+#include "kly/fs.h"
 #include "kly/job.h"
 #include "kly/thread.h"
 #include "kly/tilebuild.h"
@@ -83,6 +84,57 @@ KLY_TEST(build_jac_two_rooms_get_walls_and_a_door) {
     KLY_EXPECT_STR(tile_name(&ts, g, 4, 1, 4, 0), "wall_t");
     KlyCellBox all = kly_cell_box(-2, -1, -2, 11, 4, 7);
     KLY_EXPECT_EQ_INT(kly_tile_grid_validate(g, &ts, all, NULL), 0);
+    kly_vec_free(&doors);
+    kly_tile_build_destroy(b);
+    kly_tile_grid_destroy(g);
+    kly_tileset_free(&ts);
+}
+
+/* A room three storeys tall in the example's kit, which names the storey
+ * tags: its floor is open (the ceiling is at the top only), its walls carry
+ * the skirting on the lowest storey and the cornice on the top one, its
+ * door the lowest storey's; a one-storey room next to it is as before. */
+KLY_TEST(build_tall_rooms_use_the_storey_tags) {
+    KlyStr dir = kly_path_dirname(kly_str(__FILE__));
+    char path[600];
+    snprintf(path, sizeof path, "%.*s%s../examples/jac/tilesets/interior.ktiles", (int)dir.len, dir.ptr, dir.len ? "/" : "");
+    size_t n;
+    char *text = kly_fs_read(path, &n);
+    KLY_REQUIRE(text);
+    KlyTileset ts;
+    KlyTilesetError err;
+    KLY_REQUIRE(kly_tileset_parse(&ts, (KlyStr){ text, n }, &err));
+    kly_free(text);
+    KlyTileGrid *g = kly_tile_grid_create();
+    KlyTileBuild *b = kly_tile_build_create(&(KlyTileBuildDesc){ .ts = &ts, .grid = g, .seed = 2026 });
+    KLY_EXPECT(kly_tile_room_add(b, kly_cell_box(0, 0, 0, 5, 3, 5), NULL));  /* three storeys */
+    KLY_EXPECT(kly_tile_room_add(b, kly_cell_box(4, 0, 0, 9, 1, 5), NULL));  /* one */
+    KLY_EXPECT(kly_tile_build_solve(b, NULL));
+    uint32_t nfail = 0;
+    kly_tile_build_failures(b, &nfail);
+    KLY_EXPECT_EQ_INT(nfail, 0);
+    KLY_EXPECT_STR(tile_name(&ts, g, 2, 0, 2, 0), "floor_open");
+    KLY_EXPECT_STR(tile_name(&ts, g, 2, 1, 2, 0), "air");
+    KLY_EXPECT_STR(tile_name(&ts, g, 2, 2, 2, 0), "ceiling");
+    KLY_EXPECT_STR(tile_name(&ts, g, 6, 0, 2, 0), "floor");
+    static const char *const sfx[3] = { "_lower", "_middle", "_upper" };
+    for (int32_t y = 0; y < 3; ++y) {
+        const char *n0 = tile_name(&ts, g, 0, y, 2, 0), *c0 = tile_name(&ts, g, 0, y, 0, 0);
+        KLY_EXPECT(is_wall_piece(n0) && strstr(n0, sfx[y]));
+        KLY_EXPECT(strncmp(c0, "wall_corner", 11) == 0 && strstr(c0, sfx[y]));
+    }
+    /* the one-storey room's own walls are the plain pieces */
+    const char *plain = tile_name(&ts, g, 6, 0, 4, 0);
+    KLY_EXPECT(strcmp(plain, "wall") == 0 || strcmp(plain, "wall_window") == 0);
+    /* the door between them is the lowest storey's */
+    KlyIVec3List doors = { 0 };
+    KLY_EXPECT_EQ_INT(kly_tile_room_doors(b, &doors), 1);
+    if (doors.len == 1) {
+        KlyIVec3 d = doors.data[0];
+        KLY_EXPECT_STR(tile_name(&ts, g, d.x, d.y, d.z, KLY_TILE_LAYER_STRUCTURE), "wall_door_lower");
+        KLY_EXPECT_STR(tile_name(&ts, g, d.x, d.y, d.z, KLY_TILE_LAYER_OPENING), "door_lower");
+    }
+    KLY_EXPECT_EQ_INT(kly_tile_grid_validate(g, &ts, kly_cell_box(-2, -1, -2, 11, 4, 7), NULL), 0);
     kly_vec_free(&doors);
     kly_tile_build_destroy(b);
     kly_tile_grid_destroy(g);

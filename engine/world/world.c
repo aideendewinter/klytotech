@@ -245,6 +245,19 @@ const char *kly_project_module(const KlyProject *p, uint32_t i) {
 void kly_project_set_start_zone(KlyProject *p, KlyZoneKey zone) { p->start_zone = zone; }
 void kly_project_set_content(KlyProject *p, KlyProjectContent c) { p->content = c; }
 KlyProjectContent kly_project_content(const KlyProject *p) { return p->content; }
+
+bool kly_project_set_streaming(KlyProject *p, const KlyProjectStreaming *s) {
+    bool ok = s->prediction_s <= 30.0f && s->view_distance_m >= 0.0f && s->view_distance_m <= 1e6f &&
+              (s->hlod_error_m == 0.0f || (s->hlod_error_m >= 0.01f && s->hlod_error_m <= 1000.0f)) &&
+              (s->sse_threshold_px == 0.0f || (s->sse_threshold_px >= 0.1f && s->sse_threshold_px <= 100.0f)) &&
+              s->fade_s <= 10.0f && s->max_inflight <= 64 && s->budget_full_mb <= (1u << 20) &&
+              s->budget_prefetch_mb <= (1u << 20) && s->budget_lod_mb <= (1u << 20);
+    /* NaN fails every comparison above but the negative-allowed ones */
+    ok = ok && s->prediction_s == s->prediction_s && s->fade_s == s->fade_s;
+    if (ok) p->streaming = *s;
+    return ok;
+}
+KlyProjectStreaming kly_project_streaming(const KlyProject *p) { return p->streaming; }
 KlyZoneKey kly_project_start_zone(const KlyProject *p) { return p->start_zone; }
 void kly_project_set_player_character(KlyProject *p, uint64_t guid) { p->player_character = guid; }
 uint64_t kly_project_player_character(const KlyProject *p) { return p->player_character; }
@@ -802,6 +815,168 @@ bool kly_world_zone_merge(KlyWorld *w, KlyZoneKey survivor_key, KlyZoneKey absor
     bool r = zone_merge_unlocked(w, survivor_key, absorbed_key);
     world_write_end(w->project);
     return r;
+}
+
+static bool zone_split_unlocked(KlyWorld *w, KlyZoneKey key, const KlyIVec3 *cells, uint32_t count, const char *name,
+                                KlyZoneKey *out_key) {
+    Zone *z = world_zone(w, key);
+    if (!z || !count) return false;
+    KlyIVec3 anchor = cells[0];
+    for (uint32_t i = 1; i < count; ++i)
+        if (cell_cmp(cells[i], anchor) < 0) anchor = cells[i];
+    /* An alias of this zone (a zone merged into it) may name the new zone
+     * again; any other zone's ID or alias may not. */
+    KlyZoneKey nk = kly_zone_key(w->key, anchor);
+    int32_t alias = world_zone(w, nk) == z ? world_cells_find(&z->aliases, anchor) : -1;
+    if (world_key_reserved(w, nk) && alias < 0) {
+        char id[KLY_ZONE_ID_MAX];
+        kly_zone_id_format(anchor, id, sizeof id);
+        kly_log_error("world %s: the split-off cells would be named %s, which is already a zone's or an alias", w->key, id);
+        return false;
+    }
+    if (!zone_remove_cells_unlocked(w, z->key, cells, count)) return false;
+    if (alias >= 0) {
+        kly_vec_remove_at(&z->aliases, (uint32_t)alias);
+        kly_map_remove(&w->by_alias, nk);
+    }
+    if (zone_create_unlocked(w, cells, count, name, out_key)) return true;
+    if (alias >= 0) {
+        world_cells_insert(&z->aliases, anchor);
+        kly_map_set(&w->by_alias, nk, (uint64_t)(uintptr_t)z);
+    }
+    zone_add_cells_unlocked(w, z->key, cells, count); /* put them back */
+    return false;
+}
+
+bool kly_world_zone_split(KlyWorld *w, KlyZoneKey zone, const KlyIVec3 *cells, uint32_t count, const char *name,
+                          KlyZoneKey *out_key) {
+    world_write_begin(w->project);
+    bool r = zone_split_unlocked(w, zone, cells, count, name, out_key);
+    world_write_end(w->project);
+    return r;
+}
+
+/* ---- zone snapshots ---- */
+
+typedef struct ZoneSnap {
+    Zone rec;                 /* owned copies; entity and adj unused */
+    uint32_t index;           /* in the creation order */
+} ZoneSnap;
+
+struct KlyZoneSnapshot {
+    KlyVec(ZoneSnap) zones;
+};
+
+static void zone_copy(Zone *dst, const Zone *src) {
+    memset(dst, 0, sizeof *dst);
+    dst->key = src->key;
+    dst->anchor = src->anchor;
+    dst->display_name = kly_strdup(src->display_name ? src->display_name : "");
+    kly_vec_foreach(const KlyIVec3, c, &src->cells) kly_vec_push(&dst->cells, *c);
+    kly_vec_foreach(const KlyIVec3, c, &src->aliases) kly_vec_push(&dst->aliases, *c);
+    memcpy(dst->overlap, src->overlap, sizeof dst->overlap);
+    dst->overlap_set = src->overlap_set;
+    kly_vec_foreach(const AuthoredEdge, e, &src->edges) kly_vec_push(&dst->edges, *e);
+    kly_vec_foreach(const PortalEdge, e, &src->portal_edges) kly_vec_push(&dst->portal_edges, *e);
+    dst->generator = src->generator;
+    kly_vec_foreach(const SectionText, t, &src->unknown_sections)
+        kly_vec_push(&dst->unknown_sections, ((SectionText){ kly_strdup(t->name), kly_strdup(t->text) }));
+}
+
+/* The record's fields without the pointers to the zone (cells, aliases,
+ * names, edges, sections), freed before a copy replaces them. */
+static void zone_fields_free(Zone *z) {
+    kly_free(z->display_name);
+    kly_vec_free(&z->cells);
+    kly_vec_free(&z->aliases);
+    graph_zone_free(z);
+    kly_vec_foreach(SectionText, t, &z->unknown_sections) {
+        kly_free(t->name);
+        kly_free(t->text);
+    }
+    kly_vec_free(&z->unknown_sections);
+    kly_vec_free(&z->adj);
+}
+
+KlyZoneSnapshot *kly_world_zones_snapshot(KlyWorld *w, const KlyZoneKey *zones, uint32_t count) {
+    KlyZoneSnapshot *s = KLY_NEW(KlyZoneSnapshot);
+    for (uint32_t i = 0; i < count; ++i) {
+        Zone *z = world_zone(w, zones[i]);
+        if (!z) continue;
+        bool dup = false;
+        kly_vec_foreach(ZoneSnap, x, &s->zones) dup = dup || x->rec.key == z->key;
+        if (dup) continue;
+        ZoneSnap zs = { .index = 0 };
+        zone_copy(&zs.rec, z);
+        for (uint32_t k = 0; k < w->zones.len; ++k)
+            if (w->zones.data[k] == z) zs.index = k;
+        kly_vec_push(&s->zones, zs);
+    }
+    return s;
+}
+
+static int snap_index_cmp(const void *a, const void *b) {
+    const ZoneSnap *x = *(const ZoneSnap *const *)a, *y = *(const ZoneSnap *const *)b;
+    return x->index < y->index ? -1 : x->index > y->index;
+}
+
+void kly_world_zones_restore(KlyWorld *w, const KlyZoneSnapshot *s, const KlyZoneKey *drop, uint32_t drop_count) {
+    world_write_begin(w->project);
+    for (uint32_t i = 0; i < drop_count; ++i) {
+        uint64_t v;
+        if (!kly_map_get(&w->by_key, drop[i], &v)) continue;
+        Zone *z = (Zone *)(uintptr_t)v;
+        zone_unlink(w, z);
+        if (w->project->ecs && z->entity) kly_entity_delete(w->project->ecs, z->entity);
+        zone_free(z);
+    }
+    /* Take every snapshot zone out first (a restored alias may name a
+     * zone of the snapshot), then put them back in creation order. */
+    uint32_t n = s->zones.len;
+    const ZoneSnap **order = kly_alloc(sizeof *order * (n ? n : 1));
+    Zone **live = kly_alloc(sizeof *live * (n ? n : 1));
+    for (uint32_t i = 0; i < n; ++i) {
+        order[i] = &s->zones.data[i];
+        uint64_t v;
+        live[i] = kly_map_get(&w->by_key, order[i]->rec.key, &v) ? (Zone *)(uintptr_t)v : NULL;
+        if (live[i]) zone_unlink(w, live[i]);
+    }
+    for (uint32_t i = 0; i < n; ++i) {
+        const ZoneSnap *zs = order[i];
+        Zone *z = NULL;
+        for (uint32_t k = 0; k < n; ++k)
+            if (live[k] && live[k]->key == zs->rec.key) z = live[k];
+        if (!z) z = KLY_NEW(Zone);
+        KlyEntity e = z->entity;
+        zone_fields_free(z);
+        zone_copy(z, &zs->rec);
+        z->entity = e ? e : world_make_zone_entity(w, z->key);
+        live[i] = z;
+    }
+    /* linked in creation order, each back at its index */
+    world_sort((void *)order, n, sizeof *order, snap_index_cmp);
+    for (uint32_t i = 0; i < n; ++i) {
+        const ZoneSnap *zs = order[i];
+        Zone *z = NULL;
+        for (uint32_t k = 0; k < n; ++k)
+            if (live[k]->key == zs->rec.key) z = live[k];
+        kly_vec_foreach(KlyIVec3, c, &z->cells) kly_map_set(&w->cells, cell_pack(*c), (uint64_t)(uintptr_t)z);
+        kly_vec_foreach(KlyIVec3, a, &z->aliases) kly_map_set(&w->by_alias, kly_zone_key(w->key, *a), (uint64_t)(uintptr_t)z);
+        kly_map_set(&w->by_key, z->key, (uint64_t)(uintptr_t)z);
+        kly_map_remove(&w->implicit, z->key);
+        kly_vec_insert_at(&w->zones, KLY_MIN(zs->index, w->zones.len), z);
+    }
+    kly_free(order);
+    kly_free(live);
+    w->topo_gen++;
+    world_write_end(w->project);
+}
+
+void kly_zone_snapshot_free(KlyZoneSnapshot *s) {
+    if (!s) return;
+    kly_vec_foreach(ZoneSnap, zs, &s->zones) zone_fields_free(&zs->rec);
+    kly_vec_free(&s->zones);
+    kly_free(s);
 }
 
 uint32_t kly_world_zone_count(const KlyWorld *w) { return w->zones.len; }

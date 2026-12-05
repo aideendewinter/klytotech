@@ -25,65 +25,143 @@ entity 5350631499571923456 {
     KlyTransform { pos 35.20 -0.030 41.60; rot 0.0 0.00000000 0.0 1.00000000; scale 4.500 4.500 4.500; }
     KlyStaticMesh asset=3833086961978326385 mesh=0
 }
+entity 5350631499571923520 {
+    KlyName name="barrel collider"
+    KlyTransform { pos 35.200 0.443 41.600; rot 0.0 0.00000000 0.0 1.00000000; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 0.450 0.472 0.450; }
+}
 entity 5350631499571923457 {
     KlyName name="crate_A_big"
     KlyTransform { pos 36.40 -0.030 40.20; rot 0.0 0.38268343 0.0 0.92387953; scale 4.500 4.500 4.500; }
     KlyStaticMesh asset=3385487394886776995 mesh=0
+}
+entity 5350631499571923521 {
+    KlyName name="crate_A_big collider"
+    KlyTransform { pos 36.400 0.443 40.200; rot 0.0 0.38268343 0.0 0.92387953; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 0.472 0.472 0.472; }
 }
 entity 5350631499571923458 {
     KlyName name="crate_B_small"
     KlyTransform { pos 36.00 -0.030 42.60; rot 0.0 0.92387953 0.0 0.38268343; scale 4.500 4.500 4.500; }
     KlyStaticMesh asset=3099430842676611163 mesh=0
 }
+entity 5350631499571923522 {
+    KlyName name="crate_B_small collider"
+    KlyTransform { pos 36.000 0.285 42.600; rot 0.0 0.92387953 0.0 0.38268343; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 0.315 0.315 0.315; }
+}
 entity 5350631499571923459 {
     KlyName name="sack"
     KlyTransform { pos 34.40 -0.030 42.80; rot 0.0 0.70710678 0.0 0.70710678; scale 4.500 4.500 4.500; }
     KlyStaticMesh asset=13198138722676318393 mesh=0
+}
+entity 5350631499571923523 {
+    KlyName name="sack collider"
+    KlyTransform { pos 34.373 0.110 42.800; rot 0.0 0.70710678 0.0 0.70710678; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 0.238 0.139 0.360; }
 }
 entity 5350631499571923460 {
     KlyName name="bucket_water"
     KlyTransform { pos 38.40 -0.030 47.40; rot 0.0 0.00000000 0.0 1.00000000; scale 4.500 4.500 4.500; }
     KlyStaticMesh asset=10717384142131993067 mesh=0
 }
+entity 5350631499571923524 {
+    KlyName name="bucket_water collider"
+    KlyTransform { pos 38.400 0.207 47.400; rot 0.0 0.00000000 0.0 1.00000000; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 0.315 0.236 0.315; }
+}
 entity 5350631499571923461 {
     KlyName name="wheelbarrow"
     KlyTransform { pos 24.50 -0.030 40.50; rot 0.0 0.92387953 0.0 0.38268343; scale 4.500 4.500 4.500; }
     KlyStaticMesh asset=17827857359381651621 mesh=0
+}
+entity 5350631499571923525 {
+    KlyName name="wheelbarrow collider"
+    KlyTransform { pos 24.627 0.393 40.373; rot 0.0 0.92387953 0.0 0.38268343; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 0.535 0.423 1.139; }
 }
 entity 5350631499571923462 {
     KlyName name="resource_lumber"
     KlyTransform { pos 19.50 -0.030 31.00; rot 0.0 0.70710678 0.0 0.70710678; scale 4.500 4.500 4.500; }
     KlyStaticMesh asset=3998995767432110437 mesh=0
 }
+entity 5350631499571923526 {
+    KlyName name="resource_lumber collider"
+    KlyTransform { pos 19.507 0.443 31.009; rot 0.0 0.70710678 0.0 0.70710678; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 1.543 0.472 0.745; }
+}
 entity 5350631499571923463 {
     KlyName name="tree_single_A_cut"
     KlyTransform { pos 17.50 -0.030 35.50; rot 0.0 0.00000000 0.0 1.00000000; scale 4.500 4.500 4.500; }
     KlyStaticMesh asset=7977804534115392415 mesh=0
+}
+entity 5350631499571923527 {
+    KlyName name="tree_single_A_cut collider"
+    KlyTransform { pos 17.500 0.483 35.464; rot 0.0 0.00000000 0.0 1.00000000; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 0.382 0.513 0.364; }
 }
 entity 5350631499571923464 {
     KlyName name="tree_single_A_cut"
     KlyTransform { pos 21.00 -0.030 26.50; rot 0.0 0.92387953 0.0 -0.38268343; scale 4.000 4.000 4.000; }
     KlyStaticMesh asset=7977804534115392415 mesh=0
 }
+entity 5350631499571923528 {
+    KlyName name="tree_single_A_cut collider"
+    KlyTransform { pos 21.023 0.426 26.523; rot 0.0 0.92387953 0.0 -0.38268343; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 0.340 0.456 0.324; }
+}
 entity 5350631499571923465 {
     KlyName name="rock_single_E"
     KlyTransform { pos 15.00 -0.028 24.00; rot 0.0 0.38268343 0.0 0.92387953; scale 6.000 6.000 6.000; }
     KlyStaticMesh asset=15045886345244223577 mesh=0
+}
+entity 5350631499571923529 {
+    KlyName name="rock_single_E collider"
+    KlyTransform { pos 14.907 0.557 24.000; rot 0.0 0.38268343 0.0 0.92387953; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 1.464 0.585 1.044; }
 }
 entity 5350631499571923466 {
     KlyName name="rock_single_C"
     KlyTransform { pos 44.00 0.502 58.00; rot 0.0 0.92387953 0.0 0.38268343; scale 6.000 6.000 6.000; }
     KlyStaticMesh asset=5397092576728725733 mesh=0
 }
+entity 5350631499571923530 {
+    KlyName name="rock_single_C collider"
+    KlyTransform { pos 44.013 1.087 58.098; rot 0.0 0.92387953 0.0 0.38268343; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 1.032 0.585 1.032; }
+}
 entity 5350631499571923467 {
     KlyName name="rock_single_C"
     KlyTransform { pos 26.40 -0.270 54.60; rot 0.0 0.70710678 0.0 -0.70710678; scale 3.500 3.500 3.500; }
     KlyStaticMesh asset=5397092576728725733 mesh=0
 }
+entity 5350631499571923531 {
+    KlyName name="rock_single_C collider"
+    KlyTransform { pos 26.435 0.072 54.554; rot 0.0 0.70710678 0.0 -0.70710678; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 0.602 0.341 0.602; }
+}
 entity 5350631499571923468 {
     KlyName name="rock_single_E"
     KlyTransform { pos 37.80 -0.039 54.40; rot 0.0 0.70710678 0.0 0.70710678; scale 3.500 3.500 3.500; }
     KlyStaticMesh asset=15045886345244223577 mesh=0
+}
+entity 5350631499571923532 {
+    KlyName name="rock_single_E collider"
+    KlyTransform { pos 37.761 0.302 54.439; rot 0.0 0.70710678 0.0 0.70710678; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 0.854 0.341 0.609; }
 }
 section "foliage" {
     foliage version=1 {

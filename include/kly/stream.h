@@ -134,6 +134,8 @@ typedef struct KlyStreamDesc {
 KlyStreamer *kly_stream_create(const KlyStreamDesc *desc);
 /* Waits for outstanding jobs, then releases everything through the loader. */
 void kly_stream_destroy(KlyStreamer *s);
+/* The configuration in use, defaults filled in (the loader as given). */
+const KlyStreamDesc *kly_stream_desc(const KlyStreamer *s);
 
 /* ---- simulation inputs ---- */
 

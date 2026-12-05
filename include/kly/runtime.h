@@ -445,6 +445,12 @@ KlyRenderer *kly_runtime_renderer(const KlyRuntime *rt);       /* NULL without a
 KlyRhi *kly_runtime_rhi(const KlyRuntime *rt);
 KlyModuleHost *kly_runtime_modules(const KlyRuntime *rt);
 KlyZoneGenRegistry *kly_runtime_zone_generators(const KlyRuntime *rt);
+/* Runs the generators registered for a zone's cells, now, into `out`
+ * (what streaming would make of it; the editor bakes zones with it).
+ * *version receives the generator's version. False when a generator
+ * fails or none covers the zone. */
+struct KlyZoneSink;
+bool kly_runtime_generate_zone(KlyRuntime *rt, KlyWorld *world, KlyZoneKey zone, struct KlyZoneSink *out, uint32_t *version);
 KlyJobSystem *kly_runtime_jobs(const KlyRuntime *rt);          /* NULL with NO_THREADS */
 /* Animation (kly/anim.h): the library holds the project's animated cooked
  * models (skeletons, meshes, clips) and .kanim files under assets/; KlyAnim

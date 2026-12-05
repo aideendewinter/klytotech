@@ -55,7 +55,7 @@ and `.klyto`; the first script you add creates `scripts/`.
 
 | File | Written by |
 | --- | --- |
-| `project.kproj` | **Project Settings** panel (title, version, start zone, worlds, pairs, player character, content) |
+| `project.kproj` | **Project Settings** panel (title, version, start zone, worlds, pairs, player character, content, streaming) |
 | `links.klinks` | **Edit > Link Portal To...**, the **Links** panel, the **Zone Map** (links between worlds) |
 | `input.kdl` | **Input Map** panel |
 | `.kworld` | **World Settings** (seed, cell size, tileset), **Environment** (sky, fog, grade), **Terrain** and **Foliage** panels, the **Zone Map** (zones, names, links) |
@@ -98,6 +98,7 @@ start "w:Main/x+0000.y+0000.z+0000"
 | `start "w:WORLD/ZONE-ID"` | The start zone. |
 | `player character=GUID` | The character asset (`.kchar`) the player is made from. |
 | `content nudity=#false young-ages=#false` | What the character creator may offer. |
+| `streaming prediction=1.5 max-loads=2 budget-full=256` | How the game streams zones (**Project Settings > Streaming**): `prediction` (look-ahead, s), `view-distance` (LOD distance, m), `hlod-error` (m), `screen-error` (px), `fade` (cross-fade, s), `max-loads` (loads at once) and `budget-full`, `budget-prefetch`, `budget-lod` (MiB). An absent or 0 value is the engine's default (2 s, 2048 m, 1 m, 2 px, 0.25 s, 4 loads, no budget); a negative `prediction` or `fade` turns look-ahead or the cross-fade off. |
 | `module NAME` | A hand-written game module in `src/NAME/` (see [Your scripts](reference/build#scripts-module)). Scripts in `scripts/` need no entry. |
 
 Unknown nodes are kept. Errors read like
@@ -181,9 +182,10 @@ zone "x+0000.y+0000.z+0000" name="Entrance Hall" {
 | `cell-size X Y Z` | The grid cell in metres (default 128 x 64 x 128). |
 | `overlap M` | How far (metres) zones load into their neighbours (default 16). |
 | `hlod-levels N` | Levels of the distant-scenery hierarchy. |
-| `zone ID name= { cell X Y Z; alias ID; overlap ... }` | A zone: its anchor's location ID, display name, the cells it covers, old IDs it answers to, per-face overlap overrides. |
+| `zone ID name= { cell X Y Z; alias ID; overlap ...; generator ... }` | A zone: its anchor's location ID, display name, the cells it covers, old IDs it answers to, per-face overlap overrides, and `generator seed= version=` when the game generates it. |
 | `edge A B level="none"|"lod"|"full"` | An override of the neighbour graph inside the world. |
 | `tileset NAME` | The tileset the Build tools use here (`tilesets/NAME.ktiles`). |
+| `generator name= new-zones= ...` | The world's zone generator ([Write a zone generator](worlds/generators)): its registered name, whether the editor bakes new zones, and its parameters as the other properties. |
 | `environment { ... }` | Sky, fog, exposure and grade ([below](#environment)). |
 | `terrain ... { layer ...; foliage ... }` | Terrain settings, paint layers and foliage types ([below](#terrain-settings)). |
 | `portal ...` | Portal links within the world, as in [links.klinks](#klinks). |
@@ -371,7 +373,7 @@ tileset "interior" version=1 {
 | Node | Meaning |
 | --- | --- |
 | `grid X Y Z` | The cell size in metres. |
-| `tags ...` | Tags tiles may carry; the Room tool asks for `wall`, `floor`, `ceiling`, `doorway`, `air` and `outside`. |
+| `tags ...` | Tags tiles may carry; the Room tool asks for `wall`, `floor`, `ceiling`, `doorway`, `air` and `outside`. In rooms over one storey tall it asks for `wall-lower`, `wall-middle`, `wall-upper`, `floor-open` (a floor with no ceiling of its own) and `doorway-lower` instead, when the tileset has them. |
 | `socket NAME vertical= symmetry= self= any=` | An edge profile. Side sockets match themselves (unless `self=#false`) or their mirror image (`edge'`); vertical ones match by `symmetry` (`all`, `rot2`, `mirror`, `axis`, `none`); `any=#true` matches everything. |
 | `compat A B` | Two different sockets that may touch. |
 | `tile NAME layer= mesh= material= weight= rotations= mirror=` | A tile on the `structure`, `opening`, `trim` or `decor` layer. `mesh` and `material` (a `.kmat`) are paths under `assets/`; `weight` is how often the solver picks it; `rotations` 1, 2 or 4; `mirror=#true` adds mirrored variants. |

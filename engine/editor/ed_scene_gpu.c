@@ -46,6 +46,13 @@
  * panel's preview renders a sphere, plane or cube with the graph's shader
  * and default parameters through the same FULL path.
  *
+ * Portals. Linked portals of the active world's loaded zones (the scene's
+ * surfaces, ed_portal_surfaces) are drawn by the runtime's portal renderer
+ * (kly/portal_render.h): the same planning, budgets, oblique views and
+ * composite, each view showing the zones the viewport drew this frame
+ * from the virtual camera, lit like the viewport. A portal into another
+ * world shows the fallback colour (the editor loads one world).
+ *
  * Thumbnails (Assets panel): a model is rendered on its own through the
  * same FULL path into a small view; an image is uploaded through the
  * renderer's texture cache. ed_gpu.c copies either into the tile. Their
@@ -57,9 +64,11 @@
 #include "kly/character.h"
 #include "kly/log.h"
 #include "kly/material.h"
+#include "kly/portal_render.h"
 #include "kly/render.h"
 #include "kly/render_assets.h"
 #include "kly/terrain_render.h"
+#include "kly/world.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -128,6 +137,12 @@ typedef struct EdLut {
     bool dead;           /* replaced by a newer cook */
 } EdLut;
 
+/* A zone drawn this frame, its origin relative to the active zone. */
+typedef struct DrawnZone {
+    KlyRenderZone *zone;
+    KlyVec3 offset;
+} DrawnZone;
+
 struct EdSceneGpu {
     /* the active world's environment as last read, and its sky model */
     KlyEnvironmentDesc env;
@@ -188,6 +203,13 @@ struct EdSceneGpu {
     float preview_time;
     bool wait_next; /* ed_scene_gpu_wait_resident: the next frame waits for its uploads */
     KlyVec(EdTerrainMat) terrain_mats;
+    /* portal views: the renderer, this frame's zones and main view */
+    KlyPortalRenderer *portals;
+    KlyVec(DrawnZone) drawn;
+    KlyVec(KlyViewZone) portal_zones;
+    KlyVec(KlyRenderLight) portal_lights;
+    const EdScene *portal_scene;
+    const KlyRenderView *portal_main;
     /* unit cube centred on the origin */
     KlyVec3 pos[24], nrm[24];
     KlyVec2 uv[24];
@@ -213,6 +235,36 @@ static void make_cube(EdSceneGpu *s) {
     }
 }
 
+/* A portal view's scene: the zones drawn this frame around the virtual
+ * camera, lit like the viewport (runtime_render.c's portal_scene). */
+static bool portal_scene(void *user, const KlyPortalSceneRequest *req, KlyRenderView *view) {
+    EdSceneGpu *s = user;
+    const EdScene *scene = s->portal_scene;
+    if (!scene || !s->portal_main || req->world != scene->world) return false;
+    KlyIVec3 cs = kly_world_cell_size(scene->world);
+    KlyVec3 cam = kly_v3_add(kly_portal_rebase(cs, req->camera_cell, scene->anchor), req->camera_local);
+    *view = *s->portal_main;
+    view->history = NULL;
+    view->hook = NULL; /* the terrain draws in the viewport only */
+    view->cull_flags &= ~(uint32_t)KLY_CULL_HIZ;
+    view->camera_motion = kly_v3(0, 0, 0);
+    if (req->reduced) view->flags |= KLY_VIEW_REDUCED;
+    kly_vec_clear(&s->portal_zones);
+    kly_vec_foreach(DrawnZone, d, &s->drawn) kly_vec_push(&s->portal_zones, ((KlyViewZone){ d->zone, kly_v3_sub(d->offset, cam) }));
+    view->zones = s->portal_zones.data;
+    view->zone_count = s->portal_zones.len;
+    kly_vec_clear(&s->portal_lights);
+    for (uint32_t i = 0; i < scene->lights.len && s->portal_lights.len < 64; i++) {
+        KlyRenderLight l = scene->lights.data[i].light;
+        if (kly_v3_dist(l.position, cam) - l.range > 250.0f) continue;
+        l.position = kly_v3_sub(l.position, cam);
+        kly_vec_push(&s->portal_lights, l);
+    }
+    view->lights = s->portal_lights.data;
+    view->light_count = s->portal_lights.len;
+    return true;
+}
+
 EdSceneGpu *ed_scene_gpu_create(KlyRhi *rhi) {
     EdSceneGpu *s = KLY_NEW(EdSceneGpu);
     s->rhi = rhi;
@@ -224,6 +276,7 @@ EdSceneGpu *ed_scene_gpu_create(KlyRhi *rhi) {
      * (drawn once resident); kly_editor_wait_resident for captures */
     if (s->renderer) kly_renderer_set_async_uploads(s->renderer, true);
     if (s->renderer) s->terrain = kly_terrain_renderer_create(rhi, KLY_RENDER_HDR_FORMAT, 0);
+    if (s->renderer) s->portals = kly_portal_renderer_create(rhi, s->renderer, &(KlyPortalRendererDesc){ .scene = portal_scene, .user = s });
     make_cube(s);
     return s;
 }
@@ -338,6 +391,10 @@ void ed_scene_gpu_destroy(EdSceneGpu *s) {
         for (uint32_t i = 0; i < s->node_zones.len; i++) kly_renderer_zone_destroy(s->renderer, s->node_zones.data[i].zone);
     }
     kly_vec_free(&s->node_zones);
+    if (s->portals) kly_portal_renderer_destroy(s->portals);
+    kly_vec_free(&s->drawn);
+    kly_vec_free(&s->portal_zones);
+    kly_vec_free(&s->portal_lights);
     for (uint32_t i = 0; i < ED_MATERIAL_PREVIEWS; i++) kly_vec_free(&s->previews[i].tex_refs);
     if (s->renderer) kly_vec_foreach(PendingThumb, p, &s->pending_thumbs) kly_renderer_zone_destroy(s->renderer, p->zone);
     kly_vec_free(&s->pending_thumbs);
@@ -1002,6 +1059,7 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
         s->stats.proxies += boxes.len;
     }
     if (s->wait_next) kly_renderer_wait_resident(s->renderer); /* a capture: this frame's cooks draw in it */
+    kly_vec_clear(&s->drawn);
     for (uint32_t i = 0; i < scene->zones.len; i++) {
         const EdSceneZone *z = &scene->zones.data[i];
         CachedZone *c = NULL;
@@ -1017,6 +1075,8 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
         KlyVec3 offset = kly_v3_sub(z->offset, scene->cam_pos);
         if (dm) kly_vec_push(&vz, ((KlyViewZone){ dm, offset }));
         if (db) kly_vec_push(&vz, ((KlyViewZone){ db, offset }));
+        if (dm) kly_vec_push(&s->drawn, ((DrawnZone){ dm, z->offset }));
+        if (db) kly_vec_push(&s->drawn, ((DrawnZone){ db, z->offset }));
     }
     kly_vec_free(&inst);
     kly_vec_free(&boxes);
@@ -1077,6 +1137,17 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
                                  scene->bake_probes ? KLY_PROBE_BAKE : 8u);
     }
     s->stats.probes = s->probes ? kly_probe_system_stats(s->probes) : (KlyProbeStats){ 0 };
+    s->stats.portal_views = 0;
+    if (s->portals && scene->portals.len && scene->world) {
+        s->portal_scene = scene;
+        s->portal_main = &rv;
+        KlyPortalCamera cam = { scene->world, scene->anchor, scene->cam_pos, scene->cam_rot, scene->proj, scene->near_m,
+                                scene->width, scene->height };
+        vo.color = kly_portal_render(g, s->portals, scene->portals.data, scene->portals.len, &cam, vo.color, vo.depth);
+        s->portal_scene = NULL;
+        s->portal_main = NULL;
+        s->stats.portal_views = kly_portal_render_stats(s->portals).rendered;
+    }
     kly_vec_free(&vz);
     if (scene->fx_preview) {
         /* Effects preview: the scene is the world left, the empty sky the

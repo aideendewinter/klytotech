@@ -1,8 +1,8 @@
 ---
 title: Write a zone generator
-summary: Fill zones with content made by code as they stream in, from a seed, the same on every run. An advanced path for engine-level C.
+summary: Fill zones with content made by code, in the game as they stream in or baked in the editor, from a seed, the same on every run. An advanced path in C.
 time: 45 minutes
-needs: Make a world of zones; C; a build of the engine from source
+needs: Make a world of zones; C; a hand-written game module
 ---
 
 A **zone generator** makes a zone's content when the zone loads, instead
@@ -15,12 +15,11 @@ every machine, so saves, replays and multiplayer all agree.
 
 :::warn
 **This is the advanced path.** Generators aren't scripts. They run while
-zones stream in, outside the game's tick, and can't be written in
-`scripts/`, added in the editor, or run by the editor or the standard
-player. You write one in C against the engine's own API (`kly/zonegen.h`)
-and register it from a program that embeds the engine: your own build of
-the player. The editor shows only what you placed by hand in a generated
-zone.
+zones stream in, outside the game's tick, so you write one in C against
+the engine's own API (`kly/zonegen.h`) in a hand-written game module
+(`src/NAME/`, see [Your scripts](reference/build#scripts-module)), which
+registers it when it loads. The editor never runs module code itself: to
+show you a zone's content it runs the generator in a separate process.
 
 For most games there's a simpler way: build zones in the editor and use
 the Build panel's **Reroll** for variety ([Build rooms with the tile
@@ -61,21 +60,40 @@ The rules that keep it repeatable:
 
 ## Parameters and registration
 
-The parameters live in the world: a `generator` node in the world file,
-for example `generator name="ruins" pillars=12 size=32.0`. The editor
-doesn't edit it, so add it by hand with the project closed (see
-[File formats](reference/formats)).
+The module registers the generator in its `load()`, with its types
+(before `KLY_MODULE_TYPES_DONE`, so the editor can list it):
 
-The program that embeds the engine registers the generator for a world
-(or part of one), marks which zones are generated before anything
-streams, and gives spawned objects their components as they appear. The
-whole program, including `main`, is `docs/manual/snippets/worlds-generator.c`;
-the C API is in `kly/zonegen.h` and `kly/runtime.h`
-([C API](reference/api)).
+```c
+ctx->api->zone_generator_register(ctx, &(KlyZoneGenDesc){
+    .name = "ruins", .world_key = "Ruins", .whole_world = true,
+    .version = RUINS_VERSION, .generate = ruins_generate });
+```
+
+Unloading or reloading the module unregisters it. The parameters live in
+the world: in **World Settings > Generator**, set **Name** to the
+generator's name and **Parameters** to what it reads, as `name=value`
+pairs (`pillars=12 size=32.0`). They are saved as the world file's
+`generator` node.
+
+## Run it
+
+- **In the game.** In **Zone Settings**, tick **Generated in the game**.
+  The world file marks the zone, so the game knows before the zone
+  streams in, runs the generator on a background thread and places what
+  it made at the start of the next tick, next to anything you placed by
+  hand.
+- **Baked in the editor.** Press **Generate** in Zone Settings. The editor
+  saves, runs the generator for that zone in a separate process (building
+  your modules first), and puts what it made into the zone as ordinary
+  content you can edit: objects as entities, tiles as manual tiles. It is
+  one undo step; generating again replaces what the last bake made.
+  With **Generate new zones** ticked in World Settings, every zone you
+  create in that world is baked at once.
 
 Spawned objects arrive with an ID, a name (the spawn's type) and a
-position; the host's spawn hook adds the rest (a model, a collider, your
-scripts' components):
+position; your module's systems give them the rest (a model, a collider).
+A program that embeds the engine can do it in a spawn hook instead, as
+`docs/manual/snippets/worlds-generator.c` does:
 
 :::snippet snippets/worlds-generator.c#spawn
 :::
@@ -94,14 +112,18 @@ solved from both zones' seeds. The world's tileset must fit its cells.
 - A generator runs once per cell. For a zone of several cells, mix the
   cell into the spawn IDs so cells don't repeat each other.
 - The engine records which generator version made a zone, but doesn't
-  regenerate zones when the version changes.
+  regenerate zones when the version changes, and the editor bakes only
+  when you press Generate (or create a zone).
+- World Settings edits one generator per world; more (each for a region
+  of cells) need the world file edited by hand.
 
 ## Troubleshooting
 
 | You see | What to do |
 | --- | --- |
 | *stream: generate failed for zone ...* in the log | The generator returned `false` (in the example, a tile solve that failed). The zone doesn't load. |
-| Nothing is generated | The zone wasn't marked as generated before the game started, or the generator is registered for another world key. |
+| Nothing is generated | **Generated in the game** isn't ticked for the zone, the module didn't load (see the Problems panel), or the generator is registered for another world key. |
+| *The generator failed (or none is registered for this world)* | Generate found no generator for the zone's cells, or it returned `false`. Check the name and world key it registers with. |
 | Objects move between runs | Something depends on more than the input: a global, the clock, or random numbers drawn in an unfixed order. |
 
 ## Next

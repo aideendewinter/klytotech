@@ -99,6 +99,7 @@ struct KlyProject {
     WorldVec worlds;
     StrVec modules;
     KlyProjectContent content;
+    KlyProjectStreaming streaming;
     KlyVec(PairRec) pairs;
     KlyZoneKey start_zone;
     uint64_t player_character;  /* .kchar asset GUID, 0 = none */

@@ -266,6 +266,10 @@ static void extract(KlyEditor *ed) {
     s->view = ed_viewport_view(ed);
     s->proj = ed_viewport_proj(ed);
     s->cam_pos = ed->vp.cam.pos;
+    s->cam_rot = kly_quat_look_rotation(cam_forward(&ed->vp.cam), kly_v3(0, 1, 0));
+    s->near_m = 0.1f;
+    s->world = NULL;
+    kly_vec_clear(&s->portals);
     s->clear = th(ed)->colors[ED_COL_VIEWPORT_BG];
     s->accent = th(ed)->colors[ED_COL_ACCENT];
     s->tint_full = th(ed)->colors[ED_COL_TIER_FULL];
@@ -365,6 +369,9 @@ static void extract(KlyEditor *ed) {
     s->env_set = true;
     if (s->lights.len > 1) qsort(s->lights.data, s->lights.len, sizeof(EdSceneLight), light_guid_cmp);
     if (s->probes.len > 1) qsort(s->probes.data, s->probes.len, sizeof(EdSceneProbe), probe_guid_cmp);
+    s->world = w;
+    s->anchor = ed->zones.anchor;
+    ed_portal_surfaces(ed, &s->portals);
     KlyDVec3 o = ed_active_origin(ed);
     s->cam_world = kly_dv3(o.x + s->cam_pos.x, o.y + s->cam_pos.y, o.z + s->cam_pos.z);
 }

@@ -35,6 +35,8 @@ void ed_zones_fini(KlyEditor *ed) {
         }
     }
     kly_vec_free(&ed->zones.resident);
+    kly_vec_free(&ed->zones.marked);
+    kly_vec_free(&ed->zones.gone);
     memset(&ed->zones, 0, sizeof ed->zones);
 }
 
@@ -233,6 +235,7 @@ KlyZoneKey ed_zones_materialize_active(KlyEditor *ed) {
     }
     ed_zones_refresh(ed);
     ed_toast(ed, "Created zone on first edit");
+    ed_gen_zone_created(ed, key);
     return key;
 }
 
@@ -303,6 +306,7 @@ uint32_t ed_zones_adopt_raw(KlyEditor *ed) {
 
 bool ed_zones_save_all(KlyEditor *ed) {
     bool ok = true;
+    ed_zonecells_flush(ed); /* files of zones merged or split away */
     kly_vec_foreach(EdResident, r, &ed->zones.resident) {
         if (!r->loaded) continue;
         KlyWorld *w = NULL;
@@ -554,6 +558,7 @@ KlyZoneKey ed_zones_edit_at(KlyEditor *ed, KlyDVec3 p, bool create) {
     char id[KLY_ZONE_ID_MAX];
     kly_zone_id_format(cell, id, sizeof id);
     ed_toast(ed, "Created zone %s for the tiles reaching into it", id);
+    ed_gen_zone_created(ed, z);
     return z;
 }
 

@@ -1788,7 +1788,7 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
     if (rt->desc.audio) rt->audio = kly_audio_create(&(KlyAudioDesc){ 0 });
     rt_game_api_init(rt);
     rt->modules = kly_module_host_create(&(KlyModuleHostDesc){ .ecs = rt->ecs, .first_module_id = RT_GAME_MODULE_BASE,
-                                                               .user = &rt->game_api });
+                                                               .user = &rt->game_api, .zone_generators = rt->zonegen });
 
     rt->portals = kly_portal_system_create(&(KlyPortalSystemDesc){
         .project = rt->project, .physics = portal_physics, .resolve_face = rt->assets ? portal_face : NULL,
@@ -1800,7 +1800,15 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
         kly_terrain_register_foliage_section(rt->project, &rt->terrain_section);
         break;
     }
-    KlyStreamDesc sd = { .project = rt->project, .jobs = rt->io, .presentation = rt->render != NULL };
+    /* The project's streaming settings (project.kproj; 0 = the streamer's default). */
+    KlyProjectStreaming ps = kly_project_streaming(rt->project);
+    KlyStreamDesc sd = { .project = rt->project, .jobs = rt->io, .presentation = rt->render != NULL,
+                         .max_inflight = ps.max_inflight, .prediction_s = ps.prediction_s,
+                         .view_distance_m = ps.view_distance_m, .hlod_error_m = ps.hlod_error_m,
+                         .sse_threshold_px = ps.sse_threshold_px, .fade_s = ps.fade_s,
+                         .budget_full = (size_t)ps.budget_full_mb << 20, .budget_prefetch = (size_t)ps.budget_prefetch_mb << 20,
+                         .budget_lod = (size_t)ps.budget_lod_mb << 20 };
+    rt->hlod_sse_base = ps.sse_threshold_px;
     rt_loader_init(rt, &sd.loader);
     rt->stream = kly_stream_create(&sd);
     rt_save_init(rt);

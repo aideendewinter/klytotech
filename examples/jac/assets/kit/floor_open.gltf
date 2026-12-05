@@ -1,0 +1,25 @@
+{
+  "asset": {"version": "2.0", "generator": "klyto-example-jac"},
+  "scene": 0,
+  "scenes": [{"nodes": [0]}],
+  "nodes": [{"name": "floor_open", "mesh": 0}],
+  "meshes": [{"name": "floor_open", "primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2}, "indices": 3, "material": 0}]}],
+  "materials": [
+    {"name": "floorboards", "pbrMetallicRoughness": {"baseColorFactor": [0.95, 0.92, 0.9, 1.0], "baseColorTexture": {"index": 0}, "metallicFactor": 0.0, "roughnessFactor": 0.74}}
+  ],
+  "textures": [{"source": 0}],
+  "images": [{"uri": "textures/planks.png"}],
+  "accessors": [
+    {"bufferView": 0, "componentType": 5126, "count": 24, "type": "VEC3", "min": [-1.85, 0.0, -1.85], "max": [1.85, 0.2, 1.85]},
+    {"bufferView": 1, "componentType": 5126, "count": 24, "type": "VEC3"},
+    {"bufferView": 2, "componentType": 5126, "count": 24, "type": "VEC2"},
+    {"bufferView": 3, "componentType": 5125, "count": 36, "type": "SCALAR"}
+  ],
+  "bufferViews": [
+    {"buffer": 0, "byteOffset": 0, "byteLength": 288},
+    {"buffer": 0, "byteOffset": 288, "byteLength": 288},
+    {"buffer": 0, "byteOffset": 576, "byteLength": 192},
+    {"buffer": 0, "byteOffset": 768, "byteLength": 144}
+  ],
+  "buffers": [{"byteLength": 912, "uri": "data:application/octet-stream;base64,zczsvwAAAADNzOy/zczsv83MTD7NzOy/zczsv83MTD7NzOw/zczsvwAAAADNzOw/zczsPwAAAADNzOy/zczsP83MTD7NzOy/zczsP83MTD7NzOw/zczsPwAAAADNzOw/zczsvwAAAADNzOy/zczsvwAAAADNzOw/zczsPwAAAADNzOw/zczsPwAAAADNzOy/zczsv83MTD7NzOy/zczsv83MTD7NzOw/zczsP83MTD7NzOw/zczsP83MTD7NzOy/zczsvwAAAADNzOy/zczsPwAAAADNzOy/zczsP83MTD7NzOy/zczsv83MTD7NzOy/zczsvwAAAADNzOw/zczsPwAAAADNzOw/zczsP83MTD7NzOw/zczsv83MTD7NzOw/AACAvwAAAAAAAAAAAACAvwAAAAAAAAAAAACAvwAAAAAAAAAAAACAvwAAAAAAAAAAAACAPwAAAAAAAAAAAACAPwAAAAAAAAAAAACAPwAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAIC/AAAAAAAAAAAAAIC/AAAAAAAAAAAAAIC/AAAAAAAAAAAAAIC/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/zcxsvwAAAADNzGy/zczMvc3MbD/NzMy9zcxsPwAAAADNzGy/AAAAAM3MbL/NzMy9zcxsP83MzL3NzGw/AAAAAM3MbL/NzGy/zcxsv83MbD/NzGw/zcxsP83MbD/NzGy/zcxsv83MbL/NzGy/zcxsP83MbD/NzGw/zcxsP83MbL/NzGy/AAAAAM3MbD8AAAAAzcxsP83MzL3NzGy/zczMvc3MbL8AAAAAzcxsPwAAAADNzGw/zczMvc3MbL/NzMy9AAAAAAIAAAABAAAAAAAAAAMAAAACAAAABAAAAAUAAAAGAAAABAAAAAYAAAAHAAAACAAAAAoAAAAJAAAACAAAAAsAAAAKAAAADAAAAA0AAAAOAAAADAAAAA4AAAAPAAAAEAAAABIAAAARAAAAEAAAABMAAAASAAAAFAAAABUAAAAWAAAAFAAAABYAAAAXAAAA"}]
+}
