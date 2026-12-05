@@ -95,10 +95,11 @@ say which Klytotech version you used and where its source is.
 
 **A game that started from the example project.** Your changes and
 additions are yours. The example's architecture kit (its walls, floors,
-doors, lamps and paintings) is under the engine's licence with the linking
-exception, so you can use it in your game under any licence. The
-furniture packs are CC0. Keep the example's `CREDITS.md` entries for what
-you kept.
+doors, lamps and paintings) is part of Klytotech and shares its licence
+and exception: ship it in your game the way you ship the engine (the kit
+itself stays under the GPL, and its source is Klytotech's). The furniture
+packs are CC0. Keep the example's `CREDITS.md` entries for what you
+kept.
 
 **Starter content.** The packs **File > Add Starter Content...** copies
 into your project are free to use in your games under any licence; adding
