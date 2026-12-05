@@ -1170,3 +1170,31 @@ KLY_TEST(kgui_edit_bidi_caret_rtl_paragraph) {
     }
     fx_free(&b.f);
 }
+
+static bool fake_image(void *user, const char *path, uint32_t *texture, float *w, float *h) {
+    (*(int *)user)++;
+    if (strcmp(path, "ui/logo.png") != 0) return false;
+    *texture = 42;
+    *w = 64;
+    *h = 32;
+    return true;
+}
+
+/* image="path" goes through the host's resolver: its texture and natural
+ * size lay the image out; an unknown path stays empty. */
+KLY_TEST(kgui_image_path_resolver) {
+    Fixture f = fx_make();
+    int calls = 0;
+    kly_gui_set_image_resolver(f.ui, fake_image, &calls);
+    KlyEntity r = kui(&f, "box align-items=\"start\" {\n image id=\"logo\" image=\"ui/logo.png\"\n"
+                          " image id=\"gone\" image=\"ui/none.png\" }");
+    KLY_REQUIRE(r);
+    kly_gui_update(f.ui, 0);
+    KLY_EXPECT_EQ_INT(calls, 2);
+    KlyGuiRect lr = kly_gui_rect(f.ui, by_id(&f, r, "logo"));
+    KLY_EXPECT_NEAR(lr.w, 64, 1e-4);
+    KLY_EXPECT_NEAR(lr.h, 32, 1e-4);
+    KlyGuiRect gr = kly_gui_rect(f.ui, by_id(&f, r, "gone"));
+    KLY_EXPECT_NEAR(gr.w, 0, 1e-4);
+    fx_free(&f);
+}

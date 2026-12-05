@@ -429,7 +429,7 @@ static void open_clip(EdAnim *a, const KlyTimelineTrack *tr, const KlyTimelineCl
     kly_editor_show_panel(a->ed, "Dope Sheet", true);
 }
 
-void ed_anim_timeline_panel(KlyEditor *ed, void *user) {
+static void ed_anim_timeline_panel_body(KlyEditor *ed, void *user) {
     (void)user;
     EdAnim *a = ed_anim(ed);
     if (!a) return;
@@ -1189,4 +1189,11 @@ bool kly_editor_timeline_edit(KlyEditor *ed, const char *label, bool (*fn)(KlyTi
     bool ok = fn(open_tl(a), user);
     tl_end(a);
     return ok;
+}
+
+/* The panel's own property rows read like the Inspector's. */
+void ed_anim_timeline_panel(KlyEditor *ed, void *user) {
+    ed_kui_humanise_labels(true);
+    ed_anim_timeline_panel_body(ed, user);
+    ed_kui_humanise_labels(false);
 }

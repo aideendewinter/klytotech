@@ -181,6 +181,25 @@ static bool game_file(const KlyGameBuildResult *r, const char *rel) {
     return ok;
 }
 
+static bool game_has(const KlyGameBuildResult *r, const char *rel) {
+    KlyStrBuf p = { 0 };
+    kly_path_join(&p, kly_sb_cstr(&r->game_dir), rel);
+    bool ok = kly_fs_exists(kly_sb_cstr(&p));
+    kly_sb_free(&p);
+    return ok;
+}
+
+/* The licences' index lists the mingw-w64 notice. */
+static bool readme_names_mingw(const KlyGameBuildResult *r) {
+    KlyStrBuf p = { 0 };
+    kly_path_join(&p, kly_sb_cstr(&r->game_dir), "licenses/third-party/README.txt");
+    char *text = kly_fs_read(kly_sb_cstr(&p), NULL);
+    bool named = text && strstr(text, "mingw-w64.txt") != NULL;
+    kly_free(text);
+    kly_sb_free(&p);
+    return named;
+}
+
 /* ---- tests ---- */
 
 KLY_TEST(gamebuild_names_targets_and_titles) {
@@ -283,7 +302,10 @@ KLY_TEST_SLOW(gamebuild_example_runs_cooked_without_toolchain_and_replays_the_so
     KLY_EXPECT(game_file(&r, "licenses/third-party/freetype.txt"));
     KLY_EXPECT(game_file(&r, "licenses/third-party/freetype-FTL.txt"));
     KLY_EXPECT(game_file(&r, "licenses/third-party/msdfgen.txt"));
-    KLY_EXPECT(game_file(&r, "licenses/third-party/mingw-w64.txt"));
+    /* the mingw-w64 runtime is in Windows games only: its notice and index line too */
+    bool windows = kly_build_target_host() == KLY_BUILD_WINDOWS_X64;
+    KLY_EXPECT(game_has(&r, "licenses/third-party/mingw-w64.txt") == windows);
+    KLY_EXPECT(readme_names_mingw(&r) == windows);
     KLY_EXPECT(game_file(&r, "data/" KLY_SETTINGS_DEFAULT_FILE));
     KLY_EXPECT(!game_file(&r, "data/settings.user"));
     KLY_EXPECT_EQ_INT(count_sources(kly_sb_cstr(&r.game_dir), ""), 0);
@@ -397,7 +419,9 @@ KLY_TEST_SLOW(gamebuild_example_cross_builds_for_the_other_target) {
         KLY_EXPECT(is_elf_x64(kly_sb_cstr(&mod)));
     }
     KLY_EXPECT_EQ_INT(count_sources(kly_sb_cstr(&r.game_dir), ""), 0);
-    KLY_EXPECT(game_file(&r, "licenses/third-party/mingw-w64.txt")); /* Windows builds link its runtime */
+    /* Windows builds link its runtime; Linux builds don't */
+    KLY_EXPECT(game_has(&r, "licenses/third-party/mingw-w64.txt") == (other == KLY_BUILD_WINDOWS_X64));
+    KLY_EXPECT(readme_names_mingw(&r) == (other == KLY_BUILD_WINDOWS_X64));
     KLY_EXPECT(game_file(&r, "licenses/third-party/msdfgen.txt"));
     /* the manifest names the target; this system's player refuses it */
     kly_path_join(&data, kly_sb_cstr(&r.game_dir), "data");

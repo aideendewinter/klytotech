@@ -234,6 +234,9 @@ struct KlyGuiCtx {
     KlyVec(CustomEntry) customs;
     /* localization */
     const KlyGuiStrings *strings;
+    /* image="path" of image nodes (kly_gui_set_image_resolver) */
+    KlyGuiImageFn image_fn;
+    void *image_user;
     /* bindings */
     KlyVec(Binding) bindings;
     KlyQuery *name_query;

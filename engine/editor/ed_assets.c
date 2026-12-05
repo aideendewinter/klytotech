@@ -75,6 +75,11 @@ typedef struct FailedCook {
 
 enum { BLEND_IDLE, BLEND_RUNNING, BLEND_DONE };
 
+typedef struct EdDrop {
+    char rel[320]; /* the model, relative to assets/ */
+    float x, y;    /* where it was dropped */
+} EdDrop;
+
 struct EdAssets {
     KlyAssetDb *db;
     KlyJobSystem *jobs;
@@ -91,6 +96,10 @@ struct EdAssets {
     KlyPathList scripts;       /* scripts/ *.c, sorted, looked at every second or so */
     KlyPathList files;         /* ui/ and tilesets/ files (project-relative), sorted, polled with them */
     uint32_t scripts_poll;
+    /* models dropped on the viewport from the OS, placed once cooked */
+    KlyVec(EdDrop) drops;
+    char blender[512];         /* the editor's Blender preference ("" = detected) */
+    char blender_run[512];     /* the one the export thread runs (copied at its start) */
     /* panel */
     char folder[256];
     char search[96];
@@ -105,7 +114,8 @@ struct EdAssets {
 
 static void blend_export_run(void *arg) {
     EdAssets *a = arg;
-    kly_module_export_blends(a->root, NULL, NULL); /* logs what it exported and what failed */
+    KlyBlendExport opt = { .blender = a->blender_run };
+    kly_module_export_blends(a->root, &opt, NULL); /* logs what it exported and what failed */
     atomic_store(&a->blend_state, BLEND_DONE);
 }
 
@@ -126,12 +136,18 @@ static bool blend_busy(EdAssets *a) {
 
 static void blend_start(EdAssets *a) {
     if (blend_busy(a)) return;
+    snprintf(a->blender_run, sizeof a->blender_run, "%s", a->blender);
     atomic_store(&a->blend_state, BLEND_RUNNING);
     if (!kly_thread_start(&a->blend_thread, "editor-blend", blend_export_run, a, KLY_THREAD_PRIORITY_LOW)) {
         atomic_store(&a->blend_state, BLEND_IDLE);
         kly_log_warn("editor: no thread for the .blend export; exporting now");
-        kly_module_export_blends(a->root, NULL, NULL);
+        blend_export_run(a);
+        atomic_store(&a->blend_state, BLEND_IDLE);
     }
+}
+
+void ed_asset_set_blender(EdAssets *a, const char *path) {
+    if (a) snprintf(a->blender, sizeof a->blender, "%s", path ? path : "");
 }
 
 uint32_t ed_asset_blend_exports(const KlyEditor *ed) { return ed->assets ? ed->assets->blend_runs : 0; }
@@ -154,6 +170,7 @@ EdAssets *ed_asset_db_open(KlyEditor *ed) {
     kly_shader_graph_set_shipped_dir(kly_sb_cstr(&shaders)); /* committed with the project */
     kly_sb_free(&shaders);
     a->root = kly_strdup(ed->root);
+    ed_asset_set_blender(a, ed->blender);
     a->db = kly_assets_open(&(KlyAssetDbDesc){ .project_dir = ed->root, .jobs = a->jobs });
     if (a->db) {
         while (kly_assets_next_event(a->db, &(KlyAssetEvent){ 0 })) {
@@ -175,6 +192,7 @@ void ed_asset_db_close(EdAssets *a) {
     if (a->db) kly_assets_close(a->db); /* waits for cooks in flight */
     kly_jobs_destroy(a->jobs);
     kly_vec_free(&a->failed);
+    kly_vec_free(&a->drops);
     kly_fs_list_free(&a->scripts);
     kly_fs_list_free(&a->files);
     kly_free(a);
@@ -235,6 +253,8 @@ static uint32_t drain_events(KlyEditor *ed) {
     return n;
 }
 
+static void place_drops(KlyEditor *ed);
+
 void ed_asset_db_update(KlyEditor *ed) {
     EdAssets *a = ed->assets;
     if (!a || !a->db) return;
@@ -249,6 +269,7 @@ void ed_asset_db_update(KlyEditor *ed) {
     }
     drain_events(ed);
     ed_gpu_set_assets(ed->gpu, a->db, a->generation);
+    place_drops(ed);
 }
 
 uint32_t kly_editor_assets_poll(KlyEditor *ed) {
@@ -668,6 +689,72 @@ void ed_asset_drop_target(KlyEditor *ed) {
     igEndDragDropTarget();
 }
 
+/* ---- files dropped from the OS ---- */
+
+static bool model_ext(KlyStr ext) {
+    return kly_str_eq_c(ext, "gltf") || kly_str_eq_c(ext, "glb") || kly_str_eq_c(ext, "blend");
+}
+
+static bool over_viewport(const KlyEditor *ed, float x, float y) {
+    return ed->vp.w > 0 && x >= ed->vp.x && y >= ed->vp.y && x < ed->vp.x + ed->vp.w && y < ed->vp.y + ed->vp.h;
+}
+
+bool kly_editor_drop_file(KlyEditor *ed, const char *path, float x, float y) {
+    EdAssets *a = ed->assets;
+    if (!ed->project || !a || !path || !path[0]) return false;
+    KlyPathList rel = { 0 };
+    const char *one[1] = { path };
+    uint32_t n = ed_import_assets_to(ed, one, 1, a->folder, &rel);
+    KlyStr ext = kly_path_extension(kly_str(path));
+    if (n && rel.len && model_ext(ext) && over_viewport(ed, x, y) && a->drops.len < 16) {
+        EdDrop d = { .x = x, .y = y };
+        if (kly_str_eq_c(ext, "blend")) { /* the export's model, in <file>.blend.export/ */
+            snprintf(d.rel, sizeof d.rel, "%s.export/", rel.data[0]);
+        } else {
+            snprintf(d.rel, sizeof d.rel, "%s", rel.data[0]);
+        }
+        kly_vec_push(&a->drops, d);
+    }
+    if (n) ed_toast(ed, "Imported %s", rel.len ? rel.data[0] : path);
+    else ed_toast(ed, "Could not import %s", path);
+    kly_fs_list_free(&rel);
+    return n > 0;
+}
+
+uint32_t kly_editor_drops_pending(const KlyEditor *ed) { return ed->assets ? ed->assets->drops.len : 0; }
+
+/* Places each dropped model whose cook has finished (a failed one is
+ * dropped from the list with a message). */
+static void place_drops(KlyEditor *ed) {
+    EdAssets *a = ed->assets;
+    for (uint32_t i = 0; i < a->drops.len;) {
+        EdDrop *d = &a->drops.data[i];
+        KlyAssetRef ref = 0;
+        size_t dl = strlen(d->rel);
+        if (dl && d->rel[dl - 1] == '/') { /* a folder: its first model */
+            KlyAssetInfo m;
+            for (uint32_t k = 0, n = kly_assets_count(a->db); k < n && !ref; k++)
+                if (kly_assets_at(a->db, k, &m) && m.type == KLY_ASSET_MODEL && !strncmp(m.path, d->rel, dl)) ref = m.ref;
+        } else {
+            ref = kly_assets_find(a->db, d->rel);
+        }
+        KlyAssetInfo info;
+        if (!ref || !kly_assets_info(a->db, ref, &info) || info.cook_state == KLY_COOK_QUEUED ||
+            info.cook_state == KLY_COOK_NONE) {
+            i++;
+            continue;
+        }
+        if (info.cook_state == KLY_COOK_READY && info.type == KLY_ASSET_MODEL) {
+            KlyVec3 ro, rd;
+            ed_viewport_ray(ed, d->x, d->y, &ro, &rd);
+            kly_editor_place_asset(ed, ref, ed_surface_point(ed, ro, rd));
+        } else {
+            ed_toast(ed, "%s didn't cook: not placed", d->rel);
+        }
+        kly_vec_remove_at(&a->drops, i);
+    }
+}
+
 /* ---- panel ---- */
 
 static const char *type_label(KlyAssetType t) {
@@ -884,7 +971,7 @@ bool ed_open_project_file(KlyEditor *ed, const char *rel) {
     kly_path_join(&abs, ed->root, rel);
     bool ok = false;
     const char *panel = NULL;
-    if (ext_is(ext, "kui") || ext_is(ext, "kstyle")) {
+    if (ext_is(ext, "kui") || ext_is(ext, "kstyle") || ext_is(ext, "kstrings")) {
         ok = kly_editor_ui_open_file(ed, rel);
         panel = "UI Layout"; /* also when it was open already */
     } else if (ext_is(ext, "kfx") && in_assets) {
@@ -944,7 +1031,7 @@ static void open_asset(KlyEditor *ed, const KlyAssetInfo *info) {
 
 /* ui/ and tilesets/ files (project-relative), for their tiles. */
 static void list_project_files(KlyEditor *ed, KlyPathList *out) {
-    static const char *const dirs[] = { "ui", "tilesets" };
+    static const char *const dirs[] = { "ui", "ui/strings", "tilesets" };
     for (uint32_t d = 0; d < KLY_ARRAY_COUNT(dirs); d++) {
         KlyStrBuf dir = { 0 };
         kly_path_join(&dir, ed->root, dirs[d]);
@@ -952,7 +1039,7 @@ static void list_project_files(KlyEditor *ed, KlyPathList *out) {
         if (kly_fs_list(kly_sb_cstr(&dir), &names)) {
             kly_vec_foreach(char *, n, &names) {
                 KlyStr x = kly_path_extension(kly_str(*n));
-                if ((*n)[0] == '.' || !(ext_is(x, "kui") || ext_is(x, "kstyle") || ext_is(x, "ktiles"))) continue;
+                if ((*n)[0] == '.' || !(ext_is(x, "kui") || ext_is(x, "kstyle") || ext_is(x, "kstrings") || ext_is(x, "ktiles"))) continue;
                 char rel[300];
                 snprintf(rel, sizeof rel, "%s/%s", dirs[d], *n);
                 kly_vec_push(out, kly_strdup(rel));

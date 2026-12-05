@@ -73,6 +73,12 @@ static bool cmd_create(KlyEditor *ed, void *u) {
     if (e) ed_place_entity(ed, e, p, NULL);
     return e != 0;
 }
+static bool cmd_blender(KlyEditor *ed, void *u) {
+    (void)u;
+    ed->blender_prefs = true;
+    return true;
+}
+
 static bool cmd_theme(KlyEditor *ed, void *u) {
     (void)u;
     ed->light = !ed->light;
@@ -193,6 +199,7 @@ void ed_builtin_commands(KlyEditor *ed) {
     reg(ed, "tools.rotate", KUI_ICON_ROTATE "  Rotate", "Tools", "E", cmd_gizmo, (void *)(intptr_t)ED_GIZMO_ROTATE, KLY_KEY_E, 0);
     reg(ed, "tools.scale", KUI_ICON_SCALE "  Scale", "Tools", "R", cmd_gizmo, (void *)(intptr_t)ED_GIZMO_SCALE, KLY_KEY_R, 0);
     reg(ed, "view.toggle_theme", "Toggle Light / Dark", "Tools", NULL, cmd_theme, NULL, 0, 0);
+    reg(ed, "tools.blender", "Blender Location...", "Tools", NULL, cmd_blender, NULL, 0, 0);
     reg(ed, "view.reset_layout", "Reset Layout", "Tools", NULL, cmd_layout_reset, NULL, 0, 0);
     reg(ed, "help.script_api", KUI_ICON_FILE "  Script API Docs", "Tools", NULL, cmd_script_docs, NULL, 0, 0);
     static const char *panels[][2] = {

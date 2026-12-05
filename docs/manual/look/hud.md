@@ -190,10 +190,68 @@ pass down to the widgets inside. A slider draws its track in
 A binding whose entity or component doesn't exist yet (before the player
 appears, say) waits: the text stays empty until it does.
 
+## What a widget does
+
+Under **Behaviour**, UI Layout lists the widget's runtime settings for its
+type, each with its own control:
+
+- every widget: **On click** (an action name your script reads),
+  **Hidden**, **Disabled**, **Focusable**, **Toggle**, **Checked** and the
+  **Focus up / down / left / right** targets (`#id`) for keyboard and
+  gamepad;
+- a slider: **Min**, **Max**, **Value** and **Step**;
+- an image: **Image**, picked from the project's image assets, and the
+  part of it to show (**U0** to **V1**);
+- a text, button or edit field: **Loc key**, the text's key in the string
+  tables (below); an edit field also has **Max length**.
+
+## Translations
+
+The text of a widget with a **Loc key** comes from a string table: one
+file per language in `ui/strings/`.
+
+:::steps
+### Make a table
+In UI Layout, click **New strings**, type the language code (`en`, `fr`,
+`pt-BR`) and its name, and click **Create**.
+
+### Add keys
+Type a key such as `menu.play` and click **Add**, then type its text in
+the **Text** column. A second language's table shows the first one's text
+beside each key, with the keys it still lacks.
+:::
+
+UI Preview shows the open table's text. In the game, **Options >
+Interface > Language** picks the language; a key missing from it shows
+the English text (or the first table's), and a key in no table shows
+itself. The file format is in [Reference >
+Formats](reference/formats#kstrings).
+
+## Scripts and the UI
+
+A script can show and hide layouts, read and write widgets and react to
+clicks, with the calls in `kly/script.h`:
+
+```c
+/* in a script's on_update */
+if (kly_ui_clicked(s, "game.pause")) kly_ui_show(s, "pause");   /* ui/pause.kui */
+if (kly_ui_clicked(s, "game.resume")) kly_ui_hide(s, "pause");
+kly_ui_set_text(s, "score", "42");
+float volume = kly_ui_value(s, "volume", 1.0f);                 /* a slider */
+```
+
+A click or a change reaches the scripts on the next tick, and replays
+record it, so a replay plays the same. `kly_open_character_creator` opens
+the player character creator for an entity; when the player presses
+**Done**, the entity has the new look and `kly_character_created` is true
+for one tick. `kly_set_look` gives a character entity the look of a
+`.kchar` asset, and `kly_copy_look` another character's look.
+
 ## Fonts
 
-Put `.ttf` or `.otf` files in the project's `ui/fonts/` folder with your
-file manager (the editor has no command for it yet). The game loads them
+Click **Add font** in UI Layout and pick `.ttf` or `.otf` files: the
+editor copies them into the project's `ui/fonts/` folder (**Import
+Assets** and files dropped on the editor go there too). The game loads them
 all, in file-name order, as one font: each character is drawn with the
 first file that has it, so a Latin font first and a CJK or Arabic font
 after it covers mixed text. Without font files the game uses Inter, which
@@ -207,17 +265,6 @@ right-to-left text works. It stays sharp at any `font-size`.
 the game only has the one made from `ui/fonts/`, so there are no
 per-widget typefaces yet.
 :::
-
-## What the editor can't do yet
-
-- A slider's range is 0 to 1, and the panel has no field for a widget's
-  `min`, `max` or `step`, for `disabled`, or for an image's texture or a
-  button's click action. The Stamina script uses 0 to 1 for that reason.
-- Scripts have no UI calls: a script can't build widgets, react to a
-  button click or open a screen of its own. Drive the HUD through
-  component fields and bindings as above.
-- Translated text (`loc` keys and string tables) isn't loaded from the
-  project yet: a `loc` key shows the key itself.
 
 The `.kui` and `.kstyle` file formats are in [Reference >
 Formats](reference/formats#kui).

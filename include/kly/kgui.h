@@ -565,8 +565,15 @@ void kly_gui_b_bind(KlyGuiBuilder *b, const char *prop, const char *path, const 
  * Node name = kind. Reserved properties: id, class, loc, on-click, disabled,
  * hidden, focusable, toggle, checked, rtl, nav-up/down/left/right ("#id"),
  * bind, bind-prop (text, value, visible, enabled, checked), format, and the
- * per-kind data (texture, u0..v1, min, max, value, step, type, max-len).
+ * per-kind data (image or texture, u0..v1, natural-width, natural-height,
+ * min, max, value, step, type, max-len).
  * Everything else is an inline style property. */
+
+/* image="path" on an image node: an asset path (relative to assets/) the
+ * host turns into a texture id and natural size (0 when unknown). Without
+ * a resolver, or when it fails, the node keeps texture 0 (drawn empty). */
+typedef bool (*KlyGuiImageFn)(void *user, const char *path, uint32_t *texture, float *natural_w, float *natural_h);
+void kly_gui_set_image_resolver(KlyGuiCtx *ctx, KlyGuiImageFn fn, void *user);
 
 /* Returns the first top-level node, KLY_ENTITY_NULL on error (logged). */
 KlyEntity kly_gui_load_kui(KlyGuiCtx *ctx, KlyEntity parent, KlyStr text);

@@ -731,6 +731,57 @@ static void resolve_assets(KlyRuntime *rt, RtChar *c, const KlyCharGates *g) {
     kly_map_clear(&c->recooked);
 }
 
+bool kly_runtime_char_set_look(KlyRuntime *rt, KlyEntity e, uint64_t kchar_asset) {
+    if (!e || !kly_entity_alive(rt->ecs, e) || !rt->assets || !kchar_asset) return false;
+    KlyMappedFile f;
+    if (!kly_assets_map(rt->assets, kchar_asset, &f)) return false;
+    KlyCharGates g;
+    gates_of(rt, &g);
+    KlyCharacter fresh;
+    kly_char_init(&fresh);
+    KlyStrBuf warn = { 0 };
+    bool ok = kly_char_read_cooked(&fresh, f.data, f.size, &g, &warn);
+    kly_cooked_unmap(&f);
+    kly_sb_free(&warn);
+    if (ok) {
+        KlyCharacter *dst = kly_ensure(rt->ecs, e, KlyCharacter);
+        kly_char_copy(dst, &fresh);
+        KlyCharacterAsset *ca = kly_ensure(rt->ecs, e, KlyCharacterAsset);
+        ca->asset = kchar_asset;
+        ca->loaded = kly_char_hash(dst);
+    }
+    kly_char_fini(&fresh);
+    return ok;
+}
+
+bool kly_runtime_char_copy_look(KlyRuntime *rt, KlyEntity dst, KlyEntity src) {
+    const KlyCharacter *from = src ? kly_get(rt->ecs, src, KlyCharacter) : NULL;
+    if (!from || !dst || !kly_entity_alive(rt->ecs, dst) || dst == src) return from && dst == src;
+    KlyCharacter copy;
+    kly_char_init(&copy);
+    kly_char_copy(&copy, from); /* from may move when dst gets the component */
+    kly_char_copy(kly_ensure(rt->ecs, dst, KlyCharacter), &copy);
+    kly_char_fini(&copy);
+    kly_remove(rt->ecs, dst, KlyCharacterAsset); /* its own look now */
+    return true;
+}
+
+bool rt_char_apply_text(KlyRuntime *rt, uint64_t guid, const char *text) {
+    KlyEntity e = kly_entity_by_guid(rt->ecs, guid);
+    if (!e || !text) return false;
+    KlyCharGates g;
+    gates_of(rt, &g);
+    KlyCharacter c;
+    kly_char_init(&c);
+    bool ok = kly_char_read_kdl(&c, kly_str(text), &g, NULL);
+    if (ok) {
+        kly_char_copy(kly_ensure(rt->ecs, e, KlyCharacter), &c);
+        kly_remove(rt->ecs, e, KlyCharacterAsset);
+    }
+    kly_char_fini(&c);
+    return ok;
+}
+
 void rt_char_schedule(KlyRuntime *rt) {
     RtChar *c = rt->char_bakes;
     if (!c) return;

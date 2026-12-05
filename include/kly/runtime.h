@@ -356,7 +356,10 @@ typedef struct KlyRuntimeDesc {
     uint64_t world_seed;        /* designer RNG world seed; 0 = the start world's seed */
     /* the player's settings, loaded at start over the project's
      * KLY_SETTINGS_DEFAULT_FILE and saved whenever they change (at a frame
-     * boundary, and on destroy); NULL = <project>/settings.user, "" = none */
+     * boundary, and on destroy); NULL = <project>/settings.user, "" = none.
+     * A tick never writes files: a game that drives the simulation with
+     * kly_runtime_tick alone (no frames) calls kly_runtime_save_settings
+     * when it wants them on disk before it exits. */
     const char *settings_path;
     const char *input_path;     /* NULL = <project>/input.kdl (default map if missing); "" = default */
     bool assets;                /* open the asset database (implied by renderer, and by terrain
@@ -412,6 +415,10 @@ KlyStreamer *kly_runtime_streamer(const KlyRuntime *rt);
 KlySave *kly_runtime_save_state(const KlyRuntime *rt);
 KlyAgents *kly_runtime_agents(const KlyRuntime *rt);
 KlySettings *kly_runtime_settings(const KlyRuntime *rt);
+/* Writes the player's settings to KlyRuntimeDesc.settings_path now if they
+ * changed since the last write (what a frame boundary and destroy do).
+ * True when the file holds them (also when nothing changed). */
+bool kly_runtime_save_settings(KlyRuntime *rt);
 KlyPhysics *kly_runtime_physics(const KlyRuntime *rt);
 /* The physics world of a resident world, or NULL. */
 KlyPhysicsWorld *kly_runtime_physics_world(const KlyRuntime *rt, const KlyWorld *w);
@@ -476,6 +483,18 @@ typedef struct KlyRuntimeCharStats {
     uint32_t creases;         /* weight edits that moved garments in creases in place (presentation) */
 } KlyRuntimeCharStats;
 KlyRuntimeCharStats kly_runtime_char_stats(const KlyRuntime *rt);
+/* A built character's look swapped in a tick: from a .kchar asset (the
+ * entity keeps a KlyCharacterAsset naming it) or copied from another
+ * character entity. Re-baked like any change (the next tick shows it). */
+bool kly_runtime_char_set_look(KlyRuntime *rt, KlyEntity e, uint64_t kchar_asset);
+bool kly_runtime_char_copy_look(KlyRuntime *rt, KlyEntity dst, KlyEntity src);
+/* The player character creator (kly/char_creator.h) over the game UI for
+ * entity e, starting from its look: Done applies the result to e at the
+ * start of the next tick (a KLY_GAME_UI_CHARACTER event, recorded with a
+ * session like other UI events), Cancel changes nothing. One at a time;
+ * false without ui or when one is open. */
+bool kly_runtime_char_creator(KlyRuntime *rt, KlyEntity e);
+bool kly_runtime_char_creator_open(const KlyRuntime *rt);
 /* Hot reload of assets: scan, cook and collect (the frame boundary does
  * this every 30 frames with KlyRuntimeDesc.hot_reload); re-cooked
  * character assets refresh the characters that use them. Returns the
@@ -602,6 +621,38 @@ typedef struct KlyGameHit {
     float distance;
 } KlyGameHit;
 
+/* A game UI event as a tick sees it (KlyGameApi.ui_event): what the player
+ * did in the UI since the last tick, delivered at the start of the next
+ * (one tick's callbacks see it). Clicks, value changes (sliders, toggles,
+ * list selection), Enter in an edit, edit text changes. Recorded with a
+ * session and replayed from it, so ticks see the same events. */
+typedef enum KlyGameUiEventType {
+    KLY_GAME_UI_CLICK,
+    KLY_GAME_UI_CHANGED,
+    KLY_GAME_UI_SUBMIT,
+    KLY_GAME_UI_TEXT,
+    /* the character creator closed (kly_runtime_char_creator): id is the
+     * entity's GUID in hex, value 1 when Done (its look is the result by
+     * the time the tick sees this) or 0 when cancelled */
+    KLY_GAME_UI_CHARACTER,
+} KlyGameUiEventType;
+typedef struct KlyGameUiEvent {
+    uint32_t type;       /* KlyGameUiEventType */
+    const char *id;      /* the widget's id ("" none) */
+    const char *action;  /* its on-click ("" none) */
+    float value;         /* CHANGED: slider value, 1 / 0 for a toggle, list index */
+    const char *text;    /* SUBMIT, TEXT: the edit's text ("" otherwise) */
+} KlyGameUiEvent;
+/* What KlyGameApi.ui_set and ui_get address on a widget. */
+typedef enum KlyGameUiProp {
+    KLY_GAME_UI_PROP_TEXT,    /* text, button, edit (ui_set: text) */
+    KLY_GAME_UI_PROP_LOC,     /* a string table key shown instead (ui_set: text) */
+    KLY_GAME_UI_PROP_VALUE,   /* slider */
+    KLY_GAME_UI_PROP_VISIBLE, /* 1 / 0 */
+    KLY_GAME_UI_PROP_ENABLED,
+    KLY_GAME_UI_PROP_CHECKED,
+} KlyGameUiProp;
+
 typedef struct KlyGameApi {
     uint32_t size, version;
     KlyRuntime *rt;
@@ -658,6 +709,22 @@ typedef struct KlyGameApi {
     bool (*raycast)(const KlyRuntime *rt, KlyEntity from, KlyVec3 origin, KlyVec3 dir, float max_dist, KlyGameHit *hit);
     uint32_t (*overlap_sphere)(const KlyRuntime *rt, KlyEntity from, KlyVec3 center, float radius, KlyEntity *out,
                                uint32_t cap);
+    /* ---- game UI (kly/script.h's kly_ui_*) ----
+     * ui_show: shows or hides ui/<layout>.kui ("hud": the HUD), loaded the
+     * first time it is shown. ui_set: a widget's property, by id (the first
+     * widget with it, roots in creation order); ui_get: what the tick last
+     * wrote or the delivered events changed (never the UI's live state, so
+     * a read is the same in a replay or without a UI). ui_event: the i-th
+     * UI event of this tick, false past the last. Without a UI (headless)
+     * ui_show and ui_set change nothing on screen; ui_get still answers. */
+    bool (*ui_show)(KlyRuntime *rt, const char *layout, bool show);
+    bool (*ui_set)(KlyRuntime *rt, const char *id, uint32_t prop, float value, const char *text);
+    bool (*ui_get)(const KlyRuntime *rt, const char *id, uint32_t prop, float *value);
+    bool (*ui_event)(const KlyRuntime *rt, uint32_t i, KlyGameUiEvent *out);
+    /* ---- characters (kly_runtime_char_set_look / _copy_look / _creator) ---- */
+    bool (*char_set_look)(KlyRuntime *rt, KlyEntity e, uint64_t kchar_asset);
+    bool (*char_copy_look)(KlyRuntime *rt, KlyEntity dst, KlyEntity src);
+    bool (*char_creator)(KlyRuntime *rt, KlyEntity e);
 } KlyGameApi;
 
 const KlyGameApi *kly_runtime_game_api(const KlyRuntime *rt);
@@ -1046,6 +1113,15 @@ typedef struct KlyGuiEvent KlyGuiEvent;
 typedef void (*KlyRuntimeUiEventFn)(void *user, const KlyGuiEvent *ev);
 void kly_runtime_ui_set_event_handler(KlyRuntime *rt, KlyRuntimeUiEventFn fn, void *user);
 KlyText *kly_runtime_text(const KlyRuntime *rt);           /* NULL without ui */
+/* String tables (loc keys): ui/strings/<lang>.kstrings, one per language
+ * (kly_gui_strings_load's KDL; `strings lang="fr" name="Français"`). The
+ * setting KLY_RUNTIME_LANGUAGE_KEY (Interface > Language in the options screen,
+ * registered when there are tables) picks one; keys it lacks fall back to
+ * the default language's table ("en" if there is one, else the first),
+ * then show as the key. Changes apply at the frame boundary. The language
+ * in use ("" without tables or ui): */
+#define KLY_RUNTIME_LANGUAGE_KEY "interface.language"
+const char *kly_runtime_ui_language(const KlyRuntime *rt);
 KlyEntity kly_runtime_ui_hud(const KlyRuntime *rt);        /* root of ui/hud.kui, if any */
 /* Loads the project's style sheets and ui/hud.kui again (a new HUD root);
  * false without ui. reloads: how many times (hot reload included). */
@@ -1054,6 +1130,19 @@ uint32_t kly_runtime_ui_reloads(const KlyRuntime *rt);
 /* Opens (builds) or closes the options screen; false without ui. */
 bool kly_runtime_ui_options(KlyRuntime *rt, bool open);
 bool kly_runtime_ui_options_open(const KlyRuntime *rt);
+/* The credits screen (the options screen's Credits button): ui/credits.kui
+ * when the project has one, else generated from the project's CREDITS*,
+ * LICENSE* and NOTICE* files (a game build's licenses/project/), styled
+ * by the classes .credits-title, -project, -heading, -body, -engine and
+ * -close. A click on on-click="credits.close", Escape or back closes it.
+ * False without ui. */
+bool kly_runtime_ui_credits(KlyRuntime *rt, bool open);
+bool kly_runtime_ui_credits_open(const KlyRuntime *rt);
+/* Queues a game UI event as if the player made it (tools, tests): the
+ * next tick sees it (KlyGameApi.ui_event). */
+void kly_runtime_ui_push_event(KlyRuntime *rt, uint32_t type, const char *id, const char *action, float value,
+                               const char *text);
+KlyEntity kly_runtime_ui_credits_root(const KlyRuntime *rt);
 /* One UI frame at a viewport size (kly_runtime_frame does this with the
  * window's size; 0 keeps the last size). */
 void kly_runtime_ui_update(KlyRuntime *rt, float dt, uint32_t width, uint32_t height);

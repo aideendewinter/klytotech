@@ -409,6 +409,7 @@ typedef enum EdDialogPurpose {
     ED_DIALOG_IMPORT_ASSETS,
     ED_DIALOG_HEIGHTMAP,       /* the Terrain panel's heightmap file */
     ED_DIALOG_BUILD_OUTPUT,    /* the Build Game panel's output folder */
+    ED_DIALOG_UI_FONT,         /* the UI Layout panel's Add font (into ui/fonts/) */
 } EdDialogPurpose;
 void ed_dialog_request(KlyEditor *ed, EdDialogPurpose purpose);
 
@@ -428,6 +429,8 @@ const char *ed_projects_dir(KlyEditor *ed);
 /* Copies files into <project>/assets/<subdir> (a glTF with the buffers
  * and images it names); returns how many were imported. */
 uint32_t ed_import_assets(KlyEditor *ed, const char *const *paths, uint32_t count, const char *subdir);
+/* The same, adding each imported file's path relative to assets/ to rel. */
+uint32_t ed_import_assets_to(KlyEditor *ed, const char *const *paths, uint32_t count, const char *subdir, KlyPathList *rel);
 void ed_file_menu_extra(KlyEditor *ed, const char *after_command);
 void ed_title_update(KlyEditor *ed);
 void ed_copy_text(KlyEditor *ed, const char *text);
@@ -864,6 +867,21 @@ bool ed_kui_take_display(char *out, size_t cap);
  * "half_extents" -> "Half Extents"). */
 void ed_component_display_name(const char *raw, char *out, size_t cap);
 void ed_field_display_name(const KlyFieldDesc *f, const char *raw, char *out, size_t cap);
+/* An enum value's display name ("ThirdPerson" -> "Third Person",
+ * "first_frame" -> "First Frame", "EaseInOut" -> "Ease In Out") and a
+ * panel label's ("ease in curve" -> "Ease In Curve", "font-size" ->
+ * "Font Size"). */
+void ed_enum_display_name(const char *raw, char *out, size_t cap);
+void ed_label_display_name(const char *raw, char *out, size_t cap);
+/* kui_prop_enum / _flags over raw enum names: shown humanised, the raw
+ * name on hover; the combo's items are anchored by both names. */
+bool ed_prop_enum_raw(const char *label, int64_t *v, const char *const *raw, const int64_t *values, uint32_t count);
+bool ed_prop_flags_raw(const char *label, int64_t *v, const char *const *raw, const int64_t *values, uint32_t count);
+/* While on (nests), kui_prop_label shows its label humanised like the
+ * Inspector's field names (ed_label_display_name), the raw one on hover;
+ * the raw label stays the widget's id and anchor. Panels that draw their
+ * own property rows (Timeline, Splines, UI Layout) turn it on. */
+void ed_kui_humanise_labels(bool on);
 /* Opens a project file (project-relative: "assets/fx/glow.kfx",
  * "ui/hud.kui", "tilesets/interior.ktiles", "scripts/Door.c") in its
  * editor and shows that panel: the Assets panel's double-click. */
@@ -1008,6 +1026,8 @@ struct KlyEditor {
     void *open_source_user;
     EdCode *code;                   /* the Code panel (ed_code.c) */
     char code_external[512];        /* external editor command ("" = the built-in one; editor.kdl) */
+    char blender[512];              /* Blender's location ("" = found by kly_module_find_blender; editor.kdl) */
+    bool blender_prefs;             /* the Blender Location dialog is open */
     bool code_keys;                 /* the code editor owns the keyboard this frame */
     bool code_keep_tabs;            /* a project reload: the Code panel's tabs stay */
     char projects_dir[512];
@@ -1260,6 +1280,10 @@ void ed_asset_db_close(EdAssets *a);
 uint32_t ed_asset_blend_exports(const KlyEditor *ed);
 bool ed_asset_blend_exporting(const KlyEditor *ed);
 void ed_asset_db_update(KlyEditor *ed);
+/* Blender for the next .blend exports ("" = found by kly_module_find_blender). */
+void ed_asset_set_blender(EdAssets *a, const char *path);
+/* The Blender Location dialog (Tools menu), drawn each frame while open. */
+void ed_prefs_draw(KlyEditor *ed);
 uint64_t ed_asset_generation(const KlyEditor *ed);
 uint32_t ed_asset_cooking(const KlyEditor *ed);
 void ed_asset_db_collect(KlyEditor *ed);

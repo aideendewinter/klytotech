@@ -55,7 +55,10 @@ rotations in clips are in radians.
    `2`: the arm lifts.
 3. Key the Forearm's Z rotation at times `0`, `0.5`, `1`, `1.5`, `2` with
    the values `0`, `0.3`, `-0.2`, `0.3`, `0`: the hand waves twice.
-4. Press `Ctrl+S`.
+4. Move the cursor to `1` s. Under **Events** in the **Animation** panel,
+   type `wave_peak` and click **Add Event**, then set its **Value** to
+   `0.5`. Scripts can listen for this event when the wave peaks.
+5. Press `Ctrl+S`.
 
 ## Build the graph
 

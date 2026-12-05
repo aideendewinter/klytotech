@@ -17,19 +17,23 @@
  *            the tick the character base became visible (kind 2): the
  *            switch from stand-ins to real bakes, which a replay makes at
  *            the same tick whatever its own base generation's timing.
+ *            (Version 4) a game UI event a tick saw (kind 3), at that
+ *            tick's start: type varu, id, action and text strings, value
+ *            f32; a replay delivers these instead of its live UI's.
  *
  * Verifying rebuilds the recorded digest tick by tick and compares it with
  * the live one; the first mismatch names its tick and cell. */
 #include "runtime_internal.h"
 
 #define KHASH_MAGIC 0x48594c4bu /* "KLYH" */
-#define KHASH_VERSION 3u
+#define KHASH_VERSION 4u
 
-enum { EVENT_SETTLE = 1, EVENT_CHAR_BASE = 2 };
+enum { EVENT_SETTLE = 1, EVENT_CHAR_BASE = 2, EVENT_UI = 3 };
 
 typedef struct RtSessionEvent {
     uint64_t tick;
     uint32_t kind;
+    RtUiEvent ui; /* EVENT_UI (owned strings) */
 } RtSessionEvent;
 
 typedef KlyVec(const char *) NameVec;
@@ -75,6 +79,7 @@ void rt_session_free(KlyRuntime *rt) {
     kly_bin_free(&s->out);
     kly_map_free(&s->name_index);
     kly_vec_free(&s->names);
+    kly_vec_foreach(RtSessionEvent, ev, &s->events) if (ev->kind == EVENT_UI) rt_ui_event_free(&ev->ui);
     kly_vec_free(&s->events);
     kly_digest_free(&s->prev);
     kly_digest_free(&s->cur);
@@ -182,6 +187,27 @@ void rt_session_mark_char_base(KlyRuntime *rt) {
 }
 
 bool rt_session_recording(const KlyRuntime *rt) { return rt->session && rt->session->recording; }
+bool rt_session_replaying(const KlyRuntime *rt) { return rt->session && rt->session->replaying; }
+
+static RtUiEvent ui_copy(const RtUiEvent *e) {
+    return (RtUiEvent){ e->type, kly_strdup(e->id ? e->id : ""), kly_strdup(e->action ? e->action : ""),
+                        kly_strdup(e->text ? e->text : ""), e->value };
+}
+
+/* At the start of the tick after rt->tick: recorded with that tick, as
+ * the replay takes them back at the same point. */
+void rt_session_record_ui(KlyRuntime *rt, const RtUiEvent *e) {
+    RtSession *s = rt->session;
+    if (!s || !s->recording) return;
+    kly_vec_push(&s->events, ((RtSessionEvent){ rt->tick, EVENT_UI, ui_copy(e) }));
+}
+
+void rt_session_take_ui(KlyRuntime *rt, RtUiEventVec *out) {
+    RtSession *s = rt->session;
+    if (!s || !s->replaying) return;
+    kly_vec_foreach(const RtSessionEvent, ev, &s->events)
+        if (ev->kind == EVENT_UI && ev->tick == rt->tick) kly_vec_push(out, ui_copy(&ev->ui));
+}
 
 bool rt_session_char_base_tick(const KlyRuntime *rt, uint64_t *tick) {
     const RtSession *s = rt->session;
@@ -205,6 +231,13 @@ bool kly_runtime_record_stop(KlyRuntime *rt) {
     kly_vec_foreach(RtSessionEvent, ev, &s->events) {
         kly_bin_u64(&s->out, ev->tick);
         kly_bin_varu(&s->out, ev->kind);
+        if (ev->kind == EVENT_UI) {
+            kly_bin_varu(&s->out, ev->ui.type);
+            kly_bin_str(&s->out, ev->ui.id);
+            kly_bin_str(&s->out, ev->ui.action);
+            kly_bin_str(&s->out, ev->ui.text);
+            kly_bin_f32(&s->out, ev->ui.value);
+        }
     }
     bool ok = kly_input_recording_save(s->rec, s->path);
     KlyStrBuf hp = { 0 };
@@ -236,9 +269,18 @@ static bool read_header(KlyRuntime *rt, RtSession *s) {
         KlyBinReader er = kly_bin_reader(s->file + events_at, s->file_size - events_at);
         uint64_t n = kly_bin_read_varu(&er);
         for (uint64_t i = 0; i < n && !er.failed; ++i) {
-            RtSessionEvent ev;
+            RtSessionEvent ev = { 0 };
             ev.tick = kly_bin_read_u64(&er);
             ev.kind = (uint32_t)kly_bin_read_varu(&er);
+            if (ev.kind == EVENT_UI) {
+                ev.ui.type = (uint32_t)kly_bin_read_varu(&er);
+                KlyStr id = kly_bin_read_str(&er), action = kly_bin_read_str(&er), text = kly_bin_read_str(&er);
+                ev.ui.value = kly_bin_read_f32(&er);
+                if (er.failed) break;
+                ev.ui.id = kly_strndup(id.ptr, id.len);
+                ev.ui.action = kly_strndup(action.ptr, action.len);
+                ev.ui.text = kly_strndup(text.ptr, text.len);
+            }
             if (!er.failed) kly_vec_push(&s->events, ev);
         }
         if (er.failed) return false;

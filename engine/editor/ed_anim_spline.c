@@ -640,7 +640,7 @@ static void point_inspector(KlyEditor *ed, EdAnim *a, EdSplineDoc *d) {
     (void)ed;
 }
 
-void ed_anim_splines_panel(KlyEditor *ed, void *user) {
+static void ed_anim_splines_panel_body(KlyEditor *ed, void *user) {
     (void)user;
     EdAnim *a = ed_anim(ed);
     if (!a || !ed->project) return;
@@ -799,4 +799,11 @@ uint32_t ed_anim_spline_unsaved(EdAnim *a, void (*name)(KlyEditor *, KlyStrBuf *
 
 void ed_anim_spline_mark_unsaved(EdAnim *a, const char *abs) {
     kly_vec_foreach(EdSplineDoc, d, &a->spl.docs) if (strcmp(d->path, abs) == 0) d->dirty = true;
+}
+
+/* The panel's own property rows read like the Inspector's. */
+void ed_anim_splines_panel(KlyEditor *ed, void *user) {
+    ed_kui_humanise_labels(true);
+    ed_anim_splines_panel_body(ed, user);
+    ed_kui_humanise_labels(false);
 }

@@ -107,8 +107,6 @@ assets and scripts as the example. A few things differ on purpose:
   and place the same way.
 - **The example has a swinging door** by the hall's west wall, and its pond
   water also ripples. Neither is needed for the game.
-- **Its greeter's wave clip has an event** (a marker scripts can listen
-  for) that the editor can't add yet. Nothing in the game uses it.
 - **Everything you create gets its own ID**, so your files never match the
   example's byte for byte.
 

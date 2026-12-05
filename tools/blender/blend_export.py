@@ -11,8 +11,10 @@ Writes into OUT_DIR:
   ``<action>_<slot>.kanim`` per slot with curves, each read on the object
   using that slot (blender_export.action_clips);
 - ``<file>.glb``: the scene's meshes, armatures and skins through Blender's
-  own glTF exporter (+Y up, the engine's model format), without animation
-  (clips come as .kanim); left out when the scene has nothing to export;
+  own glTF exporter (+Y up, the engine's model format), with its actions as
+  the model's animations (a placed model plays its first; the .kanim clips
+  are the ones to edit and drive from graphs); left out when the scene has
+  nothing to export;
 - ``.manifest``: the files written, one per line, then ``ok`` (a dot file:
   the asset database skips it).
 
@@ -60,7 +62,7 @@ def main(argv):
     if any(o.type in ("MESH", "ARMATURE") for o in scene.objects):
         stem = os.path.splitext(os.path.basename(bpy.data.filepath or "scene"))[0] or "scene"
         glb = os.path.join(out, blender_export.safe_name(stem) + ".glb")
-        bpy.ops.export_scene.gltf(filepath=glb, export_format="GLB", export_yup=True, export_animations=False,
+        bpy.ops.export_scene.gltf(filepath=glb, export_format="GLB", export_yup=True, export_animations=True,
                                   use_selection=False)
         written.append(os.path.basename(glb))
     for w in warnings:

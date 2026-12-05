@@ -664,6 +664,108 @@ static inline bool kly_signal_fired(KlyScript *s, const char *name, KlyEntity di
     return false;
 }
 
+/* ---- game UI ----
+ * Show and hide layouts, write widget properties by id and react to what
+ * the player did. Clicks and changes made between two ticks arrive at the
+ * start of the next, in this tick's callbacks only, and a recorded
+ * session replays them, so the simulation stays deterministic:
+ *
+ *     if (kly_ui_clicked(s, "game.pause")) kly_ui_show(s, "pause");
+ *     float vol;
+ *     if (kly_ui_changed(s, "volume", &vol)) self->volume = vol;
+ *     kly_ui_set_text(s, "score", buf);
+ *
+ * Reads (kly_ui_value, kly_ui_checked) return what ticks wrote or the
+ * delivered changes set: never the UI's live state (it moves at frame
+ * rate and isn't there in a headless run). */
+static inline bool kly_ui_show(KlyScript *s, const char *layout) { return s->game->ui_show(s->game->rt, layout, true); }
+static inline bool kly_ui_hide(KlyScript *s, const char *layout) { return s->game->ui_show(s->game->rt, layout, false); }
+static inline bool kly_ui_set_text(KlyScript *s, const char *id, const char *text) {
+    return s->game->ui_set(s->game->rt, id, KLY_GAME_UI_PROP_TEXT, 0, text);
+}
+/* A string table key (ui/strings/): the text follows the player's language. */
+static inline bool kly_ui_set_loc(KlyScript *s, const char *id, const char *key) {
+    return s->game->ui_set(s->game->rt, id, KLY_GAME_UI_PROP_LOC, 0, key);
+}
+static inline bool kly_ui_set_value(KlyScript *s, const char *id, float v) {
+    return s->game->ui_set(s->game->rt, id, KLY_GAME_UI_PROP_VALUE, v, NULL);
+}
+static inline bool kly_ui_set_visible(KlyScript *s, const char *id, bool on) {
+    return s->game->ui_set(s->game->rt, id, KLY_GAME_UI_PROP_VISIBLE, on ? 1.0f : 0.0f, NULL);
+}
+static inline bool kly_ui_set_enabled(KlyScript *s, const char *id, bool on) {
+    return s->game->ui_set(s->game->rt, id, KLY_GAME_UI_PROP_ENABLED, on ? 1.0f : 0.0f, NULL);
+}
+static inline bool kly_ui_set_checked(KlyScript *s, const char *id, bool on) {
+    return s->game->ui_set(s->game->rt, id, KLY_GAME_UI_PROP_CHECKED, on ? 1.0f : 0.0f, NULL);
+}
+/* A slider's value (dflt when nothing set or changed it yet). */
+static inline float kly_ui_value(KlyScript *s, const char *id, float dflt) {
+    float v = dflt;
+    return s->game->ui_get(s->game->rt, id, KLY_GAME_UI_PROP_VALUE, &v) ? v : dflt;
+}
+static inline bool kly_ui_checked(KlyScript *s, const char *id, bool dflt) {
+    float v = 0;
+    return s->game->ui_get(s->game->rt, id, KLY_GAME_UI_PROP_CHECKED, &v) ? v != 0 : dflt;
+}
+/* The i-th UI event this tick; false past the last. */
+static inline bool kly_ui_event(KlyScript *s, uint32_t i, KlyGameUiEvent *out) {
+    return s->game->ui_event(s->game->rt, i, out);
+}
+/* Whether a widget whose on-click or id is `name` was clicked. */
+static inline bool kly_ui_clicked(KlyScript *s, const char *name) {
+    KlyGameUiEvent e;
+    for (uint32_t i = 0; kly_ui_event(s, i, &e); i++)
+        if (e.type == KLY_GAME_UI_CLICK && (strcmp(e.action, name) == 0 || strcmp(e.id, name) == 0)) return true;
+    return false;
+}
+/* Whether the widget with id `id` changed value (its new value in *value). */
+static inline bool kly_ui_changed(KlyScript *s, const char *id, float *value) {
+    KlyGameUiEvent e;
+    bool any = false;
+    for (uint32_t i = 0; kly_ui_event(s, i, &e); i++)
+        if (e.type == KLY_GAME_UI_CHANGED && strcmp(e.id, id) == 0) {
+            if (value) *value = e.value;
+            any = true;
+        }
+    return any;
+}
+/* Enter in the edit with id `id` (its text in *text, valid this tick). */
+static inline bool kly_ui_submitted(KlyScript *s, const char *id, const char **text) {
+    KlyGameUiEvent e;
+    for (uint32_t i = 0; kly_ui_event(s, i, &e); i++)
+        if (e.type == KLY_GAME_UI_SUBMIT && strcmp(e.id, id) == 0) {
+            if (text) *text = e.text;
+            return true;
+        }
+    return false;
+}
+
+/* ---- characters ----
+ * A built character's look, swapped in a tick (re-baked by the next):
+ * from a .kchar asset (kly_asset_of(s, "characters/guard.kchar")), or copied
+ * from another character entity. kly_open_character_creator opens the
+ * player creator over the game UI for an entity; Done changes its look at
+ * the start of a later tick, which then sees a KLY_GAME_UI_CHARACTER
+ * event (kly_character_created). */
+static inline bool kly_set_look(KlyScript *s, KlyEntity e, uint64_t kchar_asset) {
+    return s->game->char_set_look(s->game->rt, e, kchar_asset);
+}
+static inline bool kly_copy_look(KlyScript *s, KlyEntity dst, KlyEntity src) {
+    return s->game->char_copy_look(s->game->rt, dst, src);
+}
+static inline bool kly_open_character_creator(KlyScript *s, KlyEntity e) { return s->game->char_creator(s->game->rt, e); }
+/* Whether the creator closed this tick (*done: Done rather than Cancel). */
+static inline bool kly_character_created(KlyScript *s, bool *done) {
+    KlyGameUiEvent e;
+    for (uint32_t i = 0; kly_ui_event(s, i, &e); i++)
+        if (e.type == KLY_GAME_UI_CHARACTER) {
+            if (done) *done = e.value != 0;
+            return true;
+        }
+    return false;
+}
+
 KLY_EXTERN_C_END
 
 #endif

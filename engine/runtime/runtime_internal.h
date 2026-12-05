@@ -159,6 +159,13 @@ typedef KlyVec(RtCharacter) RtCharacterVec;
 
 typedef struct RtSession RtSession;
 typedef struct RtUi RtUi;
+/* A script-visible UI event (KlyGameUiEvent with owned strings). */
+typedef struct RtUiEvent {
+    uint32_t type;
+    char *id, *action, *text;
+    float value;
+} RtUiEvent;
+typedef KlyVec(RtUiEvent) RtUiEventVec;
 
 /* ---- digest scratch ---- */
 
@@ -304,6 +311,11 @@ struct KlyRuntime {
 
     /* game UI (NULL without desc.ui) */
     RtUi *ui;
+    /* the UI as scripts see it (runtime_ui.c): events from the frames since
+     * the last tick, those delivered to the current tick, and the values
+     * ui_get reads (hash of id and prop -> float bits) */
+    RtUiEventVec ui_pending, ui_tick;
+    KlyMap ui_values;
 
     /* game modules */
     KlyGameApi game_api;      /* ctx->host_user of every module */
@@ -528,6 +540,22 @@ RtUi *rt_ui_create(KlyRuntime *rt, const KlyRuntimeFont *fonts, uint32_t font_co
 void rt_ui_destroy(RtUi *ui);
 bool rt_ui_event(RtUi *ui, const KlyEvent *ev);   /* true: consumed by the UI */
 void rt_ui_apply_settings(RtUi *ui);
+void rt_ui_event_free(RtUiEvent *e);
+/* Tick start: the frames' UI events (or, replaying, the recorded ones)
+ * become this tick's; recorded when recording. */
+void rt_ui_tick_begin(KlyRuntime *rt);
+void rt_ui_script_free(KlyRuntime *rt);
+void rt_ui_api_init(KlyGameApi *api);
+/* A character described as KDL (the creator's result) onto the entity with
+ * that GUID. */
+bool rt_char_apply_text(KlyRuntime *rt, uint64_t guid, const char *text);
+/* Sessions (runtime_replay.c): records a tick's UI event / moves the
+ * events recorded for this tick into out. */
+void rt_session_record_ui(KlyRuntime *rt, const RtUiEvent *e);
+bool rt_session_replaying(const KlyRuntime *rt);
+void rt_session_take_ui(KlyRuntime *rt, RtUiEventVec *out);
+/* Registers interface.language when the project has string tables. */
+void rt_ui_register_language(KlyRuntime *rt);
 /* RtFrame.ui: the last UI update's draw list as GPU draw data. */
 bool rt_ui_draw(void *user, KlyUiRenderer *u, KlyUiDraw *out);
 

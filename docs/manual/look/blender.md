@@ -24,19 +24,18 @@ caption: An animated entity: a rig, a skinned mesh and a clip player. The exampl
 
 :::steps
 ### Install Blender
-Install Blender 3.6 or newer so that `blender` runs from your system's
-command path (the Windows installer and Linux packages do this).
+Install Blender 3.6 or newer. The editor finds it on the command path
+and in the usual install places (Program Files, Steam, Applications,
+Snap, Flatpak, `/opt`).
 
-:::note
-**A Blender somewhere else needs an environment variable.** The editor
-has no setting for Blender's location yet. If yours isn't on the command
-path (a portable download, say), set the `KLY_BLENDER` environment
-variable to its `blender` executable before you start the editor.
-:::
+If yours is somewhere else (a portable download, say), choose **Tools >
+Blender Location...**, click **Detect** or **Browse** to its `blender`
+executable, and click **Save**. The editor remembers it for every project.
 
 ### Bring the .blend in
 Choose **File > Import Assets...** and pick your file, for example
-`lantern.blend` with a mesh, an armature and an action called `swing`.
+`lantern.blend` with a mesh, an armature and an action called `swing`, or
+drag the file from your file manager onto the **Assets** panel.
 The editor copies it into the project's `assets/` folder. (Saving the
 `.blend` from Blender straight into `assets/` works too.)
 
@@ -48,7 +47,7 @@ shows `blend: exported .../assets/lantern.blend`, and a folder named
 
 ```text
 lantern.blend.export/
-    lantern.glb      the meshes, materials, armatures and skins
+    lantern.glb      the meshes, materials, armatures, skins and the actions
     swing.kanim      one animation clip per action
 ```
 
@@ -102,8 +101,13 @@ entity and click **New Animation Graph** in the **Anim Graphs** panel. Name the
 graph after the model (`anim/lantern.kgraph` for `lantern.glb`) and every
 copy you place afterwards gets it automatically.
 
+Drag `lantern.blend` from your file manager straight onto the viewport
+and the editor imports it, waits for the export and places the model
+where you dropped it.
+
 **Other glTF models work the same way.** Import a `.glb` or `.gltf` with
-**File > Import Assets...** and drag it onto the viewport. A rigged glTF
+**File > Import Assets...** and drag it onto the viewport, or drop the
+file from your file manager onto the viewport. A rigged glTF
 that carries its own animations gets an **Anim Player** looping the
 first one (**New Animation Graph** swaps it for an animator); a model
 without a skeleton gets a plain **Static Mesh**.
@@ -216,9 +220,9 @@ the character directly in the **Animation** panel.
 
 ## Troubleshooting
 
-**Console: `blend: ...: Blender (blender) can't be started: install
-Blender 3.6+ or set KLY_BLENDER`.** The editor can't find Blender. Put it
-on the command path or set `KLY_BLENDER` (see Part 1). The error shows
+**Console: `blend: ...: Blender (blender) can't be started`.** The
+editor can't find Blender. Set its location with **Tools > Blender
+Location...** (see Part 1). The error shows
 once per file until the file changes.
 
 **Console: `blend: ...: tools/blender/blend_export.py not found`.** The

@@ -19,6 +19,7 @@
  * time and matches answers by id. */
 #include "ed_imgui.h"
 #include "ed_internal.h"
+#include "kly/editor_ui.h"
 #include "kly/editor_links.h"
 #include "kly/fs.h"
 #include "kly/log.h"
@@ -292,6 +293,7 @@ static const char *purpose_name(EdDialogPurpose p) {
     case ED_DIALOG_IMPORT_ASSETS: return "import_assets";
     case ED_DIALOG_HEIGHTMAP: return "terrain_heightmap";
     case ED_DIALOG_BUILD_OUTPUT: return "build_output";
+    case ED_DIALOG_UI_FONT: return "ui_font";
     default: return "";
     }
 }
@@ -305,11 +307,16 @@ static void open_path_prompt(KlyEditor *ed, EdDialogPurpose purpose, const char 
 void ed_dialog_request(KlyEditor *ed, EdDialogPurpose purpose) {
     EdPrompt *p = pr(ed);
     static const KlyEditorDialogFilter import_filters[] = {
-        { "Models, images, audio and tilesets", "gltf;glb;png;jpg;jpeg;tga;hdr;ktx2;wav;ogg;flac;mp3;ktiles" },
+        { "Models, images, audio and tilesets", "gltf;glb;blend;png;jpg;jpeg;tga;hdr;ktx2;wav;ogg;flac;mp3;ktiles" },
         { "glTF models", "gltf;glb" },
+        { "Blender files", "blend" },
         { "Images", "png;jpg;jpeg;tga;hdr;ktx2" },
         { "Audio", "wav;ogg;flac;mp3" },
         { "Tilesets", "ktiles" },
+        { "All files", "*" },
+    };
+    static const KlyEditorDialogFilter font_filters[] = {
+        { "Fonts (TrueType, OpenType)", "ttf;otf" },
         { "All files", "*" },
     };
     static const KlyEditorDialogFilter heightmap_filters[] = {
@@ -353,6 +360,15 @@ void ed_dialog_request(KlyEditor *ed, EdDialogPurpose purpose) {
         req.filter_count = KLY_ARRAY_COUNT(heightmap_filters);
         snprintf(loc, sizeof loc, "%s", ed->root);
         break;
+    case ED_DIALOG_UI_FONT:
+        if (!ed->project) return;
+        req.kind = KLY_EDITOR_DIALOG_OPEN_FILE;
+        req.title = "Add a UI font";
+        req.allow_many = true;
+        req.filters = font_filters;
+        req.filter_count = KLY_ARRAY_COUNT(font_filters);
+        loc[0] = 0;
+        break;
     case ED_DIALOG_BUILD_OUTPUT:
         if (!ed->project) return;
         req.kind = KLY_EDITOR_DIALOG_OPEN_FOLDER;
@@ -367,7 +383,7 @@ void ed_dialog_request(KlyEditor *ed, EdDialogPurpose purpose) {
     if (!ed->host.show_dialog || !ed->host.show_dialog(ed->host.user, ed, &req)) {
         p->dialog_id = 0;
         p->dialog = ED_DIALOG_NONE;
-        open_path_prompt(ed, purpose, purpose == ED_DIALOG_IMPORT_ASSETS || purpose == ED_DIALOG_HEIGHTMAP ? "" : loc);
+        open_path_prompt(ed, purpose, purpose == ED_DIALOG_IMPORT_ASSETS || purpose == ED_DIALOG_HEIGHTMAP || purpose == ED_DIALOG_UI_FONT ? "" : loc);
     }
 }
 
@@ -398,6 +414,10 @@ static void path_done(KlyEditor *ed, EdDialogPurpose purpose, const char *path) 
     case ED_DIALOG_NEW_LOCATION: snprintf(ed->new_location, sizeof ed->new_location, "%s", path); break;
     case ED_DIALOG_HEIGHTMAP: ed_terrain_heightmap_picked(ed, path); break;
     case ED_DIALOG_BUILD_OUTPUT: ed_gamebuild_output_picked(ed, path); break;
+    case ED_DIALOG_UI_FONT:
+        if (kly_editor_ui_add_font(ed, path)) ed_toast(ed, "Added the font to ui/fonts/");
+        else ed_toast(ed, "Could not add %s", path);
+        break;
     case ED_DIALOG_IMPORT_ASSETS: {
         const char *one[1] = { path };
         uint32_t n = ed_import_assets(ed, one, 1, NULL);
@@ -419,6 +439,10 @@ void kly_editor_dialog_result(KlyEditor *ed, uint32_t id, const char *const *pat
     if (error) {
         kly_log_warn("editor: no native dialog (%s); asking for a typed path", error);
         open_path_prompt(ed, purpose, purpose == ED_DIALOG_NEW_LOCATION ? ed->new_location : "");
+    } else if (count && purpose == ED_DIALOG_UI_FONT) {
+        uint32_t n = 0;
+        for (uint32_t i = 0; i < count; i++) n += kly_editor_ui_add_font(ed, paths[i]);
+        ed_toast(ed, n ? "Added %u font%s to ui/fonts/" : "No font added", n, n == 1 ? "" : "s");
     } else if (count && purpose == ED_DIALOG_IMPORT_ASSETS) {
         uint32_t n = ed_import_assets(ed, paths, count, NULL);
         ed_toast(ed, n ? "Imported %u file%s" : "Nothing imported", n, n == 1 ? "" : "s");
@@ -467,6 +491,10 @@ static void gltf_uris(const char *json, KlyVec(char *) *out) {
 }
 
 uint32_t ed_import_assets(KlyEditor *ed, const char *const *paths, uint32_t count, const char *subdir) {
+    return ed_import_assets_to(ed, paths, count, subdir, NULL);
+}
+
+uint32_t ed_import_assets_to(KlyEditor *ed, const char *const *paths, uint32_t count, const char *subdir, KlyPathList *rel) {
     if (!ed->project) return 0;
     KlyStrBuf dir = { 0 };
     kly_path_join(&dir, ed->root, "assets");
@@ -476,6 +504,11 @@ uint32_t ed_import_assets(KlyEditor *ed, const char *const *paths, uint32_t coun
     for (uint32_t i = 0; i < count; i++) {
         if (kly_str_eq_c(kly_path_extension(kly_str(paths[i])), "ktiles")) { /* tilesets go to tilesets/ */
             n += kly_editor_import_tileset(ed, paths[i]);
+            continue;
+        }
+        KlyStr fx = kly_path_extension(kly_str(paths[i]));
+        if (kly_str_eq_c(fx, "ttf") || kly_str_eq_c(fx, "otf")) { /* fonts go to ui/fonts/ (the game UI's) */
+            n += kly_editor_ui_add_font(ed, paths[i]);
             continue;
         }
         KlyStr name = kly_path_filename(kly_str(paths[i]));
@@ -501,6 +534,10 @@ uint32_t ed_import_assets(KlyEditor *ed, const char *const *paths, uint32_t coun
             continue;
         }
         n++;
+        if (rel) { /* relative to assets/ */
+            size_t skip = strlen(ed->root) + strlen("/assets/");
+            kly_vec_push(rel, kly_strdup(to.len > skip ? kly_sb_cstr(&to) + skip : ""));
+        }
         if (gltf) {
             char *json = kly_fs_read(paths[i], NULL);
             KlyVec(char *) uris = { 0 };
@@ -524,6 +561,22 @@ uint32_t ed_import_assets(KlyEditor *ed, const char *const *paths, uint32_t coun
     if (n && kly_editor_assets(ed)) kly_editor_assets_poll(ed);
     ed->asset_scan_frame = 0;
     return n;
+}
+
+bool kly_editor_ui_add_font(KlyEditor *ed, const char *path) {
+    KlyStr x = kly_path_extension(kly_str(path ? path : ""));
+    if (!ed->project || (!kly_str_eq_c(x, "ttf") && !kly_str_eq_c(x, "otf")) || !kly_fs_exists(path)) return false;
+    KlyStrBuf dir = { 0 }, to = { 0 };
+    kly_path_join(&dir, ed->root, "ui/fonts");
+    kly_fs_mkdirs(kly_sb_cstr(&dir));
+    KlyStr name = kly_path_filename(kly_str(path));
+    char nm[256];
+    snprintf(nm, sizeof nm, "%.*s", KLY_STR_ARG(name));
+    free_name(kly_sb_cstr(&dir), nm, &to);
+    bool ok = copy_file(path, kly_sb_cstr(&to));
+    kly_sb_free(&dir);
+    kly_sb_free(&to);
+    return ok;
 }
 
 uint32_t kly_editor_import_assets(KlyEditor *ed, const char *const *paths, uint32_t count, const char *subdir) {
@@ -690,7 +743,8 @@ static void draw_path(KlyEditor *ed) {
     centre_next();
     if (!igBeginPopupModal(id, NULL, ImGuiWindowFlags_AlwaysAutoResize)) return;
     ed_kui_anchor("prompt.path");
-    static const char *what[] = { "", "Project folder to open", "Folder to create the project in", "File to import", "Heightmap to import" };
+    static const char *what[] = { "", "Project folder to open", "Folder to create the project in", "File to import", "Heightmap to import",
+                                  "Folder to build the game in", "Font to add" };
     kui_text_accent(KUI_ICON_FOLDER_OPEN "  %s", what[p->path_purpose]);
     kui_text_dim("No system file dialog is available here: type or paste the path.");
     igSetNextItemWidth(520);

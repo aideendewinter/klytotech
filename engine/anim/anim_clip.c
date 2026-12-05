@@ -1120,3 +1120,63 @@ void kly_clip_edit_add_event(KlyClipEdit *e, float time, const char *name, const
     kly_clip_add_event(e->clip, time, name, payload, value);
     edit_rederive(e);
 }
+
+static bool same_str(const char *a, const char *b) { return strcmp(a ? a : "", b ? b : "") == 0; }
+
+/* The edited clip's own event behind result event i (a layer's: the one
+ * with the same time, name, payload and value), -1 for a source's. */
+static int32_t own_event(const KlyClipEdit *e, uint32_t i) {
+    const KlyClip *r = kly_clip_edit_result(e);
+    if (i >= r->events.len) return -1;
+    if (!e->source) return (int32_t)i;
+    const KlyClipEvent *re = &r->events.data[i];
+    /* the same event can be in both: count which copy of it i is */
+    uint32_t nth = 0;
+    for (uint32_t k = 0; k < i; k++) {
+        const KlyClipEvent *o = &r->events.data[k];
+        nth += o->time == re->time && same_str(o->name, re->name) && same_str(o->payload, re->payload) && o->value == re->value;
+    }
+    uint32_t in_source = 0;
+    kly_vec_foreach(const KlyClipEvent, o, &e->source->events)
+        in_source += o->time == re->time && same_str(o->name, re->name) && same_str(o->payload, re->payload) && o->value == re->value;
+    if (nth < in_source) return -1; /* merged source first */
+    nth -= in_source;
+    for (uint32_t k = 0; k < e->clip->events.len; k++) {
+        const KlyClipEvent *o = &e->clip->events.data[k];
+        if (o->time == re->time && same_str(o->name, re->name) && same_str(o->payload, re->payload) && o->value == re->value && !nth--)
+            return (int32_t)k;
+    }
+    return -1;
+}
+
+bool kly_clip_edit_event_own(const KlyClipEdit *e, uint32_t i) { return editable(e) && own_event(e, i) >= 0; }
+
+bool kly_clip_edit_remove_event(KlyClipEdit *e, uint32_t i) {
+    int32_t k = editable(e) ? own_event(e, i) : -1;
+    if (k < 0) return false;
+    KlyClipEvent *ev = &e->clip->events.data[k];
+    kly_free(ev->name);
+    kly_free(ev->payload);
+    kly_vec_remove_at(&e->clip->events, (uint32_t)k);
+    edit_rederive(e);
+    return true;
+}
+
+int32_t kly_clip_edit_set_event(KlyClipEdit *e, uint32_t i, float time, const char *name, const char *payload, float value) {
+    int32_t k = editable(e) ? own_event(e, i) : -1;
+    if (k < 0) return -1;
+    KlyClipEvent *ev = &e->clip->events.data[k];
+    char *n = kly_strdup(name ? name : ""), *p = payload && payload[0] ? kly_strdup(payload) : NULL;
+    kly_free(ev->name);
+    kly_free(ev->payload);
+    kly_vec_remove_at(&e->clip->events, (uint32_t)k);
+    insert_event(e->clip, (KlyClipEvent){ time, n, p, value });
+    edit_rederive(e);
+    /* where it is in the result now */
+    const KlyClip *r = kly_clip_edit_result(e);
+    for (uint32_t j = 0; j < r->events.len; j++) {
+        const KlyClipEvent *o = &r->events.data[j];
+        if (o->time == time && same_str(o->name, n) && same_str(o->payload, p) && o->value == value && own_event(e, j) >= 0) return (int32_t)j;
+    }
+    return -1;
+}

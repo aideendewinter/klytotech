@@ -1803,6 +1803,19 @@ uint64_t ed_anim_make_editable(EdAnim *a) { return make_editable(a); }
 uint64_t ed_anim_new_clip(EdAnim *a, const char *name);
 uint64_t ed_anim_new_clip(EdAnim *a, const char *name) { return new_clip_for_entity(a, name); }
 
+uint64_t ed_anim_add_clip(EdAnim *a, const char *name, const KlyClip *content) {
+    if (!a || !content) return 0;
+    ed_anim_begin(a, "New clip");
+    EdAnimDoc *d = new_doc(a, name, content);
+    uint64_t id = d ? d->id : 0;
+    if (d) {
+        kly_free(d->data.name);
+        d->data.name = kly_strdup(name);
+    }
+    ed_anim_end(a);
+    return id;
+}
+
 bool kly_editor_anim_key_in_layer(const KlyEditor *ed, const char *path, uint32_t index, float time) {
     EdAnim *a = ed_anim(ed);
     return a && ed_anim_key_is_layer(a, ed_anim_chan_id(path, index), time);
@@ -1856,6 +1869,65 @@ bool kly_editor_anim_insert_key(KlyEditor *ed, const char *path, uint32_t index,
     bool ok = ed_anim_ensure_clip(a) && ed_anim_set_key_value(a, path, index, a->t.time, value, 0);
     ed_anim_end(a);
     return ok;
+}
+
+int32_t kly_editor_anim_add_event(KlyEditor *ed, float time, const char *name, const char *payload, float value) {
+    EdAnim *a = ed_anim(ed);
+    if (!a || !name || !name[0]) return -1;
+    sync_entity(a);
+    if (time < 0) time = a->t.time;
+    ed_anim_begin(a, "Add event");
+    int32_t at = -1;
+    if (ed_anim_ensure_clip(a)) {
+        KlyClipEdit *e = ed_anim_edit_open(a);
+        if (e) {
+            kly_clip_edit_add_event(e, time, name, payload && payload[0] ? payload : NULL, value);
+            const KlyClip *r = kly_clip_edit_result(e);
+            for (uint32_t i = r->events.len; i-- > 0 && at < 0;) /* the last of equal ones: the new one */
+                if (r->events.data[i].time == time && !strcmp(r->events.data[i].name, name) && kly_clip_edit_event_own(e, i))
+                    at = (int32_t)i;
+        }
+        ed_anim_edit_close(a, e);
+    }
+    ed_anim_end(a);
+    return at;
+}
+
+int32_t kly_editor_anim_set_event(KlyEditor *ed, uint32_t event, float time, const char *name, const char *payload, float value) {
+    EdAnim *a = ed_anim(ed);
+    if (!a || !name || !name[0]) return -1;
+    ed_anim_begin(a, "Edit event");
+    KlyClipEdit *e = ed_anim_edit_open(a);
+    int32_t at = e ? kly_clip_edit_set_event(e, event, time, name, payload, value) : -1;
+    ed_anim_edit_close(a, e);
+    ed_anim_end(a);
+    return at;
+}
+
+bool kly_editor_anim_remove_event(KlyEditor *ed, uint32_t event) {
+    EdAnim *a = ed_anim(ed);
+    if (!a) return false;
+    ed_anim_begin(a, "Delete event");
+    KlyClipEdit *e = ed_anim_edit_open(a);
+    bool ok = e && kly_clip_edit_remove_event(e, event);
+    ed_anim_edit_close(a, e);
+    ed_anim_end(a);
+    return ok;
+}
+
+bool ed_anim_event_editable(EdAnim *a, uint32_t event) {
+    if (!a || !a->clip) return false;
+    const KlyClip *src = kly_anim_library_clip_source(a->lib, a->clip);
+    if (!src || !(src->flags & KLY_CLIP_READ_ONLY)) return true;
+    const KlyClip *layer = kly_anim_library_clip_layer(a->lib, a->clip);
+    if (!layer) return false;
+    KlyClip copy;
+    kly_clip_copy(&copy, layer);
+    KlyClipEdit *e = kly_clip_edit_layer(src, &copy);
+    bool own = kly_clip_edit_event_own(e, event);
+    kly_clip_edit_end(e);
+    kly_clip_free(&copy);
+    return own;
 }
 
 bool kly_editor_anim_delete_selected(KlyEditor *ed) { return ed_anim(ed) && ed_anim_delete_keys(ed_anim(ed)); }

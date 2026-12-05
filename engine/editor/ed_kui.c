@@ -311,12 +311,72 @@ void ed_field_display_name(const KlyFieldDesc *f, const char *raw, char *out, si
     else humanise_camel(raw, out, cap);
 }
 
+/* "ease in curve" -> "Ease In Curve", "padding-left" -> "Padding Left",
+ * "id" -> "ID": words split at spaces, underscores and dashes. */
+static void humanise_words(const char *raw, size_t n, char *out, size_t cap) {
+    size_t o = 0, i = 0;
+    while (i < n && o + 1 < cap) {
+        while (i < n && (raw[i] == ' ' || raw[i] == '_' || raw[i] == '-')) i++;
+        if (i >= n) break;
+        size_t w = i;
+        while (i < n && raw[i] != ' ' && raw[i] != '_' && raw[i] != '-') i++;
+        if (o && o + 1 < cap) out[o++] = ' ';
+        bool caps = acronym(raw + w, i - w);
+        for (size_t k = w; k < i && o + 1 < cap; k++) {
+            char ch = raw[k];
+            if ((caps || k == w) && ch >= 'a' && ch <= 'z') ch = (char)(ch - 32);
+            out[o++] = ch;
+        }
+    }
+    out[o] = 0;
+}
+
+void ed_label_display_name(const char *raw, char *out, size_t cap) {
+    if (!raw) raw = "";
+    const char *end = strstr(raw, "##");
+    size_t n = end ? (size_t)(end - raw) : strlen(raw);
+    humanise_words(raw, n, out, cap);
+}
+
+void ed_enum_display_name(const char *raw, char *out, size_t cap) {
+    if (!raw || !raw[0] || !((raw[0] >= 'a' && raw[0] <= 'z') || (raw[0] >= 'A' && raw[0] <= 'Z'))) {
+        snprintf(out, cap, "%s", raw ? raw : "");
+        return;
+    }
+    bool lower = false, under = strchr(raw, '_') != NULL;
+    for (const char *p = raw; *p; p++) lower |= *p >= 'a' && *p <= 'z';
+    if (under || (raw[0] >= 'a' && raw[0] <= 'z')) {
+        /* "first_frame" -> "First Frame"; "THIRD_PERSON" -> "Third Person" */
+        char tmp[128];
+        size_t k = 0;
+        for (const char *p = raw; *p && k + 1 < sizeof tmp; p++) tmp[k++] = !lower && *p >= 'A' && *p <= 'Z' ? (char)(*p + 32) : *p;
+        tmp[k] = 0;
+        humanise_snake(tmp, out, cap);
+    } else {
+        humanise_camel(raw, out, cap); /* "EaseInOut" -> "Ease In Out" */
+    }
+    if (!out[0]) snprintf(out, cap, "%s", raw);
+}
+
+static int g_humanise;
+void ed_kui_humanise_labels(bool on) { g_humanise += on ? 1 : (g_humanise > 0 ? -1 : 0); }
+
 void kui_prop_label(const char *label, const char *tooltip) {
     igTableNextRow(0, 0.0f);
     igTableSetColumnIndex(0);
     igAlignTextToFramePadding();
     const char *end = strstr(label, "##");
     char tip[192] = "";
+    if (!g_display[0] && g_humanise && label[0] && label != end) {
+        /* the panel's labels read like the Inspector's: the raw name on hover */
+        char shown[128], raw[128];
+        snprintf(raw, sizeof raw, "%.*s", (int)(end ? (size_t)(end - label) : strlen(label)), label);
+        ed_label_display_name(raw, shown, sizeof shown);
+        if (shown[0] && strcmp(shown, raw) != 0) {
+            snprintf(g_display, sizeof g_display, "%s", shown);
+            snprintf(g_display_tip, sizeof g_display_tip, "%s", raw);
+        }
+    }
     if (g_display[0]) {
         label = g_display;
         end = NULL;
@@ -482,6 +542,61 @@ bool kui_prop_enum(const char *label, int64_t *v, const char *const *names, cons
     }
     if (changed) g_finished = true;
     if (label) ed_kui_anchor(label);
+    return changed;
+}
+
+bool ed_prop_enum_raw(const char *label, int64_t *v, const char *const *raw, const int64_t *values, uint32_t count) {
+    if (label) kui_prop_label(label, NULL);
+    char preview[128] = "?";
+    const char *preview_raw = NULL;
+    for (uint32_t i = 0; i < count; i++)
+        if (values[i] == *v) {
+            ed_enum_display_name(raw[i], preview, sizeof preview);
+            preview_raw = raw[i];
+        }
+    char id[96];
+    widget_id(id, sizeof id, label);
+    bool changed = false;
+    if (igBeginCombo(id, preview, 0)) {
+        for (uint32_t i = 0; i < count; i++) {
+            char shown[128], sel[200];
+            ed_enum_display_name(raw[i], shown, sizeof shown);
+            snprintf(sel, sizeof sel, "%s##%u", shown, i);
+            if (igSelectable_Bool(sel, values[i] == *v, 0, ed_v2(0, 0)) && values[i] != *v) {
+                *v = values[i];
+                changed = true;
+            }
+            if (strcmp(shown, raw[i]) != 0 && igIsItemHovered(0)) igSetTooltip("%s", raw[i]);
+            ed_kui_anchor(shown);
+            if (strcmp(shown, raw[i]) != 0) ed_kui_anchor(raw[i]); /* found by either name */
+        }
+        igEndCombo();
+    } else if (preview_raw && strcmp(preview, preview_raw) != 0 && igIsItemHovered(0)) {
+        igSetTooltip("%s", preview_raw);
+    }
+    if (changed) g_finished = true;
+    if (label) ed_kui_anchor(label);
+    return changed;
+}
+
+bool ed_prop_flags_raw(const char *label, int64_t *v, const char *const *raw, const int64_t *values, uint32_t count) {
+    if (label) kui_prop_label(label, NULL);
+    bool changed = false;
+    igPushID_Str(label ? label : "flags");
+    for (uint32_t i = 0; i < count; i++) {
+        bool on = (*v & values[i]) == values[i] && values[i];
+        if (i) igSameLine(0, -1);
+        char shown[128], cb[200];
+        ed_enum_display_name(raw[i], shown, sizeof shown);
+        snprintf(cb, sizeof cb, "%s##%s", shown, raw[i]);
+        if (igCheckbox(cb, &on)) {
+            *v = on ? (*v | values[i]) : (*v & ~values[i]);
+            changed = true;
+        }
+        if (strcmp(shown, raw[i]) != 0 && igIsItemHovered(0)) igSetTooltip("%s", raw[i]);
+    }
+    igPopID();
+    if (changed) g_finished = true;
     return changed;
 }
 

@@ -47,11 +47,14 @@ struct KlyPlatform {
     bool vulkan_loaded;
     KlyVec(KlyEvent) queue;
     uint32_t head;
+    KlyVec(char *) drops;  /* KLY_EVENT_DROP_FILE paths, freed with the drained queue */
     KlyVec(OpenPad) pads;
     bool lost_reported; /* KLY_EVENT_QUIT queued for a lost display */
     bool video_down;    /* kly_platform_reconnect: SDL video quit, not initialised again yet */
     char driver[32];    /* the video driver: a reconnect takes the same one */
 };
+
+static void drops_free(KlyPlatform *p);
 
 struct KlyWindow {
     KlyPlatform *platform;
@@ -329,6 +332,7 @@ void kly_platform_destroy(KlyPlatform *p) {
     kly_vec_foreach(OpenPad, op, &p->pads) SDL_CloseGamepad(op->pad);
     kly_vec_free(&p->pads);
     kly_vec_free(&p->queue);
+    drops_free(p);
     if (p->vulkan_loaded) SDL_Vulkan_UnloadLibrary();
     bool lost = DISPLAY_LOST();
     unguard_x11();
@@ -377,9 +381,29 @@ const char *kly_platform_video_driver(const KlyPlatform *p) {
 
 void kly_platform_push_event(KlyPlatform *p, const KlyEvent *ev) { kly_vec_push(&p->queue, *ev); }
 
+static void drops_free(KlyPlatform *p) {
+    kly_vec_foreach(char *, d, &p->drops) kly_free(*d);
+    kly_vec_free(&p->drops);
+}
+
+const char *kly_platform_dropped_file(const KlyPlatform *p, uint32_t index) {
+    return index < p->drops.len ? p->drops.data[index] : NULL;
+}
+
+void kly_platform_push_drop(KlyPlatform *p, uint32_t window_id, const char *path, float x, float y) {
+    if (!path) return;
+    KlyEvent ev = { .type = KLY_EVENT_DROP_FILE, .window_id = window_id };
+    ev.drop.x = x;
+    ev.drop.y = y;
+    ev.drop.index = p->drops.len;
+    kly_vec_push(&p->drops, kly_strdup(path));
+    kly_platform_push_event(p, &ev);
+}
+
 bool kly_platform_poll_event(KlyPlatform *p, KlyEvent *out) {
     if (p->head >= p->queue.len) {
         kly_vec_clear(&p->queue);
+        drops_free(p);
         p->head = 0;
         return false;
     }
@@ -485,6 +509,9 @@ static void translate(KlyPlatform *p, const SDL_Event *e) {
         ev.button.y = e->button.y;
         ev.button.clicks = e->button.clicks;
         break;
+    case SDL_EVENT_DROP_FILE:
+        kly_platform_push_drop(p, e->drop.windowID, e->drop.data, e->drop.x, e->drop.y);
+        return;
     case SDL_EVENT_MOUSE_WHEEL: {
         float flip = e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0f : 1.0f;
         ev.type = KLY_EVENT_MOUSE_WHEEL;

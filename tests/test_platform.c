@@ -101,6 +101,35 @@ KLY_TEST(platform_injected_events_feed_input) {
     kly_platform_destroy(p);
 }
 
+/* Files dropped on a window (SDL_EVENT_DROP_FILE) arrive as events whose
+ * path the platform holds until the queue is drained. */
+KLY_TEST(platform_dropped_files) {
+    KlyPlatform *p = headless();
+    KLY_REQUIRE(p);
+    kly_platform_push_drop(p, 7, "/some/where/model.glb", 120.0f, 80.5f);
+    kly_platform_push_drop(p, 7, "C:/Users/a b/scene.blend", 3.0f, 4.0f);
+    kly_platform_push_drop(p, 7, NULL, 0, 0); /* nothing */
+    KlyEvent ev;
+    uint32_t n = 0;
+    while (kly_platform_poll_event(p, &ev)) {
+        if (ev.type != KLY_EVENT_DROP_FILE) continue;
+        const char *path = kly_platform_dropped_file(p, ev.drop.index);
+        KLY_REQUIRE(path);
+        KLY_EXPECT_EQ_INT(ev.window_id, 7);
+        if (n == 0) {
+            KLY_EXPECT_STR(path, "/some/where/model.glb");
+            KLY_EXPECT_NEAR(ev.drop.x, 120.0, 1e-6);
+            KLY_EXPECT_NEAR(ev.drop.y, 80.5, 1e-6);
+        } else {
+            KLY_EXPECT_STR(path, "C:/Users/a b/scene.blend");
+        }
+        n++;
+    }
+    KLY_EXPECT_EQ_INT(n, 2);
+    KLY_EXPECT(kly_platform_dropped_file(p, 0) == NULL); /* freed with the drained queue */
+    kly_platform_destroy(p);
+}
+
 typedef struct AudioProbe {
     _Atomic int calls;
     _Atomic int frames;

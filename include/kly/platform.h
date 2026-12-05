@@ -143,6 +143,7 @@ typedef enum KlyEventType {
     KLY_EVENT_GAMEPAD_BUTTON_DOWN,
     KLY_EVENT_GAMEPAD_BUTTON_UP,
     KLY_EVENT_GAMEPAD_AXIS,
+    KLY_EVENT_DROP_FILE,             /* a file dropped on a window: drop.index for kly_platform_dropped_file */
 } KlyEventType;
 
 /* Long text arrives as several events split at UTF-8 boundaries. */
@@ -160,6 +161,7 @@ typedef struct KlyEvent {
         struct { float x, y; } wheel;               /* +y away from the user */
         struct { uint64_t finger; float x, y, dx, dy, pressure; } touch; /* x, y in [0, 1] */
         struct { uint32_t device; int32_t button; float value; } gamepad; /* button or axis */
+        struct { float x, y; uint32_t index; } drop; /* window coordinates of the drop */
     };
 } KlyEvent;
 
@@ -203,6 +205,11 @@ void kly_platform_pump(KlyPlatform *p);
 bool kly_platform_poll_event(KlyPlatform *p, KlyEvent *out);
 /* Appends a synthetic event behind any already queued (tests, automation). */
 void kly_platform_push_event(KlyPlatform *p, const KlyEvent *ev);
+/* The path of a KLY_EVENT_DROP_FILE (its drop.index): valid until the
+ * queue has been drained (poll returned false); NULL for a bad index.
+ * kly_platform_push_drop queues one (tests, automation). */
+const char *kly_platform_dropped_file(const KlyPlatform *p, uint32_t index);
+void kly_platform_push_drop(KlyPlatform *p, uint32_t window_id, const char *path, float x, float y);
 
 typedef enum KlyWindowMode {
     KLY_WINDOW_WINDOWED,

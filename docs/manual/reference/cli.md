@@ -137,7 +137,8 @@ player's settings in the user's config folder
 (`%APPDATA%\<Game>\settings.user`, `~/.config/<Game>/settings.user`); a
 project run keeps them in the project's `settings.user`. Either starts from
 the game's `settings.default` when there is one, and writes the player's
-settings whenever they change and when it exits.
+settings whenever they change and when it exits, headless runs included
+(their settings change only if the game changes them).
 
 **Exit codes and messages.** A normal run ends by printing `N ticks`; a
 verified replay prints `replay verified: N ticks`.
@@ -244,7 +245,7 @@ with an installed editor, which finds its toolchain next to itself.
 | `KLY_PLAYERS_DIR` | game builds | A folder of players, `<target>/klyto-player[.exe]`. |
 | `KLY_LICENSES_DIR` | game builds | The engine licence folder a build ships. |
 | `KLY_CHAR_BASE_DIR` | runtime, editor | A folder holding `humanoid.kcbase`, used when the project has no cooked character base. Without either, the base is generated in the background. |
-| `KLY_BLENDER` | asset import | The Blender executable that exports `.blend` files. Default: `blender` on `PATH`. |
+| `KLY_BLENDER` | asset import | The Blender executable that exports `.blend` files when the editor's **Tools > Blender Location...** is empty. Default: found on `PATH` and in the usual install places. |
 | `KLY_BLENDER_SCRIPT` | asset import | The export script. Default: the install's `share/klytotech/blender/blend_export.py`, or `tools/blender/blend_export.py` in a checkout. |
 | `CC` | module builds with clang | Used when it names clang. Builds use `zig cc`, so this rarely matters. |
 | `KLY_HEADLESS` | platform | `1`: never open a window (SDL's offscreen driver). |

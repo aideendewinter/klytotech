@@ -371,3 +371,115 @@ KLY_TEST(editor_ui_layout_recreates_the_example_hud) {
 
     edt_fini(&t);
 }
+
+/* The UI Layout panel shows a widget's runtime properties for its kind
+ * (Behaviour: on-click, flags, slider range, image asset, nav...), with
+ * typed editors; a flag toggled there is one undo step. */
+KLY_TEST(editor_ui_layout_behaviour_properties) {
+    EdT t;
+    edt_init(&t, "ui_behaviour", 1400, 1600, true);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Hud", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KLY_REQUIRE(kly_editor_ui_new_layout(t.ed, "ui/menu.kui"));
+    uint32_t box = kly_editor_layout_by_id(t.ed, "menu");
+    uint32_t slider = kly_editor_layout_add(t.ed, box, "slider", UINT32_MAX);
+    uint32_t image = kly_editor_layout_add(t.ed, box, "image", UINT32_MAX);
+    uint32_t button = kly_editor_layout_add(t.ed, box, "button", UINT32_MAX);
+    KLY_REQUIRE(slider && image && button);
+    kly_editor_show_panel(t.ed, "UI Layout", true);
+    /* a slider: its range and value, not an image's fields */
+    kly_editor_layout_select(t.ed, slider);
+    edt_frames(&t, 4);
+    if (t.rhi) {
+        KLY_EXPECT(kly_editor_ui_find(t.ed, "ui.prop.min", NULL));
+        KLY_EXPECT(kly_editor_ui_find(t.ed, "ui.prop.step", NULL));
+        KLY_EXPECT(kly_editor_ui_find(t.ed, "ui.prop.on-click", NULL));
+        KLY_EXPECT(!kly_editor_ui_find(t.ed, "ui.prop.image", NULL));
+        edt_shot(&t, "ui_layout_behaviour");
+    }
+    /* an image: the asset picker and its UVs */
+    kly_editor_layout_select(t.ed, image);
+    edt_frames(&t, 4);
+    if (t.rhi) {
+        KLY_EXPECT(kly_editor_ui_find(t.ed, "ui.prop.image", NULL));
+        KLY_EXPECT(kly_editor_ui_find(t.ed, "ui.prop.u1", NULL));
+        KLY_EXPECT(!kly_editor_ui_find(t.ed, "ui.prop.min", NULL));
+    }
+    /* a button's Hidden flag from the panel: one step */
+    kly_editor_layout_select(t.ed, button);
+    edt_frames(&t, 4);
+    if (t.rhi) {
+        uint32_t depth = kly_undo_depth(kly_editor_undo_stack(t.ed));
+        KLY_REQUIRE(edt_click(&t, "ui.prop.hidden", false));
+        edt_frames(&t, 3);
+        KLY_EXPECT(file_has(&t, "ui/menu.kui", "hidden=#true"));
+        KLY_EXPECT_EQ_INT(kly_undo_depth(kly_editor_undo_stack(t.ed)), depth + 1);
+        KLY_EXPECT(kly_editor_undo(t.ed));
+        KLY_EXPECT(!file_has(&t, "ui/menu.kui", "hidden"));
+    }
+    /* the same properties through the API, and image="path" in the preview */
+    KLY_EXPECT(kly_editor_layout_set(t.ed, slider, "max", "10"));
+    KLY_EXPECT(kly_editor_layout_set(t.ed, button, "on-click", "\"game.start\""));
+    KLY_EXPECT(kly_editor_layout_set(t.ed, image, "image", "\"ui/logo.png\""));
+    KLY_EXPECT(file_has(&t, "ui/menu.kui", "on-click=\"game.start\""));
+    KLY_EXPECT(file_has(&t, "ui/menu.kui", "image=\"ui/logo.png\""));
+    edt_fini(&t);
+}
+
+/* String tables: New strings makes ui/strings/<lang>.kstrings and opens it
+ * in the panel as a table (keys, the reference language's text beside);
+ * a key set or removed is one undo step; the preview shows loc keys
+ * resolved. Fonts: Add font copies into ui/fonts/. */
+KLY_TEST(editor_ui_string_tables_and_fonts) {
+    EdT t;
+    edt_init(&t, "ui_strings", 1400, 1000, true);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Words", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KLY_REQUIRE(kly_editor_ui_new_layout(t.ed, "ui/hud.kui"));
+    uint32_t play = kly_editor_layout_add(t.ed, 1, "text", UINT32_MAX);
+    KLY_EXPECT(kly_editor_layout_set(t.ed, play, "id", "play"));
+    KLY_EXPECT(kly_editor_layout_set(t.ed, play, "loc", "\"menu.play\""));
+    KLY_REQUIRE(kly_editor_ui_new_strings(t.ed, "en", "English"));
+    KLY_EXPECT(!kly_editor_ui_new_strings(t.ed, "en", NULL)); /* exists */
+    KLY_EXPECT(!kly_editor_ui_new_strings(t.ed, "../x", NULL));
+    KLY_EXPECT_STR(kly_editor_ui_file(t.ed), "ui/strings/en.kstrings");
+    KLY_EXPECT(kly_editor_ui_strings_set(t.ed, "menu.play", "Play"));
+    KLY_EXPECT(kly_editor_ui_strings_set(t.ed, "menu.quit", "Quit"));
+    KLY_EXPECT(file_has(&t, "ui/strings/en.kstrings", "menu.play\" \"Play\"") || file_has(&t, "ui/strings/en.kstrings", "menu.play \"Play\""));
+    KLY_EXPECT(file_has(&t, "ui/strings/en.kstrings", "lang=\"en\""));
+    KLY_EXPECT(kly_editor_ui_strings_set(t.ed, "menu.quit", NULL));
+    KLY_EXPECT(!file_has(&t, "ui/strings/en.kstrings", "menu.quit"));
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT(file_has(&t, "ui/strings/en.kstrings", "menu.quit"));
+    /* French: the panel lists English beside it, missing keys too */
+    KLY_REQUIRE(kly_editor_ui_new_strings(t.ed, "fr", "Français"));
+    KLY_EXPECT(kly_editor_ui_strings_set(t.ed, "menu.play", "Jouer"));
+    kly_editor_show_panel(t.ed, "UI Layout", true);
+    edt_frames(&t, 4);
+    if (t.rhi) {
+        KLY_EXPECT(kly_editor_ui_find(t.ed, "ui.str.menu.play", NULL));
+        KLY_EXPECT(kly_editor_ui_find(t.ed, "ui.str.menu.quit", NULL)); /* English only: shown to translate */
+        KLY_EXPECT(kly_editor_ui_find(t.ed, "ui.new_strings", NULL));
+        KLY_EXPECT(kly_editor_ui_find(t.ed, "ui.add_font", NULL));
+        edt_shot(&t, "ui_string_table");
+    }
+    /* the preview: the open table over English */
+    const char *tree = kly_editor_ui_preview_tree(t.ed);
+    KLY_EXPECT(strstr(tree, "#play \"Jouer\"") != NULL);
+    KLY_REQUIRE(kly_editor_ui_open_file(t.ed, "ui/hud.kui"));
+    tree = kly_editor_ui_preview_tree(t.ed);
+    KLY_EXPECT(strstr(tree, "#play \"Play\"") != NULL);
+    /* a font */
+    char src[700];
+    snprintf(src, sizeof src, "%s/MyFace.ttf", t.dir);
+    KLY_REQUIRE(kly_fs_write(src, "not really a font", 17));
+    KLY_EXPECT(kly_editor_ui_add_font(t.ed, src));
+    KLY_EXPECT(!kly_editor_ui_add_font(t.ed, "/no/such.ttf"));
+    char *f = read_rel(&t, "ui/fonts/MyFace.ttf");
+    KLY_EXPECT(f != NULL);
+    kly_free(f);
+    const char *one[1] = { src };
+    KLY_EXPECT_EQ_INT(kly_editor_import_assets(t.ed, one, 1, NULL), 1); /* Import Assets routes fonts there too */
+    f = read_rel(&t, "ui/fonts/MyFace_2.ttf");
+    KLY_EXPECT(f != NULL);
+    kly_free(f);
+    edt_fini(&t);
+}
