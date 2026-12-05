@@ -783,6 +783,11 @@ typedef struct KlyGameApi {
     bool (*celestial_date)(KlyRuntime *rt, const KlyWorld *w, KlyCalendarDate *out);
     bool (*celestial_state)(KlyRuntime *rt, const KlyWorld *w, KlyDVec3 at, KlyCelestialState *out);
     bool (*tide)(KlyRuntime *rt, const KlyWorld *w, KlyDVec3 at, KlyTide *out);
+    /* ---- shift events (kly/script.h's kly_shift_tick_event) ----
+     * The i-th world shift event the last tick raised (what on_shift is
+     * called with this tick), false past the last. Reading takes nothing
+     * away: on_shift still sees every event. */
+    bool (*shift_event)(const KlyRuntime *rt, uint32_t i, KlyShiftEvent *out);
 } KlyGameApi;
 
 const KlyGameApi *kly_runtime_game_api(const KlyRuntime *rt);

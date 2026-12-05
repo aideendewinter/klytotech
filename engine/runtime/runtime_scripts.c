@@ -707,9 +707,28 @@ static uint32_t api_overlap_sphere(const KlyRuntime *rt, KlyEntity from, KlyVec3
     return count;
 }
 
+/* The last tick's shift events: taken by this tick's on_shift delivery
+ * (deliver_shift), or still in the shift system from where that tick's
+ * update started adding them. */
+static bool api_shift_event(const KlyRuntime *rt, uint32_t i, KlyShiftEvent *out) {
+    const RtScripts *S = rt->scripts;
+    if (S && S->shift_tick == rt->tick + 1) {
+        if (i >= S->shift_events.len) return false;
+        *out = S->shift_events.data[i];
+        return true;
+    }
+    uint32_t n = 0;
+    const KlyShiftEvent *ev = rt->shifts ? kly_shift_events(rt->shifts, &n) : NULL;
+    uint32_t first = KLY_MIN(rt->shift_tick_first, n);
+    if (!ev || i >= n - first) return false;
+    *out = ev[first + i];
+    return true;
+}
+
 /* ---- lifetime ---- */
 
 void rt_scripts_api_init(KlyGameApi *g) {
+    g->shift_event = api_shift_event;
     g->script_register = api_script_register;
     g->scripts_unload = api_scripts_unload;
     g->find_all = api_find_all;

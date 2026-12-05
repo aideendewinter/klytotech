@@ -1194,6 +1194,7 @@ void kly_runtime_tick(KlyRuntime *rt) {
     /* 8. world shifts (move entities once the destination is resident) */
     uint32_t shift_events = 0;
     kly_shift_events(rt->shifts, &shift_events); /* the update's own come after these */
+    rt->shift_tick_first = shift_events;
     kly_shift_update(rt->shifts, kly_runtime_time(rt));
     rt_assign_worlds(rt);
     /* 9. agents */
