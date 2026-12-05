@@ -650,10 +650,36 @@ static bool build_modules(Gb *g, const KlyProject *proj) {
 
 /* ---- step 4: player and licences ---- */
 
+#define MINGW_NOTICE "mingw-w64.txt" /* build.zig's player_notices */
+
 static bool copy_licenses(Gb *g, const char *engine_licenses) {
     KlyStrBuf to = { 0 }, a = { 0 }, b = { 0 };
     kly_path_join(&to, kly_sb_cstr(&g->game), KLY_GAME_BUILD_LICENSE_DIR);
     bool ok = copy_tree(g, engine_licenses, kly_sb_cstr(&to));
+    /* the mingw-w64 runtime is linked into Windows games only: other
+     * targets ship neither its notice nor its index line */
+    if (g->d->target != KLY_BUILD_WINDOWS_X64) {
+        kly_sb_clear(&a);
+        kly_sb_appendf(&a, "%s/third-party/" MINGW_NOTICE, kly_sb_cstr(&to));
+        kly_fs_remove(kly_sb_cstr(&a));
+        kly_sb_clear(&a);
+        kly_sb_appendf(&a, "%s/third-party/README.txt", kly_sb_cstr(&to));
+        size_t n = 0;
+        char *text = kly_fs_read(kly_sb_cstr(&a), &n);
+        if (text) {
+            for (const char *line = text; line < text + n;) {
+                const char *end = memchr(line, '\n', (size_t)(text + n - line));
+                size_t len = end ? (size_t)(end - line) + 1 : (size_t)(text + n - line);
+                char buf[512];
+                snprintf(buf, sizeof buf, "%.*s", (int)len, line);
+                if (!strstr(buf, ", " MINGW_NOTICE)) kly_sb_append(&b, (KlyStr){ line, len });
+                line += len;
+            }
+            ok &= kly_fs_write(kly_sb_cstr(&a), b.data ? b.data : "", b.len);
+            kly_sb_clear(&b);
+            kly_free(text);
+        }
+    }
     /* the project's credits and licence files */
     KlyPathList names = { 0 };
     kly_fs_list(g->d->project, &names);
