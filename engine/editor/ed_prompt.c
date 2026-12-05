@@ -305,8 +305,9 @@ static void open_path_prompt(KlyEditor *ed, EdDialogPurpose purpose, const char 
 void ed_dialog_request(KlyEditor *ed, EdDialogPurpose purpose) {
     EdPrompt *p = pr(ed);
     static const KlyEditorDialogFilter import_filters[] = {
-        { "Models, images, audio and tilesets", "gltf;glb;png;jpg;jpeg;tga;hdr;ktx2;wav;ogg;flac;mp3;ktiles" },
+        { "Models, images, audio and tilesets", "gltf;glb;blend;png;jpg;jpeg;tga;hdr;ktx2;wav;ogg;flac;mp3;ktiles" },
         { "glTF models", "gltf;glb" },
+        { "Blender files", "blend" },
         { "Images", "png;jpg;jpeg;tga;hdr;ktx2" },
         { "Audio", "wav;ogg;flac;mp3" },
         { "Tilesets", "ktiles" },
@@ -467,6 +468,10 @@ static void gltf_uris(const char *json, KlyVec(char *) *out) {
 }
 
 uint32_t ed_import_assets(KlyEditor *ed, const char *const *paths, uint32_t count, const char *subdir) {
+    return ed_import_assets_to(ed, paths, count, subdir, NULL);
+}
+
+uint32_t ed_import_assets_to(KlyEditor *ed, const char *const *paths, uint32_t count, const char *subdir, KlyPathList *rel) {
     if (!ed->project) return 0;
     KlyStrBuf dir = { 0 };
     kly_path_join(&dir, ed->root, "assets");
@@ -501,6 +506,10 @@ uint32_t ed_import_assets(KlyEditor *ed, const char *const *paths, uint32_t coun
             continue;
         }
         n++;
+        if (rel) { /* relative to assets/ */
+            size_t skip = strlen(ed->root) + strlen("/assets/");
+            kly_vec_push(rel, kly_strdup(to.len > skip ? kly_sb_cstr(&to) + skip : ""));
+        }
         if (gltf) {
             char *json = kly_fs_read(paths[i], NULL);
             KlyVec(char *) uris = { 0 };

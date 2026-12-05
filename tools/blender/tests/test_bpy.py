@@ -151,7 +151,11 @@ class BlenderTests(unittest.TestCase):
         self.assertIn("scene.glb", manifest)
         self.assertIn('channel "morph:Smile" index=0 {', self.read(os.path.join("scene.blend.export", "smile.kanim")))
         with open(os.path.join(out, "scene.glb"), "rb") as f:
-            self.assertEqual(f.read(4), b"glTF")
+            glb = f.read()
+        self.assertEqual(glb[:4], b"glTF")
+        # the actions ride along as the model's animations (a placed model plays one)
+        json_len = int.from_bytes(glb[12:16], "little")
+        self.assertIn(b'"animations"', glb[20:20 + json_len])
         if "SLOTS" in self.build.stdout:  # Blender 4.4+: one clip per slot of the two-slot action
             self.assertNotIn("duo.kanim", manifest)
             lamp = self.read(os.path.join("scene.blend.export", "duo_Lamp.kanim"))

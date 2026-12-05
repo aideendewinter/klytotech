@@ -145,6 +145,11 @@ static int windowed(const Args *a, KlyEditorDesc *desc) {
         KlyEvent ev;
         while (kly_platform_poll_event(plat, &ev)) {
             if (ev.type == KLY_EVENT_WINDOW_PIXEL_RESIZED) resize = true;
+            if (ev.type == KLY_EVENT_DROP_FILE) { /* files dragged in from the OS: imported */
+                const char *path = kly_platform_dropped_file(plat, ev.drop.index);
+                if (path) kly_editor_drop_file(ed, path, ev.drop.x, ev.drop.y);
+                continue;
+            }
             kly_editor_feed(ed, &ev);
         }
         uint64_t now = kly_time_ns(); // determinism: frame timing (presentation only)

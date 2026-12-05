@@ -5,6 +5,8 @@
  * (glTF cubes, PNGs) inside a new project. */
 #include "editor/ed_internal.h"
 #include "fixtures/asset_fixtures.h"
+#include "kly/anim.h"
+#include "kly/anim_graph.h"
 #include "kly/assets.h"
 #include "kly/ecs.h"
 #include "kly/editor_anim.h"
@@ -462,6 +464,169 @@ KLY_TEST(editor_assets_blend_export_runs_in_the_background) {
     kly_editor_assets_wait(t.ed);
     KLY_EXPECT_EQ_INT(cook_state(db, look), KLY_COOK_READY);
     unsetenv("KLY_BLENDER");
+    unsetenv("KLY_BLENDER_SCRIPT");
+    edt_fini(&t);
+#endif
+}
+
+/* A stand-in Blender (a shell script): its export copies src into the
+ * export folder as name, as Blender writes its .glb. */
+static bool fake_blender(const char *dir, const char *src, const char *name, char *fake, size_t cap) {
+    snprintf(fake, cap, "%s/fake-blender", dir);
+    char text[1600];
+    int n = snprintf(text, sizeof text,
+                     "#!/bin/sh\n"
+                     "for a in \"$@\"; do out=\"$a\"; done\n"
+                     "mkdir -p \"$out\"\n"
+                     "cp '%s' \"$out/%s\"\n"
+                     "printf '%s\\nok\\n' > \"$out/.manifest\"\n",
+                     src, name, name);
+    if (!kly_fs_write(fake, text, (size_t)n)) return false;
+    const char *chmod_argv[] = { "chmod", "+x", fake, NULL };
+    KlyStrBuf out = { 0 };
+    int code = -1;
+    bool ok = kly_module_run_process(chmod_argv, &out, &code) && code == 0;
+    kly_sb_free(&out);
+    return ok;
+}
+
+/* Blender's location is an editor preference (Tools > Blender Location,
+ * kept in editor.kdl): exports run the Blender it names; empty finds one
+ * ($KLY_BLENDER, PATH, the usual install folders). */
+KLY_TEST(editor_assets_blender_location_preference) {
+#ifdef _WIN32
+    fprintf(stderr, "    note: the stand-in Blender is a shell script, skipped on Windows\n");
+#else
+    EdT t;
+    edt_init(&t, "assets_blender_pref", 900, 600, false);
+    /* detection: $KLY_BLENDER, else blender on PATH */
+    char found[1024], bin[700], exe[760];
+    snprintf(bin, sizeof bin, "%s/bin", t.dir);
+    kly_fs_mkdirs(bin);
+    snprintf(exe, sizeof exe, "%s/blender", bin);
+    KLY_REQUIRE(kly_fs_write(exe, "#!/bin/sh\n", 10));
+    const char *old_path = getenv("PATH");
+    char *saved_path = kly_strdup(old_path ? old_path : "");
+    char path[2048];
+    snprintf(path, sizeof path, "%s:%s", bin, saved_path);
+    setenv("PATH", path, 1);
+    unsetenv("KLY_BLENDER");
+    KLY_EXPECT(kly_module_find_blender(found, sizeof found));
+    KLY_EXPECT_STR(found, exe);
+    setenv("KLY_BLENDER", "/opt/elsewhere/blender", 1);
+    KLY_EXPECT(kly_module_find_blender(found, sizeof found));
+    KLY_EXPECT_STR(found, "/opt/elsewhere/blender");
+    unsetenv("KLY_BLENDER");
+    setenv("PATH", saved_path, 1);
+    kly_free(saved_path);
+    /* the preference: the menu command opens the dialog */
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Blends", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KLY_EXPECT_STR(kly_editor_blender(t.ed), "");
+    KLY_REQUIRE(kly_editor_run_command(t.ed, "tools.blender"));
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "prefs.blender.path", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "prefs.blender.detect", NULL));
+    KLY_REQUIRE(edt_click(&t, "prefs.blender.cancel", false));
+    edt_frames(&t, 4);
+    KLY_EXPECT(!kly_editor_ui_find(t.ed, "prefs.blender.path", NULL));
+    /* set to a stand-in: the next export runs it */
+    char dir[700], src[760], fake[760], blend[760];
+    assets_dir(&t, dir, sizeof dir);
+    snprintf(src, sizeof src, "%s/look_src.png", t.dir);
+    write_png(t.dir, "look_src.png", 0x40c060ff);
+    char script[760];
+    snprintf(script, sizeof script, "%s/blend_export.py", t.dir);
+    KLY_REQUIRE(kly_fs_write(script, "# stand-in\n", 11));
+    setenv("KLY_BLENDER_SCRIPT", script, 1);
+    KLY_REQUIRE(fake_blender(t.dir, src, "look.png", fake, sizeof fake));
+    kly_editor_set_blender(t.ed, fake);
+    KLY_EXPECT_STR(kly_editor_blender(t.ed), fake);
+    char cfg[760];
+    snprintf(cfg, sizeof cfg, "%s/config/editor.kdl", t.dir);
+    char *text = kly_fs_read(cfg, NULL);
+    KLY_EXPECT(text && strstr(text, "blender") && strstr(text, "fake-blender"));
+    kly_free(text);
+    snprintf(blend, sizeof blend, "%s/thing.blend", dir);
+    KLY_REQUIRE(kly_fs_write(blend, "BLENDER-v405", 12));
+    kly_editor_assets_wait(t.ed);
+    KLY_EXPECT(kly_assets_find(kly_editor_assets(t.ed), "thing.blend.export/look.png") != 0);
+    unsetenv("KLY_BLENDER_SCRIPT");
+    edt_fini(&t);
+    /* a new editor reads it back */
+    edt_init(&t, "assets_blender_pref2", 640, 480, false);
+    edt_fini(&t);
+#endif
+}
+
+/* Files dropped from the OS: imported into the folder the Assets panel
+ * shows; a model dropped on the viewport is placed where it landed once
+ * it has cooked, playing its first animation (a .blend once exported, its
+ * .glb carrying the actions). */
+KLY_TEST(editor_assets_os_drop_imports_and_places) {
+#ifdef _WIN32
+    fprintf(stderr, "    note: the stand-in Blender is a shell script, skipped on Windows\n");
+#else
+    EdT t;
+    edt_init(&t, "assets_drop", 1280, 800, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Drops", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    edt_frames(&t, 3);
+    KlyAssetDb *db = kly_editor_assets(t.ed);
+    KLY_REQUIRE(db);
+    /* outside the viewport: imported, nothing placed */
+    char png[700];
+    snprintf(png, sizeof png, "%s/swatch.png", t.dir);
+    write_png(t.dir, "swatch.png", 0xff8000ff);
+    KLY_EXPECT(kly_editor_drop_file(t.ed, png, 2.0f, 2.0f));
+    KLY_EXPECT(kly_assets_find(db, "swatch.png") != 0);
+    KLY_EXPECT_EQ_INT(kly_editor_drops_pending(t.ed), 0);
+    KLY_EXPECT(!kly_editor_drop_file(t.ed, "/no/such/file.glb", 2.0f, 2.0f));
+    /* the animated greeter on the viewport */
+    KlyStr tests = kly_path_dirname(kly_str(__FILE__));
+    KlyStr repo = kly_path_dirname(tests);
+    char greeter[700];
+    snprintf(greeter, sizeof greeter, "%.*s%sexamples/jac/assets/kit/greeter.gltf", (int)repo.len, repo.ptr, repo.len ? "/" : "");
+    KLY_REQUIRE(kly_fs_exists(greeter));
+    KlyEditor *ed = t.ed;
+    float cx = ed->vp.x + ed->vp.w * 0.5f, cy = ed->vp.y + ed->vp.h * 0.6f;
+    KLY_REQUIRE(ed->vp.w > 0);
+    KLY_EXPECT(kly_editor_drop_file(ed, greeter, cx, cy));
+    KLY_EXPECT_EQ_INT(kly_editor_drops_pending(ed), 1);
+    for (int i = 0; i < 600 && kly_editor_drops_pending(ed); i++) {
+        kly_editor_frame(ed, 1.0f / 60.0f, t.w, t.h);
+        kly_thread_sleep_ms(5);
+    }
+    KLY_EXPECT_EQ_INT(kly_editor_drops_pending(ed), 0);
+    KlyEcs *ecs = kly_editor_ecs(ed);
+    KlyEntity placed = kly_editor_selected(ed);
+    KLY_REQUIRE(placed);
+    KLY_EXPECT_STR(kly_entity_name(ecs, placed), "greeter");
+    const KlyAnimPlayer *pl = kly_get(ecs, placed, KlyAnimPlayer);
+    if (pl) fprintf(stderr, "    placed clip %llx, model %llx\n", (unsigned long long)pl->clip, (unsigned long long)kly_assets_find(db, "greeter/greeter.gltf"));
+    KLY_EXPECT(pl && pl->clip == kly_anim_model_clip_id(kly_assets_find(db, "greeter/greeter.gltf"), 0));
+    /* a .blend: imported, exported by (a stand-in) Blender, placed with its animation */
+    char src_dir[700], fake[760], script[760], blend[760];
+    snprintf(src_dir, sizeof src_dir, "%s/src", t.dir);
+    kly_fs_mkdirs(src_dir);
+    snprintf(script, sizeof script, "%s/blend_export.py", t.dir);
+    KLY_REQUIRE(kly_fs_write(script, "# stand-in\n", 11));
+    setenv("KLY_BLENDER_SCRIPT", script, 1);
+    KLY_REQUIRE(fake_blender(t.dir, greeter, "hero.gltf", fake, sizeof fake));
+    kly_editor_set_blender(ed, fake);
+    snprintf(blend, sizeof blend, "%s/hero.blend", src_dir);
+    KLY_REQUIRE(kly_fs_write(blend, "BLENDER-v405", 12));
+    KLY_EXPECT(kly_editor_drop_file(ed, blend, cx, cy));
+    KLY_EXPECT(kly_assets_find(db, "hero.blend") != 0);
+    for (int i = 0; i < 2000 && kly_editor_drops_pending(ed); i++) {
+        kly_editor_frame(ed, 1.0f / 60.0f, t.w, t.h);
+        kly_thread_sleep_ms(5);
+    }
+    KLY_EXPECT_EQ_INT(kly_editor_drops_pending(ed), 0);
+    placed = kly_editor_selected(ed);
+    KLY_REQUIRE(placed);
+    KLY_EXPECT_STR(kly_entity_name(ecs, placed), "hero");
+    pl = kly_get(ecs, placed, KlyAnimPlayer);
+    KLY_EXPECT(pl && pl->clip == kly_anim_model_clip_id(kly_assets_find(db, "hero.blend.export/hero.gltf"), 0));
+    KLY_EXPECT(!kly_has(ecs, placed, KlyAnimator)); /* not an empty animator */
     unsetenv("KLY_BLENDER_SCRIPT");
     edt_fini(&t);
 #endif

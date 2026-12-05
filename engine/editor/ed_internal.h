@@ -428,6 +428,8 @@ const char *ed_projects_dir(KlyEditor *ed);
 /* Copies files into <project>/assets/<subdir> (a glTF with the buffers
  * and images it names); returns how many were imported. */
 uint32_t ed_import_assets(KlyEditor *ed, const char *const *paths, uint32_t count, const char *subdir);
+/* The same, adding each imported file's path relative to assets/ to rel. */
+uint32_t ed_import_assets_to(KlyEditor *ed, const char *const *paths, uint32_t count, const char *subdir, KlyPathList *rel);
 void ed_file_menu_extra(KlyEditor *ed, const char *after_command);
 void ed_title_update(KlyEditor *ed);
 void ed_copy_text(KlyEditor *ed, const char *text);
@@ -1275,6 +1277,10 @@ void ed_asset_db_close(EdAssets *a);
 uint32_t ed_asset_blend_exports(const KlyEditor *ed);
 bool ed_asset_blend_exporting(const KlyEditor *ed);
 void ed_asset_db_update(KlyEditor *ed);
+/* Blender for the next .blend exports ("" = found by kly_module_find_blender). */
+void ed_asset_set_blender(EdAssets *a, const char *path);
+/* The Blender Location dialog (Tools menu), drawn each frame while open. */
+void ed_prefs_draw(KlyEditor *ed);
 uint64_t ed_asset_generation(const KlyEditor *ed);
 uint32_t ed_asset_cooking(const KlyEditor *ed);
 void ed_asset_db_collect(KlyEditor *ed);

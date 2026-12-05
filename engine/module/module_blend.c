@@ -22,6 +22,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define STAMP_NAME ".stamp" /* dot files: the asset database skips them */
 #define STAMP_VERSION 1u
@@ -56,10 +57,117 @@ static char *find_script(const char *project, const char *opt) {
     return NULL;
 }
 
-static const char *blender_exe(const KlyBlendExport *opt) {
+/* ---- finding Blender ---- */
+
+#ifdef _WIN32
+#define BLENDER_NAME "blender.exe"
+#define PATH_SEP ';'
+#else
+#define BLENDER_NAME "blender"
+#define PATH_SEP ':'
+#endif
+
+static bool prefix_nocase(const char *s, const char *prefix) {
+    for (; *prefix; s++, prefix++) {
+        char a = *s, b = *prefix;
+        if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+        if (a != b) return false;
+    }
+    return true;
+}
+
+static bool exe_at(const char *dir, const char *name, char *out, size_t cap) {
+    char p[1024];
+    snprintf(p, sizeof p, "%s/%s", dir, name);
+    if (!kly_fs_exists(p) || kly_fs_is_dir(p)) return false;
+    snprintf(out, cap, "%s", p);
+    return true;
+}
+
+/* The newest "<prefix>*" folder under dir holding name (Blender's versioned
+ * install folders: "Blender 4.2", "blender-4.2.1-linux-x64"); names
+ * compare as text, so "Blender 4.2" beats "Blender 3.6". */
+static bool newest_under(const char *dir, const char *prefix, const char *name, char *out, size_t cap) {
+    KlyPathList names = { 0 };
+    if (!kly_fs_is_dir(dir) || !kly_fs_list(dir, &names)) return false;
+    bool found = false;
+    char best[256] = "";
+    kly_vec_foreach(char *, nm, &names) {
+        if (!prefix_nocase(*nm, prefix) || strcmp(*nm, best) <= 0) continue;
+        char sub[1024], exe[1024];
+        snprintf(sub, sizeof sub, "%s/%s", dir, *nm);
+        if (exe_at(sub, name, exe, sizeof exe)) {
+            snprintf(best, sizeof best, "%s", *nm);
+            snprintf(out, cap, "%s", exe);
+            found = true;
+        }
+    }
+    kly_fs_list_free(&names);
+    return found;
+}
+
+bool kly_module_find_blender(char *out, size_t cap) {
     const char *env = getenv("KLY_BLENDER");
+    if (env && env[0]) {
+        snprintf(out, cap, "%s", env);
+        return true;
+    }
+    /* on PATH */
+    const char *path = getenv("PATH");
+    for (const char *p = path; p && *p;) {
+        const char *end = strchr(p, PATH_SEP);
+        size_t n = end ? (size_t)(end - p) : strlen(p);
+        char dir[1024];
+        if (n && n < sizeof dir) {
+            memcpy(dir, p, n);
+            dir[n] = 0;
+            if (exe_at(dir, BLENDER_NAME, out, cap)) return true;
+        }
+        p = end ? end + 1 : p + n;
+    }
+    /* where installers put it */
+#if defined(_WIN32)
+    const char *pf[] = { getenv("ProgramFiles"), getenv("ProgramW6432"), "C:/Program Files" };
+    for (size_t i = 0; i < sizeof pf / sizeof pf[0]; i++) {
+        if (!pf[i] || !pf[i][0]) continue;
+        char d[1024];
+        snprintf(d, sizeof d, "%s/Blender Foundation", pf[i]);
+        if (newest_under(d, "Blender", BLENDER_NAME, out, cap)) return true;
+    }
+    const char *steam = "C:/Program Files (x86)/Steam/steamapps/common/Blender";
+    if (exe_at(steam, BLENDER_NAME, out, cap)) return true;
+#elif defined(__APPLE__)
+    if (exe_at("/Applications/Blender.app/Contents/MacOS", "Blender", out, cap)) return true;
+    const char *home = getenv("HOME");
+    if (home) {
+        char d[1024];
+        snprintf(d, sizeof d, "%s/Applications/Blender.app/Contents/MacOS", home);
+        if (exe_at(d, "Blender", out, cap)) return true;
+    }
+#else
+    static const char *const dirs[] = { "/usr/bin", "/usr/local/bin", "/snap/bin", "/var/lib/flatpak/exports/bin" };
+    for (size_t i = 0; i < sizeof dirs / sizeof dirs[0]; i++)
+        if (exe_at(dirs[i], i == 3 ? "org.blender.Blender" : BLENDER_NAME, out, cap)) return true;
+    const char *home = getenv("HOME");
+    char d[1024];
+    if (home) {
+        snprintf(d, sizeof d, "%s/.local/bin", home);
+        if (exe_at(d, BLENDER_NAME, out, cap)) return true;
+        snprintf(d, sizeof d, "%s/.local/share/flatpak/exports/bin", home);
+        if (exe_at(d, "org.blender.Blender", out, cap)) return true;
+        if (newest_under(home, "blender-", BLENDER_NAME, out, cap)) return true;
+    }
+    if (newest_under("/opt", "blender", BLENDER_NAME, out, cap)) return true;
+#endif
+    snprintf(out, cap, "%s", "blender");
+    return false;
+}
+
+static const char *blender_exe(const KlyBlendExport *opt, char *buf, size_t cap) {
     if (opt && opt->blender && opt->blender[0]) return opt->blender;
-    return env && env[0] ? env : "blender";
+    kly_module_find_blender(buf, cap);
+    return buf;
 }
 
 static uint64_t file_hash(const char *path, uint64_t *size) {
@@ -139,7 +247,8 @@ KlyBlendResult kly_module_export_blend(const char *blend_path, const char *out_d
         }
     }
     kly_fs_mkdirs(out_dir);
-    const char *exe = blender_exe(opt);
+    char found[1024];
+    const char *exe = blender_exe(opt, found, sizeof found);
     const char *argv[] = { exe, "--background", "--factory-startup", blend_path, "--python-exit-code", "1",
                            "--python", script, "--", out_dir, NULL };
     KlyStrBuf output = { 0 };
@@ -150,7 +259,7 @@ KlyBlendResult kly_module_export_blend(const char *blend_path, const char *out_d
     remove(kly_sb_cstr(&mp));
     if (!kly_module_run_process(argv, &output, &code)) {
         if (log)
-            kly_sb_appendf(log, "%s: Blender (%s) can't be started: install Blender 3.6+ or set KLY_BLENDER; the file's "
+            kly_sb_appendf(log, "%s: Blender (%s) can't be started: install Blender 3.6+, set its location (the editor's Tools > Blender Location) or set KLY_BLENDER; the file's "
                                 "meshes and actions aren't imported\n",
                            blend_path, exe);
         r = KLY_BLEND_NO_BLENDER;

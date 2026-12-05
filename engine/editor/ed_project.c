@@ -15,6 +15,7 @@
 #include "kly/editor_undo.h"
 #include "kly/fs.h"
 #include "kly/log.h"
+#include "kly/module.h"
 #include "kly/physics.h"
 #include "kly/runtime.h"
 #include "kly/save.h"
@@ -63,6 +64,8 @@ void ed_recents_load(KlyEditor *ed) {
                 ed->recent_stamp = KLY_MAX(ed->recent_stamp, r.opened);
             } else if (strcmp(n->name, "theme") == 0) {
                 ed->light = strcmp(kly_kdl_as_str(kly_kdl_get_arg(n, 0), "dark"), "light") == 0;
+            } else if (strcmp(n->name, "blender") == 0) {
+                snprintf(ed->blender, sizeof ed->blender, "%s", kly_kdl_as_str(kly_kdl_get_arg(n, 0), ""));
             } else if (strcmp(n->name, "code-editor") == 0) {
                 /* "built-in", or "external" with the command to run */
                 bool ext = strcmp(kly_kdl_as_str(kly_kdl_get_arg(n, 0), "built-in"), "external") == 0;
@@ -96,6 +99,7 @@ void ed_recents_save(KlyEditor *ed) {
     KlyKdlNode *ce = kly_kdl_add(&doc, &doc.root, "code-editor");
     kly_kdl_arg(&doc, ce, kly_kdl_str(&doc, ed->code_external[0] ? "external" : "built-in"));
     if (ed->code_external[0]) kly_kdl_prop(&doc, ce, "command", kly_kdl_str(&doc, ed->code_external));
+    if (ed->blender[0]) kly_kdl_arg(&doc, kly_kdl_add(&doc, &doc.root, "blender"), kly_kdl_str(&doc, ed->blender));
     KlyStrBuf p = { 0 };
     recents_path(ed, &p);
     kly_kdl_write_file(&doc, kly_sb_cstr(&p));
@@ -121,6 +125,61 @@ void ed_recents_touch(KlyEditor *ed, const char *name, const char *path) {
         ed->recents.len--;
     }
     ed_recents_save(ed);
+}
+
+/* ---- Blender's location (Tools > Blender Location) ---- */
+
+void kly_editor_set_blender(KlyEditor *ed, const char *path) {
+    snprintf(ed->blender, sizeof ed->blender, "%s", path ? path : "");
+    ed_asset_set_blender(ed->assets, ed->blender);
+    ed_recents_save(ed);
+}
+
+const char *kly_editor_blender(const KlyEditor *ed) { return ed->blender; }
+
+void ed_prefs_draw(KlyEditor *ed) {
+    static char path[512], found[512];
+    static bool detected;
+    const char *id = "Blender Location##prefs";
+    if (!ed->blender_prefs) return;
+    if (!igIsPopupOpen_Str(id, 0)) {
+        igOpenPopup_Str(id, 0);
+        snprintf(path, sizeof path, "%s", ed->blender);
+        detected = kly_module_find_blender(found, sizeof found);
+    }
+    ImGuiViewport *vp = igGetMainViewport();
+    igSetNextWindowPos(ed_v2(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f), ImGuiCond_Always, ed_v2(0.5f, 0.5f));
+    if (!igBeginPopupModal(id, NULL, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    ed_kui_anchor("prefs.blender");
+    kui_text_dim(".blend files in assets/ are exported through Blender. Leave the path empty to find it.");
+    igSetNextItemWidth(520);
+    igInputTextWithHint("##blender", detected ? found : "not found: type its path", path, sizeof path, 0, NULL, NULL);
+    ed_kui_anchor("prefs.blender.path");
+    kui_same_line();
+    if (kui_button("Detect")) {
+        detected = kly_module_find_blender(found, sizeof found);
+        if (detected) snprintf(path, sizeof path, "%s", found);
+        else ed_toast(ed, "Blender not found: install it or type its path");
+    }
+    ed_kui_anchor("prefs.blender.detect");
+    bool ok = !path[0] || kly_fs_exists(path);
+    if (!ok) kui_text_dim("No file there");
+    else if (!path[0]) kui_text_dim(detected ? "Using %s" : "Blender not found", found);
+    igBeginDisabled(!ok);
+    if (kui_button_primary("Save")) {
+        kly_editor_set_blender(ed, path);
+        ed->blender_prefs = false;
+        igCloseCurrentPopup();
+    }
+    igEndDisabled();
+    ed_kui_anchor("prefs.blender.ok");
+    kui_same_line();
+    if (kui_button("Cancel")) {
+        ed->blender_prefs = false;
+        igCloseCurrentPopup();
+    }
+    ed_kui_anchor("prefs.blender.cancel");
+    igEndPopup();
 }
 
 uint32_t kly_editor_recent_count(const KlyEditor *ed) { return ed->recents.len; }

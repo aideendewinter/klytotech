@@ -459,7 +459,7 @@ void kly_module_diagnostics_free(KlyModuleDiagnostics *d);
  * exported before. The runtime (KlyRuntimeDesc.cook_assets) runs this
  * before cooking; the editor on a thread of its own, its asset scan held
  * back while an export runs (cooks see only finished exports). Blender:
- * KlyBlendExport.blender, $KLY_BLENDER, else "blender" on PATH; the
+ * KlyBlendExport.blender, else kly_module_find_blender's; the
  * script: .script, $KLY_BLENDER_SCRIPT, else
  * tools/blender/blend_export.py under the project or the working directory
  * (or up to three levels above it). */
@@ -473,6 +473,13 @@ typedef enum KlyBlendResult {
     KLY_BLEND_NO_BLENDER, /* Blender can't be started: nothing is imported from the file */
     KLY_BLEND_FAILED,     /* Blender or the script failed (or no script): reason in log */
 } KlyBlendResult;
+/* Blender for the export when KlyBlendExport.blender isn't set:
+ * $KLY_BLENDER, else blender on PATH, else where its installers put it
+ * (Windows: the newest Program Files/Blender Foundation/Blender *, Steam;
+ * macOS: Blender.app; Linux: /usr/bin, /snap/bin, Flatpak, ~/.local/bin,
+ * a blender-* folder in the home folder or /opt). Writes the path and
+ * returns true when found, else writes "blender" and returns false. */
+bool kly_module_find_blender(char *out, size_t cap);
 /* One file into out_dir (log: why it failed). opt may be NULL. */
 KlyBlendResult kly_module_export_blend(const char *blend_path, const char *out_dir, const KlyBlendExport *opt,
                                        const char *project_dir, KlyStrBuf *log);

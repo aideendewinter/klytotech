@@ -264,6 +264,19 @@ uint32_t kly_editor_dialog_pending(const KlyEditor *ed, const char **purpose);
 /* Copies files into the project's assets/ (subdir may be NULL), a glTF with
  * the buffers and images it names; the asset database picks them up. */
 uint32_t kly_editor_import_assets(KlyEditor *ed, const char *const *paths, uint32_t count, const char *subdir);
+/* Blender's location for .blend exports, an editor preference (Tools >
+ * Blender Location, kept in the editor's settings): "" (the default) finds
+ * it with kly_module_find_blender. Takes effect from the next export. */
+void kly_editor_set_blender(KlyEditor *ed, const char *path);
+const char *kly_editor_blender(const KlyEditor *ed);
+/* A file dropped on the editor window from the OS (window coordinates in
+ * the editor's logical units): imported like Import Assets, into the
+ * folder the Assets panel shows; a model (glTF, .glb or .blend) dropped
+ * on the viewport is also placed where it landed once it has cooked (a
+ * .blend once Blender has exported it). False when nothing was imported. */
+bool kly_editor_drop_file(KlyEditor *ed, const char *path, float x, float y);
+/* Drops still waiting for their model to cook before being placed. */
+uint32_t kly_editor_drops_pending(const KlyEditor *ed);
 /* Text the editor last copied (Copy buttons, Ctrl+C in text fields). */
 const char *kly_editor_clipboard(const KlyEditor *ed);
 

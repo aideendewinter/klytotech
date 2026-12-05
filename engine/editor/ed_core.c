@@ -814,6 +814,7 @@ static void project_shell(KlyEditor *ed, float dt, float w, float h) {
     ed_portals_frame(ed); /* the Add Portal dialog */
     ed_new_source_draw(ed);
     ed_prompt_draw(ed);
+    ed_prefs_draw(ed);
     toast_and_message(ed, dt, w, h);
     if (!ed_prompt_open(ed)) shortcuts(ed);
 }
@@ -855,6 +856,7 @@ bool kly_editor_frame(KlyEditor *ed, float dt, uint32_t width, uint32_t height) 
     if (ed->screen == ED_SCREEN_WELCOME || !ed->project) {
         ed_welcome_draw(ed);
         ed_prompt_draw(ed);
+        ed_prefs_draw(ed);
         toast_and_message(ed, io->DeltaTime, (float)width, (float)height);
     } else {
         project_shell(ed, io->DeltaTime, (float)width, (float)height);
