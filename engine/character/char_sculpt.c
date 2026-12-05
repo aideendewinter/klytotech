@@ -448,7 +448,8 @@ typedef struct SculptSpec {
     bool bumps;       /* coily: a cloud of rounded clumps instead of ridges */
     float bump_r;     /* the clumps' radius */
     float lift0;      /* the mass's least height over the scalp */
-    int grid;         /* the mass's vertices across the disc */
+    int grid;         /* the base layer's columns across the disc */
+    int dc_grid;      /* the mesh's columns across it (0: the base's) */
     float ext;        /* the mass reaches this far past the hairline (a cloud coming round onto the forehead) */
     float dome_pow;   /* a ridge's section: lower is flatter on top, broader */
     float min_len;    /* the shortest ridge kept */
@@ -495,6 +496,9 @@ static bool sculpt_spec(const HairVol *v, SculptSpec *sp) {
         float size = 0.7f + 0.6f * len * (1.0f - 0.5f * v->shrinkage);
         sp->bumps = true, sp->bump_r = (0.010f + 0.009f * v->clump) * (0.85f + 0.3f * size);
         sp->base = (0.022f + 0.040f * vol) * size, sp->side = 0.78f, sp->band = 0.034f, sp->grid = 96, sp->ext = 0.006f;
+        /* (meshed on two thirds of them: the cloud's clumps are broad and
+         * its columns spread apart far out from the scalp anyway) */
+        sp->dc_grid = 64;
         return true;
     }
     case KLY_CHAR_HAIR_PONYTAIL:
@@ -1182,15 +1186,68 @@ static void field_strokes(FieldBuild *fb) {
 
 /* How far up each column the field must be evaluated: over the base and
  * every stroke near it (the margin past both). */
-static void column_tops(const struct SculptBase *b, const HairField *f, float z0, float dz, int nz, int16_t *ztop) {
-    int N = b->N;
+/* The mesh's columns: N across the base's disc (the scalp's rays at
+ * their places), and each one's base height. */
+typedef struct DcCols {
+    int N;
+    float span;
+    KlyVec3 *s, *d;
+    uint8_t *ok;
+    float *H;
+} DcCols;
+
+typedef struct DcJob {
+    const struct SculptBase *b;
+    DcCols *c;
+} DcJob;
+
+static void dc_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    KLY_UNUSED(chunk);
+    const DcJob *j = ctx;
+    const struct SculptBase *b = j->b;
+    DcCols *c = j->c;
+    int N = c->N;
+    for (uint32_t i = begin; i < end; ++i) {
+        int ix = (int)(i % (uint32_t)N), iy = (int)(i / (uint32_t)N);
+        float x = -b->span + 2.0f * b->span * (float)ix / (float)(N - 1), y = -b->span + 2.0f * b->span * (float)iy / (float)(N - 1);
+        float tx, ty;
+        int bx, by;
+        c->ok[i] = sqrtf(x * x + y * y) <= b->span && base_cell(b, x, y, &bx, &by, &tx, &ty) && sg_scalp(b->g, x, y, &c->s[i], &c->d[i]);
+        if (!c->ok[i]) {
+            c->d[i] = kly_v3(0, 0, 0);
+            continue;
+        }
+        c->H[i] = base_lerp(b, b->H, bx, by, tx, ty);
+    }
+}
+
+static void dc_cols(const struct SculptBase *b, int N, KlyJobSystem *jobs, DcCols *c) {
+    c->N = N, c->span = b->span;
+    size_t n = (size_t)N * (size_t)N;
+    if (N == b->N) {
+        c->s = b->s, c->d = b->d, c->ok = b->ok, c->H = b->H;
+        return;
+    }
+    c->s = kly_calloc(n, sizeof(KlyVec3)), c->d = kly_calloc(n, sizeof(KlyVec3));
+    c->ok = kly_calloc(n, 1), c->H = kly_calloc(n, sizeof(float));
+    DcJob j = { b, c };
+    kly_job_parallel_for(jobs, (uint32_t)n, 64, dc_chunk, &j);
+}
+
+static void dc_cols_free(const struct SculptBase *b, DcCols *c) {
+    if (c->s == b->s) return;
+    kly_free(c->s), kly_free(c->d), kly_free(c->ok), kly_free(c->H);
+}
+
+static void column_tops(const struct SculptBase *b, const DcCols *c, const HairField *f, float z0, float dz, int nz, int16_t *ztop) {
+    int N = c->N;
     const ScalpGrid *g = b->g;
     float M = f->margin;
     for (int i = 0; i < N * N; ++i) {
-        if (!b->ok[i]) continue;
-        ztop[i] = (int16_t)KLY_CLAMP((int)ceilf((b->H[i] + M - z0) / dz) + 1, 1, nz - 1);
+        if (!c->ok[i]) continue;
+        ztop[i] = (int16_t)KLY_CLAMP((int)ceilf((c->H[i] + M - z0) / dz) + 1, 1, nz - 1);
     }
-    float cellw = 2.0f * b->span / (float)(N - 1);
+    float cellw = 2.0f * c->span / (float)(N - 1);
     for (uint32_t si = 0; si < f->stroke.len; ++si) {
         const HfStroke *st = &f->stroke.data[si];
         for (uint32_t k = 0; k < st->n; ++k) {
@@ -1202,14 +1259,14 @@ static void column_tops(const struct SculptBase *b, const HairField *f, float z0
             sg_param(g, r->p, &x, &y);
             float psi = sqrtf(x * x + y * y), stretch = psi > 1e-3f ? fmaxf(1.0f, psi / cm_sin(fminf(psi, 3.0f))) : 1.0f;
             float a = R / 0.085f * fminf(stretch, 4.0f);
-            int x0 = (int)floorf((x - a + b->span) / cellw), x1 = (int)ceilf((x + a + b->span) / cellw);
-            int y0 = (int)floorf((y - a + b->span) / cellw), y1 = (int)ceilf((y + a + b->span) / cellw);
+            int x0 = (int)floorf((x - a + c->span) / cellw), x1 = (int)ceilf((x + a + c->span) / cellw);
+            int y0 = (int)floorf((y - a + c->span) / cellw), y1 = (int)ceilf((y + a + c->span) / cellw);
             float rr = kly_v3_dist(r->p, g->o);
             for (int iy = KLY_MAX(y0, 0); iy <= KLY_MIN(y1, N - 1); ++iy)
                 for (int ix = KLY_MAX(x0, 0); ix <= KLY_MIN(x1, N - 1); ++ix) {
                     int i = iy * N + ix;
-                    if (!b->ok[i]) continue;
-                    float h = rr - kly_v3_dist(b->s[i], g->o) + R;
+                    if (!c->ok[i]) continue;
+                    float h = rr - kly_v3_dist(c->s[i], g->o) + R;
                     int z = KLY_CLAMP((int)ceilf((h - z0) / dz) + 1, 1, nz - 1);
                     if (z > ztop[i]) ztop[i] = (int16_t)z;
                 }
@@ -1326,12 +1383,15 @@ static void build_mass(const MassCtx *m, FieldBuild *fb, KlyJobSystem *jobs, Hai
         hmax = fmaxf(hmax, kly_v3_dist(r->p, m->g->o) - rs + fmaxf(r->hw, fmaxf(r->ht, r->hb)));
     }
     int nz = KLY_CLAMP((int)ceilf((hmax + 2.0f * f->margin - z0) / dz) + 2, 4, 96);
-    int16_t *ztop = kly_calloc((size_t)N * N, sizeof(int16_t));
-    column_tops(b, f, z0, dz, nz, ztop);
-    HfGrid grid = { N, N, nz, z0, dz, b->s, b->d, b->ok, ztop, 2 };
+    DcCols dc;
+    dc_cols(b, sp->dc_grid ? sp->dc_grid : N, jobs, &dc);
+    int16_t *ztop = kly_calloc((size_t)dc.N * dc.N, sizeof(int16_t));
+    column_tops(b, &dc, f, z0, dz, nz, ztop);
+    HfGrid grid = { dc.N, dc.N, nz, z0, dz, dc.s, dc.d, dc.ok, ztop, 2 };
     HfMesh mesh = { 0 };
     hf_mesh(f, &grid, jobs, &mesh);
     kly_free(ztop);
+    dc_cols_free(b, &dc);
     uint32_t nv = mesh.p.len;
     AttrJob aj = { m, fb, &mesh, kly_alloc(sizeof(KlyVec2) * (nv ? nv : 1)), kly_alloc(sizeof(KlyVec4) * (nv ? nv : 1)),
                    kly_alloc(sizeof(KlyVec3) * (nv ? nv : 1)), kly_alloc(sizeof(KlyVec3) * (nv ? nv : 1)) };
