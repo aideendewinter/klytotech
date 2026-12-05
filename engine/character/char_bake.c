@@ -1628,6 +1628,10 @@ static void joint_bend_morphs(KlyCharBaker *bk, MorphScratch *ms, const uint32_t
             /* the hip: the torso's side only near the joint's axis (the
              * buttock, the groin, the flank over the joint) */
             if (bd.torso) f *= cm_lerp(1.0f - cm_smoothstep(1.4f * R, 2.2f * R, r0), 1.0f, limb_side);
+            /* (and the torso's own side of the mid-plane: the other
+             * buttock is the torso's, not the other leg's, so the leg
+             * test above lets it through) */
+            if (other) f *= cm_smoothstep(-0.03f * S, 0.0f, pj.x >= 0 ? p.x : -p.x);
             if (f <= 0) continue;
             KlyVec3 cp = seg_closest(pp, arc ? t2 : pj, pe1);
             bool on_arc = false;
