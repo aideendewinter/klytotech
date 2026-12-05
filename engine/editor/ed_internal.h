@@ -852,6 +852,8 @@ void ed_field_display_name(const KlyFieldDesc *f, const char *raw, char *out, si
  * "ui/hud.kui", "tilesets/interior.ktiles", "scripts/Door.c") in its
  * editor and shows that panel: the Assets panel's double-click. */
 bool ed_open_project_file(KlyEditor *ed, const char *project_rel);
+/* <project>/.klyto/replays/last.krec: Record's file, Replay's input. */
+void ed_play_recording_path(const KlyEditor *ed, char *out, size_t cap);
 
 /* ---- console ---- */
 
