@@ -642,7 +642,10 @@ void body_eval(const float *sp, CharBody *out) {
          * places: u forward along the ear, v up, w out of it. */
         float eu = es * hs, ew = hs;
 #define EP_(u, v, w) kly_v3_add(ec, kly_v3_add(kly_v3_scale(nz, (u) * eu), kly_v3_add(kly_v3_scale(ny, (v) * eu), kly_v3_scale(nx, (w) * ew))))
-        ellipsoid_axes(b, J_HEAD, G_EAR_L, EP_(0, 0, 0.0005f), nx, ny, nz, kly_v3(0.0062f * ew, 0.029f * eu, 0.018f * eu), 0.006f);
+        /* (the flap thin enough that the rim and the ridge on its face
+         * stand proud of it: a flap as thick as the ridges are high buries
+         * them, and the ear reads as one rounded shell) */
+        ellipsoid_axes(b, J_HEAD, G_EAR_L, EP_(0, 0, 0.0005f), nx, ny, nz, kly_v3(0.0040f * ew, 0.029f * eu, 0.018f * eu), 0.004f);
         /* the lobe: thicker, rounder, no cartilage's relief */
         ellipsoid_axes(b, J_HEAD, G_EAR_L, EP_(0.0010f, -0.0205f, 0.0012f), nx, ny, nz,
                        kly_v3(0.0050f * ew, 0.0088f * eu, 0.0080f * eu), 0.004f);
@@ -656,7 +659,7 @@ void body_eval(const float *sp, CharBody *out) {
             hp[1] = EP_(0.0110f, 0.0085f, 0.0042f), hr[1] = 0.0021f;
             for (int i = 2; i < NH; ++i) {
                 float th = (65.0f + 175.0f * (float)(i - 2) / (float)(NH - 3)) * KLY_DEG2RAD;
-                hp[i] = EP_(0.86f * 0.018f * cm_cos(th), 0.86f * 0.029f * cm_sin(th), 0.0040f - 0.0012f * (float)(i - 2) / (float)(NH - 3));
+                hp[i] = EP_(0.86f * 0.018f * cm_cos(th), 0.86f * 0.029f * cm_sin(th), 0.0050f - 0.0010f * (float)(i - 2) / (float)(NH - 3));
                 hr[i] = 0.0024f - 0.0007f * (float)(i - 2) / (float)(NH - 3);
             }
             for (int i = 0; i + 1 < NH; ++i) cone(b, J_HEAD, G_EAR_L, hp[i], hp[i + 1], hr[i] * eu, hr[i + 1] * eu, 0.0015f);
@@ -665,8 +668,8 @@ void body_eval(const float *sp, CharBody *out) {
          * helix's top: the upper crus up and back, the lower forward
          * over the concha */
         {
-            KlyVec3 a0 = EP_(-0.0045f, -0.0125f, 0.0040f), a1 = EP_(-0.0080f, -0.0005f, 0.0046f), a2 = EP_(-0.0050f, 0.0105f, 0.0046f);
-            KlyVec3 up = EP_(-0.0015f, 0.0190f, 0.0040f), lo = EP_(0.0065f, 0.0075f, 0.0040f);
+            KlyVec3 a0 = EP_(-0.0045f, -0.0125f, 0.0048f), a1 = EP_(-0.0080f, -0.0005f, 0.0052f), a2 = EP_(-0.0050f, 0.0105f, 0.0052f);
+            KlyVec3 up = EP_(-0.0015f, 0.0190f, 0.0046f), lo = EP_(0.0065f, 0.0075f, 0.0046f);
             float r0 = 0.0017f * eu, r1 = 0.0013f * eu;
             cone(b, J_HEAD, G_EAR_L, a0, a1, r0, r0, 0.0015f);
             cone(b, J_HEAD, G_EAR_L, a1, a2, r0, r0, 0.0015f);
@@ -748,20 +751,7 @@ void body_eval(const float *sp, CharBody *out) {
     /* (tapering a little faster than it did: a thumb as thick as the
      * index finger's root along its length reads blobby, and its side
      * folds where it leaves the palm) */
-    /* (its root blended into the palm more softly than the segments into
-     * each other: a sharper crease there crumpled the fitted skin) */
-    cone(b, J_THUMB1_L, G_THUMB_L, tj[0], tj[1], 0.0112f * hz, 0.0100f * hz, 0.012f);
-    /* the web between the thumb and the index finger: a thin sheet from
-     * the thumb's first joint towards the index finger's knuckle, filling
-     * the crease there (its skin stretches across it as the thumb moves
-     * away, rather than folding in a groove) */
-    {
-        KlyVec3 wa = tj[1], wb = fj[0][0];
-        /* (the hand's: the thumb's own rings, cast from its bones, stay
-         * on the thumb) */
-        ellipsoid_along(b, J_THUMB1_L, G_HAND_L, kly_v3_add(kly_v3_lerp(wa, wb, 0.38f), kly_v3_scale(hax, -0.004f * hz)),
-                        kly_v3_sub(wb, wa), hpn, kly_v3(0.0062f * hz, 0.40f * kly_v3_dist(wa, wb), 0.0042f * hz), 0.008f);
-    }
+    cone(b, J_THUMB1_L, G_THUMB_L, tj[0], tj[1], 0.0112f * hz, 0.0100f * hz, 0.008f);
     cone(b, J_THUMB2_L, G_THUMB_L, tj[1], tj[2], 0.0100f * hz, 0.0090f * hz, 0.0f);
     cone(b, J_THUMB3_L, G_THUMB_L, tj[2], tj[3], 0.0092f * hz, 0.0082f * hz, 0.0f);
     /* the thumb's pad, on its palm side */

@@ -215,33 +215,27 @@ static void build_arm(Cage *cg, int side, const uint32_t *socket) {
                 for (int i = 0; i < 6; ++i) dir1[i] = kly_v3_norm(kly_v3_add(kly_v3_scale(web, bw[i]), kly_v3_scale(dors, bd[i])));
             }
         }
-        /* The root's rings a third and two thirds of the way from each
-         * base corner to its place round the knuckle, on the hand and
-         * thumb together (the nearest point of their surface; the thumb's
-         * cones start inside the palm): two rings across the web rather
-         * than one, so a thumb posed away from the palm spreads the web's
-         * stretch over more of them. */
-        uint32_t Q[2][6];
-        for (int r = 0; r < 2; ++r)
-            for (int i = 0; i < 6; ++i) {
-                KlyVec3 x = kly_v3_lerp(vp(cg, base[i]), surf(cg, t2, dir1[i], GB(tp), 0.05f), r ? 0.66f : 0.33f);
-                for (int it = 0; it < 24; ++it) {
-                    float f = body_sdf(b, x, GB(tp) | GB(hp));
-                    if (fabsf(f) < 1e-5f) break;
-                    KlyVec3 g = body_sdf_grad(b, x, GB(tp) | GB(hp));
-                    float gl = kly_v3_len(g);
-                    if (gl < 1e-9f) break;
-                    x = kly_v3_sub(x, kly_v3_scale(g, f / gl));
-                }
-                Q[r][i] = vtx(cg, x, false);
+        /* The root's ring halfway from each base corner to its place round
+         * the knuckle, on the hand and thumb together (the nearest point of
+         * their surface; the thumb's cones start inside the palm). */
+        uint32_t Q[6];
+        for (int i = 0; i < 6; ++i) {
+            KlyVec3 x = kly_v3_lerp(vp(cg, base[i]), surf(cg, t2, dir1[i], GB(tp), 0.05f), 0.5f);
+            for (int it = 0; it < 24; ++it) {
+                float f = body_sdf(b, x, GB(tp) | GB(hp));
+                if (fabsf(f) < 1e-5f) break;
+                KlyVec3 g = body_sdf_grad(b, x, GB(tp) | GB(hp));
+                float gl = kly_v3_len(g);
+                if (gl < 1e-9f) break;
+                x = kly_v3_sub(x, kly_v3_scale(g, f / gl));
             }
-        band_quads(cg, base, Q[0], 6, tp, 0, 0);
-        band_quads(cg, Q[0], Q[1], 6, tp, 0, 0);
+            Q[i] = vtx(cg, x, false);
+        }
+        band_quads(cg, base, Q, 6, tp, 0, 0);
         /* six round the root to four round the knuckle */
         {
-            const uint32_t *q = Q[1];
-            uint32_t f0[4] = { q[0], q[1], R[1][1], R[1][0] }, f1[4] = { q[1], q[2], R[1][2], R[1][1] };
-            uint32_t f2[5] = { q[2], q[3], q[4], R[1][3], R[1][2] }, f3[5] = { q[4], q[5], q[0], R[1][0], R[1][3] };
+            uint32_t f0[4] = { Q[0], Q[1], R[1][1], R[1][0] }, f1[4] = { Q[1], Q[2], R[1][2], R[1][1] };
+            uint32_t f2[5] = { Q[2], Q[3], Q[4], R[1][3], R[1][2] }, f3[5] = { Q[4], Q[5], Q[0], R[1][0], R[1][3] };
             face(cg, f0, 4, tp, 1, 0);
             face(cg, f1, 4, tp, 1, 0);
             face(cg, f2, 5, tp, 1, 0);
@@ -469,10 +463,10 @@ static void build_eye(Cage *cg, int side, const uint32_t *outer) {
          * and the socket behind it are placed on the eye */
         KlyVec3 fp = kly_v3_add(e, kly_v3_scale(df, r * CHAR_LID_FOLD));
         fold[i] = vtx(cg, fp, false);
-        /* a second ring just outside the crease (a quarter of the way to
+        /* a second ring just outside the crease (an eighth of the way to
          * the orbit's ring), so the crease is two loops close together, a
          * fold rather than a soft valley */
-        fold2[i] = vtx(cg, kly_v3_lerp(fp, vp(cg, outer[i]), 0.25f), false);
+        fold2[i] = vtx(cg, kly_v3_lerp(fp, vp(cg, outer[i]), 0.12f), false);
         rim[i] = vtx(cg, kly_v3_add(e, kly_v3_scale(d0, r * CHAR_LID_RIM)), true);
         s1[i] = vtx(cg, kly_v3_add(e, kly_v3_scale(d1, r * 1.08f)), true);
     }
@@ -518,7 +512,7 @@ static void build_mouth(Cage *cg, const uint32_t *outer) {
         W[i] = vtx(cg, surf(cg, kly_v3(x * (corner ? 1.12f : 1.0f), y0 + yw[i], m.z - 0.05f), kly_v3(0, 0, 1), mask, 0.1f), false);
         /* the lip line's second loop, on the skin just outside the
          * border (a crisp edge to the vermilion, not a soft ramp) */
-        KlyVec3 w2 = kly_v3_lerp(vp(cg, W[i]), vp(cg, outer[i]), 0.3f);
+        KlyVec3 w2 = kly_v3_lerp(vp(cg, W[i]), vp(cg, outer[i]), 0.15f);
         W2[i] = vtx(cg, surf(cg, kly_v3(w2.x, w2.y, m.z - 0.05f), kly_v3(0, 0, 1), mask, 0.1f), false);
         V[i] = vtx(cg, surf(cg, kly_v3(x * (corner ? 0.97f : 0.92f), y0 + yv[i], m.z - 0.05f), kly_v3(0, 0, 1), mask, 0.1f), false);
         float zc = corner ? ml.z - 0.002f : m.z - 0.003f;

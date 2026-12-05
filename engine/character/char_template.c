@@ -496,54 +496,7 @@ static void smooth_toes(const CharBase *b, const CharBody *bd, KlyVec3 *P) {
  * them out (a template-wide rule, so every target agrees). */
 static void smooth_thumbs(const CharBase *b, const CharBody *bd, KlyVec3 *P) {
     KlyVec3 c[4] = { bd->joint[J_THUMB1_L], bd->joint[J_THUMB1_R], bd->joint[J_THUMB2_L], bd->joint[J_THUMB2_R] };
-    const uint32_t hands = GB(G_HAND_L) | GB(G_HAND_R) | GB(G_THUMB_L) | GB(G_THUMB_R);
-    KlyVec3 *before = kly_alloc(sizeof(KlyVec3) * b->nv);
-    memcpy(before, P, sizeof(KlyVec3) * b->nv);
-    char_smooth_near(b, P, c, 4, 0.045f, 20, hands, -0.45f);
-    /* The smoothing leaves the skin it moved a little off the field (a
-     * millimetre or two over the root's curves): each such vertex goes
-     * back onto it along the smoothed surface's normal, unless that would
-     * turn a face round it by more than about 35 degrees from the smoothed
-     * surface (where the field's crease would crumple the skin again: it
-     * stays smoothed), in a few passes, each giving back the moves that
-     * turned a face. */
-    uint32_t *mk = vertex_masks(b);
-    KlyVec3 *n = kly_alloc(sizeof(KlyVec3) * b->nv), *to = kly_alloc(sizeof(KlyVec3) * b->nv);
-    char_vertex_normals(b->nv, P, b->nf, b->quads, n);
-    uint8_t *mv = kly_calloc(b->nv, 1);
-    for (uint32_t v = 0; v < b->nv; ++v) {
-        to[v] = P[v];
-        if (b->vfixed[v] || !(mk[v] & hands) || kly_v3_dist(P[v], before[v]) < 2e-4f) continue;
-        Cands cs;
-        cands_for(bd, P[v], mk[v], 0.05f, &cs);
-        KlyVec3 q;
-        if (!project(bd, &cs, P[v], n[v], true, &q) || kly_v3_dist(q, P[v]) > 0.004f) continue;
-        to[v] = q, mv[v] = 1;
-    }
-    for (int pass = 0; pass < 4; ++pass) {
-        bool undone = false;
-        for (uint32_t f = 0; f < b->nf; ++f) {
-            const uint32_t *qd = &b->quads[4 * f];
-            bool any = mv[qd[0]] || mv[qd[1]] || mv[qd[2]] || mv[qd[3]];
-            if (!any) continue;
-            KlyVec3 a = kly_v3_cross(kly_v3_sub(P[qd[2]], P[qd[0]]), kly_v3_sub(P[qd[3]], P[qd[1]]));
-            KlyVec3 e[4];
-            for (int k = 0; k < 4; ++k) e[k] = mv[qd[k]] ? to[qd[k]] : P[qd[k]];
-            KlyVec3 m = kly_v3_cross(kly_v3_sub(e[2], e[0]), kly_v3_sub(e[3], e[1]));
-            float la = kly_v3_len(a), lm = kly_v3_len(m);
-            if (la > 1e-12f && lm > 1e-12f && kly_v3_dot(a, m) >= 0.82f * la * lm) continue;
-            for (int k = 0; k < 4; ++k)
-                if (mv[qd[k]]) mv[qd[k]] = 0, undone = true;
-        }
-        if (!undone) break;
-    }
-    for (uint32_t v = 0; v < b->nv; ++v)
-        if (mv[v]) P[v] = to[v];
-    kly_free(mv);
-    kly_free(to);
-    kly_free(n);
-    kly_free(mk);
-    kly_free(before);
+    char_smooth_near(b, P, c, 4, 0.045f, 20, GB(G_HAND_L) | GB(G_HAND_R) | GB(G_THUMB_L) | GB(G_THUMB_R), -0.45f);
 }
 
 /* ---- symmetry ---- */
@@ -589,8 +542,11 @@ static void build_mirror(CharBase *b) {
 static void symmetrize_positions(CharBase *b, KlyVec3 *p) {
     for (uint32_t v = 0; v < b->nv; ++v) {
         uint32_t m = b->mirror[v];
-        if (m == v) p[v].x = 0;
-        else if (p[v].x > 0 && b->mirror[m] == v) p[m] = kly_v3(-p[v].x, p[v].y, p[v].z);
+        /* (on the mid-plane; a vertex off it whose image wasn't found is
+         * left where it is rather than pulled across the body) */
+        if (m == v) {
+            if (fabsf(p[v].x) < 0.002f) p[v].x = 0;
+        } else if (p[v].x > 0 && b->mirror[m] == v) p[m] = kly_v3(-p[v].x, p[v].y, p[v].z);
     }
 }
 
