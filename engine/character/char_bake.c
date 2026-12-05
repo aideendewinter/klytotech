@@ -220,6 +220,7 @@ struct KlyCharBaker {
     MorphVec o_morph;
     U32Vec o_midx;
     V3Vec o_mpos, o_mnrm;
+    V3Vec o_mtan; /* the live shapes' tangent deltas on the hair (morph_tangents) */
     MorphChunk mchunk[MORPH_CHUNKS - 1];
     MorphSink *msink;
     uint32_t msink_cap;
@@ -693,6 +694,7 @@ void kly_char_baker_destroy(KlyCharBaker *bk) {
     kly_vec_free(&bk->o_midx);
     kly_vec_free(&bk->o_mpos);
     kly_vec_free(&bk->o_mnrm);
+    kly_vec_free(&bk->o_mtan);
     for (int c = 0; c < MORPH_CHUNKS - 1; ++c) morph_chunk_free(&bk->mchunk[c]);
     for (uint32_t i = 0; i < bk->msink_cap; ++i) {
         kly_vec_free(&bk->msink[i].m);
@@ -3727,6 +3729,42 @@ static void refine_stop(KlyCharBaker *bk) {
     atomic_store(&bk->r_cancel, false);
 }
 
+/* The live shapes' tangent deltas: on a vertex with a strand direction
+ * (the hair's mass and caps, facial hair), the strand's turn with the
+ * surface (the rest direction laid into the shape's tangent plane, the
+ * frame's tangent made from it as compute_tangents makes it at rest);
+ * zero elsewhere and on the other morphs. */
+static void morph_tangents(KlyCharBaker *bk) {
+    kly_vec_resize(&bk->o_mtan, bk->o_mnrm.len);
+    memset(bk->o_mtan.data, 0, sizeof(KlyVec3) * bk->o_mtan.len);
+    bool any = false;
+    for (uint32_t i = 0; i < bk->o_morph.len; ++i) {
+        KlyCharMorph *m = &bk->o_morph.data[i];
+        m->tangents = NULL;
+        if (m->kind != KLY_CHAR_MORPH_SHAPE || !m->count || !m->normals) continue;
+        if (m->normals < bk->o_mnrm.data || m->normals + m->count > bk->o_mnrm.data + bk->o_mnrm.len) continue;
+        uint32_t first = (uint32_t)(m->normals - bk->o_mnrm.data);
+        bool used = false;
+        for (uint32_t k = 0; k < m->count; ++k) {
+            uint32_t v = m->indices[k];
+            if (v >= bk->o_dir.len || v >= bk->o_tan.len) continue;
+            KlyVec3 g = bk->o_dir.data[v];
+            if (g.x == 0 && g.y == 0 && g.z == 0) continue;
+            KlyVec3 n = kly_v3_add(bk->o_nrm.data[v], m->normals[k]);
+            if (kly_v3_len2(n) < 1e-12f) continue;
+            n = kly_v3_norm(n);
+            g = kly_v3_sub(g, kly_v3_scale(n, kly_v3_dot(n, g)));
+            if (kly_v3_len2(g) < 1e-8f) continue;
+            KlyVec3 t = kly_v3_norm(kly_v3_cross(kly_v3_norm(g), n));
+            KlyVec4 t0 = bk->o_tan.data[v];
+            bk->o_mtan.data[first + k] = kly_v3_sub(t, kly_v3(t0.x, t0.y, t0.z));
+            used = true;
+        }
+        if (used) m->tangents = bk->o_mtan.data + first, any = true;
+    }
+    KLY_UNUSED(any);
+}
+
 /* The refinement's arrays become the result's. */
 static uint32_t refine_land(KlyCharBaker *bk) {
     MorphVec m = bk->o_morph;
@@ -3737,6 +3775,7 @@ static uint32_t refine_land(KlyCharBaker *bk) {
     V3Vec v = bk->o_mpos;
     bk->o_mpos = bk->r_mpos, bk->r_mpos = v;
     v = bk->o_mnrm, bk->o_mnrm = bk->r_mnrm, bk->r_mnrm = v;
+    morph_tangents(bk);
     bk->pending = false;
     carry_land(bk);
     bk->rp_valid = false;
@@ -4397,6 +4436,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     o->strand_count = bk->nstrand;
     o->colliders = bk->o_col;
     o->collider_count = bk->ncol;
+    morph_tangents(bk);
     o->morphs = bk->o_morph.data;
     o->morph_count = bk->o_morph.len;
     o->materials = bk->o_mat;
@@ -4499,6 +4539,7 @@ uint64_t kly_char_bake_hash(const KlyCharBake *o) {
         h = hash_bytes(h, m->indices, sizeof(uint32_t) * m->count);
         h = hash_bytes(h, m->positions, sizeof(KlyVec3) * m->count);
         h = hash_bytes(h, m->normals, sizeof(KlyVec3) * m->count);
+        if (m->tangents) h = hash_bytes(h, m->tangents, sizeof(KlyVec3) * m->count);
         if (m->driver_count) {
             h = hash_bytes(h, m->drivers, sizeof m->drivers);
             h = hash_bytes(h, m->driver_lo, sizeof m->driver_lo);

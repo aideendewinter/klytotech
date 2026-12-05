@@ -602,6 +602,10 @@ typedef struct KlyCharMorph {
     const uint32_t *indices;
     const KlyVec3 *positions;  /* deltas */
     const KlyVec3 *normals;    /* deltas */
+    /* deltas of the tangents (xyz; NULL: none): a live shape turns the
+     * hair's strands with the surface (the hair shader's strand is the
+     * tangent frame's), other vertices' are zero */
+    const KlyVec3 *tangents;
     /* KLY_CHAR_MORPH_CORRECTIVE: its weight is the product over its
      * drivers (indices of plain morphs of the same bake) of each driver's
      * weight (clamped to 0..1) through a hat: 0 at and below lo, 1 at
