@@ -560,6 +560,10 @@ KlyRenderer *kly_renderer_create(KlyRhi *rhi, const KlyRendererDesc *desc) {
     r->shift_hdr = kly_rhi_graphics_pipeline_create(rhi, &(KlyGraphicsPipelineDesc){
         .vs = kly_shader_embedded("shift.vs_fullscreen"), .fs = kly_shader_embedded("shift.fs_composite"),
         .color_count = 1, .color_formats = { RENDER_HDR_FORMAT }, .name = "shift composite (linear)" });
+    r->probe_project = kly_rhi_compute_pipeline_create(
+        rhi, &(KlyComputePipelineDesc){ .cs = kly_shader_embedded("probes.cs_project"), .name = "probe project" });
+    r->probe_octa = fullscreen(r, "probes.vs_fullscreen", "probes.fs_octa", RENDER_HDR_FORMAT, KLY_BLEND_OPAQUE, false, "probe octahedral");
+    r->probe_blur = fullscreen(r, "probes.vs_fullscreen", "probes.fs_blur", RENDER_HDR_FORMAT, KLY_BLEND_OPAQUE, false, "probe blur");
     r->shift_velocity = kly_rhi_graphics_pipeline_create(rhi, &(KlyGraphicsPipelineDesc){
         .vs = kly_shader_embedded("shift.vs_fullscreen"), .fs = kly_shader_embedded("shift.fs_velocity"),
         .color_count = 1, .color_formats = { RENDER_VELOCITY_FORMAT }, .name = "shift velocity" });
@@ -573,7 +577,8 @@ KlyRenderer *kly_renderer_create(KlyRhi *rhi, const KlyRendererDesc *desc) {
     bool ok = r->cull.id && r->hiz.id && r->clusters.id && r->shift.id && r->sky.id && r->taa.id && r->bloom_down.id &&
               r->bloom_up.id && r->tonemap.id && r->fxaa.id && r->outline.id && r->linear.id && r->linear_clamp.id && r->point_clamp.id &&
               r->easu.id && r->rcas.id && r->bilinear.id && r->temporal.id && r->cull_compact.id && r->cull_count.id &&
-              r->expose.id && r->shift_hdr.id && r->shift_velocity.id;
+              r->expose.id && r->shift_hdr.id && r->shift_velocity.id && r->probe_project.id && r->probe_octa.id &&
+              r->probe_blur.id;
     ok = render_effects_create(r) && ok;
     ok = material_samplers_create(r) && ok;
     /* The common variants up front, so a broken shader fails here. */
@@ -601,7 +606,8 @@ void kly_renderer_destroy(KlyRenderer *r) {
     kly_vec_foreach(struct TableStaging, st, &r->table_stagings) kly_rhi_buffer_destroy(rhi, st->buffer);
     kly_vec_free(&r->table_stagings);
     KlyPipeline ps[] = { r->cull, r->hiz, r->clusters, r->shift, r->sky, r->taa, r->bloom_down, r->bloom_up, r->tonemap, r->fxaa,
-                         r->outline, r->easu, r->rcas, r->bilinear, r->temporal, r->expose, r->shift_hdr, r->shift_velocity };
+                         r->outline, r->easu, r->rcas, r->bilinear, r->temporal, r->expose, r->shift_hdr, r->shift_velocity,
+                         r->probe_project, r->probe_octa, r->probe_blur };
     for (size_t i = 0; i < KLY_ARRAY_COUNT(ps); i++) kly_rhi_pipeline_destroy(rhi, ps[i]);
     kly_rhi_pipeline_destroy(rhi, r->cull_compact);
     kly_rhi_pipeline_destroy(rhi, r->cull_count);

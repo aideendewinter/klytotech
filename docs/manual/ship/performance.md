@@ -38,6 +38,7 @@ what the presets do with them:
 | **Anti-aliasing** | FXAA | TAA | TAA | TAA | |
 | **Shadow quality**, **Shadow cascades**, **Shadow distance** | low, 1, 50 m | medium, 2, 100 m | high, 3, 150 m | ultra, 4, 300 m | the sun's shadows |
 | **Ambient occlusion** | off | SSAO | GTAO | GTAO | contact shadows |
+| **Light probe updates** | 2 | 4 | 8 | 16 | light probes redrawn per frame while the light changes |
 | **Volumetric fog** | off | low | high | high | |
 | **View distance** | 1000 m | 1500 m | 2000 m | 4000 m | how far zones draw |
 | **Distant zone detail** | 0.5 | 0.75 | 1 | 1.5 | how soon far zones switch to simpler versions |

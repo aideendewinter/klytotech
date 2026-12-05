@@ -296,6 +296,36 @@ static void collect_lights(KlyRuntime *rt, RtFrame *f) {
     f->light_count = rt->s_lights.len;
 }
 
+static int probe_guid_cmp(const void *a, const void *b) {
+    uint64_t x = ((const RtProbe *)a)->guid, y = ((const RtProbe *)b)->guid;
+    return x < y ? -1 : x > y;
+}
+
+static void collect_probes(KlyRuntime *rt, RtFrame *f) {
+    kly_vec_clear(&rt->s_probes);
+    KlyIter it = kly_query_iter(rt->ecs, rt->q_probes);
+    while (kly_query_next(&it)) {
+        const KlyLightProbe *p = kly_field(&it, KlyLightProbe, 0);
+        for (uint32_t r = 0; r < it.count; ++r) {
+            KlyWorld *w;
+            KlyGlobalPos g;
+            if (!kly_runtime_entity_global(rt, it.entities[r], &w, &g)) continue;
+            RtProbe *o = kly_vec_push_zero(&rt->s_probes);
+            o->world = w;
+            o->guid = kly_entity_guid(rt->ecs, it.entities[r]);
+            o->pos = kly_world_pos_to_d(w, g);
+            o->type = p[r].type;
+            o->size = p[r].size;
+            o->spacing = p[r].spacing;
+        }
+    }
+    if (rt->s_probes.len > 1) qsort(rt->s_probes.data, rt->s_probes.len, sizeof(RtProbe), probe_guid_cmp);
+    f->probes = rt->s_probes.data;
+    f->probe_count = rt->s_probes.len;
+    double v;
+    f->probe_budget = kly_setting_applied(rt->settings, "render.probes.budget", &v) ? (uint32_t)KLY_CLAMP(v, 0.0, 256.0) : 8u;
+}
+
 static KlyRenderFocus camera_focus(const KlyRuntime *rt, uint32_t view);
 
 bool kly_runtime_environment(KlyRuntime *rt, uint32_t view, KlyRuntimeEnvironment *out) {
@@ -490,6 +520,7 @@ static bool frame_for(KlyRuntime *rt, uint32_t width, uint32_t height, KlyRuntim
     collect_zones(rt, cv, f);
     collect_environments(rt, f);
     collect_lights(rt, f);
+    collect_probes(rt, f);
     f->focus = camera_focus(rt, 0);
     double v;
     f->foliage_density = kly_setting_applied(rt->settings, "render.foliage.density", &v) ? (float)KLY_CLAMP(v, 0.0, 1.0) : 1.0f;

@@ -14,6 +14,7 @@
 #include "kly/mem.h"
 #include "kly/render.h"
 #include "kly/settings.h"
+#include "kly/thread.h"
 #include "kly/terrain.h"
 #include "kly/terrain_render.h"
 
@@ -700,6 +701,129 @@ KLY_TEST(render_effects_auto_exposure_meters_the_scene_not_the_sky) {
     KLY_EXPECT(e[0] > e[1] * 0.6f);         /* but it barely darkens the ground */
     KLY_EXPECT(floor_lum[0] > floor_lum[1] * 0.7f && floor_lum[0] > 50);
     kly_free(img);
+    kly_rg_destroy(g);
+    scene_destroy(r, sc);
+    kly_renderer_destroy(r);
+    kly_settings_destroy(set);
+    gpu_done(rhi);
+}
+
+/* ---- Light probes ----------------------------------------------------------------------------- */
+
+/* One frame with probes: the view lit by them, then `budget` captures. */
+static void render_probed(KlyRhi *rhi, KlyRenderer *r, KlyRenderGraph *g, KlyProbeSystem *ps, KlyRenderView v,
+                          const KlyProbeDesc *probes, uint32_t n, uint32_t budget, Rgba8 *out) {
+    KlyBuffer px = cached_host(rhi, 0, (uint64_t)v.width * v.height * 4);
+    kly_rhi_frame_begin(rhi);
+    kly_rg_reset(g);
+    v.probes = ps ? kly_probe_system_prepare(ps, g, probes, n) : NULL;
+    KlyViewOutputs vo = kly_render_add_view(g, r, &v, "main");
+    if (ps) kly_probe_system_capture(ps, g, &v, &vo.sun_shadows, kly_probe_lighting_hash(&v), budget);
+    readback_tex(g, vo.color, px);
+    run_graph(rhi, g);
+    memcpy(out, kly_rhi_buffer_map(rhi, px), (size_t)v.width * v.height * 4);
+}
+
+KLY_TEST(render_effects_light_probes_darken_a_closed_room) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 128, H = 80 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KLY_REQUIRE(r != NULL);
+    KlySettings *set = settings_plain();
+    apply(r, set);
+    /* a room 6 x 3 x 6 m with a doorway in its +X wall, a box outside */
+    KlyMaterialDesc mats[2] = { mat(0.6f, 0.6f, 0.55f, 0.9f), mat(0.95f, 0.95f, 0.95f, 0.05f) };
+    BoxDesc boxes[] = {
+        { { 0, -0.1f, 0 }, { 3.2f, 0.1f, 3.2f }, 0, 0 },    /* floor */
+        { { 0, 3.1f, 0 }, { 3.2f, 0.1f, 3.2f }, 0, 0 },     /* ceiling */
+        { { 0, 1.5f, -3.1f }, { 3.2f, 1.5f, 0.1f }, 0, 0 }, /* back wall */
+        { { 0, 1.5f, 3.1f }, { 3.2f, 1.5f, 0.1f }, 0, 0 },  /* front wall */
+        { { -3.1f, 1.5f, 0 }, { 0.1f, 1.5f, 3.2f }, 0, 0 }, /* left wall */
+        { { 3.1f, 1.5f, -2.0f }, { 0.1f, 1.5f, 1.2f }, 0, 0 }, /* right wall, a doorway 1.6 m wide */
+        { { 3.1f, 1.5f, 2.0f }, { 0.1f, 1.5f, 1.2f }, 0, 0 },
+        { { 3.1f, 2.6f, 0 }, { 0.1f, 0.4f, 0.8f }, 0, 0 },
+        { { 0, -0.5f, 0 }, { 40, 0.4f, 40 }, 0, 0 },        /* the ground outside */
+        { { 0, 0.8f, -9 }, { 0.8f, 0.8f, 0.8f }, 1, 0 },    /* a glossy box outside */
+    };
+    Scene *sc = scene_create(r, boxes, KLY_ARRAY_COUNT(boxes), mats, 2);
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    Rgba8 *plain = kly_alloc(W * H * 4), *probed = kly_alloc(W * H * 4), *again = kly_alloc(W * H * 4);
+    Cam cam = cam_make(kly_v3(1.5f, 1.6f, 2.5f), kly_v3(-1.0f, 1.0f, -2.5f), W, H, 70);
+    KlyViewZone vz;
+    KlyRenderView v = cam_view(&cam, &vz, sc);
+    v.clear_color = kly_v4(1.2f, 1.3f, 1.5f, 1);
+    v.ambient = v.ground_ambient = kly_v3(0.6f, 0.65f, 0.7f); /* a bright sky */
+    KlyVec3 room = kly_v3_sub(kly_v3(0, 1.5f, 0), cam.eye);
+    KlyProbeDesc probes[2] = {
+        { .id = 1, .kind = KLY_PROBE_GRID, .center = room, .half_extents = { 2.95f, 1.45f, 2.95f }, .spacing = 1.5f },
+        { .id = 2, .kind = KLY_PROBE_REFLECTION, .center = kly_v3_sub(kly_v3(0, 1.6f, 0), cam.eye),
+          .half_extents = { 2.95f, 1.45f, 2.95f } },
+    };
+    render_probed(rhi, r, g, NULL, v, NULL, 0, 0, plain);
+    /* three bakes (each a bounce more), twice, from scratch: the same image */
+    double bake_ms = 0, budget_gpu_ms = 0;
+    for (int run = 0; run < 2; run++) {
+        KlyProbeSystem *ps = kly_probe_system_create(r);
+        KLY_REQUIRE(ps != NULL);
+        for (int b = 0; b < 3; b++) {
+            uint64_t t0 = kly_time_ns();
+            render_probed(rhi, r, g, ps, v, probes, 2, KLY_PROBE_BAKE, run ? again : probed);
+            if (run == 0 && b == 0) bake_ms = (double)(kly_time_ns() - t0) * 1e-6;
+
+        }
+        KlyProbeStats st = kly_probe_system_stats(ps);
+        KLY_EXPECT_EQ_INT(st.grids, 1);
+        KLY_EXPECT_EQ_INT(st.reflections, 1);
+        KLY_EXPECT_EQ_INT(st.probes, 5 * 3 * 5);
+        KLY_EXPECT_EQ_INT(st.pending, 0);
+        /* the light is unchanged: nothing to recapture */
+        render_probed(rhi, r, g, ps, v, probes, 2, 8, run ? again : probed);
+        KLY_EXPECT_EQ_INT(kly_probe_system_stats(ps).captured, 0);
+        kly_probe_system_destroy(ps);
+    }
+    KLY_EXPECT(memcmp(probed, again, (size_t)W * H * 4) == 0);
+    { /* a frame's updates at the default budget (8: the reflection probe, four grid probes): their GPU time */
+        KlyProbeSystem *ps = kly_probe_system_create(r);
+        render_probed(rhi, r, g, ps, v, probes, 2, 8, again);
+        KlyGpuScope gs[512];
+        uint32_t ns = kly_rhi_gpu_scopes(rhi, gs, 512);
+        for (uint32_t k = 0; k < ns; k++)
+            if (!strncmp(gs[k].name, "probes", 6)) budget_gpu_ms += gs[k].ms;
+        kly_probe_system_destroy(ps);
+    }
+    shot("effects_probes_off", plain, W, H);
+    shot("effects_probes_on", probed, W, H);
+    /* the back wall deep in the room, and the floor by the doorway */
+    int bx, by, dx, dy;
+    cam_pixel(&cam, kly_v3(-2.0f, 1.5f, -3.0f), &bx, &by);
+    cam_pixel(&cam, kly_v3(2.2f, 0.0f, -0.3f), &dx, &dy);
+    float back0 = lum_at(plain, W, H, bx, by, 2), back1 = lum_at(probed, W, H, bx, by, 2);
+    float door0 = lum_at(plain, W, H, dx, dy, 2), door1 = lum_at(probed, W, H, dx, dy, 2);
+    fprintf(stderr, "    probes: back wall %.0f -> %.0f, floor by the door %.0f -> %.0f; first bake %.1f ms (CPU + GPU),"
+                    " updates at budget 8: %.3f ms GPU\n",
+            (double)back0, (double)back1, (double)door0, (double)door1, bake_ms, budget_gpu_ms);
+    KLY_EXPECT(back1 < back0 * 0.6f);  /* the walls shut the sky out */
+    KLY_EXPECT(door1 > back1 * 1.15f); /* the doorway lets some in */
+    /* outside, the probes change nothing: the glossy box seen through the door */
+    Cam out = cam_make(kly_v3(0, 1.6f, -14), kly_v3(0, 0.8f, -9), W, H, 60);
+    KlyViewZone ovz;
+    KlyRenderView ov = cam_view(&out, &ovz, sc);
+    ov.clear_color = v.clear_color;
+    ov.ambient = ov.ground_ambient = v.ambient;
+    KlyProbeDesc oprobes[2] = { probes[0], probes[1] };
+    for (int i = 0; i < 2; i++) oprobes[i].center = kly_v3_add(oprobes[i].center, kly_v3_sub(cam.eye, out.eye));
+    KlyProbeSystem *ps = kly_probe_system_create(r);
+    render_probed(rhi, r, g, NULL, ov, NULL, 0, 0, plain);
+    render_probed(rhi, r, g, ps, ov, oprobes, 2, KLY_PROBE_BAKE, probed);
+    render_probed(rhi, r, g, ps, ov, oprobes, 2, KLY_PROBE_BAKE, probed);
+    int ox, oy;
+    cam_pixel(&out, kly_v3(0, 1.2f, -9.8f), &ox, &oy);
+    KLY_EXPECT_NEAR(lum_at(probed, W, H, ox, oy, 2), lum_at(plain, W, H, ox, oy, 2), 2.0f);
+    kly_probe_system_destroy(ps);
+    kly_free(plain);
+    kly_free(probed);
+    kly_free(again);
     kly_rg_destroy(g);
     scene_destroy(r, sc);
     kly_renderer_destroy(r);

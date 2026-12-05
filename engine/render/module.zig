@@ -18,6 +18,7 @@ pub const files = [_][]const u8{
     "engine/render/render_ui.c",
     "engine/render/render_assets.c",
     "engine/render/render_material.c",
+    "engine/render/render_probes.c",
 };
 /// Third-party dependencies (build_deps.zig).
 pub const uses = [_][]const u8{"meshoptimizer"};

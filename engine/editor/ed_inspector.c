@@ -1000,6 +1000,7 @@ static void draw_component(KlyEditor *ed, KlyEntity e, KlyId id, bool locked) {
         kly_value_fini(reg, t->id, before, 1);
         kly_free(before);
         if (id == KLY_ID(KlyPortal)) ed_portal_inspector(ed, e, locked); /* its link (ed_portals.c) */
+        if (id == KLY_ID(KlyLightProbe)) ed_probe_inspector(ed, e, locked); /* fit, bake (ed_environment.c) */
     }
     igPopID();
 }

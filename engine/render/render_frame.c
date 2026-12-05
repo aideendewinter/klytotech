@@ -698,10 +698,17 @@ static void call_hook(const KlyRenderView *v, KlyRenderGraph *g, const KlyRender
     if (v->hook) v->hook(v->hook_user, g, ctx);
 }
 
-/* Reads of the textures the view's materials sample (world-space panels). */
+/* Reads of the textures the view's materials sample (world-space panels)
+ * and of the light probes' data. */
 static void use_material_textures(KlyRenderGraph *g, KlyRgPass p, const KlyRenderView *v) {
     for (uint32_t i = 0; i < v->material_texture_count; i++)
         if (v->material_textures[i].id) kly_rg_use_texture(g, p, v->material_textures[i], KLY_RHI_ACCESS_SHADER_READ);
+    if (v->probes && v->path == KLY_RENDER_PATH_FULL) {
+        for (uint32_t i = 0; i < v->probes->buffer_count; i++)
+            if (v->probes->buffers[i].id) kly_rg_use_buffer(g, p, v->probes->buffers[i], KLY_RHI_ACCESS_SHADER_READ);
+        for (uint32_t i = 0; i < v->probes->texture_count; i++)
+            if (v->probes->textures[i].id) kly_rg_use_texture(g, p, v->probes->textures[i], KLY_RHI_ACCESS_SHADER_READ);
+    }
 }
 
 KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyRenderView *v, const char *scope) {
@@ -805,6 +812,10 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
     gv->sky[2] = srgb_to_linear(v->clear_color.z) * 1.4f;
     memcpy(gv->clear, &v->clear_color, sizeof gv->clear);
     render_view_sky(gv, v, rs, ground);
+    gv->probes[0] = full && v->probes ? v->probes->table : KLY_BINDLESS_NONE;
+    gv->probes[1] = full && v->probes ? KLY_MIN(v->probes->grid_count, KLY_PROBE_MAX_GRIDS) : 0;
+    gv->probes[2] = full && v->probes ? KLY_MIN(v->probes->reflection_count, KLY_PROBE_MAX_REFLECTIONS) : 0;
+    if (full && v->probes) memcpy(gv->probe_origin, &v->probes->origin, sizeof v->probes->origin);
     KlyVec3 eye = kly_mat4_mul_point(kly_mat4_inverse(v->view), kly_v3(0, 0, 0));
     memcpy(gv->eye, &eye, sizeof eye);
     render_view_time(gv, v, frame);

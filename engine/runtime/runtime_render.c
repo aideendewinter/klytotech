@@ -63,6 +63,7 @@ struct RtRender {
     uint64_t readback_size;
     /* main camera history */
     KlyViewHistory *history;
+    KlyProbeSystem *probes;   /* the camera's world's light probes */
     KlyDVec3 prev_camera;
     KlyWorld *prev_world;
     bool have_prev_camera;
@@ -634,6 +635,7 @@ RtRender *rt_render_create(KlyAssetDb *assets, KlyWindow *window) {
      * what was loaded before them wait for it (kly_runtime_wait_resident) */
     kly_renderer_set_async_uploads(r->renderer, true);
     r->history = kly_view_history_create(r->renderer);
+    r->probes = kly_probe_system_create(r->renderer);
     r->skin = kly_skin_gpu_create(r->renderer);
     r->scene = kly_scene_assets_create(assets);
     r->ui = kly_ui_renderer_create(rhi);
@@ -651,6 +653,7 @@ void rt_render_destroy(RtRender *r) {
     kly_rg_destroy(r->graph);
     kly_portal_renderer_destroy(r->portals);
     if (r->renderer) kly_view_history_destroy(r->renderer, r->history);
+    kly_probe_system_destroy(r->probes);
     frame_allocs_free(r);
     kly_vec_free(&r->frame_allocs);
     kly_map_free(&r->luts); /* the renderer destroys the textures */
@@ -823,6 +826,49 @@ static void camera_motion(RtRender *r, const RtFrame *f, KlyRenderView *view) {
  * their composite, the world-shift composite while one blends, the game
  * UI, and a copy into the readback buffer (or into `target`, a texture in
  * TRANSFER_WRITE that stays there). */
+static int probe_near_cmp(const void *a, const void *b) {
+    float x = ((const float *)a)[0], y = ((const float *)b)[0];
+    if (x != y) return x < y ? -1 : 1;
+    return ((const float *)a)[1] < ((const float *)b)[1] ? -1 : 1;
+}
+
+/* The light probes of the camera's world, camera-relative: the nearest
+ * KLY_PROBE_MAX_GRIDS grids and KLY_PROBE_MAX_REFLECTIONS reflection probes. */
+static const KlyRenderProbes *frame_probes(RtRender *r, const RtFrame *f, KlyDVec3 cam) {
+    if (!r->probes) return NULL;
+    KlyProbeDesc *d = f->probe_count ? frame_alloc(r, sizeof(KlyProbeDesc) * f->probe_count) : NULL;
+    float (*near)[2] = f->probe_count ? frame_alloc(r, sizeof(float[2]) * f->probe_count) : NULL;
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < f->probe_count; ++i) {
+        const RtProbe *p = &f->probes[i];
+        if (p->world != f->world) continue;
+        double dx = p->pos.x - cam.x, dy = p->pos.y - cam.y, dz = p->pos.z - cam.z;
+        near[n][0] = (float)sqrt(dx * dx + dy * dy + dz * dz);
+        near[n][1] = (float)i;
+        n++;
+    }
+    if (n > 1) qsort(near, n, sizeof near[0], probe_near_cmp);
+    uint32_t count = 0, grids = 0, refls = 0;
+    for (uint32_t k = 0; k < n; ++k) {
+        const RtProbe *p = &f->probes[(uint32_t)near[k][1]];
+        bool grid = p->type == 0;
+        if (grid ? grids >= KLY_PROBE_MAX_GRIDS : refls >= KLY_PROBE_MAX_REFLECTIONS) continue;
+        grids += grid;
+        refls += !grid;
+        KlyVec3 size = p->size;
+        KlyProbeDesc *o = &d[count++];
+        *o = (KlyProbeDesc){ .id = p->guid, .kind = grid ? KLY_PROBE_GRID : KLY_PROBE_REFLECTION,
+                             .center = kly_v3((float)(p->pos.x - cam.x), (float)(p->pos.y - cam.y), (float)(p->pos.z - cam.z)),
+                             .half_extents = kly_v3(0.5f * size.x, 0.5f * size.y, 0.5f * size.z), .spacing = p->spacing };
+        /* moved or resized: captured again (millimetres) */
+        int64_t key[7] = { llround(p->pos.x * 1000.0), llround(p->pos.y * 1000.0), llround(p->pos.z * 1000.0),
+                           lrintf(size.x * 1000.0f), lrintf(size.y * 1000.0f), lrintf(size.z * 1000.0f),
+                           lrintf(p->spacing * 1000.0f) };
+        o->revision = (uint32_t)kly_hash_bytes(key, sizeof key, p->type);
+    }
+    return kly_probe_system_prepare(r->probes, r->graph, d, count);
+}
+
 static bool build_frame(RtRender *r, const RtFrame *f, KlyTexture target) {
     if (!f->width || !f->height || (!target.id && !ensure_readback(r, (uint64_t)f->width * f->height * 4))) return false;
     r->frame = f;
@@ -849,6 +895,7 @@ static bool build_frame(RtRender *r, const RtFrame *f, KlyTexture target) {
     camera_motion(r, f, &view);
     environment(r, &view, f, f->world, view.camera_position);
     view.focus = f->focus;
+    view.probes = frame_probes(r, f, view.camera_position);
     view.cull_flags |= KLY_CULL_HIZ; /* two-phase occlusion with the main view's history */
     view.history = r->history;
     float morph_t = f->shifting ? KLY_CLAMP(f->blend.t, 0.0f, 1.0f) : 0.0f;
@@ -863,6 +910,11 @@ static bool build_frame(RtRender *r, const RtFrame *f, KlyTexture target) {
     }
     KlyViewOutputs vo = kly_render_add_view(r->graph, r->renderer, &view, "main");
     r->main_shadows = vo.sun_shadows;
+    /* light probes: a few recaptured per frame from the main view's scene
+     * (the terrain hook's geometry is not in them) */
+    if (view.probes && (view.probes->grid_count || view.probes->reflection_count))
+        kly_probe_system_capture(r->probes, r->graph, &view, &r->main_shadows, kly_probe_lighting_hash(&view),
+                                 f->probe_budget);
     KlyRgTexture color = vo.color;
     /* temporal upscaling: the composites' own motion (portals write theirs
      * into the view's, a shift makes its own) */
@@ -878,6 +930,7 @@ static bool build_frame(RtRender *r, const RtFrame *f, KlyTexture target) {
         KlyRenderView from_view = view;
         from_view.history = NULL;
         from_view.hook = NULL; /* the terrain belongs to the camera's world */
+        from_view.probes = NULL; /* so do the probes */
         from_view.cull_flags &= ~(uint32_t)KLY_CULL_HIZ;
         from_view.zone_count = scene_zones(r, f, f->blend.from, f->camera_cell, f->camera_local, morph_t, false);
         from_view.zones = r->scene_zones.data;

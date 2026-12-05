@@ -1461,6 +1461,11 @@ typedef struct KlyRenderView {
     const KlySkyModel *sky;
     /* Colour grading (render.post.grading); NULL = none. */
     const KlyRenderGrade *grade;
+    /* Light and reflection probes (kly_probe_system_prepare): the diffuse
+     * ambient and the reflections of surfaces inside their volumes come
+     * from what the probes saw (walls and ceilings shut the sky out); NULL
+     * = the sky everywhere. */
+    const struct KlyRenderProbes *probes;
 } KlyRenderView;
 
 typedef struct KlyViewOutputs {
@@ -1488,6 +1493,86 @@ typedef struct KlyViewOutputs {
     KlyMat4 prev_view_proj;
     KlyRenderSharedShadows sun_shadows; /* for kly_render_add_view of reduced views */
 } KlyViewOutputs;
+
+/* ---- Light probes ------------------------------------------------------------------
+ * Indirect light that knows walls (render_probes.c). A probe grid fills a
+ * box with probes a few metres apart; each sees the scene around it (six
+ * small views of it rendered from its position, lit like the camera's view)
+ * and keeps second-order harmonics of the light bounced off surfaces and of
+ * how much sky it sees. Lit surfaces inside take their diffuse ambient from
+ * the nearest probes (the sky's ambient as the visible sky lets it through,
+ * plus the bounce) instead of the open sky, so a room is dark where the
+ * sky doesn't reach it. A reflection probe captures its surroundings into
+ * an octahedral map (and two blurred levels) that surfaces inside its box
+ * reflect, corrected for the box (parallax); without one, a surface in a
+ * grid has its sky reflection dimmed by the probes' occlusion.
+ *
+ * Captures are progressive: each frame re-renders a budget of probes, the
+ * new and the stale first (a changed lighting hash, e.g. the time of day,
+ * makes every probe stale; the sky's own share follows the sky at once).
+ * A budget of KLY_PROBE_BAKE captures every probe again this frame (each
+ * bake a bounce more: bake two or three frames in a row). Captures draw
+ * the view's zones and lights (not its hook's geometry, such as terrain),
+ * the sun's shadows of the camera's view (`shadows`), no point or spot
+ * shadows, and the probes as they were (light bounces once more per round).
+ * Output is deterministic for the same captures in the same order. */
+typedef enum KlyProbeKind { KLY_PROBE_GRID, KLY_PROBE_REFLECTION } KlyProbeKind;
+
+typedef struct KlyProbeDesc {
+    uint64_t id;            /* stable key (an entity's GUID) */
+    KlyProbeKind kind;
+    KlyVec3 center;         /* camera-relative (this frame) */
+    KlyVec3 half_extents;   /* the volume (grid) or the influence box (reflection) */
+    float spacing;          /* grids: metres between probes (0 = 2); reflection: the box's blend band (0 = 0.5) */
+    uint32_t revision;      /* bumped when it moves or changes: recaptured at once */
+} KlyProbeDesc;
+
+typedef struct KlyRenderProbes {
+    uint32_t table;         /* bindless index of this frame's probe table (KLY_BINDLESS_NONE = none) */
+    uint32_t grid_count, reflection_count;
+    /* where the view's origin is in the table's space (camera-relative to
+     * the frame's camera): 0 for the main view, the probe's position for
+     * its captures */
+    KlyVec3 origin;
+    /* what the lit passes read (graph resources, for ordering) */
+    const KlyRgBuffer *buffers;
+    uint32_t buffer_count;
+    const KlyRgTexture *textures;
+    uint32_t texture_count;
+} KlyRenderProbes;
+
+typedef struct KlyProbeStats {
+    uint32_t grids, reflections, probes; /* live this frame */
+    uint32_t captured;                   /* captures this frame */
+    uint32_t pending;                    /* probes still waiting for this lighting */
+} KlyProbeStats;
+
+#define KLY_PROBE_BAKE UINT32_MAX
+#define KLY_PROBE_MAX_GRIDS 16u
+#define KLY_PROBE_MAX_REFLECTIONS 16u
+
+typedef struct KlyProbeSystem KlyProbeSystem;
+KlyProbeSystem *kly_probe_system_create(KlyRenderer *r);
+void kly_probe_system_destroy(KlyProbeSystem *ps);
+/* This frame's probes (camera-relative, up to the maxima above): creates
+ * new ones, drops those not given, imports the data into `g` and returns
+ * what views bind (KlyRenderView.probes; valid until the next prepare). */
+const KlyRenderProbes *kly_probe_system_prepare(KlyProbeSystem *ps, KlyRenderGraph *g, const KlyProbeDesc *probes,
+                                                uint32_t count);
+/* Adds this frame's captures after `scene` (the camera's view, already
+ * added: its zones, lights, sky, fog, exposure) with its sun shadows
+ * (`shadows`, may be NULL: unshadowed), `lighting` a hash of the light
+ * (stale probes are recaptured first) and `budget` captures (a reflection
+ * probe counts as four; KLY_PROBE_BAKE = all). */
+void kly_probe_system_capture(KlyProbeSystem *ps, KlyRenderGraph *g, const KlyRenderView *scene,
+                              const KlyRenderSharedShadows *shadows, uint64_t lighting, uint32_t budget);
+KlyProbeStats kly_probe_system_stats(const KlyProbeSystem *ps);
+/* A hash of what lights a view (sun, sky, ambient, lights; coarsely, so a
+ * slowly moving sun changes it every few tenths of a degree): the
+ * `lighting` of kly_probe_system_capture. */
+uint64_t kly_probe_lighting_hash(const KlyRenderView *v);
+/* A grid's probe count along each axis for its half extents and spacing. */
+void kly_probe_grid_dims(KlyVec3 half_extents, float spacing, uint32_t dims[3]);
 
 /* Temporal state of one view. */
 KlyViewHistory *kly_view_history_create(KlyRenderer *r);

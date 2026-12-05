@@ -200,7 +200,9 @@ public static const uint VIEW_GRADE_LIFT = 1472;  // rgb, saturation
 public static const uint VIEW_GRADE_GAMMA = 1488; // 1 / gamma rgb, contrast
 public static const uint VIEW_GRADE_GAIN = 1504;  // rgb, LUT strength
 public static const uint VIEW_GRADE_LUT = 1520;   // LUT texture (NONE = none), cells per side
-public static const uint VIEW_SIZE = 1536;
+public static const uint VIEW_PROBES = 1536;      // probe table (bindless, NONE = none), grids, reflection probes
+public static const uint VIEW_PROBE_ORIGIN = 1552; // this view's origin in the probe table's space
+public static const uint VIEW_SIZE = 1568;
 
 public static const uint VIEW_FX_AO = 1;
 public static const uint VIEW_FX_FOG = 2;

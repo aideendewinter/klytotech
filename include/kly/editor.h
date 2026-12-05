@@ -555,6 +555,18 @@ bool kly_editor_unpair_world(KlyEditor *ed, const char *key);
  * whether the world has one. */
 typedef struct KlyEnvironmentDesc KlyEnvironmentDesc;
 bool kly_editor_set_environment(KlyEditor *ed, const char *world, const KlyEnvironmentDesc *env);
+/* Light probes (KlyLightProbe). Fit: a probe entity's box to the room
+ * around it (walls, floor and ceiling found by rays out along the axes
+ * against objects' bounds, the terrain and the zone's floor), centred
+ * between them; one undo step; false without a probe, with a parent, or
+ * with no closed room around it. Add room probes: a probe grid and a
+ * reflection probe fitted to the room around `local_pos` (zone-local),
+ * one undo step (0 = not in a room). Bake: the viewport's next frame
+ * captures every probe. */
+bool kly_editor_fit_probe_to_room(KlyEditor *ed, KlyEntity e);
+KlyEntity kly_editor_add_room_probes(KlyEditor *ed, KlyVec3 local_pos);
+void kly_editor_bake_probes(KlyEditor *ed);
+struct KlyProbeStats kly_editor_probe_stats(const KlyEditor *ed);
 bool kly_editor_environment(KlyEditor *ed, const char *world, KlyEnvironmentDesc *out);
 /* Play with the active zone as the start zone (the project's stays). */
 bool kly_editor_play_from_here(KlyEditor *ed);

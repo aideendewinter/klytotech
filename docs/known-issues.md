@@ -6,10 +6,8 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 ## Not implemented yet
 
 **Rendering**
-- The procedural sky has no light probes: interiors take the sky's ambient
-  through their walls (only screen-space AO and the lamps tell a room from
-  the outside), and reflections show the sky indoors too. Clouds cast no
-  shadows on the ground, and the night sky has no stars or moon.
+- Clouds cast no shadows on the ground, and the night sky has no stars or
+  moon.
 - Foliage (`engine/terrain/terrain_render.c`, `shaders/terrain.slang`):
   types drawn with a shader-graph material move only by their material's
   offset (no built-in wind) and switch levels of detail at the band edges

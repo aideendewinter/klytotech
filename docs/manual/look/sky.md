@@ -264,10 +264,9 @@ game.
 image is N slices of N x N side by side (N*N pixels wide, N high), saved
 as PNG. The grade runs without it until it is fixed.
 
-**Interiors are lit by the sky.** There are no light probes yet: rooms
-take the sky's ambient light through their walls. Lower the room world's
-**Ambient** and light rooms with lamps (see [Lights and
-shadows](look/lights)).
+**Interiors are lit by the sky.** Give the rooms light probes (see
+"Light an interior" in [Lights and shadows](look/lights)): without them a room
+takes the sky's ambient light through its walls.
 
 **Fog or the grade is missing in the game.** Check the player's settings:
 volumetric fog Off hides fog and colour grading Off skips the grade.
