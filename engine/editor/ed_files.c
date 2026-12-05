@@ -30,6 +30,7 @@
 #include "kly/log.h"
 #include "kly/world.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -73,10 +74,53 @@ static void abs_path(const KlyEditor *ed, const char *rel, KlyStrBuf *out) {
     kly_path_join(out, ed->root, rel);
 }
 
+/* Paths reach the editor in either separator style (Windows: a root from
+ * %TEMP% or a dialog has backslashes, the code panel's paths forward
+ * slashes): '/' and '\\' are the same separator here, a run of them is one,
+ * and on Windows letters match in either case. */
+static bool is_sep(char c) { return c == '/' || c == '\\'; }
+
+static bool same_char(char a, char b) {
+#if defined(_WIN32)
+    return tolower((unsigned char)a) == tolower((unsigned char)b);
+#else
+    return a == b;
+#endif
+}
+
 const char *ed_files_rel(const KlyEditor *ed, const char *abs) {
-    size_t n = strlen(ed->root);
-    if (n && strncmp(abs, ed->root, n) == 0 && (abs[n] == '/' || abs[n] == '\\')) return abs + n + 1;
-    return abs;
+    const char *r = ed->root, *a = abs;
+    if (!*r) return abs;
+    bool sep = false; /* the root's last character was a separator */
+    while (*r) {
+        if (is_sep(*r)) {
+            if (!is_sep(*a)) return abs;
+            while (is_sep(*r)) r++;
+            while (is_sep(*a)) a++;
+            sep = true;
+            continue;
+        }
+        if (!same_char(*r, *a)) return abs;
+        r++, a++;
+        sep = false;
+    }
+    if (!sep) {
+        if (!is_sep(*a)) return abs;
+        while (is_sep(*a)) a++;
+    }
+    return *a ? a : abs;
+}
+
+const char *ed_files_key(const KlyEditor *ed, const char *abs, char *out, size_t cap) {
+    const char *rel = ed_files_rel(ed, abs);
+    size_t n = 0;
+    for (size_t i = 0; rel[i] && n + 1 < cap; i++) {
+        char c = is_sep(rel[i]) ? '/' : rel[i];
+        if (c == '/' && n > 1 && out[n - 1] == '/') continue;
+        out[n++] = c;
+    }
+    out[n] = 0;
+    return out;
 }
 
 static FileRec *rec_find(EdFiles *f, const char *rel) {
@@ -119,15 +163,18 @@ static void sync_rec(KlyEditor *ed, FileRec *r) {
 
 void ed_files_synced(KlyEditor *ed, const char *abs) {
     if (!ed->files) return;
-    sync_rec(ed, rec_get(ed->files, ed_files_rel(ed, abs)));
+    char key[ED_FILES_KEY];
+    sync_rec(ed, rec_get(ed->files, ed_files_key(ed, abs, key, sizeof key)));
 }
 
 void ed_files_set_gen(KlyEditor *ed, const char *abs, uint64_t gen) {
-    if (ed->files) rec_get(ed->files, ed_files_rel(ed, abs))->gen = gen;
+    char key[ED_FILES_KEY];
+    if (ed->files) rec_get(ed->files, ed_files_key(ed, abs, key, sizeof key))->gen = gen;
 }
 
 uint64_t ed_files_gen(KlyEditor *ed, const char *abs) {
-    FileRec *r = ed->files ? rec_find(ed->files, ed_files_rel(ed, abs)) : NULL;
+    char key[ED_FILES_KEY];
+    FileRec *r = ed->files ? rec_find(ed->files, ed_files_key(ed, abs, key, sizeof key)) : NULL;
     return r ? r->gen : 0;
 }
 
@@ -305,7 +352,10 @@ static bool is_conflicted(EdFiles *f, const char *rel) {
     return false;
 }
 
-bool ed_files_blocked(KlyEditor *ed, const char *abs) { return ed->files && is_conflicted(ed->files, ed_files_rel(ed, abs)); }
+bool ed_files_blocked(KlyEditor *ed, const char *abs) {
+    char key[ED_FILES_KEY];
+    return ed->files && is_conflicted(ed->files, ed_files_key(ed, abs, key, sizeof key));
+}
 
 bool ed_files_blocked_ext(KlyEditor *ed, const char *ext) {
     if (!ed->files) return false;
@@ -318,7 +368,8 @@ static void add_conflict(KlyEditor *ed, const char *rel, EdConflictKind kind, bo
 bool ed_files_may_write(KlyEditor *ed, const char *abs) {
     EdFiles *f = ed->files;
     if (!f) return true;
-    const char *rel = ed_files_rel(ed, abs);
+    char key[ED_FILES_KEY];
+    const char *rel = ed_files_key(ed, abs, key, sizeof key);
     if (is_conflicted(f, rel)) return false;
     FileRec *r = rec_find(f, rel);
     uint64_t now = disk_hash(ed, rel, NULL, NULL, NULL);
@@ -406,7 +457,8 @@ bool ed_zone_unsaved(KlyEditor *ed, EdResident *r, bool deep) {
     kly_project_zone_path(w, r->anchor, ed->root, &path);
     bool unsaved = false;
     if (kly_zone_write(w, r->key, &t)) {
-        FileRec *rec = rec_find(ed->files, ed_files_rel(ed, kly_sb_cstr(&path)));
+        char key[ED_FILES_KEY];
+        FileRec *rec = rec_find(ed->files, ed_files_key(ed, kly_sb_cstr(&path), key, sizeof key));
         unsaved = !rec || rec->gen != ed_files_text_hash(&t);
     }
     kly_sb_free(&path);

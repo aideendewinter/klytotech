@@ -605,9 +605,7 @@ void ed_problems_panel(KlyEditor *ed, void *user) {
                                : d->severity == KLY_DIAG_WARNING ? KUI_ICON_WARNING
                                                                  : " ";
             /* paths relative to the project read better */
-            const char *file = d->file;
-            size_t rl = strlen(ed->root);
-            if (rl && strncmp(file, ed->root, rl) == 0 && (file[rl] == '/' || file[rl] == '\\')) file += rl + 1;
+            const char *file = ed_files_rel(ed, d->file);
             char label[1200];
             if (d->line) snprintf(label, sizeof label, "%s %s:%u: %s##p%d", icon, file, d->line, d->message, row++);
             else snprintf(label, sizeof label, "%s %s%s%s##p%d", icon, file, file[0] ? ": " : "", d->message, row++);

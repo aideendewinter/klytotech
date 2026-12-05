@@ -200,8 +200,8 @@ static void refresh_files(EdAnim *a) {
 
 /* Library id of a .kgraph: its asset GUID, else the hashed path. */
 static uint64_t graph_id(EdAnim *a, const char *abs_path) {
-    size_t rl = strlen(a->ed->root);
-    const char *rel = strncmp(abs_path, a->ed->root, rl) == 0 ? abs_path + rl + 1 : abs_path;
+    char key[ED_FILES_KEY];
+    const char *rel = ed_files_key(a->ed, abs_path, key, sizeof key);
     if (strncmp(rel, "assets/", 7) == 0) rel += 7;
     KlyAssetDb *db = kly_editor_assets(a->ed);
     uint64_t id = db ? kly_assets_find(db, rel) : 0;
