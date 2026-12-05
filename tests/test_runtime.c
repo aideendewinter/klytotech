@@ -271,7 +271,20 @@ KLY_TEST(runtime_player_cli_records_and_verifies) {
     char *ver[] = { prog, root, headless, replay, path, verify, quiet, wflag, three };
     KLY_EXPECT_EQ_INT(kly_player_main(9, ver), 0);
     char *bad[] = { prog, verify };
-    KLY_EXPECT_EQ_INT(kly_player_main(2, bad), 1);
+    KLY_EXPECT_EQ_INT(kly_player_main(2, bad), KLY_PLAYER_EXIT_ERROR);
+    /* the project changed since the recording: the replay diverges, which
+     * has its own exit code (a broken game build has another) */
+    char zone[700];
+    snprintf(zone, sizeof zone, "%s/worlds/Main/zones/x+0000.y+0000.z+0000.kzone", root);
+    size_t n = 0;
+    char *text = kly_fs_read(zone, &n);
+    KLY_REQUIRE(text);
+    char *at = strstr(text, "pos 70.0 0.5 40.0");
+    KLY_REQUIRE(at);
+    memcpy(at, "pos 70.0 3.5 40.0", 17); /* the crate starts higher and falls */
+    KLY_REQUIRE(kly_fs_write(zone, text, n));
+    kly_free(text);
+    KLY_EXPECT_EQ_INT(kly_player_main(9, ver), KLY_PLAYER_EXIT_DIVERGED);
 }
 
 /* ---- steady state ---- */

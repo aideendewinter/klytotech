@@ -1015,7 +1015,11 @@ void kly_runtime_ui_composite(const KlyRuntime *rt, uint8_t *pixels, uint32_t wi
  *   klyto-player [PROJECT] [--headless] [--ticks N] [--workers N]
  *                [--record FILE | --replay FILE [--verify]]
  *                [--load SAVE] [--save SAVE] [--bench] [--quiet]
- * Exit codes: 0 ok, 1 error, 2 replay divergence. */
+ * Exit codes: KLY_PLAYER_EXIT_*. */
+#define KLY_PLAYER_EXIT_OK 0
+#define KLY_PLAYER_EXIT_ERROR 1        /* bad arguments, no project, a file not read or written */
+#define KLY_PLAYER_EXIT_DIVERGED 2     /* --replay --verify: the replay diverged */
+#define KLY_PLAYER_EXIT_BROKEN_BUILD 3 /* a game build incomplete or for another system */
 int kly_player_main(int argc, char **argv);
 
 KLY_EXTERN_C_END

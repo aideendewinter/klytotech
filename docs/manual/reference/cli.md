@@ -144,7 +144,8 @@ verified replay prints `replay verified: N ticks`.
 | --- | --- |
 | `0` | Success. |
 | `1` | An error: bad arguments (`klyto-player: bad argument "X"`, then the usage), the project didn't load, `klyto-player: could not start a new game` (no start zone) or `could not start SAVE`, a file couldn't be read or written, or `klyto-player: no window; use --headless`. |
-| `2` | A replay diverged: `klyto-player: replay diverged at tick TICK: COMPONENT of entity GUID (expected HASH, got HASH)`. Also a game build that is incomplete or for another system: the player says what is missing (in a message box when it has a window). |
+| `2` | A replay diverged: `klyto-player: replay diverged at tick TICK: COMPONENT of entity GUID (expected HASH, got HASH)`. |
+| `3` | A game build that is incomplete or for another system: the player says what is missing (in a message box when it has a window). |
 
 `--record` with `--replay`, and `--verify` without `--replay`, are refused
 with a message saying so.

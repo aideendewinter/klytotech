@@ -333,7 +333,7 @@ KLY_TEST_SLOW(gamebuild_example_runs_cooked_without_toolchain_and_replays_the_so
     kly_sb_clear(&o);
     const char *headless[] = { "--headless", "--ticks", "1" };
     code = run_game(kly_sb_cstr(&r.executable), headless, 3, &o);
-    KLY_EXPECT_EQ_INT(code, 2);
+    KLY_EXPECT_EQ_INT(code, KLY_PLAYER_EXIT_BROKEN_BUILD); /* not 2, a replay's divergence */
     KLY_EXPECT(strstr(kly_sb_cstr(&o), "code is missing") != NULL);
     KLY_REQUIRE(kly_fs_rename(kly_sb_cstr(&moved), kly_sb_cstr(&mod)));
     restore_tools(&h);
