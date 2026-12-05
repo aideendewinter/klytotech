@@ -8,7 +8,9 @@
  * it, ed_settings.c). A world without the node uses the defaults; the
  * first edit adds it, "Use defaults" removes it. The grade's LUT is an
  * image asset, shown as a thumbnail and applied in the viewport like in
- * the game, as are KlyEnvironment components over the node and KlyLights. */
+ * the game, as are KlyEnvironment components over the node and KlyLights.
+ * Its sky section (ed_celestial.c) edits the world's suns, moons, stars,
+ * calendar and tides, with a preview time the viewport shows. */
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "kly/assets.h"
@@ -124,11 +126,16 @@ void ed_environment_panel(KlyEditor *ed, void *user) {
         ch |= color3("Ground", &e.sky.ground_albedo);
         kui_props_end();
     }
+    if (kui_component_header("Suns, moons and stars", KUI_ICON_GLOBE, NULL) && kui_props_begin("env.celestial")) {
+        ch |= ed_celestial_props(ed, &e.celestial);
+        kui_props_end();
+    }
     if (kui_component_header("Clouds", KUI_ICON_GLOBE, NULL) && kui_props_begin("env.clouds")) {
         ch |= f32("Cloud coverage", &e.sky.cloud_coverage, 0.01, 0.0, 1.0, NULL);
         ch |= f32("Cloud scale", &e.sky.cloud_scale, 0.01, 0.05, 10.0, NULL);
         ch |= f32("Cloud speed", &e.sky.cloud_speed, 0.1, 0.0, 100.0, "m/s");
         ch |= f32("Cloud direction", &e.sky.cloud_direction, 1.0, -360.0, 360.0, "deg");
+        ch |= f32("Cloud shadows", &e.sky.cloud_shadows, 0.01, 0.0, 1.0, NULL);
         kui_props_end();
     }
     if (kui_component_header("Fog and exposure", KUI_ICON_EYE, NULL) && kui_props_begin("env.fog")) {

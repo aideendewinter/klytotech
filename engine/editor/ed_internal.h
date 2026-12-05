@@ -487,6 +487,9 @@ typedef struct EdViewport {
     bool show_grid;
     bool show_sky;             /* the world's sky behind the scene instead of the theme's background */
     bool show_lights;          /* the scene's KlyLights light the viewport (on by default) */
+    /* the Environment panel's sky preview: seconds after the celestial
+     * system's start the viewport shows (not saved; 0 = the start) */
+    double sky_preview;
 } EdViewport;
 
 void ed_viewport_init(KlyEditor *ed);
@@ -606,6 +609,7 @@ typedef struct EdScene {
      * zones over it, like the game's: kly_environment_override) */
     bool env_set;
     KlyEnvironmentDesc env;
+    double sky_time;       /* celestial seconds the sky shows (the start, or the Environment panel's preview) */
     /* KlyLights of the active world's resident zones (positions relative to
      * the active zone, GUID order), drawn like the game's; none when the
      * viewport's lights are off (EdViewport.show_lights) */
@@ -1097,6 +1101,8 @@ void *ed_register_zone_section(KlyEditor *ed, const char *name, EdSectionWriteFn
 void ed_settings_panel(KlyEditor *ed, void *user);        /* "Project Settings" */
 void ed_world_settings_panel(KlyEditor *ed, void *user);  /* "World Settings" */
 void ed_environment_panel(KlyEditor *ed, void *user);     /* "Environment" */
+/* The panel's sky section (ed_celestial.c): edits c, true when it changed. */
+bool ed_celestial_props(KlyEditor *ed, KlyCelestialDesc *c);
 void ed_settings_free(KlyEditor *ed);
 EdSettings *ed_settings_state(KlyEditor *ed);
 /* A refusal's message (the panels show it; kly_editor_settings_error). */
