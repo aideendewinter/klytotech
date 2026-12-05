@@ -70,6 +70,7 @@
 #include "kly/serial.h"
 
 #include "runtime_internal.h"
+#include "runtime_water.h"
 #include "kly/module.h"
 
 #include <stdatomic.h>
@@ -601,6 +602,16 @@ void rt_char_after_load(KlyRuntime *rt) {
 
 /* ---- secondary motion (main thread, after the ECS phases) ---- */
 
+static KlyVec3 char_wind(KlyRuntime *rt, KlyEntity e) {
+    KlyWorld *w = NULL;
+    KlyGlobalPos gp;
+    if (!kly_runtime_entity_global(rt, e, &w, &gp)) return kly_v3(0, 0, 0);
+    RtWorld *rw = rt_world(rt, w);
+    if (!rw || !rw->water || !rw->water->has_wind) return kly_v3(0, 0, 0);
+    KlyDVec3 p = kly_world_pos_to_d(w, gp);
+    return kly_wind_at(&rw->water->wind, kly_runtime_time(rt), p.x, p.z);
+}
+
 void rt_char_secondary(KlyRuntime *rt) {
     RtChar *c = rt->char_bakes;
     KlyAnim *anim = kly_runtime_anim(rt);
@@ -659,6 +670,8 @@ void rt_char_secondary(KlyRuntime *rt) {
         memcpy(orig, m, sizeof(KlyMat4) * n);
         const KlyTransform *t = kly_get(rt->ecs, s->e, KlyTransform);
         KlyMat4 world = t ? kly_transform_matrix(*t) : kly_mat4_identity();
+        /* the world's wind on the hair (only a world with a wind) */
+        kly_char_secondary_set_wind(s->sec, char_wind(rt, s->e));
         /* the shoulder rhythm, contact IK (held hands and feet stay put in
          * the world), then the legs and hair */
         KlyCharContacts *cn = kly_get_mut(rt->ecs, s->e, KlyCharContacts);

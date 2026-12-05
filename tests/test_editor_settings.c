@@ -1,5 +1,5 @@
 /* Editor tests: Project Settings, worlds (New World, settings, delete,
- * pairs), the Environment panel, the Input Map panel (with key capture
+ * pairs), the Environment panel (with wind and ocean), the Input Map panel (with key capture
  * through fed events) and character assets. Each edit is checked in the
  * file the editor writes, through undo and redo, and after reopening; the
  * last test recreates the jac example's project, world and input files the
@@ -15,6 +15,7 @@
 #include "kly/settings.h"
 #include "kly/stream.h"
 #include "kly/terrain.h"
+#include "kly/water.h"
 #include "kly/world.h"
 
 typedef struct KlyCharBake KlyCharBake;
@@ -484,6 +485,66 @@ KLY_TEST(editor_settings_new_world_then_paint_a_zone) {
     edt_frames(&t, 2);
     KLY_EXPECT(kly_terrain_tile_count(kly_editor_terrain(t.ed)) > 0);
     KLY_EXPECT_EQ_INT(unsaved(&t), 0);
+    edt_fini(&t);
+}
+
+/* Wind and ocean: each set one undo step, read back as set, written to
+ * the world file, undone node by node and back after reopening. */
+KLY_TEST(editor_settings_wind_and_ocean_round_trip_and_undo) {
+    EdT t;
+    edt_init(&t, "settings_water", 1280, 800, false);
+    char root[600];
+    new_project(&t, "Coast", root, sizeof root);
+    KlyWindDesc wind;
+    KlyOceanDesc ocean;
+    KLY_EXPECT(!kly_editor_wind(t.ed, "Main", &wind)); /* none yet: the defaults */
+    KLY_EXPECT(!kly_editor_ocean(t.ed, "Main", &ocean));
+    KLY_EXPECT(!ocean.enabled);
+    KLY_EXPECT(!kly_editor_set_wind(t.ed, "Nowhere", &wind));
+    wind.speed = 8;
+    wind.direction = 90;
+    wind.gusts = 0.6f;
+    KLY_EXPECT(kly_editor_set_wind(t.ed, "Main", &wind));
+    kly_ocean_default(&ocean);
+    ocean.enabled = true;
+    ocean.level = -1.5;
+    ocean.wave_scale = 0.5f;
+    ocean.tide_x = 40;
+    ocean.look.clarity = 9;
+    ocean.look.shallow_color = kly_v3(0.2f, 0.5f, 0.45f);
+    KLY_EXPECT(kly_editor_set_ocean(t.ed, "Main", &ocean));
+    KlyWindDesc wb;
+    KlyOceanDesc ob;
+    KLY_EXPECT(kly_editor_wind(t.ed, "Main", &wb));
+    KLY_EXPECT(ed_wind_same(&wb, &wind));
+    KLY_EXPECT(kly_editor_ocean(t.ed, "Main", &ob));
+    KLY_EXPECT(ed_ocean_same(&ob, &ocean));
+    edt_frames(&t, 2); /* the viewport draws the ocean */
+    /* undo the ocean, then the wind; redo both */
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT(!kly_editor_ocean(t.ed, "Main", &ob));
+    KLY_EXPECT(kly_editor_wind(t.ed, "Main", &wb));
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT(!kly_editor_wind(t.ed, "Main", &wb));
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    KLY_EXPECT(kly_editor_ocean(t.ed, "Main", &ob));
+    KLY_EXPECT(ed_ocean_same(&ob, &ocean));
+    /* written to the world file, and back after reopening */
+    KLY_EXPECT(kly_editor_save(t.ed));
+    KLY_EXPECT(file_has(root, "worlds/Main/Main.kworld", "\nwind "));
+    KLY_EXPECT(file_has(root, "worlds/Main/Main.kworld", "\nocean "));
+    reopen(&t, root);
+    KLY_EXPECT(kly_editor_wind(t.ed, "Main", &wb));
+    KLY_EXPECT(ed_wind_same(&wb, &wind));
+    KLY_EXPECT(kly_editor_ocean(t.ed, "Main", &ob));
+    KLY_EXPECT(ed_ocean_same(&ob, &ocean));
+    KLY_EXPECT_EQ_INT(unsaved(&t), 0);
+    /* removing: one step each, undone */
+    KLY_EXPECT(kly_editor_set_ocean(t.ed, "Main", NULL));
+    KLY_EXPECT(!kly_editor_ocean(t.ed, "Main", &ob));
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT(kly_editor_ocean(t.ed, "Main", &ob));
     edt_fini(&t);
 }
 

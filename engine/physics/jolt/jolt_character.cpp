@@ -174,6 +174,19 @@ void kly_jolt::characters_update(KlyPhysicsWorld *w, float dt) {
         JPH::Vec3 current_vertical = up * up.Dot(cv.GetLinearVelocity());
         bool moving_towards_ground = (current_vertical.GetY() - ground_v.GetY()) < 0.1f;
         JPH::Vec3 v;
+        if (ch->swimming) {
+            // in water: the caller's velocity in all three axes, no gravity,
+            // no sticking to the floor (the bottom can still be stood on)
+            cv.SetLinearVelocity(desired);
+            JPH::CharacterVirtual::ExtendedUpdateSettings settings;
+            settings.mWalkStairsStepUp = up * ch->step_height;
+            settings.mStickToFloorStepDown = JPH::Vec3::sZero();
+            JPH::IgnoreSingleBodyFilter body_filter(cv.GetInnerBodyID());
+            JPH::ShapeFilter shape_filter;
+            cv.ExtendedUpdate(dt, JPH::Vec3::sZero(), settings, w->system.GetDefaultBroadPhaseLayerFilter(KLY_LAYER_CHARACTER),
+                              w->system.GetDefaultLayerFilter(KLY_LAYER_CHARACTER), body_filter, shape_filter, *w->temp);
+            continue;
+        }
         if (cv.GetGroundState() == JPH::CharacterBase::EGroundState::OnGround && moving_towards_ground) {
             v = ground_v;
             if (desired.GetY() > 0.0f) v += up * desired.GetY();  // jump
@@ -200,6 +213,8 @@ void kly_jolt::character_rebase(KlyCharacter *ch, JPH::Vec3Arg offset) {
 }
 
 extern "C" void kly_physics_character_move(KlyCharacter *ch, KlyVec3 v) { ch->desired = v; }
+extern "C" void kly_physics_character_set_swimming(KlyCharacter *ch, bool swimming) { ch->swimming = swimming; }
+extern "C" bool kly_physics_character_swimming(const KlyCharacter *ch) { return ch->swimming; }
 extern "C" void kly_physics_character_set_position(KlyCharacter *ch, KlyVec3 p) { ch->cv->SetPosition(JPH::RVec3(to_jph(p))); }
 extern "C" void kly_physics_character_set_rotation(KlyCharacter *ch, KlyQuat q) { ch->cv->SetRotation(to_jph(q).Normalized()); }
 extern "C" KlyVec3 kly_physics_character_position(const KlyCharacter *ch) { return to_kly(JPH::Vec3(ch->cv->GetPosition())); }

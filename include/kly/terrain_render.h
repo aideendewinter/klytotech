@@ -160,6 +160,10 @@ typedef struct KlyTerrainView {
      * (KlyFoliageMeshSlot.texture, streamed indices) resolve through; 0 or
      * NONE = none (they draw their base colour only). */
     uint32_t textures;
+    /* Non-NULL: the world's wind now (m/s, kly/water.h kly_wind_at) sways
+     * the foliage instead of the terrain settings' direction: along it,
+     * with the settings' strength times its speed over 5 m/s. */
+    const KlyVec3 *wind;
 } KlyTerrainView;
 
 #define KLY_TERRAIN_SHADOW_VIEWS 16u

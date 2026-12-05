@@ -207,10 +207,6 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   takes out the volume the shoulder rhythm adds to first order only
   (the change is measured on the rest pose's rhythm, not per pose).
 
-**Example project** (`examples/jac`)
-- The Meadow's pond is a transparent sheet over a basin in the terrain:
-  no refraction, depth tint or foam at the shore.
-
 **Platforms**
 - macOS (MoltenVK) builds but is untested. CI runs the macOS test jobs
   without letting them fail the run (`continue-on-error`), so they report

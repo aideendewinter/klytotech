@@ -461,6 +461,20 @@ static void apply_environment(Child *c, const uint8_t *buf) {
     kly_kdl_free(&doc);
 }
 
+static void apply_water(Child *c, const uint8_t *buf) {
+    const char *world = (const char *)buf;
+    const char *text = world + strlen(world) + 1;
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    if (!text[0] || kly_kdl_parse(&doc, kly_str(text))) {
+        if (kly_runtime_set_world_water(c->rt, world, kly_kdl_child(&doc.root, "wind"), kly_kdl_child(&doc.root, "ocean")))
+            kly_log_info("play: took the edited wind and ocean of %s", world);
+    } else {
+        kly_log_warn("play: bad water edit: %s", doc.error);
+    }
+    kly_kdl_free(&doc);
+}
+
 /* Debug crash, the way gameplay code would crash: a fatal signal (a null
  * write would be caught by UBSan first in sanitizer builds). */
 volatile uintptr_t ed_play_crash_address;
@@ -496,6 +510,7 @@ static void commands(Child *c) {
         case ED_MSG_ENVIRONMENT: apply_environment(c, buf); break;
         case ED_MSG_ADD_COMPONENT: apply_add(c, buf, true); break;
         case ED_MSG_REMOVE_COMPONENT: apply_add(c, buf, false); break;
+        case ED_MSG_WATER: apply_water(c, buf); break;
         case ED_MSG_CRASH: debug_crash(); break;
         default: break;
         }

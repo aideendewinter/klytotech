@@ -156,6 +156,7 @@ struct KlyCharacter {
     float step_height;
     float stick_down;
     uint64_t key;            // KlyCharacterDesc.key (saves)
+    bool swimming;           // kly_physics_character_set_swimming: no gravity, desired is 3D
 };
 
 namespace kly_jolt {

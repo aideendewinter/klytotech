@@ -86,8 +86,9 @@
  *                        pulses (a "pulse" subgraph) in scrolling bands (a
  *                        custom Slang node)
  *   pond_water.kmat / portal_glow.kmat  their materials (parameter
- *                        overrides), on the Meadow's pond surface and on both
- *                        portal frames (KlyStaticMesh.material) */
+ *                        overrides): the water one for the tutorials (the
+ *                        Meadow's pond itself is a KlyWater volume, kly/water.h),
+ *                        the glow on both portal frames (KlyStaticMesh.material) */
 #include "kly/anim.h"
 #include "kly/anim_graph.h"
 #include "kly/assets.h"
@@ -2751,18 +2752,21 @@ static void story_entities(KlyWorld *w, KlyZoneKey key, KlyStrBuf *sb) {
                        "}\n",
                        (unsigned long long)DEATH_ZONE_GUID, (unsigned long long)kly_zone_key("Spirit", kly_iv3(0, 0, 0)),
                        (unsigned long long)asset_guid("fx/shift_death.kfx"));
-        /* its water: the pond kit piece flattened into a 14 x 14 m sheet
-         * whose top is at y = -0.2, in the basin outdoor_shape digs (the
-         * ground round the basin hides the rest), drawn with the
-         * pond_water material */
+        /* its water: a 14 x 14 m water volume whose surface is at
+         * y = -0.2, down to the basin's floor outdoor_shape digs (the
+         * ground round the basin hides the rest of the box): murky
+         * green-brown, a thin line of foam where it meets the bank */
         kly_sb_appendf(sb,
                        "entity %llu {\n"
                        "    KlyName name=\"pond_water\"\n"
-                       "    KlyTransform { pos 32.0 -0.18 52.0; rot 0.0 0.0 0.0 1.0; scale 3.5 0.1 3.5; }\n"
-                       "    KlyStaticMesh asset=%llu mesh=0 material=%llu\n"
+                       "    KlyTransform { pos 32.0 -0.95 52.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }\n"
+                       "    KlyWater clarity=1.5 shore_foam=0.12 ripples=0.35 {\n"
+                       "        half_extents 7.0 0.75 7.0\n"
+                       "        shallow_color 0.16 0.24 0.12\n"
+                       "        deep_color 0.012 0.03 0.022\n"
+                       "    }\n"
                        "}\n",
-                       (unsigned long long)POND_WATER_GUID, (unsigned long long)asset_guid("kit/pond.gltf"),
-                       (unsigned long long)asset_guid("materials/pond_water.kmat"));
+                       (unsigned long long)POND_WATER_GUID);
     }
 }
 

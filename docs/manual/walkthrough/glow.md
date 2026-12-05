@@ -6,8 +6,8 @@ time: 45 minutes
 
 In this chapter you make the material for the portal frames: dark stone
 that glows a cold blue, the glow pulsing slowly, with bright bands
-climbing the stones. You build it as a **shader graph**, like the pond's
-water in chapter 3, then make a **material** from it. A material picks a
+climbing the stones. You build it as a **shader graph**, like the water
+material in chapter 3, then make a **material** from it. A material picks a
 graph and sets its exposed parameters, like a Unity material on a Shader
 Graph shader.
 

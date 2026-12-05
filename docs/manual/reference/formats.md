@@ -187,6 +187,8 @@ zone "x+0000.y+0000.z+0000" name="Entrance Hall" {
 | `tileset NAME` | The tileset the Build tools use here (`tilesets/NAME.ktiles`). |
 | `generator name= new-zones= ...` | One of the world's zone generators, one node each ([Write a zone generator](worlds/generators)): its registered name, whether the editor bakes new zones, and its parameters as the other properties. |
 | `environment { ... }` | Sky, fog, exposure and grade ([below](#environment)). |
+| `wind ...` | The world's wind ([below](#wind)). |
+| `ocean ... { ... }` | The world's ocean ([below](#ocean)). |
 | `terrain ... { layer ...; foliage ... }` | Terrain settings, paint layers and foliage types ([below](#terrain-settings)). |
 | `portal ...` | Portal links within the world, as in [links.klinks](#klinks). |
 
@@ -254,6 +256,58 @@ celestial world="plane" seed=7 noon=0.5 {
 Authored years can be imported in the panel from a JSON list:
 `[{"year": 12, "days": 329, "intercalary": 32}, ...]` (`intercalary`
 may be left out: the days beyond the months).
+
+### The wind node {#wind}
+
+What the **Wind** section of the **Environment** panel edits. A world
+without it has no wind: foliage sways by the terrain's own `wind`
+setting and hair hangs still.
+
+```kdl
+wind speed=5.0 direction=30.0 gusts=0.35 gust_size=40.0 variation=0.3 veer=20.0 period=600.0 seed=1
+```
+
+| Property | Meaning |
+| --- | --- |
+| `speed` | The mean wind in m/s (default 5). |
+| `direction` | Degrees the wind blows towards, about +Y: 0 is +X, 90 is +Z (default 30). |
+| `gusts` | 0 to 1: how much stronger gusts make it (default 0.35). |
+| `gust_size` | Metres across a gust (default 40). |
+| `variation` | 0 to 1: how much the weather raises and lowers the speed (default 0.3). |
+| `veer` | Degrees the weather turns the direction either way (default 20). |
+| `period` | Seconds over which the weather changes (default 600). |
+| `seed` | Which gusts and weather. |
+
+### The ocean node {#ocean}
+
+What the **Ocean** section of the **Environment** panel edits: an endless
+sea at a level, with waves from the wind and tides from the celestial
+system (`environment { celestial ... }`).
+
+```kdl
+ocean level=0.0 tides=#true wave_scale=1.0 wave_length=0.0 choppiness=0.6 spread=45.0 waves=8 seed=1 density=1025.0 {
+    tide_at 0.0 0.0
+    look clarity=6.0 foam=0.6 shore_foam=1.2 refraction=0.5 ripples=0.5 {
+        shallow 0.1 0.42 0.42
+        deep 0.01 0.07 0.1
+    }
+}
+```
+
+| Node or property | Meaning |
+| --- | --- |
+| `off=#true` | The ocean is turned off (its settings kept). |
+| `level` | The mean sea level, world Y in metres. |
+| `tides` | The level follows the celestial tide (default on). |
+| `wave_scale` | Multiplies the wind's wave height (0: a flat sea). |
+| `wave_length` | Metres of the longest wave (0: from the wind speed). |
+| `choppiness` | 0 to 1: sharp crests and flat troughs. |
+| `spread` | Degrees the waves fan out from the wind's direction. |
+| `waves` | How many waves are summed (1 to 12, default 8). |
+| `seed` | Which waves. |
+| `density` | kg/m3 (default 1025, sea water): what floats. |
+| `tide_at X Z` | Where the tide is measured (world metres). |
+| `look ...` | `clarity` (metres light travels), `foam` (crests), `shore_foam` (metres of shallow water that foams), `refraction`, `ripples`; children `shallow R G B` and `deep R G B` (linear colours). |
 
 ### The terrain node {#terrain-settings}
 

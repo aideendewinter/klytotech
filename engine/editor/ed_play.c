@@ -104,6 +104,7 @@ struct EdPlay {
     KlyEntity live_entity;
     KlyVec(LiveComp) live;
     KlyVec(uint64_t) live_env;
+    KlyVec(uint64_t) live_water; /* per world: hash of its wind and ocean nodes */
     bool live_started;
     /* Record / Replay: the session being started records its input (and
      * state digests) to the project's last recording, or replays it and
@@ -298,6 +299,7 @@ void ed_play_destroy(EdPlay *p) {
     kly_vec_free(&p->values);
     kly_vec_free(&p->live);
     kly_vec_free(&p->live_env);
+    kly_vec_free(&p->live_water);
     kly_sb_free(&p->crash);
     kly_sb_free(&p->error);
     kly_sb_free(&p->snap);
@@ -751,6 +753,7 @@ static void live_comps_free(EdPlay *p) {
 static void live_clear(EdPlay *p) {
     live_comps_free(p);
     kly_vec_clear(&p->live_env);
+    kly_vec_clear(&p->live_water);
     p->live_entity = KLY_ENTITY_NULL;
     p->live_started = false;
 }
@@ -891,10 +894,47 @@ static void live_environments(EdPlay *p) {
     }
 }
 
+/* The wind and ocean nodes (simulation inputs: the waves, buoyancy and
+ * swimming take them from the next tick). */
+static void live_water(EdPlay *p) {
+    KlyEditor *ed = p->ed;
+    if (!ed->project) return;
+    uint32_t n = kly_project_world_count(ed->project);
+    for (uint32_t i = 0; i < n; i++) {
+        KlyWorld *w = kly_project_world_at(ed->project, i);
+        KlyStrBuf text = { 0 };
+        kly_world_read_lock(w);
+        const KlyKdlNode *wind = kly_kdl_child(&kly_world_extras(w)->root, "wind");
+        const KlyKdlNode *ocean = kly_kdl_child(&kly_world_extras(w)->root, "ocean");
+        KlyKdlNode root = { 0 }, a = { 0 }, b = { 0 };
+        if (wind) a = *wind, a.next = NULL;
+        if (ocean) b = *ocean, b.next = NULL;
+        if (wind && ocean) a.next = &b;
+        root.first_child = wind ? &a : ocean ? &b : NULL;
+        root.last_child = ocean ? &b : wind ? &a : NULL;
+        root.child_count = (wind != NULL) + (ocean != NULL);
+        if (root.child_count) kly_kdl_write(&root, &text);
+        kly_world_read_unlock(w);
+        uint64_t h = kly_hash_bytes(text.data ? text.data : "", text.len, 0x77617465u) | 1u;
+        if (p->live_water.len <= i) kly_vec_push(&p->live_water, 0);
+        if (p->live_started && p->live_water.data[i] != h) {
+            const char *key = kly_world_key(w);
+            KlyStrBuf msg = { 0 };
+            kly_sb_append(&msg, (KlyStr){ key, strlen(key) + 1 });
+            kly_sb_append(&msg, (KlyStr){ text.len ? kly_sb_cstr(&text) : "", text.len + 1 });
+            if (msg.len <= 8000) ed_ring_send(&p->sh->to_child, ED_MSG_WATER, msg.data, (uint32_t)msg.len);
+            kly_sb_free(&msg);
+        }
+        p->live_water.data[i] = h;
+        kly_sb_free(&text);
+    }
+}
+
 static void live_edits(EdPlay *p) {
     if (p->state != KLY_PLAY_RUNNING && p->state != KLY_PLAY_PAUSED) return;
     live_components(p);
     live_environments(p);
+    live_water(p);
     p->live_started = true;
 }
 

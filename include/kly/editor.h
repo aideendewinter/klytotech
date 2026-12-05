@@ -625,6 +625,15 @@ KlyEntity kly_editor_add_room_probes(KlyEditor *ed, KlyVec3 local_pos);
 void kly_editor_bake_probes(KlyEditor *ed);
 struct KlyProbeStats kly_editor_probe_stats(const KlyEditor *ed);
 bool kly_editor_environment(KlyEditor *ed, const char *world, KlyEnvironmentDesc *out);
+/* A world's `wind` and `ocean` (kly/water.h); NULL = remove the node. Each
+ * set is one undo step. kly_editor_wind and kly_editor_ocean fill out (the
+ * defaults without a node) and say whether the world has one. */
+typedef struct KlyWindDesc KlyWindDesc;
+typedef struct KlyOceanDesc KlyOceanDesc;
+bool kly_editor_set_wind(KlyEditor *ed, const char *world, const KlyWindDesc *wind);
+bool kly_editor_wind(KlyEditor *ed, const char *world, KlyWindDesc *out);
+bool kly_editor_set_ocean(KlyEditor *ed, const char *world, const KlyOceanDesc *ocean);
+bool kly_editor_ocean(KlyEditor *ed, const char *world, KlyOceanDesc *out);
 /* Play with the active zone as the start zone (the project's stays). */
 bool kly_editor_play_from_here(KlyEditor *ed);
 

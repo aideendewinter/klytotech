@@ -1227,7 +1227,7 @@ A door lands in a wall-with-door-hole because the two tiles sit on different lay
 - Editing is limited to columns of the active zone and its Full neighbours, matching the rule for objects.
 - Terrain holes let interiors and caves cut through. Overhangs, arches and cliffs are custom meshes placed over the terrain; the heightfield never needs to represent them.
 - Foliage scattering is stored per zone and included in the HLOD bake.
-- **Nature art is procedural by default** (`engine/procgen`, `kly/procgen.h`): deterministic generators (the same bytes on every run and any worker count) make the painterly textures (grass blade, flower, leaf and needle sprays, bark, birch bark, stone, and the terrain layer styles grass / dirt / rock / sand with normal maps: soft patches, short hand-painted strokes, darkened edges) and the built-in foliage shapes, with two or three levels of detail each: grass clumps of 5-9 curved blade cards, flowers (stems, leaves, petal heads), reeds (`reed`: tall narrow leaves round stalks with brown seed heads, of the stem colour), bushes (leafy puffs), rocks (noise-displaced spheres, mossy on top) and tree species: an oak-like broadleaf (`tree`), a tall slender `birch` (pale bark with lenticels, an airy crown of small clumps), a small bushy `round-tree`, an open `pine` (irregular whorls of branches ending in needle pads), a dense conical `spruce` (overlapping skirts of needle sprays) and a bare `dead-tree`. Small plants have three variants, trees eight: six mature and two young (slimmer, smaller and sparser crowns, fewer tiers), each varying its proportions, crown asymmetry, lean, trunk curve, limbs and tier count. An instance's variant is a hash of its position, among a tree's young variants when its scale is in the lowest fifth of its type's range (the scatter skews trees' scales towards mature: 1 - (1 - r)^2), so renderer and HLOD bakes place the same variant; HLODs bake its last level. A crown shades as one soft painterly mass: normals of its clumps and sprays blend the clump's sphere with the crown's (an ellipsoid round a broadleaf, a cone round a conifer), occlusion darkens the inside and underside, and the lit pass adds sunlight through leaves and needles seen against the sun, strongest at the crown's rim. A conifer ends in a leader of needle sprays round a slim core (the trunk stops inside it). Cards are cut out by their alpha, dithered under TAA; leaf sprays seen edge-on thin out so none reads as a sliver against the sky. A layer's `style` tints its texture by the layer's colour (rock is projected on three axes); a foliage type's colour tints its leaves, blades or petals and its `stem-color` stems, trunks and moss. Foliage is drawn instanced per zone, type, variant and level: instances are culled in 16 m runs, each level keeps the instances in its distance band (`lod1`, `lod2`, `distance`, defaults per shape scaled by size), neighbouring levels and the far end cross-fade dithered. Plants sway in the terrain's `wind` (gusts rolling over the ground, a sway per plant from its root, fluttering tips) in every pass, so depth, shadows and colour agree, with motion vectors for TAA; wind is a pure function of presentation time and never reaches the simulation. A type may name a model asset (`mesh=`) drawn instead of its shape (its meshes placed by its nodes, simplified into levels of detail by the runtime, its materials' base colours and textures, cut out where masked); HLOD bakes place the model itself, and built-in shapes their last level.
+- **Nature art is procedural by default** (`engine/procgen`, `kly/procgen.h`): deterministic generators (the same bytes on every run and any worker count) make the painterly textures (grass blade, flower, leaf and needle sprays, bark, birch bark, stone, and the terrain layer styles grass / dirt / rock / sand with normal maps: soft patches, short hand-painted strokes, darkened edges) and the built-in foliage shapes, with two or three levels of detail each: grass clumps of 5-9 curved blade cards, flowers (stems, leaves, petal heads), reeds (`reed`: tall narrow leaves round stalks with brown seed heads, of the stem colour), bushes (leafy puffs), rocks (noise-displaced spheres, mossy on top) and tree species: an oak-like broadleaf (`tree`), a tall slender `birch` (pale bark with lenticels, an airy crown of small clumps), a small bushy `round-tree`, an open `pine` (irregular whorls of branches ending in needle pads), a dense conical `spruce` (overlapping skirts of needle sprays) and a bare `dead-tree`. Small plants have three variants, trees eight: six mature and two young (slimmer, smaller and sparser crowns, fewer tiers), each varying its proportions, crown asymmetry, lean, trunk curve, limbs and tier count. An instance's variant is a hash of its position, among a tree's young variants when its scale is in the lowest fifth of its type's range (the scatter skews trees' scales towards mature: 1 - (1 - r)^2), so renderer and HLOD bakes place the same variant; HLODs bake its last level. A crown shades as one soft painterly mass: normals of its clumps and sprays blend the clump's sphere with the crown's (an ellipsoid round a broadleaf, a cone round a conifer), occlusion darkens the inside and underside, and the lit pass adds sunlight through leaves and needles seen against the sun, strongest at the crown's rim. A conifer ends in a leader of needle sprays round a slim core (the trunk stops inside it). Cards are cut out by their alpha, dithered under TAA; leaf sprays seen edge-on thin out so none reads as a sliver against the sky. A layer's `style` tints its texture by the layer's colour (rock is projected on three axes); a foliage type's colour tints its leaves, blades or petals and its `stem-color` stems, trunks and moss. Foliage is drawn instanced per zone, type, variant and level: instances are culled in 16 m runs, each level keeps the instances in its distance band (`lod1`, `lod2`, `distance`, defaults per shape scaled by size), neighbouring levels and the far end cross-fade dithered. Plants sway in the terrain's `wind`, or the world's own wind where it has one (`wind` node, see Ocean, tides and wind) (gusts rolling over the ground, a sway per plant from its root, fluttering tips) in every pass, so depth, shadows and colour agree, with motion vectors for TAA; wind is a pure function of presentation time and never reaches the simulation. A type may name a model asset (`mesh=`) drawn instead of its shape (its meshes placed by its nodes, simplified into levels of detail by the runtime, its materials' base colours and textures, cut out where masked); HLOD bakes place the model itself, and built-in shapes their last level.
 - Splat layers drawn with shader-graph materials may move the terrain with their vertex offsets. Their static part (no time or view input) is evaluated on the CPU, and that one surface is what everything uses: the physics heightfield, foliage placement heights, the terrain's HLOD meshes, `kly_terrain_height_at` and terrain rays (picking, brushes' targets), and the drawn terrain, whose tile vertices are the sculpted heights plus those offsets (the same float sum the heightfield holds) with normals from them, so the drawn and the collided surface are the same bits. The GPU adds only the animated part on top (evaluated on the static surface), or the whole offset of a layer whose static part only the GPU can run (custom Slang code; the cook warns and physics ignores that layer's offset). The graph's cook compiles the static part into a small program of exactly rounded IEEE operations and the module's own transcendentals (see Shader graphs), and a tile's offsets are a pure function of its own samples, its column and the programs, evaluated in a fixed order: the same heights on any worker count, load order or run. Two consequences are decisions, not gaps: a heightfield moves vertically only, so the static part's x and z are dropped (drawn and collided alike, logged once per layer) because a sideways displacement of a heightfield can fold it into overhangs no heightfield collider can hold, and those belong to meshes over the terrain; and the normal input has no slope across a tile's border (central differences inside the tile) because the border samples are shared with a neighbour that may not be resident, and a one-sided difference would give the two tiles different offsets for the same sample (a crack), while using the neighbour would make a tile's heights depend on load order. A runtime reads the layer materials' programs from the cooked assets before any zone loads (a headless runtime opens the assets for them too), so bodies never depend on when a cook or compile finishes; a hot reload of a layer's graph or `.kmat` applies new offsets at the start of the next tick (bodies rebuilt in column order, stored foliage moved with the surface under it, the HLODs over the terrain rebaked). In the editor the Shader Graph panel's live edits reach the terrain at once. A runtime that doesn't cook reads what is cooked: a layer material never cooked has no data, like any uncooked asset, and its layer no offset until it is.
 
 **Play mode runs in a separate process**, so a crash in gameplay code never takes down the editor.
@@ -1341,6 +1341,114 @@ KLY_EXPORT void kly_module_unload(KlyModuleCtx *ctx);  // release non-ECS resour
 **Safety.** Debug builds of modules are compiled with AddressSanitizer and UndefinedBehaviorSanitizer. In the editor, a module's gameplay code runs only in a child process: the play-mode process, or the same kind of host when the editor previews a module's code outside play (a zone generator, say). The editor process itself only runs a module's `load()` and `unload()` to learn its types. A crash ends that process, and the editor reports it and stays open.
 
 **Scripting surface.** The C API covers entity and component access, queries, events, zone and stream hints, portals, world shifts, physics (raycasts, shapes, character controller via Jolt), audio, input actions, `kgui`, and assets. A Lua binding layer, generated from the same reflection data, is an option for later if designers need a lighter language.
+
+## Ocean, tides and wind
+
+Module `water` (`include/kly/water.h`, `water_types.h`, `water_render.h`;
+`engine/water/`), after terrain in the module order, read by the runtime,
+the physics glue, the renderer and the editor.
+
+**Wind.** One field per world, the `wind` node of its `.kworld`
+(`KlyWindDesc`): a mean speed and direction, gusts (two octaves of seeded
+lattice noise over position, advected along the mean wind) and the weather
+(seeded noise over time with period `period`: the speed varies by
+`variation`, the direction veers by up to `veer`). `kly_wind_at(desc,
+time, x, z)` is a pure function of simulated seconds and world metres.
+Readers: foliage sway (the terrain's wind uniform, `KlyTerrainView.wind`,
+replacing the terrain settings' direction and scaling their strength by
+speed / 5 m/s), hair strands (`kly_char_secondary_set_wind`, a pull along
+the wind added to gravity in the chain step), scripts (`kly_wind`), and
+the waves (the mean wind only, so the sea never jumps when the weather
+turns). A world without the node has no wind: foliage keeps the terrain's
+own sway and hair sees exactly the old forces, which keeps existing
+projects' simulation output unchanged.
+
+**Ocean.** The `ocean` node (`KlyOceanDesc`): mean level, whether it
+follows the tide, where the tide is measured, wave scale, longest wave,
+choppiness, spread, wave count, seed, density and look. Waves are a sum of
+up to 12 Gerstner waves (`kly_ocean_waves`, a pure function of the ocean
+and the mean wind): the longest from the fully developed sea of the wind
+speed (peak length 2 pi U^2 / (0.877^2 g)), each next one shorter by a
+seeded ratio, amplitudes from a Pierson-Moskowitz-like spectrum scaled so
+the significant height is 0.0257 x peak length x `wave_scale`, steepness
+from choppiness (never folding), directions fanned around the wind by
+`spread`, deep-water dispersion (omega^2 = g k), seeded phases. The surface
+at (x, z) is found by four fixed-point iterations that undo the
+horizontal displacement (`kly_waves_sample`: height, normal, orbital
+velocity, crest fold). Sea level = `level` + the celestial tide
+(`kly_runtime_tide_at` at `tide_at`, which includes `tides.mean`) + waves.
+The tide is evaluated once per world per tick (it is three celestial
+evaluations) and cached by tick; waves are evaluated per query. Time is
+`tick / hz` in double; positions are world metres in double, so the sea
+is the same far from the origin.
+
+**Volumes.** `KlyWater` is a box (`half_extents`, turned by the entity's
+yaw, scaled by its transform) whose top is a still surface: ponds, pools,
+lakes. No tide, no waves (rendered ripples only), its own look and
+density. Points inside a volume's box answer from the volume (first by
+GUID); elsewhere from the ocean.
+
+**Queries.** `kly_runtime_water_at(rt, world, p)` gives kind (none, ocean,
+volume), surface height, depth, normal, water velocity, density and the
+volume's GUID; `kly_runtime_wind_at`, `kly_runtime_sea_level`. Scripts get
+them through appended `KlyGameApi` entries (`water_at`, `wind_at`,
+`sea_level`, `add_force`) and `kly/script.h` wrappers. No state is
+stored: everything is recomputed from the tick, so saves and replays need
+nothing new.
+
+**Buoyancy.** `KlyBuoyancy` on a dynamic body. A main-thread PostUpdate
+system (`Runtime.water.buoyancy`) visits the bodies in GUID order, reads
+each body's pose and velocities from Jolt, cuts its shape's bounds into a
+grid of cells (`resolution` along the longest side, default 4; spheres,
+capsules and cylinders keep the cells inside them) and calls
+`kly_buoyancy_compute`: per cell the submerged fraction of its vertical
+extent below the surface over its centre, buoyancy rho g V along -gravity,
+drag towards the water's orbital velocity, torque about the body origin,
+plus angular damping scaled by the submerged share. The total force (at
+the origin) and torque go to `kly_physics_body_add_force_at` /
+`add_torque` and act in the PhysicsSync step that follows. All math is
+in a fixed cell order on one thread, so 1 or N workers give the same
+bits. The default volume is the collider's (bounds for hulls and meshes).
+
+**Swimming.** In `chars_push` (PostUpdate, main thread) each character's
+feet are queried: deeper than 0.65 of its height, it swims. Stateless: the
+depth decides every tick. Swimming sets
+`kly_physics_character_set_swimming` (Jolt's CharacterVirtual takes the
+desired velocity in all three axes with no gravity and no stick-to-floor)
+and the move becomes 0.6 x the player's, plus half the water's flow, with
+a vertical spring towards floating at 0.75 of the height under the
+surface. Wading (shallower) is unchanged walking, which is what keeps the
+example's pond, where Jac dies before the water is that deep, identical.
+
+**Rendering.** `KlyWaterRenderer` adds passes to a FULL view's OPAQUE hook
+stage (after opaque geometry and terrain, before fog, transparents and
+post): a copy of the HDR image and depth; the ocean as a camera-centred
+polar grid (96 rings growing geometrically from 0.5 m to 92% of the far
+distance, a skirt beyond to the horizon held just inside the far plane so
+the sea meets the sky), its vertices displaced by the same Gerstner waves
+with phases folded with the camera position and time in double on the
+CPU, each wave fading out over 40 of its lengths; volumes as 32x32 grids;
+per-pixel wave normals plus noise ripples; light absorbed along the view
+ray through the water (Beer-Lambert from clarity and the shallow colour)
+with the deep colour scattered back; screen-space refraction; reflection
+of the sky plus a 16-step screen-space march; sun glint with the cascade
+shadow; crest foam and shore foam where the water above the bottom is
+shallow; haze into the horizon. Seen from below, Snell's window. When the
+camera is under a surface a fullscreen pass fogs the view with the water's
+colour. Water writes depth. The BASIC path and the velocity pass draw no
+water (TAA treats it as static). Presentation only: time is `tick + alpha`.
+
+**Editor.** The Environment panel's **Wind** and **Ocean** sections
+(`ed_water.c`) write the nodes; world undo snapshots include them; Play
+pushes them live (`ED_MSG_WATER`, `kly_runtime_set_world_water`; unlike the
+environment this changes the simulation from the next tick). The viewport
+draws the ocean and volumes at a preview time (tide from the celestial
+start plus the preview hours). KlyWater and KlyBuoyancy are ordinary
+components in Add Component (a new KlyWater is a 10 x 10 x 2 m pool).
+
+**Component ids.** KlyWater and KlyBuoyancy register after the player
+start and camera rig, so every earlier engine id is unchanged; game
+modules' ids shift by two, which only digests taken across versions see.
 
 ## File formats and project layout
 

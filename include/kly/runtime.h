@@ -106,6 +106,7 @@
 #include "settings.h"
 #include "stream.h"
 #include "tiles.h"
+#include "water.h"
 #include "world.h"
 #include "zonegen.h"
 
@@ -790,6 +791,15 @@ typedef struct KlyGameApi {
      * called with this tick), false past the last. Reading takes nothing
      * away: on_shift still sees every event. */
     bool (*shift_event)(const KlyRuntime *rt, uint32_t i, KlyShiftEvent *out);
+    /* ---- water and wind (kly/water.h; kly/script.h's kly_water_at,
+     * kly_in_water, kly_wind, kly_sea_level, kly_add_force) ----
+     * Points are world metres (entity_world_pos). add_force: a force at the
+     * body's origin and a torque on an entity's dynamic body, for the next
+     * physics step (false: no such body). */
+    bool (*water_at)(KlyRuntime *rt, KlyWorld *world, KlyDVec3 p, KlyWaterInfo *out);
+    bool (*wind_at)(KlyRuntime *rt, KlyWorld *world, KlyDVec3 p, KlyVec3 *out);
+    double (*sea_level)(KlyRuntime *rt, KlyWorld *world);
+    bool (*add_force)(KlyRuntime *rt, KlyEntity e, KlyVec3 force, KlyVec3 torque);
 } KlyGameApi;
 
 const KlyGameApi *kly_runtime_game_api(const KlyRuntime *rt);
@@ -1038,6 +1048,22 @@ bool kly_runtime_environment_desc(KlyRuntime *rt, uint32_t view, struct KlyEnvir
  * Environment edits during Play. Presentation only. False: no such world. */
 struct KlyKdlNode;
 bool kly_runtime_set_world_environment(KlyRuntime *rt, const char *world, const struct KlyKdlNode *env);
+/* Water and wind (kly/water.h). What a world point (metres) is in: the
+ * ocean (its waves and this tick's tide included) or a KlyWater volume;
+ * false and kind NONE when neither. */
+bool kly_runtime_water_at(KlyRuntime *rt, KlyWorld *world, KlyDVec3 p, KlyWaterInfo *out);
+/* The world's wind at a point now (still air without a `wind` node;
+ * false: no such world). */
+bool kly_runtime_wind_at(KlyRuntime *rt, KlyWorld *world, KlyDVec3 p, KlyVec3 *out);
+/* The sea level this tick (the ocean's mean level plus the tide; 0 without
+ * an ocean). */
+double kly_runtime_sea_level(KlyRuntime *rt, KlyWorld *world);
+/* Replaces world `world`'s `wind` and `ocean` nodes (NULL: none) while the
+ * game runs: the editor's live edits during Play. Unlike the environment
+ * this changes the simulation (waves, buoyancy, swimming) from the next
+ * tick. False: no such world. */
+bool kly_runtime_set_world_water(KlyRuntime *rt, const char *world, const struct KlyKdlNode *wind,
+                                 const struct KlyKdlNode *ocean);
 /* World `world`'s environment as the game holds it (its file's, hot
  * reloaded or set live; no KlyEnvironment over it). False: no such world. */
 bool kly_runtime_world_environment(KlyRuntime *rt, const char *world, struct KlyEnvironmentDesc *out);

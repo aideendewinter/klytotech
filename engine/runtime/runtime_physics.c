@@ -29,6 +29,7 @@
  * makes them again right after its settle (rt_physics_restore_content), and
  * each takes its saved id and state. */
 #include "runtime_internal.h"
+#include "runtime_water.h"
 
 #include <math.h>
 
@@ -451,6 +452,40 @@ static void chars_refresh(KlyRuntime *rt) {
     }
 }
 
+/* Swimming: a character whose feet are deeper than SWIM_DEPTH of its
+ * height swims (no gravity): its move is slowed and it rises or sinks
+ * towards floating with SWIM_FLOAT of its height under the surface.
+ * Stateless (the depth decides every tick), and deeper than wading: a
+ * character walks through water up to its chest. */
+#define SWIM_DEPTH 0.65f
+#define SWIM_FLOAT 0.75f
+#define SWIM_SPEED 0.6f
+
+static KlyVec3 char_water_move(KlyRuntime *rt, RtWorld *rw, RtCharacter *c, const KlyCharacterBody *b, KlyVec3 pos,
+                               KlyEntity zone) {
+    KlyVec3 move = b->move;
+    bool swim = false;
+    if (rw->water) {
+        float r, hh, lift;
+        capsule_dims(b, &r, &hh, &lift);
+        float height = 2.0f * (r + hh);
+        /* the feet in world metres: physics space plus the physics origin */
+        KlyDVec3 off = kly_physics_ecs_zone_offset(rw->binding, zone);
+        KlyDVec3 o = kly_world_cell_origin(rw->world, rw->origin);
+        KlyDVec3 feet = kly_dv3((double)pos.x + off.x + o.x, (double)pos.y + off.y + o.y, (double)pos.z + off.z + o.z);
+        KlyWaterInfo wi;
+        rt_water_at(rt, rw, feet, &wi);
+        if (wi.kind != KLY_WATER_NONE && wi.depth > SWIM_DEPTH * height) {
+            swim = true;
+            float err = wi.depth - SWIM_FLOAT * height; /* > 0: too deep, rise */
+            float vy = KLY_CLAMP(err * 3.0f, -2.0f, 2.0f) + wi.velocity.y;
+            move = kly_v3(move.x * SWIM_SPEED + wi.velocity.x * 0.5f, vy, move.z * SWIM_SPEED + wi.velocity.z * 0.5f);
+        }
+    }
+    kly_physics_character_set_swimming(c->ch, swim);
+    return move;
+}
+
 /* PostUpdate: characters for new entities (in GUID order), teleports and
  * world changes, the desired velocity. */
 static void chars_push(KlyIter *it) {
@@ -482,7 +517,7 @@ static void chars_push(KlyIter *it) {
             c->zone = zone;
             c->synced = t->pos;
         }
-        kly_physics_character_move(c->ch, b->move);
+        kly_physics_character_move(c->ch, char_water_move(rt, rw, c, b, t->pos, zone));
     }
 }
 

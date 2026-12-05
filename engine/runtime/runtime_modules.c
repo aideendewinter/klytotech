@@ -110,6 +110,7 @@ void rt_game_api_init(KlyRuntime *rt) {
         .celestial_state = kly_runtime_celestial_state, .tide = kly_runtime_tide,
     };
     rt_scripts_api_init(&rt->game_api);
+    rt_water_api_init(&rt->game_api);
     rt_ui_api_init(&rt->game_api);
     rt->game_api.char_set_look = kly_runtime_char_set_look;
     rt->game_api.char_copy_look = kly_runtime_char_copy_look;

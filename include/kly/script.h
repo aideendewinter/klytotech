@@ -93,6 +93,7 @@
 #include "runtime.h"
 #include "shift.h"
 #include "timeline.h"
+#include "water.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -320,7 +321,7 @@ static inline void kly_script_construct_(void *p, uint32_t n, const KlyTypeDesc 
     X(KlyPlayer) X(KlyCharacterBody) X(KlyCamera) X(KlyCameraFocus) X(KlyLight) X(KlyStaticMesh) \
     X(KlyEnvironment) X(KlyRigidBody) X(KlyCollider) X(KlyPortal) X(KlyPortalTraveller)          \
     X(KlyCharacterAsset) X(KlyDirector) X(KlyAnimPlayer) X(KlyVisibility) X(KlyFollowPath)       \
-    X(KlyAnimator) X(KlyVirtualCamera) X(KlyCameraBrain) X(KlyAgent)
+    X(KlyAnimator) X(KlyVirtualCamera) X(KlyCameraBrain) X(KlyAgent) X(KlyWater) X(KlyBuoyancy)
 
 /* Registers the scripts: through the runtime when there is a game (its
  * callbacks then run), as plain components in a types-only host (the
@@ -497,6 +498,41 @@ static inline float kly_distance(KlyScript *s, KlyEntity a, KlyEntity b) {
     if (!kly_world_pos(s, a, &wa, &pa) || !kly_world_pos(s, b, &wb, &pb) || wa != wb) return INFINITY;
     double dx = pa.x - pb.x, dy = pa.y - pb.y, dz = pa.z - pb.z;
     return (float)sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+/* ---- water and wind (kly/water.h) ----
+ * What e's position is in: the ocean (its waves and tide) or a KlyWater
+ * volume; depth is how far below the surface it is (negative above). */
+static inline bool kly_water_at(KlyScript *s, KlyEntity e, KlyWaterInfo *out) {
+    KlyWorld *w;
+    KlyDVec3 p;
+    if (out) memset(out, 0, sizeof *out);
+    if (!kly_world_pos(s, e, &w, &p)) return false;
+    KlyWaterInfo tmp;
+    return s->game->water_at(s->game->rt, w, p, out ? out : &tmp);
+}
+static inline bool kly_in_water(KlyScript *s, KlyEntity e) {
+    KlyWaterInfo wi;
+    return kly_water_at(s, e, &wi) && wi.in_water;
+}
+/* The wind at e now (m/s, horizontal). */
+static inline KlyVec3 kly_wind(KlyScript *s, KlyEntity e) {
+    KlyWorld *w;
+    KlyDVec3 p;
+    KlyVec3 v = { 0, 0, 0 };
+    if (kly_world_pos(s, e, &w, &p)) s->game->wind_at(s->game->rt, w, p, &v);
+    return v;
+}
+/* The sea level of self's world this tick (mean level plus tide). */
+static inline double kly_sea_level(KlyScript *s) {
+    KlyWorld *w;
+    KlyDVec3 p;
+    return kly_world_pos(s, s->entity, &w, &p) ? s->game->sea_level(s->game->rt, w) : 0.0;
+}
+/* A force (at the body's origin) and a torque on e's dynamic body during
+ * the next physics step. */
+static inline bool kly_add_force(KlyScript *s, KlyEntity e, KlyVec3 force, KlyVec3 torque) {
+    return s->game->add_force(s->game->rt, e, force, torque);
 }
 
 /* ---- input (actions of the project's input map) ---- */
