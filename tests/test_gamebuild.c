@@ -248,6 +248,9 @@ KLY_TEST_SLOW(gamebuild_example_runs_cooked_without_toolchain_and_replays_the_so
     use_engine_headers();
     char root[512], out[600], rec[700];
     rf_copy_example(rf_dir("gb-jac", root, sizeof root));
+    /* the game's default settings ship; the developer's own don't */
+    rf_write(root, KLY_SETTINGS_DEFAULT_FILE, "settings preset=\"medium\"\n");
+    rf_write(root, "settings.user", "settings preset=\"ultra\"\n");
     snprintf(out, sizeof out, "%s/builds", root); /* inside the project: never copied into the build */
     KlyGameBuildResult r;
     bool ok = kly_game_build(&(KlyGameBuildDesc){ .project = root, .output_dir = out, .target = kly_build_target_host(),
@@ -276,6 +279,8 @@ KLY_TEST_SLOW(gamebuild_example_runs_cooked_without_toolchain_and_replays_the_so
     KLY_EXPECT(game_file(&r, "licenses/third-party/README.txt"));
     KLY_EXPECT(game_file(&r, "licenses/third-party/sdl.txt"));
     KLY_EXPECT(game_file(&r, "licenses/project/CREDITS.md"));
+    KLY_EXPECT(game_file(&r, "data/" KLY_SETTINGS_DEFAULT_FILE));
+    KLY_EXPECT(!game_file(&r, "data/settings.user"));
     KLY_EXPECT_EQ_INT(count_sources(kly_sb_cstr(&r.game_dir), ""), 0);
     KLY_EXPECT(r.zip_path.len && file_starts(kly_sb_cstr(&r.zip_path), "PK\x03\x04", 4));
     KLY_EXPECT(kly_game_build_is_cooked(kly_sb_cstr(&r.game_dir)) == false);

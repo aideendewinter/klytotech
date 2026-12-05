@@ -267,6 +267,11 @@ bool kly_light_render(const KlyLight *l, KlyQuat rot, struct KlyRenderLight *out
 
 /* ---- creation ---------------------------------------------------------------- */
 
+/* A project's (and a built game's) default settings: settings.user's
+ * format, read before the player's settings.user. A game ships its chosen
+ * preset and values this way. */
+#define KLY_SETTINGS_DEFAULT_FILE "settings.default"
+
 /* KlyRuntimeDesc.workers: run every job inline on the calling thread. */
 #define KLY_RUNTIME_NO_THREADS UINT32_MAX
 /* GUID of the player spawned by kly_runtime_spawn_player by default. */
@@ -298,7 +303,10 @@ typedef struct KlyRuntimeDesc {
     uint32_t max_ticks_per_frame; /* 0 = 8; the accumulator drops time beyond it */
     const KlyRouteGraph *routes;  /* agent route graph (copied); NULL = empty */
     uint64_t world_seed;        /* designer RNG world seed; 0 = the start world's seed */
-    const char *settings_path;  /* NULL = <project>/settings.user; "" = none */
+    /* the player's settings, loaded at start over the project's
+     * KLY_SETTINGS_DEFAULT_FILE and saved whenever they change (at a frame
+     * boundary, and on destroy); NULL = <project>/settings.user, "" = none */
+    const char *settings_path;
     const char *input_path;     /* NULL = <project>/input.kdl (default map if missing); "" = default */
     bool assets;                /* open the asset database (implied by renderer, and by terrain
                                  * layer materials: physics follows their static vertex offsets) */

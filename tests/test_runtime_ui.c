@@ -171,6 +171,63 @@ KLY_TEST(runtime_ui_options_screen_is_modal_and_applies_at_the_frame_boundary) {
     kly_runtime_destroy(rt);
 }
 
+/* The player's settings persist: a project's settings.default gives the
+ * game's defaults, the options screen's preset row applies a preset (its
+ * rows follow), and settings.user is saved at the frame boundary and read
+ * back by the next run. */
+KLY_TEST(runtime_ui_settings_default_preset_row_and_saving) {
+    char root[512], user[700];
+    rf_line_project(rf_dir("ui-settings", root, sizeof root));
+    rf_write(root, "ui/hud.kui", hud_kui);
+    rf_write(root, KLY_SETTINGS_DEFAULT_FILE, "settings preset=\"low\"\ndisplay.fov 100.0\n");
+    snprintf(user, sizeof user, "%s/player/settings.user", root);
+    KlyRuntimeFont font = { kly_test_font_latin, (size_t)(kly_test_font_latin_end - kly_test_font_latin), "SourceSans3" };
+    KlyRuntimeDesc desc = { .project_path = root, .workers = 2, .settings_path = user, .ui = true, .fonts = &font, .font_count = 1 };
+    KlyRuntime *rt = kly_runtime_create(&desc);
+    KLY_REQUIRE(rt != NULL);
+    KlySettings *s = kly_runtime_settings(rt);
+    KLY_EXPECT_EQ_INT(kly_settings_preset(s), KLY_PRESET_LOW);
+    KLY_EXPECT_NEAR(kly_setting_get_float(s, "display.fov"), 100.0, 1e-9);
+    kly_runtime_frame_boundary(rt);
+    KLY_EXPECT(!kly_fs_exists(user)); /* nothing changed: nothing written */
+    /* the preset row: Enter cycles Low -> Medium */
+    KLY_REQUIRE(kly_runtime_ui_options(rt, true));
+    kly_runtime_ui_update(rt, 1.0f / 60, 1280, 720);
+    KlyGuiCtx *gui = kly_runtime_gui(rt);
+    KlyEntity preset = find_any(gui, "opt.@preset");
+    KlyEntity shadows = find_any(gui, "opt.render.shadows.quality");
+    KLY_REQUIRE(preset && shadows);
+    KLY_EXPECT(text_runs_with(kly_runtime_ui_draw_list(rt), "Quality preset") == 1);
+    const char *low_shadows = kly_setting_get_enum(s, "render.shadows.quality");
+    char low_name[64];
+    snprintf(low_name, sizeof low_name, "%s", low_shadows ? low_shadows : "");
+    kly_gui_focus(gui, preset);
+    key(rt, KLY_KEY_RETURN, true);
+    key(rt, KLY_KEY_RETURN, false);
+    kly_runtime_ui_update(rt, 1.0f / 60, 0, 0);
+    kly_runtime_frame_boundary(rt);
+    KLY_EXPECT_EQ_INT(kly_settings_preset(s), KLY_PRESET_MEDIUM);
+    KLY_EXPECT(strcmp(kly_setting_get_enum(s, "render.shadows.quality"), low_name) != 0);
+    /* the shadow row shows the preset's value */
+    double v = -1;
+    kly_setting_get(s, "render.shadows.quality", &v);
+    const KlyGuiSetting *gs = kly_get_id(kly_gui_ecs(gui), shadows, KlyGuiSetting__kly_type);
+    KLY_EXPECT(gs && gs->value == v);
+    const KlyGuiSetting *ps = kly_get_id(kly_gui_ecs(gui), preset, KlyGuiSetting__kly_type);
+    KLY_EXPECT(ps && ps->value == (double)KLY_PRESET_MEDIUM);
+    /* saved at that frame boundary */
+    KLY_EXPECT(kly_fs_exists(user));
+    /* a script's change is saved on exit */
+    KLY_REQUIRE(kly_setting_set_float(s, "display.fov", 90.0));
+    kly_runtime_destroy(rt);
+    rt = kly_runtime_create(&desc);
+    KLY_REQUIRE(rt != NULL);
+    s = kly_runtime_settings(rt);
+    KLY_EXPECT_EQ_INT(kly_settings_preset(s), KLY_PRESET_MEDIUM);
+    KLY_EXPECT_NEAR(kly_setting_get_float(s, "display.fov"), 90.0, 1e-9);
+    kly_runtime_destroy(rt);
+}
+
 /* A UI frame through kly_runtime_frame never changes the simulation: the
  * same session with and without the UI gives the same digests (one runtime
  * at a time: there is one physics backend per process). */

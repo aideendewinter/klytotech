@@ -55,7 +55,11 @@ Players' machines need a graphics card with a Vulkan 1.3 driver, and
 Windows 10 or later, or a desktop Linux (glibc 2.28 or later). Your game
 keeps each player's settings in their own folder
 (`%APPDATA%\<Game>\settings.user`, `~/.config/<Game>/settings.user`),
-never next to the game.
+never next to the game, saved whenever they change. To give your game its
+own defaults (a preset, a field of view), put a `settings.default` at the
+root of your project, in the same format: copy a `settings.user` the game
+wrote while you chose them. It ships with the build; your own
+`settings.user` never does.
 
 A built game plays exactly like your project in the editor: a session
 recorded in one replays the same in the other.

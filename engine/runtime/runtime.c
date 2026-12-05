@@ -1081,6 +1081,8 @@ uint64_t kly_runtime_frame_min_ns(const KlyRuntime *rt) {
  * frame boundary and a capture before a frame (kly_runtime_render_
  * offscreen, _render_to_texture) can both call it. Settings are not
  * simulation state: applying them never changes a tick's digest. */
+static void save_settings(KlyRuntime *rt);
+
 void rt_apply_pending_settings(KlyRuntime *rt) {
     if (rt->ui) rt_ui_apply_settings(rt->ui);
     kly_settings_apply_pending(rt->settings, KLY_APPLY_NEXT_FRAME);
@@ -1089,6 +1091,7 @@ void rt_apply_pending_settings(KlyRuntime *rt) {
 
 void kly_runtime_frame_boundary(KlyRuntime *rt) {
     rt_apply_pending_settings(rt);
+    save_settings(rt);
     if (rt->hot_reloads.len) kly_runtime_poll_modules(rt);
     else kly_module_host_apply_pending(rt->modules);
     if (rt->assets) kly_assets_update(rt->assets);
@@ -1382,6 +1385,20 @@ static void load_settings(KlyRuntime *rt) {
     static const KlySettingCap caps[] = { { "gpu.upscaler", 1 }, { "gpu.upscaler.fsr", 1 }, { "gpu.upscaler.temporal", 1 },
                                           { "gpu.upscaler.plugin", 1 } };
     kly_settings_set_caps(rt->settings, caps, KLY_ARRAY_COUNT(caps));
+    /* the game's own defaults (settings.default, shipped with a build),
+     * then the player's choices over them */
+    if (rt->project_path) {
+        KlyStrBuf def = { 0 };
+        kly_path_join(&def, rt->project_path, KLY_SETTINGS_DEFAULT_FILE);
+        if (kly_fs_exists(kly_sb_cstr(&def))) {
+            KlyStrBuf warn = { 0 };
+            if (!kly_settings_load_user(rt->settings, kly_sb_cstr(&def), &warn))
+                kly_log_warn("runtime: %s is not valid KDL", kly_sb_cstr(&def));
+            if (warn.len) kly_log_warn("runtime: settings: %s", kly_sb_cstr(&warn));
+            kly_sb_free(&warn);
+        }
+        kly_sb_free(&def);
+    }
     const char *p = rt->desc.settings_path;
     KlyStrBuf path = { 0 };
     if (!p && rt->project_path) {
@@ -1400,6 +1417,14 @@ static void load_settings(KlyRuntime *rt) {
     kly_sb_free(&path);
     /* Startup is the boundary where everything applies, restart costs too. */
     for (int c = 0; c < KLY_APPLY_COUNT; ++c) kly_settings_apply_pending(rt->settings, (KlySettingApply)c);
+    rt->settings_saved = kly_settings_revision(rt->settings);
+}
+
+/* The player's settings into settings.user when they changed (the options
+ * screen, a script): at a frame boundary and when the game exits. */
+static void save_settings(KlyRuntime *rt) {
+    if (!rt->settings_path || kly_settings_revision(rt->settings) == rt->settings_saved) return;
+    if (kly_settings_save_user(rt->settings, rt->settings_path)) rt->settings_saved = kly_settings_revision(rt->settings);
 }
 
 /* The runtime's first registrations, in the order that fixes their ids. */
@@ -1652,6 +1677,7 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
 
 void kly_runtime_destroy(KlyRuntime *rt) {
     if (!rt) return;
+    if (rt->settings) save_settings(rt);
     rt_scripts_shutdown(rt); /* zones unloading below don't call on_destroy */
     rt_ui_destroy(rt->ui); /* its bindings read the ECS */
     rt->ui = NULL;

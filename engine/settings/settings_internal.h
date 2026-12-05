@@ -38,6 +38,7 @@ struct KlySettings {
     KlyVec(SettingCapEntry) caps;
     KlyPreset preset;
     bool touched;             /* any value or preset chosen since the last reset */
+    uint64_t revision;        /* kly_settings_revision */
     KlyVec(SettingCallback) callbacks;
     uint32_t next_handle;
     uint32_t dispatching;

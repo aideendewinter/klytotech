@@ -243,6 +243,7 @@ struct KlyRuntime {
     KlyVec(RtSound) tl_sounds;  /* timeline audio: sounds by asset */
     KlyVec(RtVoice) tl_voices;  /* and the voices playing */
     char *settings_path;
+    uint64_t settings_saved;   /* kly_settings_revision last saved (or loaded) */
 
     RtWorldVec worlds;
     RtTilesetVec tilesets;
