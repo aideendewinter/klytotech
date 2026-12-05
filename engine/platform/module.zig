@@ -5,6 +5,7 @@
 pub const name = "platform";
 pub const files = [_][]const u8{
     "engine/platform/platform_sdl.c",
+    "engine/platform/display_link.c",
     "engine/platform/input.c",
     "engine/platform/input_names.c",
     "engine/platform/glibc_compat.c",

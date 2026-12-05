@@ -49,9 +49,7 @@ struct KlyPlatform {
     uint32_t head;
     KlyVec(char *) drops;  /* KLY_EVENT_DROP_FILE paths, freed with the drained queue */
     KlyVec(OpenPad) pads;
-    bool lost_reported; /* KLY_EVENT_QUIT queued for a lost display */
-    bool video_down;    /* kly_platform_reconnect: SDL video quit, not initialised again yet */
-    char driver[32];    /* the video driver: a reconnect takes the same one */
+    DisplayLink link;   /* the display connection: live, lost, or down until a reconnect */
 };
 
 static void drops_free(KlyPlatform *p);
@@ -282,7 +280,57 @@ static bool fullscreen_emulated(void) {
     bool wslg_x = x && (strcmp(x, ":0") == 0 || strcmp(x, ":0.0") == 0);
     return wslg_x && wsl && wsl[0] && wl && wl[0] && access("/mnt/wslg", F_OK) == 0;
 }
+/* ---- a lost Wayland connection ----
+ * SDL's Wayland backend survives its compositor going away: a dispatch
+ * that fails leaves the wl_display in error, SDL logs it and sends a quit
+ * (it doesn't reconnect itself). Every later call on that display fails
+ * without harm, but the windows' surfaces are gone, so the platform treats
+ * it as a lost display like X11's: no pumping or window changes, one
+ * KLY_EVENT_QUIT, and kly_platform_reconnect quits SDL's video (which
+ * disconnects the dead display) and initialises it again once a
+ * compositor answers on WAYLAND_DISPLAY. */
+typedef int (*WlGetErrorFn)(void *display);
+
+static bool wayland_failed(void) {
+    const char *drv = SDL_GetCurrentVideoDriver();
+    if (!drv || strcmp(drv, "wayland") != 0) return false;
+    void *dpy = SDL_GetPointerProperty(SDL_GetGlobalProperties(), SDL_PROP_GLOBAL_VIDEO_WAYLAND_WL_DISPLAY_POINTER, NULL);
+    if (!dpy) return false;
+    void *lib = dlopen("libwayland-client.so.0", RTLD_NOW | RTLD_NOLOAD); /* SDL loaded it */
+    void *sym = lib ? dlsym(lib, "wl_display_get_error") : NULL;
+    int err = 0;
+    if (sym) {
+        WlGetErrorFn get_error;
+        memcpy(&get_error, &sym, sizeof get_error);
+        err = get_error(dpy);
+    }
+    if (lib) dlclose(lib);
+    if (err && !atomic_exchange(&g_display_lost, true))
+        kly_log_error("platform: the Wayland compositor connection was lost (error %d); windows can no longer present", err);
+    return err != 0;
+}
+
+/* Whether a compositor listens on WAYLAND_DISPLAY (a name under
+ * XDG_RUNTIME_DIR, or a path), asked without libwayland. */
+static bool wayland_display_answers(void) {
+    const char *name = getenv("WAYLAND_DISPLAY"), *dir = getenv("XDG_RUNTIME_DIR");
+    if (!name || !name[0]) name = "wayland-0";
+    char path[sizeof(((struct sockaddr_un *)0)->sun_path)];
+    int n = name[0] == '/' ? snprintf(path, sizeof path, "%s", name) : snprintf(path, sizeof path, "%s/%s", dir ? dir : "", name);
+    if (n <= 0 || (size_t)n >= sizeof path || (name[0] != '/' && (!dir || !dir[0]))) return true; /* left to libwayland */
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return true;
+    struct sockaddr_un a;
+    memset(&a, 0, sizeof a);
+    a.sun_family = AF_UNIX;
+    memcpy(a.sun_path, path, (size_t)n);
+    bool ok = connect(fd, (struct sockaddr *)&a, (socklen_t)(offsetof(struct sockaddr_un, sun_path) + (size_t)n)) == 0;
+    close(fd);
+    return ok;
+}
 #else
+static bool wayland_failed(void) { return false; }
+static bool wayland_display_answers(void) { return true; }
 static void dead_buffers_empty(void) {}
 static bool hook_close(void) { return true; }
 static bool x11_display_answers(void) { return true; }
@@ -292,7 +340,9 @@ static void display_reset(void) {}
 static bool fullscreen_emulated(void) { return false; }
 #endif
 
-bool kly_platform_display_lost(const KlyPlatform *p) { return atomic_load(&g_display_lost) || p->video_down; }
+bool kly_platform_display_lost(const KlyPlatform *p) {
+    return atomic_load(&g_display_lost) || p->link.state != DISPLAY_LINK_LIVE;
+}
 
 /* ---- platform ---- */
 
@@ -318,7 +368,7 @@ KlyPlatform *kly_platform_create(const KlyPlatformDesc *desc) {
     }
     KlyPlatform *p = KLY_NEW(KlyPlatform);
     p->headless = d.headless;
-    snprintf(p->driver, sizeof p->driver, "%s", SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "");
+    display_link_init(&p->link, SDL_GetCurrentVideoDriver());
     g_platform_live = true;
     kly_log_info("platform: SDL %d.%d.%d, video driver %s", SDL_VERSIONNUM_MAJOR(SDL_GetVersion()),
                  SDL_VERSIONNUM_MINOR(SDL_GetVersion()), SDL_VERSIONNUM_MICRO(SDL_GetVersion()),
@@ -343,30 +393,43 @@ void kly_platform_destroy(KlyPlatform *p) {
     g_platform_live = false;
 }
 
-bool kly_platform_reconnect(KlyPlatform *p) {
-    if (!DISPLAY_LOST() && !p->video_down) return true;
-    if (!p->video_down) {
-        if (!hook_close())
-            kly_log_warn("platform: SDL's Xlib calls can't be guarded; closing the lost display may exit");
-        /* SDL's video quit destroys windows still open (callers destroy
-         * theirs first), closes the dead display and unloads its Vulkan
-         * loader reference (the RHI links its own, so instances survive). */
-        if (p->vulkan_loaded) SDL_Vulkan_UnloadLibrary();
-        p->vulkan_loaded = false;
-        dead_buffers_empty();
-        SDL_QuitSubSystem(SDL_INIT_VIDEO);
-        display_reset();
-        p->video_down = true;
-    }
-    /* the same driver (no falling back to another backend while X is away) */
-    if (p->driver[0]) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, p->driver);
-    if ((strcmp(p->driver, "x11") == 0 && !x11_display_answers()) || !SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+/* kly_platform_reconnect's steps (display_link.c drives them). */
+static void link_video_quit(void *user) {
+    KlyPlatform *p = user;
+    if (strcmp(p->link.driver, "x11") == 0 && !hook_close())
+        kly_log_warn("platform: SDL's Xlib calls can't be guarded; closing the lost display may exit");
+    /* SDL's video quit destroys windows still open (callers destroy
+     * theirs first), closes the dead display and unloads its Vulkan
+     * loader reference (the RHI links its own, so instances survive). */
+    if (p->vulkan_loaded) SDL_Vulkan_UnloadLibrary();
+    p->vulkan_loaded = false;
+    dead_buffers_empty();
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    display_reset();
+}
+
+static bool link_server_answers(void *user, const char *driver) {
+    (void)user;
+    if (strcmp(driver, "x11") == 0) return x11_display_answers();
+    if (strcmp(driver, "wayland") == 0) return wayland_display_answers();
+    return true;
+}
+
+static bool link_video_init(void *user, const char *driver) {
+    (void)user;
+    if (driver[0]) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, driver);
+    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
         kly_log_debug("platform: no display to reconnect to yet: %s", SDL_GetError());
         return false;
     }
-    p->video_down = false;
-    p->lost_reported = false;
-    kly_log_info("platform: reconnected, video driver %s", SDL_GetCurrentVideoDriver());
+    return true;
+}
+
+bool kly_platform_reconnect(KlyPlatform *p) {
+    DisplayLinkOps ops = { link_video_quit, link_server_answers, link_video_init, p };
+    bool was_live = p->link.state == DISPLAY_LINK_LIVE && !DISPLAY_LOST();
+    if (!display_link_reconnect(&p->link, DISPLAY_LOST(), &ops)) return false;
+    if (!was_live) kly_log_info("platform: reconnected, video driver %s", SDL_GetCurrentVideoDriver());
     return true;
 }
 
@@ -576,12 +639,14 @@ static void translate(KlyPlatform *p, const SDL_Event *e) {
 
 void kly_platform_pump(KlyPlatform *p) {
     SDL_Event e;
-    while (!DISPLAY_LOST() && !p->video_down && SDL_PollEvent(&e)) translate(p, &e);
-    dialogs_deliver(false); /* answers that came in while pumping too */
-    if (atomic_load(&g_display_lost) && !p->lost_reported) {
-        p->lost_reported = true;
-        kly_platform_push_event(p, &(KlyEvent){ .type = KLY_EVENT_QUIT });
+    while (!DISPLAY_LOST() && p->link.state == DISPLAY_LINK_LIVE && SDL_PollEvent(&e)) {
+        /* SDL's own quit for a lost Wayland compositor: ours follows */
+        if (e.type == SDL_EVENT_QUIT && wayland_failed()) break;
+        translate(p, &e);
     }
+    if (p->link.state == DISPLAY_LINK_LIVE && !DISPLAY_LOST()) wayland_failed(); /* a failed dispatch without a quit */
+    dialogs_deliver(false); /* answers that came in while pumping too */
+    if (display_link_note(&p->link, atomic_load(&g_display_lost))) kly_platform_push_event(p, &(KlyEvent){ .type = KLY_EVENT_QUIT });
 }
 
 /* ---- windows ---- */
@@ -640,7 +705,7 @@ static bool apply_mode(KlyWindow *w, KlyWindowMode mode) {
 }
 
 KlyWindow *kly_window_create(KlyPlatform *p, const KlyWindowDesc *desc) {
-    if (DISPLAY_LOST() || p->video_down) {
+    if (DISPLAY_LOST() || p->link.state != DISPLAY_LINK_LIVE) {
         kly_log_error("platform: no window while the display is lost (kly_platform_reconnect first)");
         return NULL;
     }
@@ -973,7 +1038,7 @@ static void SDLCALL dialog_answer(void *userdata, const char *const *filelist, i
 }
 
 bool kly_platform_file_dialog(KlyPlatform *p, const KlyFileDialogDesc *desc, KlyFileDialogFn fn, void *user) {
-    if (!desc || !fn || DISPLAY_LOST() || p->video_down) return false;
+    if (!desc || !fn || DISPLAY_LOST() || p->link.state != DISPLAY_LINK_LIVE) return false;
     if (!g_dialog_lock && !(g_dialog_lock = SDL_CreateMutex())) return false;
     DialogJob *j = KLY_NEW(DialogJob);
     j->fn = fn;

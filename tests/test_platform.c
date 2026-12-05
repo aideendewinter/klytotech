@@ -202,6 +202,84 @@ KLY_TEST(platform_user_folders_clipboard_and_dialog_requests) {
     kly_platform_destroy(p);
 }
 
+/* ---- the display connection's state machine (display_link.c) ----
+ * What kly_platform_reconnect does for X11 and Wayland alike, with the
+ * SDL steps replaced: one quit per loss, the dead connection closed once,
+ * retries while no server answers (on the same driver), and live again. */
+#include "../engine/platform/platform_internal.h"
+
+typedef struct FakeVideo {
+    int quits, inits, asks;
+    bool answers, init_ok;
+    char last_driver[32];
+} FakeVideo;
+
+static void fake_quit(void *user) { ((FakeVideo *)user)->quits++; }
+static bool fake_answers(void *user, const char *driver) {
+    FakeVideo *f = user;
+    f->asks++;
+    snprintf(f->last_driver, sizeof f->last_driver, "%s", driver);
+    return f->answers;
+}
+static bool fake_init(void *user, const char *driver) {
+    FakeVideo *f = user;
+    f->inits++;
+    snprintf(f->last_driver, sizeof f->last_driver, "%s", driver);
+    return f->init_ok;
+}
+
+KLY_TEST(platform_display_link_state_machine) {
+    const char *drivers[] = { "x11", "wayland" };
+    for (int d = 0; d < 2; d++) {
+        FakeVideo f = { 0 };
+        DisplayLinkOps ops = { fake_quit, fake_answers, fake_init, &f };
+        DisplayLink l;
+        display_link_init(&l, drivers[d]);
+        /* live: pumping reports nothing, reconnecting does nothing */
+        KLY_EXPECT(!display_link_note(&l, false));
+        KLY_EXPECT(display_link_reconnect(&l, false, &ops));
+        KLY_EXPECT_EQ_INT(f.quits + f.inits + f.asks, 0);
+        /* lost: one quit, however often pumped (and once the driver no longer says so) */
+        KLY_EXPECT(display_link_note(&l, true));
+        KLY_EXPECT(!display_link_note(&l, true));
+        KLY_EXPECT(!display_link_note(&l, false));
+        KLY_EXPECT_EQ_INT(l.state, DISPLAY_LINK_LOST);
+        /* no server yet: the connection closed once, video not initialised */
+        KLY_EXPECT(!display_link_reconnect(&l, true, &ops));
+        KLY_EXPECT(!display_link_reconnect(&l, false, &ops));
+        KLY_EXPECT_EQ_INT(l.state, DISPLAY_LINK_DOWN);
+        KLY_EXPECT_EQ_INT(f.quits, 1);
+        KLY_EXPECT_EQ_INT(f.asks, 2);
+        KLY_EXPECT_EQ_INT(f.inits, 0);
+        KLY_EXPECT_EQ_INT(l.attempts, 2);
+        KLY_EXPECT(!display_link_note(&l, false)); /* down: still no second quit */
+        /* a server answers but video fails to start: still down, tried on the same driver */
+        f.answers = true;
+        KLY_EXPECT(!display_link_reconnect(&l, false, &ops));
+        KLY_EXPECT_EQ_INT(f.inits, 1);
+        KLY_EXPECT_STR(f.last_driver, drivers[d]);
+        KLY_EXPECT_EQ_INT(l.state, DISPLAY_LINK_DOWN);
+        /* it starts: live again, the next loss reports its own quit */
+        f.init_ok = true;
+        KLY_EXPECT(display_link_reconnect(&l, false, &ops));
+        KLY_EXPECT_EQ_INT(l.state, DISPLAY_LINK_LIVE);
+        KLY_EXPECT_EQ_INT(l.reconnects, 1);
+        KLY_EXPECT_EQ_INT(l.attempts, 0);
+        KLY_EXPECT_EQ_INT(f.quits, 1);
+        KLY_EXPECT(display_link_note(&l, true));
+        /* a reconnect called before any pump noticed the loss: no quit for it */
+        display_link_init(&l, drivers[d]);
+        KLY_EXPECT(display_link_reconnect(&l, true, &ops));
+        KLY_EXPECT_EQ_INT(f.quits, 2);
+        KLY_EXPECT(!display_link_note(&l, false));
+        f.init_ok = false;
+        display_link_init(&l, drivers[d]);
+        KLY_EXPECT(!display_link_reconnect(&l, true, &ops));
+        KLY_EXPECT(!display_link_note(&l, false));
+        KLY_EXPECT_EQ_INT(l.state, DISPLAY_LINK_DOWN);
+    }
+}
+
 /* ---- windowed: a display server that goes away ----
  * Only when asked for (KLY_TEST_WINDOWED / KLY_TEST_REQUIRE_WINDOW), like the
  * other windowed tests. The test starts a private Xvfb, opens a window on
