@@ -116,6 +116,7 @@ void rt_poll_world_environments(KlyRuntime *rt) {
                     if (rw->env_file) kly_kdl_free(rw->env_file);
                     kly_free(rw->env_file);
                     rw->env_file = doc;
+                    rw->env_rev++;
                     kly_log_info("runtime: reloaded the environment of %s", kly_world_key(rw->world));
                 } else {
                     kly_log_warn("runtime: %s: %s (environment kept)", kly_sb_cstr(&path), doc->error);
@@ -135,6 +136,7 @@ bool kly_runtime_set_world_environment(KlyRuntime *rt, const char *world, const 
     if (!w) return false;
     kly_world_extras_set(w, "environment", env, NULL, 0);
     RtWorld *rw = rt_world(rt, w);
+    if (rw) rw->env_rev++;
     if (rw && rw->env_file) { /* the extras hold the newest now */
         kly_kdl_free(rw->env_file);
         kly_free(rw->env_file);
@@ -160,6 +162,70 @@ bool kly_runtime_world_environment(KlyRuntime *rt, const char *world, KlyEnviron
     world_environment(rt, w, &e);
     *out = e.desc;
     return true;
+}
+
+/* ---- celestial systems ---- */
+
+static const KlyCelestialDesc *world_celestial(KlyRuntime *rt, const KlyWorld *w) {
+    RtWorld *rw = w ? rt_world(rt, (KlyWorld *)w) : NULL;
+    if (!rw) return NULL;
+    if (!rw->celestial || rw->celestial_rev != rw->env_rev) {
+        if (!rw->celestial) rw->celestial = KLY_NEW(KlyCelestialDesc);
+        kly_celestial_default(rw->celestial);
+        const KlyKdlNode *root = rw->env_file ? &rw->env_file->root : &kly_world_extras(rw->world)->root;
+        const KlyKdlNode *cel = kly_kdl_child(kly_kdl_child(root, "environment"), "celestial");
+        if (cel) kly_celestial_read(cel, rw->celestial);
+        rw->celestial_rev = rw->env_rev;
+    }
+    return rw->celestial->enabled ? rw->celestial : NULL;
+}
+
+static double celestial_time(const KlyRuntime *rt, const KlyCelestialDesc *d, double tick) {
+    double whole = floor(KLY_MAX(tick, 0.0)), dt = 1.0 / (double)rt->hz;
+    double rate = d->rate > 0 ? (double)d->rate : 1.0;
+    return kly_celestial_time(d, (uint64_t)whole, dt) + (KLY_MAX(tick, 0.0) - whole) * dt * rate;
+}
+
+bool kly_runtime_celestial(KlyRuntime *rt, const KlyWorld *w, KlyCelestialDesc *out) {
+    const KlyCelestialDesc *d = world_celestial(rt, w);
+    if (d) *out = *d;
+    else kly_celestial_default(out);
+    return d != NULL;
+}
+
+double kly_runtime_celestial_time(KlyRuntime *rt, const KlyWorld *w, double tick) {
+    const KlyCelestialDesc *d = world_celestial(rt, w);
+    return d ? celestial_time(rt, d, tick) : 0.0;
+}
+
+bool kly_runtime_celestial_state(KlyRuntime *rt, const KlyWorld *w, KlyDVec3 at, KlyCelestialState *out) {
+    const KlyCelestialDesc *d = world_celestial(rt, w);
+    memset(out, 0, sizeof *out);
+    if (!d) return false;
+    kly_celestial_eval(d, celestial_time(rt, d, (double)rt->tick), at, out);
+    return true;
+}
+
+bool kly_runtime_tide_at(KlyRuntime *rt, const KlyWorld *w, KlyDVec3 at, double tick, KlyTide *out) {
+    const KlyCelestialDesc *d = world_celestial(rt, w);
+    *out = (KlyTide){ 0 };
+    if (!d) return false;
+    kly_celestial_tide(d, celestial_time(rt, d, tick), at, out);
+    double rate = d->rate > 0 ? (double)d->rate : 1.0;
+    out->rate = (float)((double)out->rate * rate); /* per simulated second */
+    return true;
+}
+
+bool kly_runtime_celestial_date(KlyRuntime *rt, const KlyWorld *w, KlyCalendarDate *out) {
+    const KlyCelestialDesc *d = world_celestial(rt, w);
+    memset(out, 0, sizeof *out);
+    if (!d) return false;
+    kly_calendar_date(&d->calendar, d->seed, celestial_time(rt, d, (double)rt->tick), out);
+    return true;
+}
+
+bool kly_runtime_tide(KlyRuntime *rt, const KlyWorld *w, KlyDVec3 at, KlyTide *out) {
+    return kly_runtime_tide_at(rt, w, at, (double)rt->tick, out);
 }
 
 /* A KlyEnvironment over the world file's environment: fog and exposure
@@ -478,6 +544,8 @@ static void collect_zones(KlyRuntime *rt, const KlyRuntimeFrameView *cv, RtFrame
     f->height = cv->height;
     f->clear_color = kly_v4(0.45f, 0.6f, 0.8f, 1.0f);
     f->time_s = (float)kly_runtime_time(rt);
+    f->tick = (double)rt->tick + KLY_CLAMP(rt->accumulator * rt->hz, 0.0, 1.0);
+    f->tick_seconds = 1.0 / (double)rt->hz;
     RtWorld *rw = rt_world(rt, cv->world);
     f->terrain = rw ? rw->terrain : NULL;
     f->camera_world = kly_world_pos_to_d(cv->world, cv->camera);

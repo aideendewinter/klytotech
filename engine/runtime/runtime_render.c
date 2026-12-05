@@ -81,6 +81,8 @@ struct RtRender {
     bool wait_next;          /* rt_render_wait_resident: the next frame waits for its own uploads */
     KlyAssetDb *assets;      /* grading LUTs are image assets */
     KlyMap luts;             /* image GUID -> (cells per side << 32 | bindless LUT) + 1 */
+    KlyMap moon_textures;    /* image GUID -> bindless + 1 (texture keys in moon_texture_keys) */
+    KlyVec(uint64_t) moon_texture_keys;
     KlyVec(void *) frame_allocs; /* what the frame's views point at, freed at the next */
     KlyEnvironmentDesc default_env; /* for a world without a collected environment */
     KlySkyModel default_sky;
@@ -222,6 +224,57 @@ static void view_lights(RtRender *r, KlyRenderView *v, const RtFrame *f, const K
     v->light_count = n;
 }
 
+/* A moon's albedo texture (an image asset), NONE without. */
+static uint32_t moon_texture(RtRender *r, uint64_t guid) {
+    if (!guid || !r->scene) return KLY_BINDLESS_NONE;
+    uint64_t at = kly_map_get_or(&r->moon_textures, guid, 0);
+    if (!at) {
+        uint64_t key = 0;
+        uint32_t idx = kly_scene_assets_texture(r->scene, r->renderer, guid, false, &key);
+        if (key) {
+            kly_vec_push(&r->moon_texture_keys, key);
+            kly_renderer_texture_set_need_floor(r->renderer, key, 1024.0f); /* no zone draws it */
+        }
+        if (idx == KLY_BINDLESS_NONE) kly_log_warn("runtime: moon texture %016llx can't be loaded", (unsigned long long)guid);
+        at = (uint64_t)idx + 1;
+        kly_map_set(&r->moon_textures, guid, at);
+    }
+    return (uint32_t)(at - 1);
+}
+
+/* A celestial sky seen from `cam`: the sky model, bodies and lights of the
+ * world's suns and moons at the frame's tick. */
+static void celestial_view(RtRender *r, KlyRenderView *v, const RtFrame *f, const KlyEnvironmentDesc *d, KlyDVec3 cam) {
+    const KlyCelestialDesc *cd = &d->celestial;
+    double whole = floor(f->tick);
+    double rate = cd->rate > 0 ? (double)cd->rate : 1.0;
+    double t = kly_celestial_time(cd, (uint64_t)KLY_MAX(whole, 0.0), f->tick_seconds) + (f->tick - whole) * f->tick_seconds * rate;
+    KlyCelestialState *st = kly_alloc(sizeof *st);
+    kly_celestial_eval(cd, t, cam, st);
+    KlySkyModel *model = frame_alloc(r, sizeof *model);
+    KlySkyCelestial *cel = frame_alloc(r, sizeof *cel);
+    KlyRenderSun *suns = frame_alloc(r, sizeof(KlyRenderSun) * KLY_RENDER_MAX_SUNS);
+    v->sun_count = kly_sky_celestial(&d->sky, cd, st, model, cel, &v->sun_direction, &v->sun_color, suns);
+    v->suns = suns;
+    v->sky = model;
+    v->celestial = cel;
+    /* moons' textures and shapes */
+    for (uint32_t i = 0; i < cel->body_count; ++i) {
+        KlySkyBody *b = &cel->bodies[i];
+        if (b->kind != KLY_SKY_BODY_MOON) continue;
+        /* bodies keep the state's order: find the moon by direction */
+        for (uint32_t k = st->sun_count; k < st->body_count; ++k) {
+            const KlyCelestialBody *cb = &st->bodies[k];
+            if (cb->index >= cd->moon_count || kly_v3_dot(cb->direction, b->direction) < 0.999999f || cb->seed != b->seed) continue;
+            const KlyCelestialMoon *m = &cd->moons[cb->index];
+            b->texture = moon_texture(r, m->texture);
+            b->shape = kly_sky_moon_shape(r->renderer, r->assets, m);
+            break;
+        }
+    }
+    kly_free(st);
+}
+
 /* Sky, sun, ambient, fog, exposure, grade, lights and the settings' view
  * flags (auto exposure) of a view into world `w` from a camera at `cam`
  * (absolute): the world's environment (runtime_frame.c). */
@@ -239,6 +292,13 @@ static void environment(RtRender *r, KlyRenderView *v, const RtFrame *f, const K
     v->sky = sky;
     v->sun_direction = sky->sun_direction;
     v->sun_color = sky->sun_radiance;
+    v->suns = NULL;
+    v->sun_count = 0;
+    v->celestial = NULL;
+    if (d->celestial.enabled && r->renderer) {
+        celestial_view(r, v, f, d, cam);
+        sky = v->sky;
+    }
     v->ambient = kly_sky_ambient(sky, kly_v3(0, 1, 0));
     v->ground_ambient = kly_sky_ambient(sky, kly_v3(0, -1, 0));
     v->fog = d->fog;
@@ -654,6 +714,10 @@ void rt_render_destroy(RtRender *r) {
     frame_allocs_free(r);
     kly_vec_free(&r->frame_allocs);
     kly_map_free(&r->luts); /* the renderer destroys the textures */
+    if (r->renderer)
+        kly_vec_foreach(uint64_t, k, &r->moon_texture_keys) kly_renderer_texture_release(r->renderer, *k);
+    kly_vec_free(&r->moon_texture_keys);
+    kly_map_free(&r->moon_textures);
     kly_vec_foreach(RtTerrainMat, m, &r->terrain_mats) terrain_mat_free(r, m);
     kly_vec_free(&r->terrain_mats);
     kly_vec_foreach(RtFoliageMesh, m, &r->foliage_meshes) foliage_mesh_release(r, m);

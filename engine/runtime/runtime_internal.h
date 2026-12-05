@@ -76,6 +76,10 @@ typedef struct RtWorld {
      * changed (presentation only) */
     KlyKdlDoc *env_file;
     uint64_t env_hash; /* content of the world file at the last poll (0: not polled) */
+    /* the environment's celestial system (kly_runtime_celestial), read again
+     * when env_rev moves (the environment was set or reloaded) */
+    KlyCelestialDesc *celestial;
+    uint32_t env_rev, celestial_rev;
 } RtWorld;
 typedef KlyVec(RtWorld *) RtWorldVec;
 
