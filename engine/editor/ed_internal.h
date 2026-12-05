@@ -1248,6 +1248,9 @@ bool ed_terrain_ray(KlyEditor *ed, KlyVec3 origin, KlyVec3 dir, float *t);
 /* Graph editor (ed_graph.c). */
 /* The one node selected in the Graph panel (0 if none or several). */
 uint32_t ed_graph_selected_node(KlyEditor *ed, KlyGraph **graph);
+/* What the Graph panel's canvas titles a node: its props' name when it has
+ * one (*type_title: its type's title, shown after it), else that title. */
+void ed_graph_node_title(KlyEditor *ed, const KlyGraph *g, uint32_t node, char *out, size_t cap, const char **type_title);
 EdGraphView *ed_graph_view_create(KlyEditor *ed);
 void ed_graph_view_destroy(EdGraphView *v);
 /* Diagnostics beyond the graph's own validation (a graph type's compiler):

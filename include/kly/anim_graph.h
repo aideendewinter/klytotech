@@ -402,19 +402,19 @@ KlyGraphType *kly_anim_graph_type_register(KlyGraphRegistry *reg);
  * registry by kly_anim_graph_type_register; strings may be NULL = empty). */
 #define KLY_ANIM_NODE_PARAMETER_FIELDS(F)                        \
     F(KlyString, name, KLY_NONE)                                 \
-    F(KlyString, type, KLY_NONE) /* float (default) int bool trigger */ \
+    F(KlyString, type, KLY_ENUM("float int bool trigger")) /* float (default) */ \
     F(float, value, KLY_NONE)
 KLY_COMPONENT(KlyAnimNodeParameter, KLY_ANIM_NODE_PARAMETER_FIELDS)
 #define KLY_ANIM_NODE_LAYER_FIELDS(F)                            \
     F(KlyString, name, KLY_NONE)                                 \
-    F(KlyString, blend, KLY_NONE) /* override (default) additive */ \
+    F(KlyString, blend, KLY_ENUM("override additive")) /* override (default) */ \
     F(float, weight, KLY_RANGE(0.0, 1.0))                        \
     F(KlyString, mask, KLY_NONE)                                 \
     F(bool, mask_children, KLY_NONE)                             \
     F(KlyString, sync, KLY_NONE)                                 \
     F(int32_t, order, KLY_NONE)                                  \
-    F(KlyString, additive_reference, KLY_NONE) /* rest (default) first_frame */ \
-    F(KlyString, root_motion, KLY_NONE) /* auto (default) on off */ \
+    F(KlyString, additive_reference, KLY_ENUM("rest first_frame")) /* rest (default) */ \
+    F(KlyString, root_motion, KLY_ENUM("auto on off")) /* auto (default) */ \
     F(bool, sync_timing, KLY_NONE)
 KLY_COMPONENT(KlyAnimNodeLayer, KLY_ANIM_NODE_LAYER_FIELDS)
 #define KLY_ANIM_NODE_MACHINE_FIELDS(F)                          \
@@ -435,7 +435,7 @@ KLY_COMPONENT(KlyAnimNodeState, KLY_ANIM_NODE_STATE_FIELDS)
     F(float, offset, KLY_NONE)                                   \
     F(bool, has_exit_time, KLY_NONE)                             \
     F(float, exit_time, KLY_NONE)                                \
-    F(KlyString, interruption, KLY_NONE) /* none source destination source_then_destination destination_then_source */ \
+    F(KlyString, interruption, KLY_ENUM("none source destination source_then_destination destination_then_source")) \
     F(bool, ordered, KLY_NONE)                                   \
     F(bool, can_self, KLY_NONE)                                  \
     F(int32_t, priority, KLY_NONE)                               \
@@ -451,7 +451,7 @@ KLY_COMPONENT(KlyAnimNodeClip, KLY_ANIM_NODE_CLIP_FIELDS)
     F(KlyVec(float), thresholds, KLY_NONE)
 KLY_COMPONENT(KlyAnimNodeBlend1D, KLY_ANIM_NODE_BLEND1D_FIELDS)
 #define KLY_ANIM_NODE_BLEND2D_FIELDS(F)                          \
-    F(KlyString, mode, KLY_NONE) /* simple directional (default) cartesian */ \
+    F(KlyString, mode, KLY_ENUM("simple directional cartesian")) /* directional (default) */ \
     F(KlyString, param_x, KLY_NONE)                              \
     F(KlyString, param_y, KLY_NONE)                              \
     F(KlyVec(float), positions, KLY_NONE)
@@ -526,7 +526,7 @@ KLY_COMPONENT(KlyAnimLayerState, KLY_ANIM_LAYER_STATE_FIELDS)
     F(uint64_t, graph, KLY_ASSET_REF_OF("kgraph:animation"))     \
     F(float, speed, KLY_RANGE(-100.0, 100.0))                    \
     F(bool, playing, KLY_NONE)                                   \
-    F(uint32_t, root_motion, KLY_NONE)                           \
+    F(uint32_t, root_motion, KLY_ENUM("None Horizontal Vertical Horizontal+vertical Turn Horizontal+turn Vertical+turn All")) \
     F(int32_t, root_bone, KLY_NONE)                              \
     F(KlyVec(KlyAnimParamValue), params, KLY_NONE)               \
     F(KlyVec(KlyAnimLayerState), layers, KLY_READ_ONLY)          \

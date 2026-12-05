@@ -168,6 +168,8 @@ bool ed_anim_graph_preview_pose(EdAnim *a, KlyPose *base, KlyRig *rig) {
 
 /* ---- files ---- */
 
+static bool is_anim_graph_file(const char *abs);
+
 static void scan(EdAnim *a, const char *dir, const char *rel, int depth) {
     EdGraphPreview *p = gp(a);
     KlyPathList names = { 0 };
@@ -179,7 +181,8 @@ static void scan(EdAnim *a, const char *dir, const char *rel, int depth) {
         else kly_sb_append_c(&r, *nm);
         size_t len = strlen(*nm);
         if (kly_fs_is_dir(kly_sb_cstr(&full))) scan(a, kly_sb_cstr(&full), kly_sb_cstr(&r), depth + 1);
-        else if (len > 7 && strcmp(*nm + len - 7, ".kgraph") == 0) kly_vec_push(&p->files, kly_strdup(kly_sb_cstr(&r)));
+        else if (len > 7 && strcmp(*nm + len - 7, ".kgraph") == 0 && is_anim_graph_file(kly_sb_cstr(&full)))
+            kly_vec_push(&p->files, kly_strdup(kly_sb_cstr(&r))); /* not shader graphs */
         kly_sb_free(&full);
         kly_sb_free(&r);
     }
@@ -396,7 +399,7 @@ void ed_anim_graphs_panel(KlyEditor *ed, void *user) {
         kui_text("%s", *f);
         igPopID();
     }
-    if (!p->files.len) kui_text_dim("No .kgraph files under assets/.");
+    if (!p->files.len) kui_text_dim("No animation graphs (.kgraph) under assets/.");
     KlyGraph *g = kly_editor_open_graph(ed);
     bool anim_graph = g && strcmp(kly_graph_type_name(kly_graph_get_type(g)), KLY_ANIM_GRAPH_TYPE) == 0;
     if (anim_graph) {

@@ -204,6 +204,47 @@ static bool enum_field(DrawCtx *c, const char *label, const char *spec, KlyTypeI
     return ch;
 }
 
+/* A string field with KLY_ENUM names: one of them, or empty (the field's
+ * default); a value not in the list (typed in a file) stays listed. */
+static bool string_enum_field(DrawCtx *c, const char *label, const char *spec, char **p) {
+    enum { MAX = 32 };
+    KlyStr ns[MAX];
+    int64_t ids[MAX];
+    uint32_t n = KLY_MIN(kly_enum_spec_parse(spec, ns, ids, MAX), (uint32_t)MAX);
+    char buf[MAX + 2][48];
+    const char *names[MAX + 2];
+    int64_t values[MAX + 2];
+    const char *cur = *p ? *p : "";
+    int64_t v = 0;
+    uint32_t count = 0;
+    snprintf(buf[count], sizeof buf[count], "(default)");
+    values[count] = 0;
+    names[count] = buf[count];
+    count++;
+    for (uint32_t i = 0; i < n; i++, count++) {
+        snprintf(buf[count], sizeof buf[count], "%.*s", (int)ns[i].len, ns[i].ptr);
+        names[count] = buf[count];
+        values[count] = count;
+        if (cur[0] && strcmp(cur, buf[count]) == 0) v = count;
+    }
+    if (cur[0] && !v) { /* not one of the names */
+        snprintf(buf[count], sizeof buf[count], "%s", cur);
+        names[count] = buf[count];
+        values[count] = v = count;
+        count++;
+    }
+    int64_t before = v;
+    bool ch = kui_prop_enum(label, &v, names, values, count) && v != before;
+    char an[200];
+    snprintf(an, sizeof an, "inspector.field.%s.%s%s", c->comp_name, c->where, label);
+    ed_kui_anchor(an);
+    if (ch) {
+        kly_free(*p);
+        *p = v > 0 && v < (int64_t)count ? kly_strdup(names[v]) : NULL;
+    }
+    return ch;
+}
+
 /* ---- reference pickers ----
  * Fields that reference something (reflect.h, "References") get a
  * drop-down of the things that fit, a pick button for entities (viewport,
@@ -595,6 +636,10 @@ static bool draw_value(DrawCtx *c, const char *label, const KlyFieldDesc *f, Kly
     }
     case KLY_TYPE_STRING: {
         char **s = p;
+        if (f && f->enum_names && f->enum_names[0]) {
+            ch = string_enum_field(c, label, f->enum_names, s);
+            break;
+        }
         char buf[256];
         snprintf(buf, sizeof buf, "%s", *s ? *s : "");
         if ((ch = kui_prop_text(label, buf, sizeof buf))) {

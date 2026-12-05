@@ -277,7 +277,7 @@ KLY_COMPONENT(KlyAnimRig, KLY_ANIM_RIG_FIELDS)
     F(float, speed, KLY_RANGE(-100.0, 100.0))                    \
     F(bool, playing, KLY_NONE)                                   \
     F(bool, loop, KLY_NONE)                                      \
-    F(uint32_t, root_motion, KLY_NONE)                           \
+    F(uint32_t, root_motion, KLY_ENUM("None Horizontal Vertical Horizontal+vertical Turn Horizontal+turn Vertical+turn All")) \
     F(int32_t, root_bone, KLY_NONE)                              \
     F(int32_t, loops, KLY_READ_ONLY)                             \
     F(bool, finished, KLY_READ_ONLY)
