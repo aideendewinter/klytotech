@@ -631,7 +631,59 @@ void body_eval(const float *sp, CharBody *out) {
         KlyVec3 ec = HP(0.069f * (1.0f + 0.04f * P(face_width)), -0.012f, -0.012f);
         KlyVec3 nx = kly_v3(cm_cos(ang), 0, -cm_sin(ang)); /* ear plane normal: outwards, turned forward */
         KlyVec3 ny = kly_v3(0, 1, 0), nz = kly_v3_cross(nx, ny);
-        ellipsoid_axes(b, J_HEAD, G_EAR_L, ec, nx, ny, nz, kly_v3(0.0065f * hs, 0.029f * es * hs, 0.018f * es * hs), 0.006f);
+        /* The ear modelled (stylized, read from the side): a flap whose
+         * outer face carries the helix (a rolled rim from its root over
+         * the concha, up over the top and down the back), the antihelix
+         * (a ridge inside it, forking into two crura under the top), the
+         * concha (the bowl in front of the antihelix, into the head), the
+         * tragus over the bowl's front and the antitragus under it, and
+         * the soft lobe below. The flap's back is blended into the skull
+         * (rays from inside the head find its outer face). Ear-local
+         * places: u forward along the ear, v up, w out of it. */
+        float eu = es * hs, ew = hs;
+#define EP_(u, v, w) kly_v3_add(ec, kly_v3_add(kly_v3_scale(nz, (u) * eu), kly_v3_add(kly_v3_scale(ny, (v) * eu), kly_v3_scale(nx, (w) * ew))))
+        ellipsoid_axes(b, J_HEAD, G_EAR_L, EP_(0, 0, 0.0005f), nx, ny, nz, kly_v3(0.0062f * ew, 0.029f * eu, 0.018f * eu), 0.006f);
+        /* the lobe: thicker, rounder, no cartilage's relief */
+        ellipsoid_axes(b, J_HEAD, G_EAR_L, EP_(0.0010f, -0.0205f, 0.0012f), nx, ny, nz,
+                       kly_v3(0.0050f * ew, 0.0088f * eu, 0.0080f * eu), 0.004f);
+        /* the helix: from its root inside the concha forward and up, then
+         * round the rim at 86% of the outline to the lobe */
+        {
+            enum { NH = 9 };
+            KlyVec3 hp[NH];
+            float hr[NH];
+            hp[0] = EP_(0.0035f, -0.0020f, 0.0034f), hr[0] = 0.0015f;
+            hp[1] = EP_(0.0110f, 0.0085f, 0.0042f), hr[1] = 0.0021f;
+            for (int i = 2; i < NH; ++i) {
+                float th = (65.0f + 175.0f * (float)(i - 2) / (float)(NH - 3)) * KLY_DEG2RAD;
+                hp[i] = EP_(0.86f * 0.018f * cm_cos(th), 0.86f * 0.029f * cm_sin(th), 0.0040f - 0.0012f * (float)(i - 2) / (float)(NH - 3));
+                hr[i] = 0.0024f - 0.0007f * (float)(i - 2) / (float)(NH - 3);
+            }
+            for (int i = 0; i + 1 < NH; ++i) cone(b, J_HEAD, G_EAR_L, hp[i], hp[i + 1], hr[i] * eu, hr[i + 1] * eu, 0.0015f);
+        }
+        /* the antihelix: up from over the antitragus, forking under the
+         * helix's top: the upper crus up and back, the lower forward
+         * over the concha */
+        {
+            KlyVec3 a0 = EP_(-0.0045f, -0.0125f, 0.0040f), a1 = EP_(-0.0080f, -0.0005f, 0.0046f), a2 = EP_(-0.0050f, 0.0105f, 0.0046f);
+            KlyVec3 up = EP_(-0.0015f, 0.0190f, 0.0040f), lo = EP_(0.0065f, 0.0075f, 0.0040f);
+            float r0 = 0.0017f * eu, r1 = 0.0013f * eu;
+            cone(b, J_HEAD, G_EAR_L, a0, a1, r0, r0, 0.0015f);
+            cone(b, J_HEAD, G_EAR_L, a1, a2, r0, r0, 0.0015f);
+            cone(b, J_HEAD, G_EAR_L, a2, up, r0, r1, 0.0015f);
+            cone(b, J_HEAD, G_EAR_L, a2, lo, r0, 0.8f * r1, 0.0015f);
+        }
+        /* the concha: a bowl cut into the flap's face in front of the
+         * antihelix, under the helix's root */
+        ellipsoid_axes(b, J_HEAD, G_EAR_L, EP_(0.0030f, -0.0060f, 0.0080f), nx, ny, nz,
+                       kly_v3(0.0056f * ew, 0.0092f * eu, 0.0072f * eu), 0.003f);
+        b->prims[b->prim_count - 1].op = 1;
+        /* the tragus over the bowl's front, the antitragus under its back */
+        ellipsoid_axes(b, J_HEAD, G_EAR_L, EP_(0.0120f, -0.0080f, 0.0030f), nx, ny, nz,
+                       kly_v3(0.0030f * ew, 0.0045f * eu, 0.0032f * eu), 0.003f);
+        ellipsoid_axes(b, J_HEAD, G_EAR_L, EP_(-0.0020f, -0.0160f, 0.0040f), nx, ny, nz,
+                       kly_v3(0.0024f * ew, 0.0030f * eu, 0.0036f * eu), 0.0025f);
+#undef EP_
         float pt = P(ear_point);
         if (pt > 1e-4f) {
             KlyVec3 tipp = kly_v3_add(ec, kly_v3_add(kly_v3_scale(ny, (0.020f + 0.035f * pt) * es * hs),

@@ -433,13 +433,23 @@ KlyVec3 char_eye_fold_dir(float phi) {
     return kly_v3(ce * cm_sin(az), cm_sin(el), ce * cm_cos(az));
 }
 
+/* Vertices inserted along one edge of the head's grid (cage_build). */
+#define HEAD_INS_MAX 4
+typedef struct HeadIns {
+    uint32_t n, v[HEAD_INS_MAX];
+} HeadIns;
+static void head_ins(HeadIns *e, uint32_t v) {
+    KLY_CHECK(e->n < HEAD_INS_MAX);
+    e->v[e->n++] = v;
+}
+
 static void build_eye(Cage *cg, int side, const uint32_t *outer) {
     const CharBody *b = cg->b;
     KlyVec3 e = b->joint[side ? J_EYE_R : J_EYE_L];
     float r = b->eye_radius;
     KlyVec3 xo = kly_v3(side ? -1.0f : 1.0f, 0, 0), yu = kly_v3(0, 1, 0), zf = kly_v3(0, 0, 1);
     static const float phi_deg[8] = { 225, 270, 315, 0, 45, 90, 135, 180 };
-    uint32_t fold[8], rim[8], s1[8];
+    uint32_t fold[8], fold2[8], rim[8], s1[8];
     for (int i = 0; i < 8; ++i) {
         float ph = phi_deg[i] * KLY_DEG2RAD;
         float c = cm_cos(ph), s = cm_sin(ph);
@@ -451,7 +461,12 @@ static void build_eye(Cage *cg, int side, const uint32_t *outer) {
         KlyVec3 d1 = kly_v3_add(kly_v3_scale(dp, cm_sin(a1)), kly_v3_scale(zf, cm_cos(a1)));
         /* the fold ring is fitted to the field (its crease); the margin
          * and the socket behind it are placed on the eye */
-        fold[i] = vtx(cg, kly_v3_add(e, kly_v3_scale(df, r * CHAR_LID_FOLD)), false);
+        KlyVec3 fp = kly_v3_add(e, kly_v3_scale(df, r * CHAR_LID_FOLD));
+        fold[i] = vtx(cg, fp, false);
+        /* a second ring just outside the crease (a quarter of the way to
+         * the orbit's ring), so the crease is two loops close together, a
+         * fold rather than a soft valley */
+        fold2[i] = vtx(cg, kly_v3_lerp(fp, vp(cg, outer[i]), 0.25f), false);
         rim[i] = vtx(cg, kly_v3_add(e, kly_v3_scale(d0, r * CHAR_LID_RIM)), true);
         s1[i] = vtx(cg, kly_v3_add(e, kly_v3_scale(d1, r * 1.08f)), true);
     }
@@ -460,8 +475,10 @@ static void build_eye(Cage *cg, int side, const uint32_t *outer) {
         bool upper = phi_deg[i] <= 180 && phi_deg[i1] <= 180 && !(phi_deg[i] == 0 && phi_deg[i1] == 180);
         /* the orbit's skin round the lids (the brow's underside above, the
          * cheek below), then the lid itself, crease to margin */
-        uint32_t q0[4] = { outer[i], outer[i1], fold[i1], fold[i] };
+        uint32_t q0[4] = { outer[i], outer[i1], fold2[i1], fold2[i] };
         face(cg, q0, 4, G_HEAD, 6, 0);
+        uint32_t q2[4] = { fold2[i], fold2[i1], fold[i1], fold[i] };
+        face(cg, q2, 4, G_HEAD, 6, 0);
         uint32_t q[4] = { fold[i], fold[i1], rim[i1], rim[i] };
         face(cg, q, 4, G_HEAD, 0, upper ? FL_LID_UPPER : FL_LID_LOWER);
     }
@@ -487,12 +504,16 @@ static void build_mouth(Cage *cg, const uint32_t *outer) {
     static const float yv[MOUTH_N] = { -0.0034f, -0.0050f, -0.0054f, -0.0050f, -0.0034f, 0,
                                        0.0026f, 0.0040f, 0.0040f, 0.0040f, 0.0026f, 0 };
     static const float yb[MOUTH_N] = { -0.010f, -0.013f, -0.014f, -0.013f, -0.010f, 0, 0.007f, 0.009f, 0.010f, 0.009f, 0.007f, 0 };
-    uint32_t W[MOUTH_N], V[MOUTH_N], C[MOUTH_N], B[MOUTH_N];
+    uint32_t W2[MOUTH_N], W[MOUTH_N], V[MOUTH_N], C[MOUTH_N], B[MOUTH_N];
     uint32_t mask = GB(G_HEAD);
     for (int i = 0; i < MOUTH_N; ++i) {
         bool corner = i == 5 || i == 11;
         float x = xs[i] * cx, y0 = corner ? ml.y : m.y;
         W[i] = vtx(cg, surf(cg, kly_v3(x * (corner ? 1.12f : 1.0f), y0 + yw[i], m.z - 0.05f), kly_v3(0, 0, 1), mask, 0.1f), false);
+        /* the lip line's second loop, on the skin just outside the
+         * border (a crisp edge to the vermilion, not a soft ramp) */
+        KlyVec3 w2 = kly_v3_lerp(vp(cg, W[i]), vp(cg, outer[i]), 0.3f);
+        W2[i] = vtx(cg, surf(cg, kly_v3(w2.x, w2.y, m.z - 0.05f), kly_v3(0, 0, 1), mask, 0.1f), false);
         V[i] = vtx(cg, surf(cg, kly_v3(x * (corner ? 0.97f : 0.92f), y0 + yv[i], m.z - 0.05f), kly_v3(0, 0, 1), mask, 0.1f), false);
         float zc = corner ? ml.z - 0.002f : m.z - 0.003f;
         /* the lips all but meet at rest (half a millimetre apart, so the
@@ -506,8 +527,10 @@ static void build_mouth(Cage *cg, const uint32_t *outer) {
         int i1 = (i + 1) % MOUTH_N;
         bool upper = i >= 5 && i <= 10;
         uint16_t lf = upper ? FL_LIP_UPPER : FL_LIP_LOWER;
-        uint32_t q0[4] = { outer[i], outer[i1], W[i1], W[i] };
+        uint32_t q0[4] = { outer[i], outer[i1], W2[i1], W2[i] };
         face(cg, q0, 4, G_HEAD, 0, lf);
+        uint32_t q3[4] = { W2[i], W2[i1], W[i1], W[i] };
+        face(cg, q3, 4, G_HEAD, 0, lf);
         uint32_t qw[4] = { W[i], W[i1], V[i1], V[i] };
         face(cg, qw, 4, G_HEAD, 0, (uint16_t)(lf | FL_VERMILION));
         uint32_t q1[4] = { V[i], V[i1], C[i1], C[i] };
@@ -686,7 +709,10 @@ void cage_build(const CharBody *b, CageOut *out) {
     /* head rings: 16 directions, closer together over the face (the nose's
      * bridge between the eyes, the eyes, the mouth's corners) than round
      * the back of the skull; rings at the chin, the mentolabial fold, the
-     * lips, the nose's base and tip, the eyes, the brow and the forehead */
+     * lips, the nose's base and tip, the eyes, the brow and the forehead.
+     * Finer patches replace some of the grid's faces: a column by each
+     * nose wing (its crease against the cheek two loops, not one) and a
+     * grid of columns and rows over each ear (its rim, ridges and bowl) */
     enum { HN = 16, HR = 12 };
     static const float half_deg[HN / 2 + 1] = { 0, 8, 25, 43, 62, 85, 112, 145, 180 };
     KlyVec3 hc = b->land[L_HEAD_CENTER];
@@ -694,10 +720,13 @@ void cage_build(const CharBody *b, CageOut *out) {
     float ytip = b->land[L_NOSE_TIP].y, ytop = b->land[L_HEAD_TOP].y;
     float hy[HR] = { yc + 0.008f, cm_lerp(yc, ym - 0.016f, 0.55f), ym - 0.016f, ym, ym + 0.013f, ytip - 0.010f, ytip + 0.004f,
                      ye - 0.021f, ye, ye + 0.017f, ye + 0.034f, ytop - 0.042f };
+    const uint32_t ears = GB(G_EAR_L) | GB(G_EAR_R);
     uint32_t H[HR][MAXR];
     for (int k = 0; k < HR; ++k) {
         KlyVec3 ctr = kly_v3(0, hy[k], hc.z - 0.01f);
-        uint32_t mask = GB(G_HEAD) | (k <= 1 ? GB(G_NECK) : 0);
+        /* (onto the ears where a ring passes over them, not the skull
+         * under them) */
+        uint32_t mask = GB(G_HEAD) | (k <= 1 ? GB(G_NECK) : ears);
         for (int j = 0; j < HN; ++j) {
             bool skip = (k == 3 && (j == 15 || j == 0 || j == 1)) || (k == 8 && (j == 2 || j == 14));
             if (skip) {
@@ -719,15 +748,97 @@ void cage_build(const CharBody *b, CageOut *out) {
         }
     }
     bridge(c, N[1], TN, H[0], HN, G_HEAD, 0, 0);
+    /* the patches: vertices inserted along the grid's edges (hm: along
+     * ring k from column j to j + 1, vm: down column j from ring k to
+     * k + 1, each in order) and the grid faces they make themselves */
+    HeadIns hm[HR][HN], vm[HR][HN];
+    bool own[HR][HN];
+    memset(hm, 0, sizeof hm);
+    memset(vm, 0, sizeof vm);
+    memset(own, 0, sizeof own);
+    /* the nose wings: a column 12 degrees out, from the nose's base to the
+     * ring over its tip */
+    for (int s = 0; s < 2; ++s) {
+        int j = s ? HN - 2 : 1;
+        float a = (s ? -12.0f : 12.0f) * KLY_DEG2RAD;
+        uint32_t X[2];
+        for (int r = 0; r < 2; ++r) {
+            X[r] = vtx(c, surf(c, kly_v3(0, hy[5 + r], hc.z - 0.01f), kly_v3(cm_sin(a), 0, cm_cos(a)), GB(G_HEAD), 0.2f), false);
+            head_ins(&hm[5 + r][j], X[r]);
+        }
+        uint32_t q0[4] = { H[5][j], X[0], X[1], H[6][j] }, q1[4] = { X[0], H[5][j + 1], H[6][j + 1], X[1] };
+        face(c, q0, 4, G_HEAD, 6, 0);
+        face(c, q1, 4, G_HEAD, 6, 0);
+        own[5][j] = true;
+    }
+    /* the ears: columns about 7 degrees apart over them (from the cheek's
+     * column in front to the one behind), the rings between the nose's
+     * base and the forehead's split into rows 4-11 mm apart (2-3 mm once
+     * subdivided) */
+    {
+        enum { EC = 7, ER = 10 };
+        static const float er[ER] = { 5, 5.5f, 6, 7, 7.5f, 8, 8.5f, 9, 9.5f, 10 };
+        static const float ecol[EC] = { 62, 74, 85, 92, 99, 106, 112 };
+        for (int s = 0; s < 2; ++s) {
+            /* columns in the grid's order: from j = 4 on the left, from
+             * j = 10 (-112 degrees) on the right */
+            int jl = s ? HN - 6 : 4;
+            float deg[EC];
+            int at[EC]; /* the grid column a patch column is, -1 none */
+            for (int i = 0; i < EC; ++i) {
+                deg[i] = s ? -ecol[EC - 1 - i] : ecol[i];
+                at[i] = -1;
+            }
+            at[0] = jl, at[EC - 1] = jl + 2, at[s ? 4 : 2] = jl + 1;
+            uint32_t V[ER][EC];
+            for (int r = 0; r < ER; ++r) {
+                int k = (int)er[r];
+                float f = er[r] - (float)k;
+                bool ring = f == 0;
+                float y = ring ? hy[k] : cm_lerp(hy[k], hy[k + 1], f);
+                for (int i = 0; i < EC; ++i) {
+                    if (ring && at[i] >= 0) {
+                        V[r][i] = H[k][at[i]];
+                        continue;
+                    }
+                    float a = deg[i] * KLY_DEG2RAD;
+                    V[r][i] = vtx(c, surf(c, kly_v3(0, y, hc.z - 0.01f), kly_v3(cm_sin(a), 0, cm_cos(a)), GB(G_HEAD) | ears, 0.2f), false);
+                    /* (on the patch's edge: the faces round it take it) */
+                    int seg = at[i] >= 0 ? at[i] : -1;
+                    if (ring && (r == 0 || r == ER - 1)) {
+                        for (int q = i; q >= 0 && seg < 0; --q) seg = at[q];
+                        head_ins(&hm[k][seg], V[r][i]);
+                    } else if (!ring && (i == 0 || i == EC - 1)) head_ins(&vm[k][at[i]], V[r][i]);
+                }
+            }
+            for (int r = 0; r + 1 < ER; ++r)
+                for (int i = 0; i + 1 < EC; ++i) {
+                    uint32_t q[4] = { V[r][i], V[r][i + 1], V[r + 1][i + 1], V[r + 1][i] };
+                    face(c, q, 4, G_HEAD, (uint8_t)((int)er[r] + 1), 0);
+                }
+            for (int k = 5; k < 10; ++k)
+                for (int j = jl; j < jl + 2; ++j) own[k][j] = true;
+        }
+    }
     for (int k = 0; k + 1 < HR; ++k)
         for (int j = 0; j < HN; ++j) {
             bool mouth = (k == 2 || k == 3) && (j >= 14 || j <= 1);
             bool eyeL = (k == 7 || k == 8) && (j == 1 || j == 2);
             bool eyeR = (k == 7 || k == 8) && (j == 13 || j == 14);
             bool nostril = k == 5 && (j == 0 || j == 15);
-            if (mouth || eyeL || eyeR || nostril) continue;
-            uint32_t q[4] = { H[k][j], H[k][(j + 1) % HN], H[k + 1][(j + 1) % HN], H[k + 1][j] };
-            face(c, q, 4, G_HEAD, (uint8_t)(k + 1), 0);
+            if (mouth || eyeL || eyeR || nostril || own[k][j]) continue;
+            /* the corners and what the patches inserted along the edges */
+            int j1 = (j + 1) % HN;
+            uint32_t q[4 + 4 * HEAD_INS_MAX], n = 0;
+            q[n++] = H[k][j];
+            for (uint32_t i = 0; i < hm[k][j].n; ++i) q[n++] = hm[k][j].v[i];
+            q[n++] = H[k][j1];
+            for (uint32_t i = 0; i < vm[k][j1].n; ++i) q[n++] = vm[k][j1].v[i];
+            q[n++] = H[k + 1][j1];
+            for (uint32_t i = hm[k + 1][j].n; i-- > 0;) q[n++] = hm[k + 1][j].v[i];
+            q[n++] = H[k + 1][j];
+            for (uint32_t i = vm[k][j].n; i-- > 0;) q[n++] = vm[k][j].v[i];
+            face(c, q, n, G_HEAD, (uint8_t)(k + 1), 0);
         }
     uint32_t mo[MOUTH_N] = { H[2][14], H[2][15], H[2][0], H[2][1], H[2][2],  H[3][2],
                              H[4][2],  H[4][1],  H[4][0], H[4][15], H[4][14], H[3][14] };

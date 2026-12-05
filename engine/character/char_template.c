@@ -86,7 +86,7 @@ uint32_t *vertex_masks(const CharBase *b) {
 
 /* ---- projection onto a body ---- */
 
-#define CAND_MAX 72
+#define CAND_MAX 96
 
 typedef struct Cands {
     uint8_t n;

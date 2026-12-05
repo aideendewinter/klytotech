@@ -334,6 +334,120 @@ KLY_TEST(character_base_models_toes_and_nostrils) {
     KLY_EXPECT(nostril >= 2u * 5u);
 }
 
+/* The ears are modelled: across each ear at the concha's height the
+ * template's outline (its farthest reach outwards, in 1.5 mm bands from
+ * front to back) rises over the tragus, drops into the concha's bowl and
+ * rises again over the antihelix and the helix's rim (at least two ridges
+ * with a bowl 1.5 mm deep or more between them; one ellipsoid's shell
+ * has a single rounded crest), and the lobe hangs below, standing out
+ * from the jaw. */
+KLY_TEST(character_base_models_ears) {
+    const CharBase *b = (const CharBase *)shared_base();
+    KLY_REQUIRE(b != NULL);
+    for (int side = 0; side < 2; ++side) {
+        float sx = side ? -1.0f : 1.0f;
+        KlyVec3 ear = b->body0.land[side ? L_EAR_R : L_EAR_L];
+        float y0 = ear.y - 0.006f;
+        enum { NB = 40 };
+        float reach[NB];
+        for (int i = 0; i < NB; ++i) reach[i] = -1e9f;
+        bool lobe = false;
+        for (uint32_t v = 0; v < b->nv; ++v) {
+            KlyVec3 p = b->v0[v];
+            float x = sx * p.x;
+            if (x < sx * ear.x - 0.025f || fabsf(p.z - ear.z) > 0.03f) continue;
+            if (fabsf(p.y - y0) < 0.0012f) {
+                /* front (+z) first */
+                int bin = (int)floorf((ear.z + 0.03f - p.z) / 0.0015f);
+                if (bin >= 0 && bin < NB) reach[bin] = fmaxf(reach[bin], x);
+            }
+            if (p.y < ear.y - 0.020f && p.y > ear.y - 0.034f && fabsf(p.z - ear.z) < 0.012f && x > sx * ear.x - 0.006f) lobe = true;
+        }
+        int peaks = 0, last = -1;
+        float deepest = 0;
+        for (int i = 0; i < NB; ++i) {
+            if (reach[i] < -1e8f) continue;
+            bool top = true;
+            for (int d = -2; d <= 2 && top; ++d)
+                if (d && i + d >= 0 && i + d < NB && reach[i + d] > reach[i]) top = false;
+            if (!top) continue;
+            if (last >= 0) {
+                float dip = 1e9f;
+                for (int j = last; j <= i; ++j)
+                    if (reach[j] > -1e8f) dip = fminf(dip, reach[j]);
+                float depth = fminf(reach[i], reach[last]) - dip;
+                if (depth < 0.001f) continue;
+                deepest = fmaxf(deepest, depth);
+            }
+            peaks++, last = i;
+        }
+        fprintf(stderr, "    note: %s ear: %d ridges across it at the concha, its deepest bowl %.1f mm, lobe %s\n", side ? "right" : "left",
+                peaks, (double)deepest * 1e3, lobe ? "yes" : "no");
+        KLY_EXPECT(peaks >= 2);
+        KLY_EXPECT(deepest >= 0.0015f);
+        KLY_EXPECT(lobe);
+    }
+}
+
+/* The face's creases are two loops, not one: the lip line (the border
+ * between the vermilion and the skin) and the lid's crease (the border
+ * between the lid and the orbit's skin) each have a second loop close
+ * outside them (the skin's edges from the border are short: under 0.8 mm
+ * and 1.0 mm on average, where one loop left them 1-2.5 mm), and each nose
+ * wing's crease against the cheek has a column of the head's cage of its
+ * own (vertices of the cage between the wing and the cheek, where there
+ * were none). */
+static float border_skin_edge(const CharBase *b, uint16_t inside, uint16_t exclude) {
+    uint8_t *in = kly_calloc(b->nv, 1), *out = kly_calloc(b->nv, 1);
+    for (uint32_t f = 0; f < b->nf; ++f) {
+        uint16_t fl = b->ftag[f].flags;
+        if (b->ftag[f].part != G_HEAD || (fl & exclude)) continue;
+        for (int k = 0; k < 4; ++k) {
+            uint32_t v = b->quads[4 * f + k];
+            if (fl & inside) in[v] = 1;
+            else out[v] |= 1;
+        }
+    }
+    double sum = 0;
+    uint32_t n = 0;
+    for (uint32_t f = 0; f < b->nf; ++f) {
+        uint16_t fl = b->ftag[f].flags;
+        if (b->ftag[f].part != G_HEAD || (fl & (inside | exclude))) continue;
+        for (int k = 0; k < 4; ++k) {
+            uint32_t v = b->quads[4 * f + k], u = b->quads[4 * f + (k + 1) % 4];
+            /* an edge from a border vertex out into the skin */
+            bool vb = in[v] && out[v], ub = in[u] && out[u];
+            if (vb == ub || (vb ? in[u] : in[v])) continue;
+            sum += kly_v3_dist(b->v0[v], b->v0[u]), n++;
+        }
+    }
+    kly_free(in);
+    kly_free(out);
+    return n ? (float)(sum / n) : 1.0f;
+}
+
+KLY_TEST(character_base_face_creases_have_two_loops) {
+    const CharBase *b = (const CharBase *)shared_base();
+    KLY_REQUIRE(b != NULL);
+    float lip = border_skin_edge(b, FL_VERMILION, FL_MOUTH_IN | FL_EYE_SOCKET);
+    float lid = border_skin_edge(b, FL_LID_UPPER | FL_LID_LOWER, FL_EYE_SOCKET | FL_MOUTH_IN);
+    CageOut cage;
+    cage_build(&b->body0, &cage);
+    KlyVec3 tip = b->body0.land[L_NOSE_TIP];
+    int wing[2] = { 0, 0 };
+    for (uint32_t v = 0; v < cage.mesh.pos.len; ++v) {
+        KlyVec3 p = cage.mesh.pos.data[v];
+        float ax = fabsf(p.x);
+        if (ax > 0.017f && ax < 0.030f && p.y > tip.y - 0.012f && p.y < tip.y + 0.006f && p.z > tip.z - 0.04f) wing[p.x < 0]++;
+    }
+    cage_free(&cage);
+    fprintf(stderr, "    note: skin edges from the lip line %.2f mm, from the lid crease %.2f mm; cage vertices by the nose wings %d, %d\n",
+            (double)lip * 1e3, (double)lid * 1e3, wing[0], wing[1]);
+    KLY_EXPECT(lip < 0.0008f);
+    KLY_EXPECT(lid < 0.0010f);
+    KLY_EXPECT(wing[0] >= 2 && wing[1] >= 2);
+}
+
 KLY_TEST(character_base_topology_and_skeleton) {
     const CharBase *b = (const CharBase *)shared_base();
     KLY_REQUIRE(b != NULL);
@@ -341,9 +455,10 @@ KLY_TEST(character_base_topology_and_skeleton) {
     kly_char_base_info((const KlyCharBase *)b, &info);
     fprintf(stderr, "    note: template %u vertices, %u quads (%u triangles), %u targets + %u anatomy\n", info.vertex_count,
             info.face_count, info.triangle_count, info.target_count, info.anatomy_target_count);
-    /* (the budget: 36,000, raised from 28,000 for the modelled toes and
-     * nostrils) */
-    KLY_EXPECT(info.triangle_count >= 10000 && info.triangle_count <= 36000);
+    /* (the budget: 40,000, raised from 28,000 for the modelled toes and
+     * nostrils, then from 36,000 for the modelled ears and the face's
+     * second loops) */
+    KLY_EXPECT(info.triangle_count >= 10000 && info.triangle_count <= 40000);
     dump_obj("template", b->v0, b->nv, b->quads, b->nf);
     /* closed, consistently oriented 2-manifold */
     PolyMesh pm;
