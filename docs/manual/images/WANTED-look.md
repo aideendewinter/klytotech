@@ -23,6 +23,17 @@ Shots the look/ pages need that are not captured yet. Each is framed in `example
 - Same camera, world, zone and layout as look-sky-preview-off, with the viewport sky toggle (anchor `viewport.sky`) clicked on, so the procedural sky and clouds show behind the scene. Pair for `:::compare`.
 - Captured: docs_look.c shot_sky_preview
 
+## look-sky-celestial-earth
+- Page: look/sky
+- Shows: the Meadow at night under Earth's sky (Greenwich, 2024-03-17 21:00 UTC): the first-quarter Moon high in the south-west, stars around it, the trees dark below; the Environment panel open on its **Suns, moons and stars** section.
+- World/zone: Outdoors, active zone x+0000.y+0000.z+0000; camera at (30, 2, 44) looking up towards (20, 16, 54).
+- State: the world's environment with the Earth preset at that date (set through kly_editor_set_environment); viewport sky shown.
+- Captured: docs_look.c shot_sky_celestial
+
+## look-sky-celestial-plane
+- Same editor session as look-sky-celestial-earth, after clicking the **Lattice plane, three moons** preset: the preview 0.3 of a day after the start (evening), the camera towards the sunset (10, 7, 46): low suns of the lattice, the moons above.
+- Captured: docs_look.c shot_sky_celestial
+
 ## look-lights-selected
 - Page: look/lights
 - Shows: the Entrance Hall in the editor with the sitting-room pendant lamp selected: its warm star marker and its 10 m range drawn as three dashed circles in the viewport; the Inspector showing Transform, Light (Type **Point**, Intensity 14, Range 10, Shadows ticked, Color 1.0 0.7 0.42) and Static Mesh, by their readable names.

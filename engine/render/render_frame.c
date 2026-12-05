@@ -50,6 +50,15 @@ static void render_view_sky(RenderGpuView *gv, const KlyRenderView *v, const Kly
         double ox = fmod(rate * cos(dir), 256.0), oz = fmod(rate * sin(dir), 256.0);
         gv->cloud_offset[0] = (float)(ox < 0 ? ox + 256.0 : ox);
         gv->cloud_offset[1] = (float)(oz < 0 ? oz + 256.0 : oz);
+        if (m->cloud_shadows > 0) {
+            /* the clouds stay over the ground: the sky follows the camera
+             * (k * 0.001 cloud units per metre, as cloud_shadow) */
+            double k = 1.5 / scale * 0.001;
+            double cx = fmod(v->camera_position.x * k, 256.0), cz = fmod(v->camera_position.z * k, 256.0);
+            gv->cloud_offset[2] = (float)(cx < 0 ? cx + 256.0 : cx);
+            gv->cloud_offset[3] = (float)(cz < 0 ? cz + 256.0 : cz);
+            put3(gv->sky_dir, m->sun_direction, m->cloud_shadows);
+        }
         for (int i = 0; i < 9; i++) put3(gv->sky_sh[i], m->sh[i], 0.0f);
         fog = m->fog;
     }
@@ -172,8 +181,13 @@ typedef struct SetupPass {
     uint32_t light_count, tile_count, extra_count;
     RenderGpuLight light_data[KLY_RENDER_MAX_LIGHTS];
     RenderGpuShadowTile tile_data[LOCAL_TILES];
-    KlyRgBuffer extra_bufs[MAX_TILES + KLY_RENDER_MAX_CASCADES];
-    float extra_vp[MAX_TILES + KLY_RENDER_MAX_CASCADES][16];
+    KlyRgBuffer extra_bufs[MAX_TILES + 2 * KLY_RENDER_MAX_CASCADES];
+    float extra_vp[MAX_TILES + 2 * KLY_RENDER_MAX_CASCADES][16];
+    KlyRgBuffer bodies;         /* the celestial sky's bodies (-> celestial[0]) */
+    uint32_t body_count;
+    RenderGpuSkyBody body_data[KLY_SKY_MAX_BODIES];
+    const float *shape_src[KLY_SKY_MAX_SHAPES]; /* after the bodies (the renderer keeps them) */
+    uint32_t shape_count;
 } SetupPass;
 
 /* ---- Helpers --------------------------------------------------------------------------- */
@@ -224,6 +238,79 @@ static void ensure_pipelines(KlyRenderer *r, uint32_t kind, uint32_t which, cons
     }
 }
 
+/* The celestial sky of a view: its bodies (uploaded by the setup pass),
+ * stars and other suns. */
+static void render_view_celestial(KlyRenderer *r, KlyRenderGraph *g, SetupPass *setup, const KlyRenderView *v, bool full) {
+    RenderGpuView *gv = &setup->main;
+    gv->celestial[0] = gv->star_grid[0] = KLY_BINDLESS_NONE;
+    gv->shadow2[0] = 0;
+    uint32_t ns = full && v->suns ? KLY_MIN(v->sun_count, KLY_RENDER_MAX_SUNS) : 0;
+    for (uint32_t i = 0; i < ns; i++) {
+        KlyVec3 d = kly_v3_norm(v->suns[i].direction);
+        put3(gv->suns[i][0], d, 0.0f);
+        put3(gv->suns[i][1], v->suns[i].color, 0.0f);
+    }
+    gv->celestial[2] = ns;
+    const KlySkyCelestial *c = v->celestial;
+    if (!c || !v->sky) return;
+    gv->celestial[3] = VIEW_CEL_SKY;
+    put3(gv->sky_dir, v->sky->sun_direction, gv->sky_dir[3]);
+    uint32_t nb = KLY_MIN(c->body_count, KLY_SKY_MAX_BODIES);
+    setup->shape_count = 0;
+    for (uint32_t i = 0; i < nb; i++) {
+        const KlySkyBody *b = &c->bodies[i];
+        RenderGpuSkyBody *o = &setup->body_data[i];
+        memset(o, 0, sizeof *o);
+        put3(o->v[0], kly_v3_norm(b->direction), b->angular_radius);
+        put3(o->v[1], b->color, (float)b->kind);
+        o->v[2][0] = b->limb_darkening;
+        o->v[2][1] = b->corona;
+        o->v[2][2] = b->spots;
+        o->v[2][3] = (float)(b->seed & 0xffffu);
+        put3(o->v[3], b->glow, b->glow_g);
+        put3(o->v[4], b->axis_x, (float)b->maria);
+        put3(o->v[5], b->axis_y, 0.0f);
+        memcpy(&o->v[5][3], &b->texture, 4);
+        put3(o->v[6], b->axis_z, 0.0f);
+        /* a shape: its radii follow the bodies (the word it starts at) */
+        uint32_t shape_at = KLY_BINDLESS_NONE;
+        const float *radii = b->kind == KLY_SKY_BODY_MOON && b->shape != KLY_BINDLESS_NONE ? render_sky_shape_radii(r, b->shape) : NULL;
+        if (radii) {
+            uint32_t k = 0;
+            while (k < setup->shape_count && setup->shape_src[k] != radii) k++;
+            if (k == setup->shape_count && k < KLY_SKY_MAX_SHAPES) setup->shape_src[setup->shape_count++] = radii;
+            if (k < setup->shape_count)
+                shape_at = (uint32_t)((sizeof(RenderGpuSkyBody) * nb + (size_t)k * RENDER_SKY_SHAPE_BYTES) / 4);
+        }
+        memcpy(&o->v[6][3], &shape_at, 4);
+        put3(o->v[7], b->light_direction, 0.0f);
+        put3(o->v[8], b->light_color, 0.0f);
+        put3(o->v[9], b->light2_direction, 0.0f);
+        put3(o->v[10], b->light2_color, 0.0f);
+    }
+    if (nb) {
+        setup->body_count = nb;
+        setup->bodies = small_buffer(g, "sky bodies", sizeof(RenderGpuSkyBody) * nb + (uint64_t)setup->shape_count * RENDER_SKY_SHAPE_BYTES);
+    }
+    gv->celestial[1] = nb;
+    for (int k = 0; k < 3; k++) put3(gv->star_rot[k], c->star_rotation[k], 0.0f);
+    gv->stars[0] = c->star_brightness;
+    gv->stars[2] = c->twinkle;
+    gv->stars[3] = (float)(c->star_seed & 0xffffu);
+    if (c->stars == KLY_STARS_CATALOGUE) {
+        uint32_t grid = render_star_grid(r);
+        if (grid != KLY_BINDLESS_NONE) {
+            gv->celestial[3] |= VIEW_CEL_CATALOGUE;
+            gv->star_grid[0] = grid;
+            gv->star_grid[1] = RENDER_STAR_GRID;
+            gv->stars[1] = c->star_limit;
+        }
+    } else if (c->stars == KLY_STARS_PROCEDURAL) {
+        gv->celestial[3] |= VIEW_CEL_PROCEDURAL;
+        gv->stars[1] = c->star_density;
+    }
+}
+
 /* ---- Setup ---------------------------------------------------------------------------- */
 
 static void exec_setup(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
@@ -237,6 +324,14 @@ static void exec_setup(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
         kly_cmd_upload_buffer(cmd, kly_rg_get_buffer(ctx, d->lights), 0, d->light_data, sizeof(RenderGpuLight) * d->light_count);
     }
     if (d->sun_atlas.id) v.shadow[0] = kly_rhi_texture_bindless(rhi, kly_rg_get_texture(ctx, d->sun_atlas));
+    if (d->bodies.id) {
+        v.celestial[0] = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->bodies));
+        KlyBuffer bb = kly_rg_get_buffer(ctx, d->bodies);
+        kly_cmd_upload_buffer(cmd, bb, 0, d->body_data, sizeof(RenderGpuSkyBody) * d->body_count);
+        for (uint32_t k = 0; k < d->shape_count; k++)
+            kly_cmd_upload_buffer(cmd, bb, sizeof(RenderGpuSkyBody) * d->body_count + (uint64_t)k * RENDER_SKY_SHAPE_BYTES,
+                                  d->shape_src[k], RENDER_SKY_SHAPE_BYTES);
+    }
     if (d->ao.id) v.effects[0] = kly_rhi_texture_bindless(rhi, kly_rg_get_texture(ctx, d->ao));
     if (d->exposure.id) v.effects[1] = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->exposure));
     if (d->fog.id) v.effects[2] = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->fog));
@@ -816,6 +911,7 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
     gv->probes[1] = full && v->probes ? KLY_MIN(v->probes->grid_count, KLY_PROBE_MAX_GRIDS) : 0;
     gv->probes[2] = full && v->probes ? KLY_MIN(v->probes->reflection_count, KLY_PROBE_MAX_REFLECTIONS) : 0;
     if (full && v->probes) memcpy(gv->probe_origin, &v->probes->origin, sizeof v->probes->origin);
+    render_view_celestial(r, g, setup, v, full);
     KlyVec3 eye = kly_mat4_mul_point(kly_mat4_inverse(v->view), kly_v3(0, 0, 0));
     memcpy(gv->eye, &eye, sizeof eye);
     render_view_time(gv, v, frame);
@@ -855,7 +951,7 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
                                                    v->shared_shadows->cascades.count ? v->shared_shadows : NULL;
     bool shadows = sun_lit && rs->shadow_quality > 0 && (n > 0 || v->hook) && !shared;
     uint32_t res = render_shadow_resolution(rs->shadow_quality);
-    KlyCascades cas = { 0 };
+    KlyCascades cas = { 0 }, cas2 = { 0 };
     if (shared) {
         const KlyCascades *sc = &shared->cascades;
         uint32_t cols = sc->count > 1 ? 2 : 1, rows = sc->count > 2 ? 2 : 1;
@@ -865,8 +961,9 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
             put_mat(gv->cascade_vp[c], sc->view_proj[c]);
             gv->local_params[c] = sc->texel_world[c];
         }
-        gv->shadow_params[0] = 1.0f / (float)(shared->resolution * cols);
+        gv->shadow_params[0] = 1.0f / (float)(shared->resolution * cols * (shared->sets > 1 ? 2 : 1));
         gv->shadow_params[1] = 1.0f / (float)(shared->resolution * rows);
+        gv->shadow2[0] = shared->sets > 1 ? 1 : 0; /* the atlas is wide; no second set read */
         gv->shadow_params[3] = (float)KLY_MAX(shared->taps, 1u);
         gv->shadow_offset[0] = (float)(v->camera_position.x - shared->camera_position.x);
         gv->shadow_offset[1] = (float)(v->camera_position.y - shared->camera_position.y);
@@ -887,8 +984,30 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
         gv->shadow_params[0] = 1.0f / (float)(res * cols);
         gv->shadow_params[1] = 1.0f / (float)(res * rows);
         gv->shadow_params[3] = (float)render_shadow_taps(rs->shadow_quality);
+        /* a second shadowed sun (or moon): cascades of its own, beside
+         * the first sun's in an atlas twice as wide */
+        int32_t second = -1;
+        for (uint32_t i = 0; !reduced && i < gv->celestial[2]; i++)
+            if (v->suns[i].shadows) {
+                second = (int32_t)i;
+                break;
+            }
+        if (second >= 0) {
+            KlyVec3 d2 = kly_v3_norm(v->suns[second].direction);
+            kly_render_cascades(v->view, v->proj, d2, v->camera_position, rs->shadow_cascades, rs->shadow_distance, res, &cas2);
+            if (cas2.count == cas.count) {
+                gv->suns[second][0][3] = 1.0f;
+                gv->shadow2[0] = 1;
+                gv->shadow2[1] = cas2.count;
+                for (uint32_t c = 0; c < cas2.count; c++) put_mat(gv->cascade_vp2[c], cas2.view_proj[c]);
+                gv->shadow_params[0] = 1.0f / (float)(res * cols * 2);
+            } else {
+                cas2.count = 0;
+            }
+        }
         setup->sun_atlas = kly_rg_texture(g, "sun shadows", &(KlyRgTextureDesc){ .format = r->depth_format,
-                                                                                 .width = res * cols, .height = res * rows });
+                                                                                 .width = res * cols * (cas2.count ? 2 : 1),
+                                                                                 .height = res * rows });
     }
 
     /* local shadow atlas: tiles for shadowed spot (one) and point (six) lights in order */
@@ -993,6 +1112,10 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
         put_mat(setup->extra_vp[setup->extra_count], cas.view_proj[c]);
         setup->extra_bufs[setup->extra_count++] = small_buffer(g, "cascade view", sizeof(RenderGpuView));
     }
+    for (uint32_t c = 0; c < cas2.count; c++) {
+        put_mat(setup->extra_vp[setup->extra_count], cas2.view_proj[c]);
+        setup->extra_bufs[setup->extra_count++] = small_buffer(g, "cascade view", sizeof(RenderGpuView));
+    }
     for (uint32_t t = 0; t < local_tiles; t++) {
         memcpy(setup->extra_vp[setup->extra_count], setup->tile_data[t].vp, sizeof(float) * 16);
         setup->extra_bufs[setup->extra_count++] = small_buffer(g, "shadow tile view", sizeof(RenderGpuView));
@@ -1017,6 +1140,7 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
     if (setup->prev_buf.id) kly_rg_use_buffer(g, sp, setup->prev_buf, KLY_RHI_ACCESS_TRANSFER_WRITE);
     if (setup->lights.id) kly_rg_use_buffer(g, sp, setup->lights, KLY_RHI_ACCESS_TRANSFER_WRITE);
     if (setup->tiles.id) kly_rg_use_buffer(g, sp, setup->tiles, KLY_RHI_ACCESS_TRANSFER_WRITE);
+    if (setup->bodies.id) kly_rg_use_buffer(g, sp, setup->bodies, KLY_RHI_ACCESS_TRANSFER_WRITE);
     for (uint32_t i = 0; i < setup->extra_count; i++) kly_rg_use_buffer(g, sp, setup->extra_bufs[i], KLY_RHI_ACCESS_TRANSFER_WRITE);
     KlyRgBuffer view_buf = setup->main_buf;
 
@@ -1152,22 +1276,26 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
         }
         /* sun cascades: culled per cascade, one pass into the atlas */
         if (cas.count) {
-            ShadowTile tiles[KLY_RENDER_MAX_CASCADES];
-            uint32_t cols = cas.count > 1 ? 2 : 1;
-            for (uint32_t c = 0; c < cas.count; c++) {
-                CullDesc cd = { .vp = cas.view_proj[c], .hiz_vp = cas.view_proj[c], .flags = KLY_CULL_FRUSTUM, .lod_scale = lod_scale };
+            /* the second sun's cascades (cas2) to the right of the first's */
+            ShadowTile tiles[2 * KLY_RENDER_MAX_CASCADES];
+            KlyMat4 tile_vp[2 * KLY_RENDER_MAX_CASCADES];
+            uint32_t cols = cas.count > 1 ? 2 : 1, ntiles = cas.count + cas2.count;
+            for (uint32_t t = 0; t < ntiles; t++) {
+                uint32_t c = t < cas.count ? t : t - cas.count, x0 = t < cas.count ? 0 : cols;
+                tile_vp[t] = t < cas.count ? cas.view_proj[c] : cas2.view_proj[c];
+                CullDesc cd = { .vp = tile_vp[t], .hiz_vp = tile_vp[t], .flags = KLY_CULL_FRUSTUM, .lod_scale = lod_scale };
                 KlyCullOutputs co = add_cull_pass(g, r, zones, n, total_items, total_groups, &cd, "cull cascade");
-                tiles[c] = (ShadowTile){ .rect = { (int32_t)((c % cols) * res), (int32_t)((c / cols) * res), res, res },
-                                         .view_buf = setup->extra_bufs[c], .commands = co.commands, .counts = co.counts };
+                tiles[t] = (ShadowTile){ .rect = { (int32_t)((x0 + c % cols) * res), (int32_t)((c / cols) * res), res, res },
+                                         .view_buf = setup->extra_bufs[t], .commands = co.commands, .counts = co.counts };
             }
-            add_shadow_pass(g, r, "sun shadows", setup->sun_atlas, zones, n, tiles, cas.count, NULL, 0, frame);
+            add_shadow_pass(g, r, "sun shadows", setup->sun_atlas, zones, n, tiles, ntiles, NULL, 0, frame);
             out.shadow_atlas = setup->sun_atlas;
             out.sun_shadows = (KlyRenderSharedShadows){ setup->sun_atlas, cas, v->camera_position, res,
-                                                        render_shadow_taps(rs->shadow_quality) };
+                                                        render_shadow_taps(rs->shadow_quality), cas2.count ? 2u : 1u };
             if (v->hook) {
-                KlyRenderHookShadow hs = { .atlas = setup->sun_atlas, .cascade_count = cas.count };
-                for (uint32_t c = 0; c < cas.count; c++) {
-                    hs.view_proj[c] = cas.view_proj[c];
+                KlyRenderHookShadow hs = { .atlas = setup->sun_atlas, .cascade_count = ntiles };
+                for (uint32_t c = 0; c < ntiles; c++) {
+                    hs.view_proj[c] = tile_vp[c];
                     hs.rect[c] = tiles[c].rect;
                     hs.view_constants[c] = tiles[c].view_buf;
                 }
@@ -1182,7 +1310,7 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
             ShadowTile tiles[LOCAL_TILES];
             for (uint32_t t = 0; t < local_tiles; t++)
                 tiles[t] = (ShadowTile){ .rect = { (int32_t)((t % 4) * tile_px), (int32_t)((t / 4) * tile_px), tile_px, tile_px },
-                                         .view_buf = setup->extra_bufs[cas.count + t] };
+                                         .view_buf = setup->extra_bufs[cas.count + cas2.count + t] };
             add_shadow_pass(g, r, "local shadows", setup->local_atlas, zones, n, tiles, local_tiles, tile_masks,
                             tile_mask_words, frame);
             if (v->hook) { /* terrain casts into the point/spot tiles too */
@@ -1256,6 +1384,7 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
             if (fog.id && blend) kly_rg_use_buffer(g, lp, fog, KLY_RHI_ACCESS_SHADER_READ); /* transparent surfaces fog themselves */
             use_material_textures(g, lp, v);
             if (setup->tiles.id) kly_rg_use_buffer(g, lp, setup->tiles, KLY_RHI_ACCESS_SHADER_READ);
+            if (setup->bodies.id && lm.sky) kly_rg_use_buffer(g, lp, setup->bodies, KLY_RHI_ACCESS_SHADER_READ);
             if (nl) {
                 kly_rg_use_buffer(g, lp, setup->lights, KLY_RHI_ACCESS_SHADER_READ);
                 kly_rg_use_buffer(g, lp, setup->cluster_counts, KLY_RHI_ACCESS_SHADER_READ);

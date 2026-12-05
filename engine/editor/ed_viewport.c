@@ -367,6 +367,7 @@ static void extract(KlyEditor *ed) {
     s->env = s->environment;
     if (env_win) kly_environment_override(&s->env, env_win);
     s->env_set = true;
+    s->sky_time = s->env.celestial.start + ed->vp.sky_preview;
     if (s->lights.len > 1) qsort(s->lights.data, s->lights.len, sizeof(EdSceneLight), light_guid_cmp);
     if (s->probes.len > 1) qsort(s->probes.data, s->probes.len, sizeof(EdSceneProbe), probe_guid_cmp);
     s->world = w;

@@ -149,6 +149,13 @@ struct EdSceneGpu {
     KlySkyModel sky;
     KlyRenderGrade grade;
     bool have_env;
+    /* a celestial sky (env.celestial enabled): its bodies and lights now */
+    KlySkyCelestial cel;
+    KlyRenderSun suns[KLY_RENDER_MAX_SUNS];
+    uint32_t sun_count;
+    bool celestial;
+    KlyVec3 sun_direction, sun_color;
+    KlyVec(struct EdMoonTex { uint64_t guid; uint64_t key; uint32_t index; }) moon_textures;
     /* grading LUTs loaded from image assets, like the runtime's; replaced
      * ones are destroyed with the asset library */
     KlyVec(EdLut) luts;
@@ -353,6 +360,9 @@ static void assets_close(EdSceneGpu *s) {
     kly_vec_clear(&s->zones);
     selection_free(s);
     retired_flush(s, true);
+    if (s->renderer)
+        kly_vec_foreach(struct EdMoonTex, t, &s->moon_textures) if (t->key) kly_renderer_texture_release(s->renderer, t->key);
+    kly_vec_clear(&s->moon_textures);
     kly_scene_assets_destroy(s->lib);
     s->lib = NULL;
     s->db = NULL;
@@ -382,6 +392,7 @@ void ed_scene_gpu_set_assets(EdSceneGpu *s, KlyAssetDb *db, uint64_t generation)
 void ed_scene_gpu_destroy(EdSceneGpu *s) {
     if (!s) return;
     assets_close(s);
+    kly_vec_free(&s->moon_textures);
     if (s->renderer) {
         for (uint32_t i = 0; i < ED_MATERIAL_PREVIEWS; i++) {
             kly_renderer_zone_destroy(s->renderer, s->previews[i].zone);
@@ -978,14 +989,56 @@ static uint32_t grade_lut(EdSceneGpu *s, uint64_t guid, uint32_t *size) {
 /* The world's environment (sky model and grade), remade when it changed:
  * the scene's (its world's node with its KlyEnvironment over it), else the
  * node's copy. */
+/* A moon's albedo texture, loaded once (NONE without). */
+static uint32_t moon_texture(EdSceneGpu *s, uint64_t guid) {
+    if (!guid || !s->lib) return KLY_BINDLESS_NONE;
+    kly_vec_foreach(struct EdMoonTex, t, &s->moon_textures) if (t->guid == guid) return t->index;
+    uint64_t key = 0;
+    uint32_t idx = kly_scene_assets_texture(s->lib, s->renderer, guid, false, &key);
+    if (key) kly_renderer_texture_set_need_floor(s->renderer, key, 1024.0f);
+    kly_vec_push(&s->moon_textures, ((struct EdMoonTex){ guid, key, idx }));
+    return idx;
+}
+
+/* The celestial sky at the scene's preview time, seen from its camera
+ * (runtime_render.c celestial_view). */
+static void scene_celestial(EdSceneGpu *s, const EdScene *scene) {
+    const KlyCelestialDesc *cd = &s->env.celestial;
+    KlyCelestialState *st = kly_alloc(sizeof *st);
+    kly_celestial_eval(cd, scene->sky_time, scene->cam_world, st);
+    s->sun_count = kly_sky_celestial(&s->env.sky, cd, st, &s->sky, &s->cel, &s->sun_direction, &s->sun_color, s->suns);
+    for (uint32_t i = 0; i < s->cel.body_count; i++) {
+        KlySkyBody *b = &s->cel.bodies[i];
+        if (b->kind != KLY_SKY_BODY_MOON) continue;
+        for (uint32_t k = st->sun_count; k < st->body_count; k++) {
+            const KlyCelestialBody *cb = &st->bodies[k];
+            if (cb->index >= cd->moon_count || kly_v3_dot(cb->direction, b->direction) < 0.999999f || cb->seed != b->seed) continue;
+            b->texture = moon_texture(s, cd->moons[cb->index].texture);
+            b->shape = kly_sky_moon_shape(s->renderer, s->db, &cd->moons[cb->index]);
+            break;
+        }
+    }
+    kly_free(st);
+}
+
 static void scene_environment(EdSceneGpu *s, const EdScene *scene) {
     KlyEnvironmentDesc d = scene->env_set ? scene->env : scene->environment;
-    if (s->have_env && memcmp(&d.sky, &s->env.sky, sizeof d.sky) == 0) {
+    s->celestial = d.celestial.enabled;
+    if (s->celestial) {
+        s->env = d;
+        scene_celestial(s, scene);
+        s->have_env = false; /* the plain model is made again when the system goes */
+    } else if (s->have_env && memcmp(&d.sky, &s->env.sky, sizeof d.sky) == 0) {
         s->env = d;
     } else {
         s->env = d;
         kly_sky_model(&d.sky, &s->sky);
         s->have_env = true;
+    }
+    if (!s->celestial) {
+        s->sun_direction = s->sky.sun_direction;
+        s->sun_color = s->sky.sun_radiance;
+        s->sun_count = 0;
     }
     s->grade = d.grade;
     s->grade.lut = grade_lut(s, d.grade_lut, &s->grade.lut_size);
@@ -1108,8 +1161,9 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
     scene_lights(s, scene, scene->cam_pos);
     KlyRenderView rv = {
         .view = view, .proj = scene->proj, .width = scene->width, .height = scene->height,
-        .clear_color = rgba_v4(scene->clear), .sun_direction = s->sky.sun_direction, .sun_color = s->sky.sun_radiance,
+        .clear_color = rgba_v4(scene->clear), .sun_direction = s->sun_direction, .sun_color = s->sun_color,
         .ambient = kly_sky_ambient(&s->sky, kly_v3(0, 1, 0)), .ground_ambient = kly_sky_ambient(&s->sky, kly_v3(0, -1, 0)),
+        .suns = s->suns, .sun_count = s->sun_count, .celestial = s->celestial ? &s->cel : NULL,
         .zones = vz.data, .zone_count = vz.len, .cull_flags = KLY_CULL_FRUSTUM | KLY_CULL_CONE | KLY_CULL_HIZ,
         .path = KLY_RENDER_PATH_FULL, .flags = scene->sky ? 0u : (uint32_t)KLY_VIEW_NO_SKY, .history = s->history,
         .camera_motion = motion, .sky = &s->sky, .grade = s->env.grading ? &s->grade : NULL, .exposure = s->env.exposure,

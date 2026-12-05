@@ -186,6 +186,8 @@ typedef struct RtFrame {
     bool shifting;                   /* a world shift is blending: also draw blend.from */
     KlyShiftBlend blend;
     float time_s;                    /* seconds of presentation, animates film grain */
+    double tick;                     /* the presented tick (fractional: between two), celestial skies */
+    double tick_seconds;             /* seconds a tick */
     KlyTerrain *terrain;             /* the camera world's terrain (may be NULL) */
     KlyDVec3 camera_world;           /* camera position in that world, metres */
     /* The game UI, drawn by the GPU after post-processing (and after the

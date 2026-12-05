@@ -59,6 +59,7 @@
 #ifndef KLY_RENDER_H
 #define KLY_RENDER_H
 
+#include "celestial.h"
 #include "math.h"
 #include "render_graph.h"
 #include "rhi.h"
@@ -1164,6 +1165,10 @@ typedef struct KlySkyDesc {
     float cloud_scale;        /* size of the cloud shapes (1 = default, larger = bigger clouds) */
     float cloud_speed;        /* drift in m/s at cloud height (presentation time) */
     float cloud_direction;    /* drift heading, degrees about +Y from +X */
+    /* Shadows the clouds cast on the ground (0 none .. 1 dark), the
+     * pattern of the sky's clouds as they drift (the sky then follows the
+     * camera's position, so a cloud overhead shades the ground below it). */
+    float cloud_shadows;
 } KlySkyDesc;
 
 /* What a view lights with (kly_sky_model); KlyRenderView.sky. */
@@ -1180,6 +1185,7 @@ typedef struct KlySkyModel {
     KlyVec3 cloud_lit, cloud_shade; /* cloud colours on the sun side and in their shadow */
     float cloud_coverage, cloud_scale, cloud_speed, cloud_direction;
     float cloud_mean;         /* average cover over the sky (what the ambient sees) */
+    float cloud_shadows;      /* KlySkyDesc.cloud_shadows */
     /* Diffuse ambient: a white Lambertian surface facing n reflects
      * sum_i sh[i] * basis_i(n) (cosine-convolved, ambient strength folded
      * in; basis 1, y, z, x, xy, yz, 3z^2 - 1, xz, x^2 - y^2). */
@@ -1199,6 +1205,75 @@ void kly_sky_model(const KlySkyDesc *d, KlySkyModel *out);
 KlyVec3 kly_sky_radiance(const KlySkyModel *m, KlyVec3 dir);
 /* The ambient a white Lambertian surface facing n reflects (sh). */
 KlyVec3 kly_sky_ambient(const KlySkyModel *m, KlyVec3 n);
+
+/* ---- Celestial skies (kly/celestial.h) ----
+ * A world with a celestial system lights and draws its sky from the
+ * bodies it holds at a time: kly_sky_celestial turns a KlyCelestialState
+ * into the sky model (every sun's light scattered into the gradient,
+ * coloured by its spectrum, the glow of the brightest), the bodies drawn
+ * in the sky (sun discs with limb darkening, corona and spots; moons lit
+ * by their lights, any phase, textured or with procedural seas, round or
+ * any shape; stars) and the directional lights: every visible sun and
+ * moon through the air mass of its elevation, brightest first. The first
+ * is the view's sun (sun_direction, sun_color: the main cascades); the
+ * rest go to KlyRenderView.suns, where the first that casts shadows gets
+ * cascades of its own (two suns, two shadows). Presentation only. */
+
+#define KLY_RENDER_MAX_SUNS 4u       /* directional lights besides the view's sun */
+#define KLY_SKY_MAX_BODIES 16u
+#define KLY_SKY_MAX_SHAPES 4 /* shaped moons a view draws */
+
+typedef struct KlyRenderSun {
+    KlyVec3 direction;   /* towards the light, unit */
+    KlyVec3 color;       /* radiance, like KlyRenderView.sun_color */
+    bool shadows;        /* the first such gets cascades */
+} KlyRenderSun;
+
+typedef enum KlySkyBodyKind { KLY_SKY_BODY_SUN, KLY_SKY_BODY_MOON } KlySkyBodyKind;
+
+typedef struct KlySkyBody {
+    uint32_t kind;          /* KlySkyBodyKind */
+    KlyVec3 direction;      /* towards it, unit */
+    float angular_radius;   /* radians */
+    KlyVec3 color;          /* suns: disc radiance; moons: albedo colour */
+    /* suns */
+    float limb_darkening, corona, spots;
+    uint32_t seed;
+    KlyVec3 glow;           /* its scattered glow in the sky (peak radiance) */
+    float glow_g;
+    /* moons: body frame, lights (from it towards the light; radiance), look */
+    KlyVec3 axis_x, axis_y, axis_z;
+    KlyVec3 light_direction, light_color;
+    KlyVec3 light2_direction, light2_color;
+    uint32_t texture;       /* bindless image (equirectangular albedo), KLY_BINDLESS_NONE = procedural seas */
+    uint32_t shape;         /* kly_renderer_sky_shape handle, KLY_BINDLESS_NONE = a sphere */
+    uint32_t maria;
+} KlySkyBody;
+
+typedef struct KlySkyCelestial {
+    uint32_t body_count;
+    KlySkyBody bodies[KLY_SKY_MAX_BODIES];
+    uint32_t stars;         /* KlyCelestialStarKind */
+    KlyVec3 star_rotation[3]; /* KlyCelestialState.star_rotation */
+    float star_brightness, star_limit, star_density, twinkle;
+    uint32_t star_seed;
+} KlySkyCelestial;
+
+/* Everything a view of a celestial sky needs. `base` supplies the haze,
+ * tints, ambient, clouds and ground; `st` the bodies (kly_celestial_eval at
+ * the view's position); moon textures and shapes are left NONE (the
+ * caller resolves them). The view's sun is written to *sun_direction and
+ * *sun_color, the other lights to suns (at most KLY_RENDER_MAX_SUNS;
+ * returns how many). */
+uint32_t kly_sky_celestial(const KlySkyDesc *base, const KlyCelestialDesc *cd, const KlyCelestialState *st, KlySkyModel *model,
+                           KlySkyCelestial *sky, KlyVec3 *sun_direction, KlyVec3 *sun_color, KlyRenderSun *suns);
+/* Moon radii (kly_celestial_shape_*) for the sky shader, kept by the
+ * renderer under `key` (made once) and uploaded with the frame's bodies;
+ * returns the shape's handle (KlySkyBody.shape). NULL radii only look the
+ * key up (NONE when it isn't there). A view draws up to
+ * KLY_SKY_MAX_SHAPES shaped moons, the rest round.
+ * kly_sky_moon_shape (render_assets.h) bakes a moon's. */
+uint32_t kly_renderer_sky_shape(KlyRenderer *r, uint64_t key, const float *radii);
 
 /* Colour grading of a view (KlyRenderView.grade), applied in the tonemap
  * pass: white balance (temperature, tint), saturation and contrast (about
@@ -1335,8 +1410,9 @@ typedef struct KlyRenderFog {
  *           zenith 1 1 1                 // tints
  *           horizon 1 1 1
  *           ground 0.15 0.14 0.11        // albedo
- *           clouds coverage=0.35 scale=1 speed=4 direction=30
+ *           clouds coverage=0.35 scale=1 speed=4 direction=30 shadows=0.6
  *       }
+ *       celestial world="sphere" { ... }  // kly/celestial.h (celestial_desc.c has the node)
  *       grade preset="painterly" saturation=1.06 contrast=0.9 temperature=0.12 tint=0.02 lut=0x... lut_strength=1 {
  *           lift 0.012 0.01 0.016
  *           gamma 1 1 1
@@ -1355,6 +1431,9 @@ typedef struct KlyEnvironmentDesc {
     bool grading;          /* false: no grade */
     KlyRenderGrade grade;  /* lut stays KLY_BINDLESS_NONE: grade_lut names it */
     uint64_t grade_lut;    /* image asset GUID, 0 = none */
+    /* The world's suns, moons, stars, calendar and tides (kly/celestial.h);
+     * when enabled it places the sun instead of the sky's time of day. */
+    KlyCelestialDesc celestial;
 } KlyEnvironmentDesc;
 
 struct KlyKdlDoc;
@@ -1380,6 +1459,7 @@ typedef struct KlyRenderSharedShadows {
     KlyDVec3 camera_position; /* absolute camera position of the view that rendered them */
     uint32_t resolution;      /* texels per cascade tile */
     uint32_t taps;            /* PCF taps (shadow quality) */
+    uint32_t sets;            /* 2: a second sun's cascades sit to the right (the atlas is twice as wide) */
 } KlyRenderSharedShadows;
 
 typedef enum KlyRenderPath {
@@ -1466,6 +1546,13 @@ typedef struct KlyRenderView {
      * from what the probes saw (walls and ceilings shut the sky out); NULL
      * = the sky everywhere. */
     const struct KlyRenderProbes *probes;
+    /* More directional lights (other suns, moons: kly_sky_celestial),
+     * lighting everything the view's sun does; the first with shadows
+     * gets its own cascades (not in reduced views). */
+    const KlyRenderSun *suns;
+    uint32_t sun_count;     /* at most KLY_RENDER_MAX_SUNS are used */
+    /* Bodies and stars drawn in the sky (with `sky`); NULL = none. */
+    const KlySkyCelestial *celestial;
 } KlyRenderView;
 
 typedef struct KlyViewOutputs {

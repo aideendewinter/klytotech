@@ -1,0 +1,9 @@
+The Yale Bright Star Catalogue, 5th Revised Edition (Hoffleit and Warren,
+1991; Astronomical Data Center catalogue V/50), as distributed by the
+Harvard-Smithsonian Center for Astrophysics
+(http://tdc-www.harvard.edu/catalogs/bsc5.html).
+
+The catalogue is a compilation of public scientific data, distributed
+without restriction. Klytotech includes, for each star with a position, its
+J2000 direction, visual magnitude and B-V colour index
+(engine/celestial/stars_bsc5.inc, made by tools/gen-stars.py).

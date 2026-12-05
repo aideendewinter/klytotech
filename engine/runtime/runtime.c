@@ -1905,6 +1905,7 @@ void kly_runtime_destroy(KlyRuntime *rt) {
         kly_tile_grid_destroy(rw->tiles);
         if (rw->env_file) kly_kdl_free(rw->env_file);
         kly_free(rw->env_file);
+        kly_free(rw->celestial);
         kly_free(rw);
     }
     kly_vec_free(&rt->worlds);

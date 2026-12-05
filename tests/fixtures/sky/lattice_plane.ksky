@@ -1,0 +1,51 @@
+celestial world="plane" seed=7 heading=0.0 noon=0.5 moonlight=0.02 home_x=0.0 home_z=0.0 {
+    sphere earth=#false latitude=45.0 longitude=0.0 axial_tilt=23.44 year_days=0.0
+    calendar kind="custom" day_seconds=88573.5 utc_offset=0.0 first_year=1 leap_every=0 leap_days=0 intercalary_min=4 intercalary_max=32 intercalary="Intercalary day" {
+        unit "watch" 3
+        unit "bell" 9
+        unit "glass" 9
+        unit "pace" 3
+        unit "breath" 81
+        month "First" 33
+        month "Second" 33
+        month "Third" 33
+        month "Fourth" 33
+        month "Fifth" 33
+        month "Sixth" 33
+        month "Seventh" 33
+        month "Eighth" 33
+        month "Ninth" 33
+    }
+    clock rate=1.0 year=1 day=100 at=0.5
+    lattice spacing=39000000.0 row_spacing=39000000.0 height=400000.0 speed=0.0 size_variation=0.12 temperature_min=3200.0 temperature_max=9500.0 companion_chance=0.002 companion_offset=3.0 visible=5 tide=0.3 {
+        look temperature=5778.0 intensity=1.0 diameter=0.6 limb=0.6 corona=0.4 spots=0.2 {
+            tint 1.0 1.0 1.0
+        }
+        companion temperature=0.0 intensity=0.6 diameter=0.35 limb=0.5 corona=0.5 spots=0.0 {
+            tint 0.75 0.55 1.0
+        }
+    }
+    season at=0.0 elevation=81.0 yaw=10.0 day_length=1.0005
+    season at=0.34 elevation=55.0 yaw=0.0 day_length=1.0
+    season at=0.67 elevation=32.0 yaw=-12.0 day_length=0.9995
+    moon "Great moon" earth=#false orbit="above" radius=2000000.0 heading=0.0 period=28.0 period_max=0.0 phase=0.0 inclination=3.0 node_period=0.0 retrograde=0.0 vanish=0.0 hide_from=0.0 hide_to=0.0 diameter=1.6 albedo=0.2 tide=4.5 tide_max=0.0 lumps=0.0 maria=3 seed=11 spin=0.0 {
+        tint 1.0 0.96 0.86
+        shape 1.0 1.0 1.0
+        center 0.0 900000.0 0.0
+    }
+    moon "Dark moon" earth=#false orbit="through" radius=1500000.0 heading=20.0 period=35.0 period_max=0.0 phase=0.3 inclination=6.0 node_period=0.0 retrograde=0.0 vanish=0.0 hide_from=0.92 hide_to=0.08 diameter=0.5 albedo=0.07 tide=2.0 tide_max=0.0 lumps=0.0 maria=1 seed=23 spin=0.0 {
+        tint 0.9 0.5 0.32
+        shape 1.0 1.0 1.0
+        center 0.0 0.0 0.0
+    }
+    moon "Wandering moon" earth=#false orbit="path" radius=0.0 heading=0.0 period=30.0 period_max=42.0 phase=0.6 inclination=9.0 node_period=400.0 retrograde=0.15 vanish=0.05 hide_from=0.0 hide_to=0.0 diameter=0.42 albedo=0.16 tide=0.8 tide_max=4.0 lumps=0.5 maria=2 seed=37 spin=3.0 {
+        tint 1.0 1.0 1.0
+        shape 1.0 0.7 0.58
+        center 0.0 0.0 0.0
+        color 0.6 0.75 1.0
+        color 0.6 1.0 0.65
+        color 1.0 0.75 0.4
+    }
+    stars kind="procedural" brightness=1.0 limit=6.5 density=0.15 twinkle=0.3 seed=7 rotation_period=-1.0 axis_azimuth=0.0 axis_elevation=10.0 drift=1.0
+    tides amplitude=0.4 mean=0.0
+}

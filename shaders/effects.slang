@@ -199,6 +199,11 @@ void cs_fog_inject(uint3 id: SV_DispatchThreadID) {
         float3 vd = normalize(world);
         float sun_vis = sun_shadow(pc.view, world, float3(0, 0, 0), d);
         L += v.sun_color.rgb * sun_vis * hg_phase(dot(vd, v.sun_dir.xyz), fog.w);
+        for (uint k = 0; k < min(vb.Load(VIEW_CELESTIAL + 8), 4u); k++) { // the other suns and moons
+            float4 sd = asfloat(vb.Load4(VIEW_SUNS + k * 32));
+            float vis = cloud_shadow(pc.view, world, sd.xyz) * (sd.w > 0.5 ? sun_cascades(pc.view, 1, world, float3(0, 0, 0), d) : 1.0);
+            L += asfloat(vb.Load4(VIEW_SUNS + k * 32 + 16).xyz) * vis * hg_phase(dot(vd, sd.xyz), fog.w);
+        }
         L += asfloat(vb.Load4(VIEW_FOG_COLOR).xyz); // the sky's horizon, or the hemisphere's average
         uint cluster = light_cluster(pc.view, frag, d);
         if (cluster != 0xffffffffu) {

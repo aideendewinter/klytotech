@@ -6,8 +6,6 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 ## Not implemented yet
 
 **Rendering**
-- Clouds cast no shadows on the ground, and the night sky has no stars or
-  moon.
 
 **Character creator** (`engine/character/`, `engine/charui/`, `runtime_char.c`, `ed_char.c`)
 - Skeletal slider re-bakes with long hair meet the 8 ms goal only with

@@ -32,6 +32,14 @@ never collided with. The example ships its own
 | [KayKit Furniture Bits 1.0](https://kaylousberg.itch.io/furniture-bits) ([source](https://github.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0), commit `96d5930`) | [Kay Lousberg](https://www.kaylousberg.com) | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | Couch, armchairs, tables, chairs, lamps, rugs, cabinets, shelves, books, cacti and a standing picture frame in the Entrance Hall, the Gallery and the Library |
 | [KayKit Medieval Hexagon Pack 1.0](https://kaylousberg.itch.io/kaykit-medieval-hexagon) ([source](https://github.com/KayKit-Game-Assets/KayKit-Medieval-Hexagon-Pack-1.0), commit `84fa4e9`) | [Kay Lousberg](https://www.kaylousberg.com) | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | Barrel, crates, sack, bucket, wheelbarrow, lumber, rocks, stumps and trees around the Meadow; its pines and stones also scattered over the Outdoors as model foliage |
 
+## Data
+
+Built into the engine.
+
+| Data | Author | License | Used for |
+| --- | --- | --- | --- |
+| [Yale Bright Star Catalogue, 5th revised edition](http://tdc-www.harvard.edu/catalogs/bsc5.html) | D. Hoffleit and W. H. Warren Jr. (Yale University Observatory, 1991) | Public domain ([notice](third_party/notices/bsc5.txt)) | The positions, brightness and colours of the 9,096 stars of catalogue skies (`engine/celestial/stars_bsc5.inc`, made by `tools/gen-stars.py`) |
+
 ## Fonts
 
 Built into the engine or the editor, or used by tests only.
