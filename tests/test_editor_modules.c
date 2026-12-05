@@ -7,6 +7,7 @@
 #include "test_editor_util.h"
 #include "runtime_fixtures.h"
 
+#include "kly/camera.h"
 #include "kly/ecs.h"
 #include "kly/editor_modules.h"
 #include "kly/editor_play.h"
@@ -15,6 +16,8 @@
 #include "kly/reflect.h"
 #include "kly/runtime.h"
 #include "kly/world.h"
+
+#include <math.h>
 
 #define MODULE_WAIT_MS 300000u /* a cold zig cache builds the example's module in tens of seconds */
 
@@ -553,4 +556,83 @@ KLY_TEST(editor_new_script_is_built_attached_and_runs_in_play) {
     float px1 = kly_get(pe, kly_entity_by_guid(pe, MARKER_GUID), KlyTransform)->pos.x;
     KLY_EXPECT_NEAR(px1 - px0, 3.0, 1e-3); /* 3 m/s for a second */
     kly_runtime_destroy(rt);
+}
+
+/* ---- the New Project templates play out of the box ---- */
+
+static KlyEntity entity_named(KlyEcs *ecs, const char *name) {
+    uint32_t live = kly_entity_count(ecs), seen = 0;
+    for (uint32_t i = 1; seen < live && i < 1u << 20; i++) {
+        KlyEntity e = kly_entity_from_index(ecs, i);
+        if (!e) continue;
+        seen++;
+        const char *n = kly_entity_name(ecs, e);
+        if (n && strcmp(n, name) == 0) return e;
+    }
+    return 0;
+}
+
+/* Each template, saved as New Project writes it and played headless as
+ * klyto-player plays it: the player spawns at the player start and stands
+ * on the floor (a static box collider), the camera rig follows it (the
+ * view renders the rig's camera), crates rest on the floor and, when zig
+ * can build the project's scripts, the sample Spinner turns its box. */
+KLY_TEST_SLOW(editor_templates_play_out_of_the_box) {
+    static const KlyEditorTemplate tpls[] = { KLY_EDITOR_TEMPLATE_FIRST_PERSON, KLY_EDITOR_TEMPLATE_THIRD_PERSON };
+    bool zig = zig_runs();
+    if (!zig) fprintf(stderr, "    note: zig doesn't run here (set ZIG): the Spinner script isn't built\n");
+    for (uint32_t k = 0; k < KLY_ARRAY_COUNT(tpls); k++) {
+        EdT t;
+        edt_init(&t, k ? "template-third" : "template-first", 1280, 800, false);
+        KLY_REQUIRE(kly_editor_new_project(t.ed, "Game", t.dir, tpls[k]));
+        char root[600];
+        snprintf(root, sizeof root, "%s/Game", t.dir);
+        edt_fini(&t);
+        KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "",
+                                                               .build_modules = zig, .engine_include = engine_headers() });
+        KLY_REQUIRE(rt != NULL);
+        if (zig) KLY_EXPECT(kly_runtime_module(rt, KLY_SCRIPTS_MODULE) != 0);
+        KlyEntity player = kly_runtime_new_game(rt);
+        KLY_REQUIRE(player != 0);
+        KlyEcs *ecs = kly_runtime_ecs(rt);
+        /* at the start: the start's box stands on the floor (top at 0.5) */
+        const KlyTransform *pt = kly_get(ecs, player, KlyTransform);
+        KLY_EXPECT_NEAR(pt->pos.x, 64.0, 1e-3);
+        KLY_EXPECT_NEAR(pt->pos.y, 0.5, 1e-3);
+        KLY_EXPECT_NEAR(kly_get(ecs, player, KlyPlayer)->speed, k ? 4.0 : 5.0, 1e-6);
+        KLY_EXPECT(kly_has(ecs, player, KlyCharacterBody));
+        KlyEntity spinner = entity_named(ecs, "Spinner");
+        KLY_REQUIRE(spinner != 0);
+        KlyQuat spin0 = kly_get(ecs, spinner, KlyTransform)->rot;
+        kly_runtime_run_ticks(rt, 180); /* three seconds */
+        pt = kly_get(ecs, player, KlyTransform);
+        fprintf(stderr, "    %s: player at %.3f %.3f %.3f\n", k ? "third person" : "first person", (double)pt->pos.x,
+                (double)pt->pos.y, (double)pt->pos.z);
+        KLY_EXPECT_NEAR(pt->pos.y, 0.5, 0.05); /* standing on the floor, not through it */
+        KLY_EXPECT_EQ_INT(kly_get(ecs, player, KlyCharacterBody)->ground, 0); /* OnGround */
+        /* the crates rest on the floor too */
+        KlyEntity crate = entity_named(ecs, "Crate 1");
+        KLY_REQUIRE(crate != 0);
+        KLY_EXPECT_NEAR(kly_get(ecs, crate, KlyTransform)->pos.y, 1.0, 0.05);
+        /* the camera: the rig made real, following the player */
+        KlyEntity view = kly_entity_by_guid(ecs, KLY_RUNTIME_PLAYER_CAMERA_GUID);
+        KLY_REQUIRE(view != 0);
+        KLY_EXPECT(kly_has(ecs, view, KlyCameraBrain));
+        KlyQuat cam_rot;
+        KLY_EXPECT(kly_runtime_view_camera_rot(rt, player, &cam_rot)); /* view 0 renders the rig's camera */
+        const KlyVirtualCamera *vc = kly_get(ecs, kly_entity_by_guid(ecs, KLY_RUNTIME_PLAYER_VCAM_GUID), KlyVirtualCamera);
+        KLY_REQUIRE(vc != NULL);
+        KLY_EXPECT_EQ_U64(vc->follow, KLY_RUNTIME_PLAYER_GUID);
+        KlyVec3 cp = kly_get(ecs, kly_entity_by_guid(ecs, KLY_RUNTIME_PLAYER_VCAM_GUID), KlyTransform)->pos;
+        float eye = kly_v3_len(kly_v3_sub(cp, kly_v3_add(pt->pos, kly_v3(0, 1.6f, 0))));
+        fprintf(stderr, "    camera %.2f m from the eyes\n", (double)eye);
+        if (k) KLY_EXPECT(eye > 1.5f && eye < 6.0f); /* behind and above */
+        else KLY_EXPECT(eye < 0.05f);                /* at the eyes */
+        if (zig) {
+            /* the Spinner script runs on its box */
+            KlyQuat spin1 = kly_get(ecs, spinner, KlyTransform)->rot;
+            KLY_EXPECT(fabsf(spin1.y - spin0.y) > 0.05f || fabsf(spin1.w - spin0.w) > 0.05f);
+        }
+        kly_runtime_destroy(rt);
+    }
 }
