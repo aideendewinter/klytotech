@@ -229,7 +229,8 @@ KLY_TEST(terrain_runtime_jac_outdoors_has_terrain_under_every_zone) {
     KLY_EXPECT(cp.y > under && cp.y < under + 1.5f);
     kly_physics_shape_release(box);
     if (kly_runtime_renderer(rt)) {
-        /* looking north over the meadow: terrain below the horizon, foliage on it */
+        /* looking north over the meadow: terrain (or the pond's water) below
+         * the horizon, never the sky through a hole */
         enum { W = 160, H = 90 };
         uint8_t *px = kly_alloc(W * H * 4);
         kly_runtime_wait_resident(rt); /* captures show what is loaded */
@@ -238,10 +239,12 @@ KLY_TEST(terrain_runtime_jac_outdoors_has_terrain_under_every_zone) {
         for (int y = 0; y < H; ++y)
             for (int x = 0; x < W; ++x) {
                 const uint8_t *p = &px[(y * W + x) * 4];
-                if (y > H / 2 + 6) ground += p[1] > p[2];
+                if (y > H / 2 + 6) ground += !(p[2] > p[0] + 40);
                 if (y < 6) sky += p[2] > p[0] + 40;
             }
-        KLY_EXPECT(ground > (uint32_t)(W * (H / 2 - 6)) * 3 / 4);
+        if (ground <= (uint32_t)(W * (H / 2 - 6)) * 9 / 10)
+            fprintf(stderr, "    note: %u ground pixels of %u below the horizon\n", ground, (uint32_t)(W * (H / 2 - 6)));
+        KLY_EXPECT(ground > (uint32_t)(W * (H / 2 - 6)) * 9 / 10);
         KLY_EXPECT(sky > W * 3);
         const char *keep = getenv("KLY_EDITOR_SCREENSHOTS");
         if (keep && keep[0]) {
