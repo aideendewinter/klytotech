@@ -110,17 +110,27 @@ static void mean_rgb(const uint8_t *px, uint32_t y0, uint32_t y1, double out[3])
     for (int c = 0; c < 3; ++c) out[c] /= n;
 }
 
-static uint32_t bright(const uint8_t *px, uint32_t y0, uint32_t y1) {
+static float lum(const uint8_t *p) { return 0.2126f * p[0] + 0.7152f * p[1] + 0.0722f * p[2]; }
+
+/* Pixels of a lighter than the same pixel of b by more than `by` (8-bit
+ * luminance), and the brightest and mean luminance of each, for notes. */
+static uint32_t lighter(const uint8_t *a, const uint8_t *b, float by) {
     uint32_t n = 0;
-    for (uint32_t y = y0; y < y1; ++y)
-        for (uint32_t x = 0; x < W; ++x) {
-            const uint8_t *p = &px[((size_t)y * W + x) * 4];
-            n += p[0] > 200 && p[1] > 200 && p[2] > 200;
-        }
+    double ma = 0, mb = 0;
+    float xa = 0, xb = 0;
+    for (size_t i = 0; i < (size_t)W * H; ++i) {
+        float la = lum(&a[i * 4]), lb = lum(&b[i * 4]);
+        n += la - lb > by;
+        ma += la, mb += lb;
+        xa = fmaxf(xa, la), xb = fmaxf(xb, lb);
+    }
+    fprintf(stderr, "    note: luminance mean %.1f / %.1f, max %.0f / %.0f; %u pixels lighter by %.0f\n", ma / (W * H),
+            mb / (W * H), xa, xb, n, by);
     return n;
 }
 
 #define OCEAN "ocean level=0.0 wave_scale=1.0 { look clarity=6.0 foam=0.6 shore_foam=1.2 refraction=0.5 ripples=0.5; }\n"
+#define OCEAN_NO_FOAM "ocean level=0.0 wave_scale=1.0 { look clarity=6.0 foam=0.0 shore_foam=0.0 refraction=0.5 ripples=0.5; }\n"
 
 /* Looking out to sea from 3 m up: sky above the horizon, water below,
  * and the water's colour is the sea's (bluer than red), meeting the sky
@@ -146,13 +156,12 @@ KLY_TEST(water_render_ocean_reaches_the_horizon) {
     kly_free(px);
 }
 
-/* The lake's shore: with shore foam, white pixels line the waterline;
- * without, far fewer. */
+/* The lake's shore: the same view with and without foam (the same
+ * waves); with it, a band of pixels along the waterline is much lighter. */
 KLY_TEST(water_render_foam_lines_the_beach) {
     char root[512], root2[512];
     sea_project(rf_dir("water-foam", root, sizeof root), OCEAN);
-    sea_project(rf_dir("water-nofoam", root2, sizeof root2),
-                "ocean level=0.0 wave_scale=0.3 { look foam=0.0 shore_foam=0.0; }\n");
+    sea_project(rf_dir("water-nofoam", root2, sizeof root2), OCEAN_NO_FOAM);
     uint8_t *a = kly_alloc(W * H * 4), *b = kly_alloc(W * H * 4);
     /* from the lake's south bank, looking north over it, down a little */
     if (!frame(root, kly_v3(20, 5, 52), 0.0f, -18.0f, a)) {
@@ -163,9 +172,9 @@ KLY_TEST(water_render_foam_lines_the_beach) {
     KLY_REQUIRE(frame(root2, kly_v3(20, 5, 52), 0.0f, -18.0f, b));
     shot("water_foam", a, W, H);
     shot("water_nofoam", b, W, H);
-    uint32_t fa = bright(a, 0, H), fb = bright(b, 0, H);
-    fprintf(stderr, "    note: %u foam pixels, %u without foam\n", fa, fb);
-    KLY_EXPECT(fa > fb + 50);
+    uint32_t foam = lighter(a, b, 25.0f), back = lighter(b, a, 25.0f);
+    KLY_EXPECT(foam > 50);    /* the shore's foam */
+    KLY_EXPECT(foam > back * 4); /* not just the frames differing */
     kly_free(a);
     kly_free(b);
 }

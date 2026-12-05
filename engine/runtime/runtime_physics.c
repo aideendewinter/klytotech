@@ -479,6 +479,10 @@ static KlyVec3 char_water_move(KlyRuntime *rt, RtWorld *rw, RtCharacter *c, cons
             swim = true;
             float err = wi.depth - SWIM_FLOAT * height; /* > 0: too deep, rise */
             float vy = KLY_CLAMP(err * 3.0f, -2.0f, 2.0f) + wi.velocity.y;
+            /* touching a walkable bottom (a shore rising under the swimmer):
+             * never pressed down into it, so moving on climbs the slope and
+             * walks out once the water is shallow enough */
+            if (c->ch && kly_physics_character_ground(c->ch) == KLY_GROUND_ON_GROUND) vy = fmaxf(vy, 0.0f);
             move = kly_v3(move.x * SWIM_SPEED + wi.velocity.x * 0.5f, vy, move.z * SWIM_SPEED + wi.velocity.z * 0.5f);
         }
     }
