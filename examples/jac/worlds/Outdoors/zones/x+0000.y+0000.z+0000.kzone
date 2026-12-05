@@ -17,8 +17,12 @@ entity 5350631499571921666 {
 }
 entity 5350631499571921667 {
     KlyName name="pond_water"
-    KlyTransform { pos 32.0 -0.18 52.0; rot 0.0 0.0 0.0 1.0; scale 3.5 0.1 3.5; }
-    KlyStaticMesh asset=6295463499912750307 mesh=0 material=16386356422501305671
+    KlyTransform { pos 32.0 -0.95 52.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    KlyWater clarity=1.5 shore_foam=0.12 ripples=0.35 {
+        half_extents 7.0 0.75 7.0
+        shallow_color 0.16 0.24 0.12
+        deep_color 0.012 0.03 0.022
+    }
 }
 entity 5350631499571923456 {
     KlyName name="barrel"

@@ -20,7 +20,7 @@
  * Intended differences (the walkthrough says so too): the terrain's
  * heights and paint and the scattered foliage are the reader's own; the
  * example has more furniture (and the art packs' props), a swing door, and
- * a pond shader that also ripples; asset and entity GUIDs are new.
+ * and asset and entity GUIDs are new.
  *
  * Play and Build Game run this executable again as their child process
  * (the entries "play_child_entry" and "build_child_entry"). */
@@ -1020,11 +1020,14 @@ static void ch3_outdoors(Tut *u) {
     KLY_EXPECT(kly_editor_save(ed));
     uint64_t water = kly_editor_material_new(ed, "materials/pond_water.kmat");
     KLY_REQUIRE(water);
-    /* the pond: the kit's pond tile flattened into a sheet */
-    KlyEntity sheet = drop(u, "kit/pond.gltf", "pond_water", kly_v3(32, -0.18f, 52), 0, 1);
-    inspect(u, sheet, "KlyTransform { pos 32.0 -0.18 52.0; rot 0.0 0.0 0.0 1.0; scale 3.5 0.1 3.5; }");
-    KLY_EXPECT(kly_editor_assign_material(ed, sheet, water));
-    u->pond = guid_of(u, sheet);
+    /* the pond: a water volume whose top is at -0.2 (Add Component > Water) */
+    KlyEntity pool = kly_editor_create_entity(ed, "pond_water", kly_v3(32, -0.95f, 52));
+    KLY_REQUIRE(pool);
+    transform(u, pool, kly_v3(32, -0.95f, 52), 0, 1);
+    inspect(u, pool,
+            "KlyWater clarity=1.5 shore_foam=0.12 ripples=0.35 { half_extents 7.0 0.75 7.0; shallow_color 0.16 0.24 0.12; "
+            "deep_color 0.012 0.03 0.022; }");
+    u->pond = guid_of(u, pool);
     KLY_EXPECT(kly_editor_save(ed));
     map_asset(u, "materials/pond_water.kgraph");
     map_asset(u, "materials/pond_water.kmat");
