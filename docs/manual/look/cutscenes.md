@@ -222,7 +222,7 @@ past it.
 :::
 
 :::shot look-cutscenes-timeline-inspector
-The Timeline panel on the greeting timeline with the camera clip selected: its inspector on the right (start, duration, ease in and out with their curves, camera) and the Director bindings below it, brain bound to main_camera and greeter to the greeter
+The Timeline panel on the example's intro timeline with its camera clip selected: its inspector on the right (start, duration, ease in and out with their curves, camera) and the Director bindings below it, brain bound to main_camera and greeter to the greeter
 caption: A clip's inspector and the director's bindings.
 :::
 
