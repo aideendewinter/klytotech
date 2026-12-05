@@ -149,6 +149,10 @@ typedef struct KlyEditorDesc {
     /* Where New Project suggests creating projects; NULL = the user's
      * Documents folder + "/Klytotech Projects" (home if there is none). */
     const char *projects_dir;
+    /* A mixer whose device the host has opened (kly/audio.h): previews
+     * play their sounds through it (the Effects panel's cues). NULL =
+     * silent. */
+    struct KlyAudio *audio;
 } KlyEditorDesc;
 
 KlyEditor *kly_editor_create(const KlyEditorDesc *desc);
