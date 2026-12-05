@@ -586,14 +586,94 @@ bool crease_disp_near(const CreaseDisp *cd, KlyVec3 p, float reach);
  * against the rest grid with every triangle displaced). */
 KlyVec3 crease_push_disp(CreaseDisp *cd, const CharPose *ps, const MorphDisp *md, const CharBind *bd, float gap0, KlyVec3 p);
 
+/* ---- implicit hair masses (char_hairfield.c) ----
+ *
+ * A mass as the zero set of a field: the caller's base layer (signed,
+ * distance-like, < 0 inside) united smoothly with lock strokes (sweeps of a
+ * rounded section along a centre line), meshed by dual contouring on a
+ * grid of columns out of the skin, so locks can pass over one another and
+ * curl under, and what leaves the mass grows out of it without a crease. */
+#define HF_SEC_A 0.65f /* the section's norm: this much the ellipse's, the rest the squircle's */
+typedef struct HfRing {
+    KlyVec3 p, x, y;  /* centre; the section's axes (across, out of the mass) */
+    float hw, ht, hb; /* half width; half thickness over and under the centre */
+} HfRing;
+typedef struct HfStroke {
+    uint32_t first, n; /* its rings in HairField.ring */
+    uint32_t tag;      /* the caller's */
+} HfStroke;
+typedef struct HfSeg {
+    uint32_t stroke, a, b; /* rings a and b (a == b: a single ring, an ellipsoid) */
+} HfSeg;
+/* What dominates the field at a point: the nearest stroke (-1 none), its
+ * segment's first ring and the place along it, the section's coordinates
+ * there (-1..1 on the surface: across, out), and the base's share. */
+typedef struct HfHit {
+    int32_t stroke;
+    uint32_t ring;
+    float t, across, out;
+    float base_w;
+} HfHit;
+typedef struct HairField {
+    KlyVec(HfRing) ring;
+    KlyVec(HfStroke) stroke;
+    float k_lock, k_base; /* the smooth unions' widths: strokes together, strokes with the base */
+    float margin;         /* values are exact below this (metres), at least it above */
+    float (*base)(const void *ctx, KlyVec3 p);
+    const void *ctx;
+    /* the segments by cell (hf_prepare) */
+    KlyVec(HfSeg) segs;
+    U32Vec list;
+    uint32_t *start;
+    KlyVec3 lo;
+    float cell;
+    int nx, ny, nz;
+} HairField;
+void hf_init(HairField *f);
+void hf_free(HairField *f);
+uint32_t hf_add_stroke(HairField *f, const HfRing *r, uint32_t n, uint32_t tag);
+/* After the strokes are added and before evaluating. */
+void hf_prepare(HairField *f);
+float hf_eval(const HairField *f, KlyVec3 p);
+float hf_eval_info(const HairField *f, KlyVec3 p, KlyVec3 *grad, HfHit *hit);
+/* The section's radius scale in direction (c, s) of its unit axes: its
+ * point there is (c, s) times it (sculpt_lock_mesh's rings, the strokes'
+ * surface). */
+float hf_section_scale(float c, float s);
+/* Columns: each a point on the skin and the way out, nx by ny row-major
+ * (ok: the column exists); layer z at z0 + z dz along it, evaluated up to
+ * ztop (above: outside). An edge is meshed when one of its ends is at
+ * keep_z or above (deeper: under the skin). */
+typedef struct HfGrid {
+    int nx, ny, nz;
+    float z0, dz;
+    const KlyVec3 *s, *d;
+    const uint8_t *ok;
+    const int16_t *ztop;
+    int keep_z;
+} HfGrid;
+typedef struct HfCell {
+    uint16_t c[3];
+} HfCell;
+typedef struct HfMesh {
+    Vec3Vec p, n;           /* vertices, their normals (the field's) */
+    KlyVec(HfCell) cell;    /* each vertex's cell */
+    U32Vec tri, tri_lod[2]; /* facing out; levels 1 and 2 over the same vertices */
+} HfMesh;
+void hf_mesh(const HairField *f, const HfGrid *g, struct KlyJobSystem *jobs, HfMesh *out);
+void hf_mesh_free(HfMesh *m);
+
 /* ---- sculpted hair (char_sculpt.c) ----
  *
- * Hair as sculpted stylized forms: a mass over the scalp (one continuous
- * surface, lock ridges carved into it along the growth field) and free
- * locks (tapered sweeps with a flattened section) where the hair leaves
- * the scalp: tips past the hairline, flyaways, long hair's hanging locks.
- * Every vertex carries the hair shader's data (CharPart.col) and the
- * strands' direction (CharPart.dir). */
+ * Hair as sculpted stylized forms: a mass over the scalp (the zero set of
+ * a field of lock strokes over a base layer, char_hairfield.c, so locks
+ * lie over one another and curl under) and free locks (tapered sweeps
+ * with a rounded, flattened section) where the hair leaves the scalp:
+ * tips past the hairline, flyaways, long hair's hanging locks. A free
+ * lock's first rings are strokes of the mass's field too, so it grows out
+ * of the mass with a fillet; its sweep starts just inside, where the two
+ * surfaces are one. Every vertex carries the hair shader's data
+ * (CharPart.col) and the strands' direction (CharPart.dir). */
 #define SCULPT_PTS 28
 #define SCULPT_SIDES 8
 typedef struct SculptLock {
@@ -605,9 +685,19 @@ typedef struct SculptLock {
     float flat;                           /* the underside's depth, of ht (1: as deep as the top) */
     float value, shift;                   /* painted value, highlight shift: -1..1 */
     uint32_t seed;
+    /* the last ring that is part of the mass's field (0: none): the sweep
+     * starts a ring before it (sculpt_lock_first), inside the mass */
+    int join;
 } SculptLock;
+/* The first ring a lock's sweep meshes. */
+static inline int sculpt_lock_first(const SculptLock *l) { return l->join > 0 ? KLY_MIN(l->join - 1, l->n - 2 > 0 ? l->n - 2 : 0) : 0; }
 /* Vertices sculpt_lock_mesh appends for a lock (rings and two ends). */
-static inline uint32_t sculpt_lock_verts(const SculptLock *l) { return (uint32_t)l->n * SCULPT_SIDES + 2; }
+static inline uint32_t sculpt_lock_verts(const SculptLock *l) { return (uint32_t)(l->n - sculpt_lock_first(l)) * SCULPT_SIDES + 2; }
+/* Each ring's direction along the lock and its section's axes (across,
+ * out), as its sweep and its field strokes take them. */
+void sculpt_lock_frames(const SculptLock *l, KlyVec3 *T, KlyVec3 *X, KlyVec3 *Y);
+/* Its rings first .. last (inclusive) as rings of a field's stroke. */
+uint32_t sculpt_lock_rings(const SculptLock *l, int first, int last, HfRing *out);
 /* A lock's surface appended to out (bone 0, col and dir filled). */
 void sculpt_lock_mesh(CharPart *out, const SculptLock *l);
 /* Its vertices' positions alone (sculpt_lock_verts of them, in the same
@@ -815,7 +905,12 @@ struct HairSculpt {
     SculptLockVec locks;   /* free locks on the head */
     SculptLockVec tips;    /* small ones (tips, lifted ends: "hair.tips", left out far away) */
     SculptLockVec hanging; /* long hair's hanging locks (the strand rig follows them) */
+    SculptLockVec designed; /* the cut's designed locks (in the mass's field, meshed with it) */
     float fall_y;          /* where long hair leaves the scalp */
+    /* the mass's field (strokes, the base layer's table in field_base):
+     * kept after the build */
+    HairField field;
+    struct SculptBase *field_base;
     /* the scalp's rays (they depend on the base alone): kept from build to
      * build of the same base */
     struct ScalpGrid *grid;
@@ -825,6 +920,17 @@ void hair_sculpt_free(HairSculpt *s);
 /* The sculpted hair of a style on the template, replacing out's (a
  * zeroed or earlier built one); false when it has none. */
 bool hair_sculpt_build(const CharBase *b, const KlyCharHair *h, struct KlyJobSystem *jobs, HairSculpt *out);
+/* The mass's field at p (template; < 0 inside), after a build. */
+float hair_sculpt_field(const HairSculpt *s, KlyVec3 p);
+/* A ponytail's guide (HAIR_PTS points, template), as the strand rig grows
+ * it; false when it finds no root. */
+bool hair_ponytail_guide(const CharBody *bd, const KlyCharHair *h, KlyVec3 *pts);
+/* A ponytail's tail: HAIR_TAIL_LOCKS sculpted locks bundled round its
+ * guide (radius R0 at its fullest), each ring's place along the guide
+ * (gs, points 0 .. HAIR_PTS - 1); their first rings join the mass. */
+#define HAIR_TAIL_LOCKS 6
+void hair_tail_shapes(const KlyVec3 *guide, float R0, SculptLock *out, float (*gs)[SCULPT_PTS]);
+float hair_tail_radius(const KlyCharHair *h);
 
 /* Parts made at bake time from the pose. */
 /* gaze: KlyCharEyes.gaze (0 level .. 1 lowered by CHAR_GAZE_DOWN) */
