@@ -1,0 +1,39 @@
+celestial world="sphere" seed=1 heading=0.0 noon=0.5 moonlight=0.02 home_x=0.0 home_z=0.0 {
+    sphere earth=#true latitude=51.4769 longitude=0.0 axial_tilt=23.44 year_days=0.0
+    calendar kind="gregorian" day_seconds=86400.0 utc_offset=0.0 first_year=0 leap_every=0 leap_days=0 intercalary_min=0 intercalary_max=0 intercalary="" {
+        unit "hour" 24
+        unit "minute" 60
+        unit "second" 60
+        month "January" 31
+        month "February" 28
+        month "March" 31
+        month "April" 30
+        month "May" 31
+        month "June" 30
+        month "July" 31
+        month "August" 31
+        month "September" 30
+        month "October" 31
+        month "November" 30
+        month "December" 31
+    }
+    clock rate=1.0 year=2024 month=6 day=21 hour=12.0
+    sun "Sun" temperature=5778.0 intensity=1.0 diameter=0.53 limb=0.6 corona=0.3 spots=0.0 shadows=#true tide=0.46 along=0.0 across=0.0 orbit=0.0 {
+        tint 1.0 1.0 1.0
+    }
+    lattice off=#true spacing=39000000.0 row_spacing=0.0 height=400000.0 speed=0.0 size_variation=0.0 temperature_min=0.0 temperature_max=0.0 companion_chance=0.0 companion_offset=0.0 visible=5 tide=0.0 {
+        look temperature=5778.0 intensity=1.0 diameter=0.53 limb=0.6 corona=0.3 spots=0.0 {
+            tint 1.0 1.0 1.0
+        }
+        companion temperature=0.0 intensity=0.6 diameter=0.35 limb=0.0 corona=0.0 spots=0.0 {
+            tint 1.0 1.0 1.0
+        }
+    }
+    moon "Moon" earth=#true orbit="path" radius=0.0 heading=0.0 period=29.53 period_max=0.0 phase=0.0 inclination=5.1 node_period=0.0 retrograde=0.0 vanish=0.0 hide_from=0.0 hide_to=0.0 diameter=0.52 albedo=0.12 tide=1.0 tide_max=0.0 lumps=0.0 maria=6 seed=1 spin=0.0 {
+        tint 1.0 1.0 1.0
+        shape 1.0 1.0 1.0
+        center 0.0 0.0 0.0
+    }
+    stars kind="catalogue" brightness=1.0 limit=6.5 density=0.2 twinkle=0.3 seed=1 rotation_period=-1.0 axis_azimuth=0.0 axis_elevation=0.0 drift=0.0
+    tides amplitude=0.5 mean=0.0
+}

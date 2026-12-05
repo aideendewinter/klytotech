@@ -19,9 +19,9 @@ and add one `@import` line to the `modules` tuple in `build.zig`.
 
 Module dependency order (a module may only include headers of modules to its left):
 
-`core → procgen → ecs → graph → world → stream / tiles / terrain / save / agents / settings → physics → platform / assets / audio → rhi → render → anim → character / portal / shift → camera → timeline → ui → text → module / charui → shadergraph → runtime → editor`
+`core → procgen → celestial → ecs → graph → world → stream / tiles / terrain / save / agents / settings → physics → platform / assets / audio → rhi → render → anim → character / portal / shift → camera → timeline → ui → text → module / charui → shadergraph → runtime → editor`
 
-(`procgen` depends on core only: deterministic generators of textures and meshes that terrain and asset cooking use; `graph` depends on core only, so animation can compile its `animation` graph type; `shadergraph` sits after `module`, whose process runner starts slangc.)
+(`procgen` depends on core only: deterministic generators of textures and meshes that terrain and asset cooking use; `celestial` depends on core only too: calendars, suns, moons, stars and tides as functions of time, which render draws and runtime and scripts query; `graph` depends on core only, so animation can compile its `animation` graph type; `shadergraph` sits after `module`, whose process runner starts slangc.)
 
 ## C style
 
