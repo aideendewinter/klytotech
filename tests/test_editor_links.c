@@ -207,9 +207,9 @@ KLY_TEST(editor_links_add_portal) {
 }
 
 /* Two portals linked within the Entrance Hall show the hall through each
- * other in the viewport: the runtime's portal renderer draws their views
- * (the example's portal to the Meadow, in another world, shows the
- * fallback colour). */
+ * other in the viewport: the runtime's portal renderer draws their views.
+ * (The example's portal to the Meadow, in another world, has its exit end
+ * among the surfaces too: see the next test.) */
 KLY_TEST(editor_links_viewport_draws_portal_views) {
     EdT t;
     edt_init(&t, "links_view", 1280, 800, true);
@@ -237,7 +237,8 @@ KLY_TEST(editor_links_viewport_draws_portal_views) {
         if (i) KLY_EXPECT(sc->portals.data[i - 1].guid < s->guid);
         if (s->guid == ga) KLY_EXPECT_EQ_U64(s->partner, gb);
         mine += s->guid == ga || s->guid == gb;
-        KLY_EXPECT(s->flags & KLY_PORTAL_SOURCE);
+        if (s->world == kly_editor_world(t.ed)) KLY_EXPECT(s->flags & KLY_PORTAL_SOURCE);
+        else KLY_EXPECT(!(s->flags & KLY_PORTAL_SOURCE)); /* another world's exit end */
     }
     KLY_EXPECT_EQ_INT(mine, 2);
     if (t.rhi) {
@@ -259,25 +260,23 @@ KLY_TEST(editor_links_viewport_draws_portal_views) {
  * the hall's portal from it, as the game does, instead of a flat colour.
  * The Meadow stays out of the viewport itself, can't be picked, and
  * leaves the project unsaved-free. */
-KLY_TEST(editor_links_viewport_draws_a_portal_into_another_world) {
-    EdT t;
-    edt_init(&t, "links_view_world", 1280, 800, true);
+static void portal_into_another_world(EdT *t) {
     char root[600];
-    jac_root(&t, root, sizeof root);
-    KLY_REQUIRE(kly_editor_open_project(t.ed, root));
-    kly_editor_assets_wait(t.ed);
-    KLY_REQUIRE(kly_editor_set_active_zone(t.ed, "Main", kly_iv3(0, 0, 0)));
-    edt_frames(&t, 3);
-    KlyProject *p = kly_editor_project(t.ed);
+    jac_root(t, root, sizeof root);
+    KLY_REQUIRE(kly_editor_open_project(t->ed, root));
+    kly_editor_assets_wait(t->ed);
+    KLY_REQUIRE(kly_editor_set_active_zone(t->ed, "Main", kly_iv3(0, 0, 0)));
+    edt_frames(t, 3);
+    KlyProject *p = kly_editor_project(t->ed);
     KlyWorld *outdoors = kly_project_world(p, "Outdoors");
     KLY_REQUIRE(outdoors);
     KlyZoneKey meadow = kly_world_zone_at_cell(outdoors, kly_iv3(0, 0, 0));
     KLY_REQUIRE(meadow);
-    EdResident *r = ed_zones_find(t.ed, meadow);
+    EdResident *r = ed_zones_find(t->ed, meadow);
     KLY_REQUIRE(r);
     KLY_EXPECT(r->foreign && r->loaded);
     /* in the scene as another world's zone, with something to draw */
-    const EdScene *sc = &t.ed->scene;
+    const EdScene *sc = &t->ed->scene;
     bool found = false;
     for (uint32_t i = 0; i < sc->zones.len; i++) {
         const EdSceneZone *z = &sc->zones.data[i];
@@ -295,22 +294,28 @@ KLY_TEST(editor_links_viewport_draws_a_portal_into_another_world) {
         if (s->guid == MEADOW_PORTAL) exit = s->world == outdoors && !(s->flags & KLY_PORTAL_SOURCE);
     }
     KLY_EXPECT(src && exit);
-    KLY_EXPECT_EQ_INT(kly_editor_unsaved(t.ed, NULL), 0);
-    if (t.rhi) {
+    KLY_EXPECT_EQ_INT(kly_editor_unsaved(t->ed, NULL), 0);
+    if (t->rhi) {
         /* in front of the hall's portal (at 10, 0.2, 20; the model faces +Z), looking at it */
-        t.ed->vp.cam.pos = kly_v3(10, 1.6f, 23);
-        t.ed->vp.cam.yaw = 0.0f;
-        t.ed->vp.cam.pitch = 0.0f;
-        edt_frames(&t, 4);
-        EdSceneGpuStats st = ed_scene_gpu_stats(ed_gpu_scene(t.ed->gpu));
+        t->ed->vp.cam.pos = kly_v3(10, 1.6f, 23);
+        t->ed->vp.cam.yaw = 0.0f;
+        t->ed->vp.cam.pitch = 0.0f;
+        edt_frames(t, 4);
+        EdSceneGpuStats st = ed_scene_gpu_stats(ed_gpu_scene(t->ed->gpu));
         KLY_EXPECT(st.portal_views >= 1);
-        edt_shot(&t, "links_viewport_portal_other_world");
+        edt_shot(t, "links_viewport_portal_other_world");
     }
     /* another active zone without such a portal lets the Meadow go */
-    KLY_REQUIRE(kly_editor_set_active_zone(t.ed, "Outdoors", kly_iv3(0, 0, 0)));
-    edt_frames(&t, 2);
-    r = ed_zones_find(t.ed, meadow);
+    KLY_REQUIRE(kly_editor_set_active_zone(t->ed, "Outdoors", kly_iv3(0, 0, 0)));
+    edt_frames(t, 2);
+    r = ed_zones_find(t->ed, meadow);
     KLY_EXPECT(r && !r->foreign); /* now the zone being edited */
+}
+
+KLY_TEST(editor_links_viewport_draws_a_portal_into_another_world) {
+    EdT t;
+    edt_init(&t, "links_view_world", 1280, 800, true);
+    portal_into_another_world(&t); /* its REQUIREs return here, so the editor is freed either way */
     edt_fini(&t);
 }
 

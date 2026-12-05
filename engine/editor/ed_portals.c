@@ -721,6 +721,8 @@ static int key_cmp(const void *a, const void *b) {
 void ed_portal_foreign_zones(KlyEditor *ed, EdZoneKeyVec *out) {
     kly_vec_clear(out);
     if (!ed->project || !ed->zones.world) return;
+    /* zones may have loaded since this frame's index (ed_zones_refresh) */
+    if (ed->portals) ed->portals->index_frame = 0;
     index_rebuild(ed);
     EdPortalLinkVec links = { 0 };
     ed_portal_links(ed, &links);
