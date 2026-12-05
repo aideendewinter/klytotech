@@ -4,6 +4,7 @@
 #include "kly/fs.h"
 #include "kly/log.h"
 
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -111,6 +112,34 @@ void kly_shift_fx_blend(const KlyShiftFx *fx, float u, KlyShiftBlend *out) {
     }
     out->shake = kly_shift_fx_eval(fx, "shake", u, 0.0f);
     out->fov_offset_deg = kly_shift_fx_eval(fx, "fov", u, 0.0f);
+}
+
+/* Smooth noise in -1..1 over x from hashed integer points (axis picks the
+ * sequence): the same x always gives the same value. */
+static float shake_noise(double x, uint32_t axis) {
+    double f = floor(x);
+    int64_t i = (int64_t)f;
+    float u = (float)(x - f);
+    float v[2];
+    for (int k = 0; k < 2; ++k) {
+        uint64_t key[2] = { (uint64_t)(i + k), axis };
+        v[k] = (float)(kly_hash_bytes(key, sizeof key, 0x7368616b65ull) >> 40) / (float)(1u << 24) * 2.0f - 1.0f;
+    }
+    u = u * u * (3.0f - 2.0f * u);
+    return v[0] + (v[1] - v[0]) * u;
+}
+
+#define FX_SHAKE_DEG 1.5f
+#define FX_SHAKE_HZ 14.0
+void kly_shift_fx_camera(const KlyShiftBlend *b, double seconds, double *fov_deg, KlyQuat *rot) {
+    if (fov_deg) *fov_deg = KLY_CLAMP(*fov_deg + b->fov_offset_deg, 1.0, 179.0);
+    if (b->shake == 0 || !rot) return;
+    double x = seconds * FX_SHAKE_HZ;
+    float a = b->shake * FX_SHAKE_DEG * KLY_DEG2RAD;
+    float pitch = shake_noise(x, 0) * a, yaw = shake_noise(x, 1) * a, roll = shake_noise(x, 2) * a * 0.5f;
+    KlyQuat q = kly_quat_mul(kly_quat_axis_angle(kly_v3(0, 1, 0), yaw),
+                             kly_quat_mul(kly_quat_axis_angle(kly_v3(1, 0, 0), pitch), kly_quat_axis_angle(kly_v3(0, 0, 1), roll)));
+    *rot = kly_quat_norm(kly_quat_mul(*rot, q));
 }
 
 /* ---- parsing ------------------------------------------------------------------------- */

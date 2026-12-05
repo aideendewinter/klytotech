@@ -179,7 +179,7 @@ compile error.
 | `on_destroy(s, self)` | The component or its entity goes away, or its zone unloads. | `OnDestroy` |
 | `on_trigger_enter/stay/exit(s, self, other)` | A sensor and something else start, keep, stop touching. | `OnTrigger...` |
 | `on_collision_enter/stay/exit(s, self, c)` | Solid contact: `c->other`, `c->point`, `c->normal`. | `OnCollision...` |
-| `on_shift(s, self, ev)` | A world shift starts, passes one of its effect's cues, or ends ([Author a world shift](worlds/shifts)). | |
+| `on_shift(s, self, ev)` | A world shift starts, passes one of its effect's cues, or ends ([Author a world shift](worlds/shifts)). A script can also look at the same events in its update with `kly_shift_tick_event(s, i, &ev)`. | |
 
 Every script also gets an **Enabled** checkbox in the Inspector
 (`self->enabled` in code): clear it and the script's updates stop.

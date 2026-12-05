@@ -118,6 +118,14 @@ bool kly_editor_effect_save(KlyEditor *ed);
 void kly_editor_effect_preview(KlyEditor *ed, bool on, float u);
 /* The blend the viewport previews this frame (false when off). */
 bool kly_editor_effect_preview_blend(const KlyEditor *ed, float *u, float *t);
+/* What the preview does to the viewport's camera this frame, as the game
+ * does to its own: degrees added to the field of view (the "fov" curve)
+ * and the shake's turn, applied after the camera's rotation (the "shake"
+ * curve; identity without one). False when off. */
+bool kly_editor_effect_preview_camera(const KlyEditor *ed, float *fov_offset_deg, KlyQuat *shake);
+/* Cues the preview has passed since it started (each time it loops), and
+ * the last one's name: their sounds play through KlyEditorDesc.audio. */
+uint32_t kly_editor_effect_preview_cues(const KlyEditor *ed, const char **last);
 
 /* ---- places: KLY_POINT and KLY_HALF_EXTENTS fields ---- */
 

@@ -482,6 +482,18 @@ bool kly_runtime_ui_options_open(const KlyRuntime *rt) { return rt->ui && rt->ui
  * styled by the project's sheets like any. on-click="credits.close"
  * closes it, as do Escape and gamepad back. */
 
+/* Licences whose terms ask for an acknowledgement in a product's
+ * documentation (the others ask only for their notice beside it, which
+ * Build Game's licenses/third-party/ ships): the FreeType License. */
+static const char *const k_engine_credits[] = {
+    "Portions of this software are copyright \xc2\xa9 2026 The FreeType Project (https://freetype.org). All rights reserved.",
+};
+
+const char *const *kly_engine_credit_lines(uint32_t *count) {
+    if (count) *count = KLY_ARRAY_COUNT(k_engine_credits);
+    return k_engine_credits;
+}
+
 static bool credits_name(const char *n) {
     return !strncmp(n, "CREDITS", 7) || !strncmp(n, "LICENSE", 7) || !strncmp(n, "LICENCE", 7) || !strncmp(n, "NOTICE", 6);
 }
@@ -527,10 +539,12 @@ static void credits_kui(RtUi *ui, KlyStrBuf *out) {
         kly_kdl_arg(&doc, n, kly_kdl_str(&doc, name));
         kly_kdl_prop(&doc, n, "class", kly_kdl_str(&doc, "credits-project"));
     }
+    bool engine_has[KLY_ARRAY_COUNT(k_engine_credits)] = { 0 };
     kly_vec_foreach(char *, f, &files) {
         size_t size = 0;
         char *text = kly_fs_read(*f, &size);
         if (!text) continue;
+        for (uint32_t i = 0; i < KLY_ARRAY_COUNT(k_engine_credits); i++) engine_has[i] |= strstr(text, k_engine_credits[i]) != NULL;
         KlyStr fname = kly_path_filename(kly_str(*f));
         char heading[128];
         snprintf(heading, sizeof heading, "%.*s", KLY_STR_ARG(fname));
@@ -554,6 +568,14 @@ static void credits_kui(RtUi *ui, KlyStrBuf *out) {
             if (end >= text + size) break;
         }
         kly_free(text);
+    }
+    /* the acknowledgements the engine's libraries ask for, unless a file
+     * above carries them already (a game build's credits do) */
+    for (uint32_t i = 0; i < KLY_ARRAY_COUNT(k_engine_credits); i++) {
+        if (engine_has[i]) continue;
+        n = kly_kdl_add(&doc, root, "text");
+        kly_kdl_arg(&doc, n, kly_kdl_str(&doc, k_engine_credits[i]));
+        kly_kdl_prop(&doc, n, "class", kly_kdl_str(&doc, "credits-body"));
     }
     n = kly_kdl_add(&doc, root, "text");
     kly_kdl_arg(&doc, n, kly_kdl_str(&doc, "Made with Klytotech"));

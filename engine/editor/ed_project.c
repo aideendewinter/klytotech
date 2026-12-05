@@ -368,7 +368,12 @@ static void apply_template(KlyEditor *ed, KlyEditorTemplate tpl) {
     rig->distance = fps ? 0.0f : 3.5f;
     rig->target = player;
     kly_get_mut(ecs, player, KlyPlayerStart)->camera = cam; /* re-fetched: adds moved the entity */
-    /* Crates to push around: dynamic boxes resting on the floor. */
+    /* Crates to push around: dynamic boxes resting on the floor, light
+     * and slippery enough that walking into one pushes it: the player's
+     * push is at most 100 N (KlyCharacterDesc.max_strength), the floor's
+     * friction on 8 kg at friction 0.4 (combined with the floor's 0.8:
+     * their geometric mean, 0.57) about 44 N. At 20 kg and 0.6 it was
+     * 136 N, and the crates didn't move. */
     for (int i = 0; i < 3; i++) {
         char nm[32];
         snprintf(nm, sizeof nm, "Crate %d", i + 1);
@@ -376,8 +381,8 @@ static void apply_template(KlyEditor *ed, KlyEditorTemplate tpl) {
         kly_ensure(ecs, c, KlyStaticMesh)->asset = ED_SHAPE_CRATE_GUID;
         KlyRigidBody *rb = kly_ensure(ecs, c, KlyRigidBody);
         rb->motion = KLY_MOTION_DYNAMIC;
-        rb->mass = 20;
-        rb->friction = 0.6f;
+        rb->mass = 8;
+        rb->friction = 0.4f;
         rb->gravity_factor = 1;
         rb->allow_sleeping = true;
         KlyCollider *cc = kly_ensure(ecs, c, KlyCollider);
@@ -443,6 +448,7 @@ static void begin_project(KlyEditor *ed, const char *root) {
     ed_recents_touch(ed, kly_project_name(ed->project), root);
     ed->modules = ed_modules_create(ed); /* built in the background; zones keep their data meanwhile */
     ed_input_open(ed); /* before the ledger: input.kdl is one of the editor's files */
+    ed_player_settings_open(ed); /* settings.default, likewise */
     ed_files_open(ed); /* the baseline zones are loaded against (ed_files.c) */
     KlyZoneKey start = kly_project_start_zone(ed->project);
     KlyWorld *w = NULL;
@@ -615,6 +621,7 @@ void kly_editor_close_project(KlyEditor *ed) {
     ed_tileset_free(ed);
     ed_settings_free(ed); /* after the undo history (deleted worlds' commands) */
     ed_input_close(ed);
+    ed_player_settings_close(ed);
     ed_material_close(ed);
     ed_ui_close(ed);
     ed_gpu_set_assets(ed->gpu, NULL, 0); /* the renderer's zones go before the database */

@@ -141,6 +141,22 @@ void ed_zones_refresh(KlyEditor *ed) {
             continue;
         add_resident((void *)&want, k, a, KLY_EDITOR_TIER_LOD);
     }
+    /* Zones of other worlds the active world's portals open onto: loaded
+     * read-only for their views (the game streams them in through the
+     * portal the same way). */
+    EdZoneKeyVec foreign = { 0 };
+    ed_portal_foreign_zones(ed, &foreign);
+    kly_vec_foreach(KlyZoneKey, k, &foreign) {
+        KlyWorld *fw = NULL;
+        if (!kly_project_zone_resolve(ed->project, *k, &fw) || !fw || fw == w) continue;
+        bool have = false;
+        kly_vec_foreach(EdResident, x, &want) have |= x->key == *k;
+        if (have) continue;
+        kly_vec_push(&want, ((EdResident){ .key = *k, .anchor = kly_world_zone_anchor(fw, *k), .tier = KLY_EDITOR_TIER_FULL,
+                                           .foreign = true }));
+    }
+    zs->foreign_seen = kly_hash_bytes(foreign.data, foreign.len * sizeof(KlyZoneKey), 0x666f72u);
+    kly_vec_free(&foreign);
     /* Carry over load state; keep dirty zones loaded. */
     kly_vec_foreach(EdResident, old, &zs->resident) {
         EdResident *n = NULL;
@@ -336,6 +352,14 @@ void ed_zones_rebake(KlyEditor *ed, KlyZoneKey key) {
 /* One HLOD bake per frame from the queue (background work, never blocks
  * editing): the zone's content is merged and simplified. */
 void ed_zones_update(KlyEditor *ed) {
+    /* links made, removed or moved since: the foreign zones follow */
+    if (ed->zones.world && !(ed->frame_index % 30)) {
+        EdZoneKeyVec foreign = { 0 };
+        ed_portal_foreign_zones(ed, &foreign);
+        uint64_t h = kly_hash_bytes(foreign.data, foreign.len * sizeof(KlyZoneKey), 0x666f72u);
+        kly_vec_free(&foreign);
+        if (h != ed->zones.foreign_seen) ed_zones_refresh(ed);
+    }
     uint32_t q = 0;
     EdResident *next = NULL;
     kly_vec_foreach(EdResident, r, &ed->zones.resident) {

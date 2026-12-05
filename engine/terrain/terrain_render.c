@@ -1317,7 +1317,7 @@ static DrawVec *build_list(KlyTerrainRenderer *r, KlyTerrain *t, const KlyTerrai
             uint32_t nlods = kly_foliage_type_distances(ft, dist);
             if (mesh) nlods = mesh->lods;
             float far = KLY_MIN(dist[2], view_far);
-            bool small = !mesh && (shape == KLY_FOLIAGE_GRASS || shape == KLY_FOLIAGE_FLOWER);
+            bool small = !mesh && (shape == KLY_FOLIAGE_GRASS || shape == KLY_FOLIAGE_FLOWER || shape == KLY_FOLIAGE_REED);
             uint32_t pass_lods = pass == LIST_MAIN ? nlods : KLY_MIN(nlods, small ? 1u : 2u);
             if (pass_lods < nlods) far = KLY_MIN(far, dist[pass_lods - 1]);
             float sz = ft->size * ft->max_scale;

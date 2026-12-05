@@ -132,6 +132,13 @@ typedef struct KlyShiftBlend {
  * are filled by the shift system). */
 void kly_shift_fx_blend(const KlyShiftFx *fx, float u, KlyShiftBlend *out);
 
+/* A blend's camera curves applied to a view: the field of view (degrees,
+ * the "fov" curve added, kept within 1..179) and the rotation turned by the
+ * "shake" curve, up to 1.5 degrees per unit, from smooth noise over
+ * `seconds` (the same time always shakes the same way). The game and the
+ * Effects panel's preview both use it. */
+void kly_shift_fx_camera(const KlyShiftBlend *b, double seconds, double *fov_deg, KlyQuat *rot);
+
 KLY_EXTERN_C_END
 
 #endif

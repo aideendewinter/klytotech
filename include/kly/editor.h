@@ -149,6 +149,10 @@ typedef struct KlyEditorDesc {
     /* Where New Project suggests creating projects; NULL = the user's
      * Documents folder + "/Klytotech Projects" (home if there is none). */
     const char *projects_dir;
+    /* A mixer whose device the host has opened (kly/audio.h): previews
+     * play their sounds through it (the Effects panel's cues). NULL =
+     * silent. */
+    struct KlyAudio *audio;
 } KlyEditorDesc;
 
 KlyEditor *kly_editor_create(const KlyEditorDesc *desc);
@@ -643,6 +647,21 @@ bool kly_editor_input_remove_binding(KlyEditor *ed, uint32_t action, uint32_t i)
 bool kly_editor_input_capture(KlyEditor *ed, uint32_t action, uint32_t i);
 bool kly_editor_input_capturing(const KlyEditor *ed);
 
+/* ---- default player settings (Project Settings) ------------------------------------------
+ * The project's settings.default (kly/runtime.h, KLY_SETTINGS_DEFAULT_FILE):
+ * the preset and values a game starts its players on, held in a settings
+ * registry of the editor's (every capability granted), one undo step per
+ * call, written on save. A project without the file gets one at its first
+ * change. Play starts from them (unsaved ones too); a change drops the
+ * options an earlier Play kept. */
+struct KlySettings;
+/* Read only: change them through the calls below. */
+struct KlySettings *kly_editor_default_settings(KlyEditor *ed);
+/* value as text: a number, "true"/"false", or an option's name. */
+bool kly_editor_set_default_setting(KlyEditor *ed, const char *key, const char *value);
+bool kly_editor_set_default_preset(KlyEditor *ed, const char *preset); /* "low" ... "ultra", "custom" */
+bool kly_editor_reset_default_settings(KlyEditor *ed);
+
 /* ---- commands --------------------------------------------------------------------- */
 
 /* Runs a registered command by name ("edit.undo", "file.save",
@@ -779,6 +798,14 @@ int kly_editor_play_child_main(const char *shm_name);
  * creates are generated at once. One undo step; false when the
  * parameters don't parse. */
 bool kly_editor_world_set_generator(KlyEditor *ed, const char *world_key, const char *name, const char *params, bool new_zones);
+/* A world may use several generators (each registered for the whole world
+ * or a region of cells), one `generator` node each. kly_editor_world_set_
+ * generator sets the node with that name, adding it if the world has none
+ * ("" removes them all); _at edits the index-th (index == count adds one,
+ * "" removes it). Names are unique per world. One undo step each. */
+bool kly_editor_world_set_generator_at(KlyEditor *ed, const char *world_key, uint32_t index, const char *name,
+                                       const char *params, bool new_zones);
+uint32_t kly_editor_world_generator_count(KlyEditor *ed, const char *world_key);
 /* Marks a zone of the active world as generated in the game (its
  * `generator` entry in the world file), one undo step. */
 bool kly_editor_zone_set_generated(KlyEditor *ed, KlyZoneKey zone, bool generated);
@@ -791,6 +818,11 @@ bool kly_editor_generate_busy(const KlyEditor *ed);
 /* Waits for the running generator and bakes its result; false on timeout
  * or failure. */
 bool kly_editor_generate_wait(KlyEditor *ed, uint32_t timeout_ms);
+/* Zones waiting to be baked again: when a game module that registers zone
+ * generators reloads, the loaded zones of the active world holding a bake
+ * are baked again one by one in the background (the running one not
+ * counted), each one undo step. */
+uint32_t kly_editor_generate_queued(const KlyEditor *ed);
 /* The generator child (klyto-editor --generate-child REQUEST). */
 int kly_editor_gen_child_main(const char *request_path);
 /* Modules linked into the executable, for the generator child (tests). */

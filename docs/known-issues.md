@@ -209,8 +209,7 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 
 **Example project** (`examples/jac`)
 - The Meadow's pond is a transparent sheet over a basin in the terrain:
-  no refraction, depth tint or foam at the shore; its reeds are the
-  built-in grass clump drawn tall.
+  no refraction, depth tint or foam at the shore.
 
 **Platforms**
 - macOS (MoltenVK) builds but is untested. CI runs the macOS test jobs
@@ -224,14 +223,25 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   (`KLY_NATIVE_FULLSCREEN=1` asks for the real one); a window destroyed while
   WSLg still has an update pending for it has been seen to crash Weston the
   same way. SDL's Wayland backend on WSLg hangs presenting, so it isn't used.
-- Reconnecting after a lost display is X11 only, and needs the static SDL
-  the build links (its XCloseDisplay pointer is wrapped): Xlib reads a
-  display's exit handler before it calls the process-wide IO error
-  handler, so SDL's private second connection can't be guarded through
-  Xlib's API (checked against libX11 1.8). Wayland's reconnect hasn't been
-  tried (no compositor to test against here); other backends stay lost.
-- The Windows windowed CI job (lavapipe through jakoch/install-vulkan-sdk-action)
-  has not had a run yet; locally, Windows test executables started through WSL
-  interop run in session 0 (no visible desktop), where the NVIDIA driver fails
-  `vkCreateSwapchainKHR` with `VK_ERROR_OUT_OF_DEVICE_MEMORY`, so the windowed
-  tests skip there (run them from a desktop terminal).
+- Reconnecting after a lost display on X11 needs the static SDL the build
+  links (its XCloseDisplay pointer is wrapped): Xlib reads a display's exit
+  handler before it calls the process-wide IO error handler, so SDL's
+  private second connection can't be guarded through Xlib's API (checked
+  against libX11 1.8). On Wayland the platform notices the lost compositor
+  (the `wl_display` in error) and reconnects on `WAYLAND_DISPLAY` the same
+  way; the steps are tested as a state machine
+  (`platform_display_link_state_machine`), and the X11 path end to end on
+  Xvfb, but the Wayland path has never run against a real compositor that
+  went away and came back (none to test against here): that SDL's video
+  quits cleanly on the dead display, that a Vulkan surface made on the new
+  connection presents, and what a compositor does with clients of its old
+  instance are unverified. Other backends (Windows, macOS) stay lost.
+- The Windows windowed CI job (`windowed-windows`: lavapipe through
+  jakoch/install-vulkan-sdk-action, in the main and nightly tiers) has not
+  had a green run yet: its first runs will show whether the loader and
+  lavapipe are where its search looks (it prints what it finds) and
+  whether lavapipe presents to the runner's desktop. Locally, Windows test
+  executables started through WSL interop run in session 0 (no visible
+  desktop), where the NVIDIA driver fails `vkCreateSwapchainKHR` with
+  `VK_ERROR_OUT_OF_DEVICE_MEMORY`, so the windowed tests skip there (run
+  them from a desktop terminal).

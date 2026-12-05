@@ -203,6 +203,62 @@ KLY_TEST(runtime_shift_effect_shakes_the_camera_and_plays_cues) {
     }
 }
 
+/* Scripts read a tick's shift events (KlyGameApi.shift_event, kly/script.h's
+ * kly_shift_tick_event) without taking them: after each tick, exactly the
+ * events that tick raised, each once over the shift, still there for
+ * on_shift and the cues' sounds. */
+KLY_TEST(runtime_shift_events_are_read_without_taking_them) {
+    char root[512];
+    two_world_project(rf_dir("shift-events", root, sizeof root));
+    KlyShiftFx fx;
+    kly_shift_fx_builtin(KLY_FX_CROSSFADE, &fx);
+    fx.cue_count = 1;
+    fx.cues[0].at = 0.5f;
+    snprintf(fx.cues[0].name, sizeof fx.cues[0].name, "halfway");
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "" });
+    KLY_REQUIRE(rt != NULL);
+    const KlyGameApi *g = kly_runtime_game_api(rt);
+    KLY_REQUIRE(g->size >= sizeof(KlyGameApi) && g->shift_event);
+    kly_shift_register_effect(kly_runtime_shifts(rt), 0xf00e, &fx);
+    KlyEntity p = kly_runtime_new_game(rt);
+    KLY_REQUIRE(p);
+    KlyShift s = kly_world_shift(p, (KlyShiftDesc){ .to_world = kly_runtime_world(rt, "Outdoors"), .effect = 0xf00e,
+                                                    .position = KLY_SHIFT_SAME_POSITION, .duration_s = 0.5f,
+                                                    .on_ready = KLY_SHIFT_FORCE });
+    KLY_REQUIRE(s != 0);
+    uint32_t seen[3] = { 0 }, total = 0;
+    for (int t = 0; t < 120 && kly_world_shift_state(s) != KLY_SHIFT_DONE; ++t) {
+        uint32_t before = 0;
+        kly_shift_events(kly_runtime_shifts(rt), &before);
+        kly_runtime_tick(rt);
+        uint32_t after = 0;
+        const KlyShiftEvent *all = kly_shift_events(kly_runtime_shifts(rt), &after);
+        KlyShiftEvent ev;
+        uint32_t i = 0;
+        for (; g->shift_event(rt, i, &ev); i++) {
+            KLY_REQUIRE(ev.type <= KLY_SHIFT_EVENT_DONE);
+            seen[ev.type]++;
+            KLY_EXPECT(ev.shift == s && ev.entity == p);
+            if (ev.type == KLY_SHIFT_EVENT_CUE) KLY_EXPECT_STR(ev.cue, "halfway");
+            const KlyShiftEvent *own = &all[before + i]; /* the system's own, in order */
+            KLY_EXPECT(own->type == ev.type && own->shift == ev.shift && strcmp(own->cue, ev.cue) == 0);
+        }
+        KLY_EXPECT_EQ_INT(i, after - before); /* this tick's, and only those */
+        uint32_t again = 0;
+        kly_shift_events(kly_runtime_shifts(rt), &again);
+        KLY_EXPECT_EQ_INT(again, after); /* nothing taken */
+        total += i;
+    }
+    KLY_EXPECT(kly_world_shift_state(s) == KLY_SHIFT_DONE);
+    KLY_EXPECT_EQ_INT(seen[KLY_SHIFT_EVENT_BLEND_STARTED], 1);
+    KLY_EXPECT_EQ_INT(seen[KLY_SHIFT_EVENT_CUE], 1);
+    KLY_EXPECT_EQ_INT(seen[KLY_SHIFT_EVENT_DONE], 1);
+    KLY_EXPECT_EQ_INT(total, 3);
+    KlyShiftEvent none;
+    KLY_EXPECT(!g->shift_event(rt, 99, &none));
+    kly_runtime_destroy(rt);
+}
+
 KLY_TEST(runtime_renders_portal_views_and_shift_blends) {
     char root[512];
     two_world_project(rf_dir("portal-render", root, sizeof root));

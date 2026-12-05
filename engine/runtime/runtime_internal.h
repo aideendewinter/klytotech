@@ -250,6 +250,9 @@ struct KlyRuntime {
     uint32_t asset_polls;    /* frame boundaries since the last hot-reload poll */
     KlyPortalSystem *portals;
     KlyShiftSystem *shifts;
+    /* where the last tick's shift update's events start in the shift
+     * system's undelivered ones (KlyGameApi.shift_event) */
+    uint32_t shift_tick_first;
     KlyCameraSystem *cams;    /* virtual cameras and brains, Camera.tick (runtime_cine.c) */
     KlyVec(RtSound) tl_sounds;  /* timeline audio: sounds by asset */
     KlyVec(RtVoice) tl_voices;  /* and the voices playing */

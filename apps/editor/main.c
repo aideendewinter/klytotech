@@ -14,6 +14,7 @@
  * the RHI, events fed to the editor, one frame built and presented per
  * loop. Preferences and recent projects live in the user config dir;
  * extensions are loaded from <exe dir>/../extensions. */
+#include "kly/audio.h"
 #include "kly/editor.h"
 #include "kly/fs.h"
 #include "kly/gamebuild.h"
@@ -135,6 +136,16 @@ static int windowed(const Args *a, KlyEditorDesc *desc) {
     KlyEditorHost eh = { .user = &host, .show_dialog = host_dialog, .set_clipboard = host_set_clipboard,
                          .get_clipboard = host_get_clipboard };
     desc->host = &eh;
+    /* previews' sounds (the Effects panel's cues); none without a device */
+    KlyAudio *audio = kly_audio_create(&(KlyAudioDesc){ 0 });
+    KlyAudioDevice *audio_dev = audio ? kly_platform_audio_open(plat, kly_audio_sample_rate(audio), kly_audio_channels(audio),
+                                                                kly_audio_device_callback, audio)
+                                      : NULL;
+    if (!audio_dev && audio) {
+        kly_audio_destroy(audio);
+        audio = NULL;
+    }
+    desc->audio = audio;
     KlyEditor *ed = kly_editor_create(desc);
     host.ed = ed;
     char title[256] = "";
@@ -166,6 +177,7 @@ static int windowed(const Args *a, KlyEditorDesc *desc) {
             resize = false;
         }
         running = kly_editor_frame(ed, dt, (uint32_t)pw, (uint32_t)ph);
+        if (audio) kly_audio_update(audio);
         bool want_text = kly_editor_wants_text_input(ed); /* SDL sends text only while asked to */
         if (want_text != text_input) {
             if (want_text) kly_window_start_text_input(win);
@@ -182,6 +194,8 @@ static int windowed(const Args *a, KlyEditorDesc *desc) {
     /* Dialogs still open are answered nowhere: the platform drops their
      * answers (it is no longer pumped for this editor). */
     kly_editor_destroy(ed);
+    if (audio_dev) kly_platform_audio_close(audio_dev);
+    if (audio) kly_audio_destroy(audio);
     if (sc) kly_editor_swapchain_destroy(rhi, sc);
     if (rhi) kly_editor_rhi_destroy(rhi);
     kly_window_destroy(win);

@@ -298,6 +298,21 @@ KLY_TEST_SLOW(gamebuild_example_runs_cooked_without_toolchain_and_replays_the_so
     KLY_EXPECT(game_file(&r, "licenses/third-party/README.txt"));
     KLY_EXPECT(game_file(&r, "licenses/third-party/sdl.txt"));
     KLY_EXPECT(game_file(&r, "licenses/project/CREDITS.md"));
+    /* the acknowledgement FreeType's licence asks for, added to the game's
+     * copy of the credits (the project's own file stays as it was) */
+    uint32_t ncredits = 0;
+    const char *const *credit = kly_engine_credit_lines(&ncredits);
+    KLY_REQUIRE(ncredits >= 1);
+    KlyStrBuf cp = { 0 };
+    kly_path_join(&cp, kly_sb_cstr(&r.game_dir), "licenses/project/CREDITS.md");
+    char *shipped = kly_fs_read(kly_sb_cstr(&cp), NULL);
+    char *own = rf_read_rel(root, "CREDITS.md", NULL);
+    KLY_EXPECT(shipped && strstr(shipped, "KayKit") && strstr(shipped, "The FreeType Project"));
+    for (uint32_t i = 0; i < ncredits; i++) KLY_EXPECT(shipped && strstr(shipped, credit[i]));
+    KLY_EXPECT(own && !strstr(own, "The FreeType Project"));
+    kly_free(shipped);
+    kly_free(own);
+    kly_sb_free(&cp);
     /* notices of what the player includes beyond its dependencies' licence files */
     KLY_EXPECT(game_file(&r, "licenses/third-party/freetype.txt"));
     KLY_EXPECT(game_file(&r, "licenses/third-party/freetype-FTL.txt"));

@@ -61,9 +61,10 @@ Captured: docs_start.c shot_new_project
   KLY_EDITOR_TEMPLATE_FIRST_PERSON)` instead of `editor_open`.
 - Panels: default layout (Viewport, Outliner, Inspector, Zone Map, bottom
   dock with Build in front).
-- Camera: zone-local, from about (64, 9, 88) looking towards (64, 1, 66)
-  (yaw towards -Z, pitch about -20 degrees), so floor, player and crates
-  (at x 58, 62, 66, z 70) are all in view.
+- Camera: zone-local, from about (75, 6.5, 77) looking towards (62, 1, 64)
+  (from beside the floor's corner, pitch about -17 degrees), so floor,
+  player, crates (at x 58, 62, 66, z 70) and the Spinner box (at 64, 1.6,
+  58) are all in view.
 - Select: the `Player` entity (`kly_editor_select`); wait for the toast to
   fade or capture with it (`Created project Lantern (First Person)`), either
   is fine.

@@ -73,6 +73,7 @@ typedef struct EdChar EdChar;
 typedef struct EdShader EdShader;
 typedef struct EdSettings EdSettings;
 typedef struct EdInput EdInput;
+typedef struct EdPlayerSettings EdPlayerSettings;
 typedef struct EdMaterial EdMaterial;
 typedef struct EdUi EdUi;
 typedef struct EdCode EdCode;
@@ -175,6 +176,10 @@ typedef struct EdResident {
     bool hlod_stale;
     uint32_t hlod_triangles;   /* last bake */
     float hlod_error;
+    /* a zone of another world, loaded read-only so a portal of the active
+     * world can show it (ed_portal_foreign_zones): never edited, drawn
+     * only through its portal */
+    bool foreign;
 } EdResident;
 
 /* A zone file to delete at the next save if its zone is still gone
@@ -203,6 +208,7 @@ typedef struct EdZoneState {
     int cell_tool;                 /* EdCellTool */
     KlyVec(KlyIVec3) marked;       /* cells marked to split off */
     KlyVec(EdGoneZone) gone;
+    uint64_t foreign_seen;         /* hash of the foreign zones the last refresh loaded */
 } EdZoneState;
 
 void ed_zones_init(KlyEditor *ed);
@@ -373,6 +379,11 @@ void ed_portal_links(KlyEditor *ed, EdPortalLinkVec *out);
  * runtime's kly_portal_surfaces (GUID order). */
 typedef KlyVec(KlyPortalSurface) EdPortalSurfaceVec;
 void ed_portal_surfaces(KlyEditor *ed, EdPortalSurfaceVec *out);
+/* Zones of other worlds that linked portals of the active world's
+ * resident zones open onto (their zone keys, sorted): the editor loads
+ * them read-only for the portal views, as the game streams them in. */
+typedef KlyVec(KlyZoneKey) EdZoneKeyVec;
+void ed_portal_foreign_zones(KlyEditor *ed, EdZoneKeyVec *out);
 /* "name (World / Zone)" of a portal of the project. */
 const char *ed_portal_label(KlyEditor *ed, uint64_t guid, char *buf, size_t cap);
 /* The link tool: armed, the next portal clicked is linked. */
@@ -615,7 +626,12 @@ typedef struct EdSceneZone {
     KlyZoneKey key;
     uint32_t revision;
     uint8_t tier;
-    KlyVec3 offset;        /* origin relative to the active zone */
+    /* NULL: the active world's. Else another world's zone, drawn only in
+     * the views through portals into it, its offset relative to `base` (a
+     * cell of that world) */
+    KlyWorld *world;
+    KlyIVec3 base;
+    KlyVec3 offset;        /* origin relative to the active zone (or base) */
     KlyAabb core;          /* zone-local core bounds (tier visuals) */
     uint32_t first_box, box_count;
     uint32_t first_mesh, mesh_count;
@@ -949,6 +965,8 @@ bool ed_open_project_file(KlyEditor *ed, const char *project_rel);
 void ed_new_source_draw(KlyEditor *ed);
 /* <project>/.klyto/replays/last.krec: Record's file, Replay's input. */
 void ed_play_recording_path(const KlyEditor *ed, char *out, size_t cap);
+/* The player's settings Play reads and writes (<project>/.klyto/settings.user). */
+void ed_play_settings_path(const KlyEditor *ed, char *out, size_t cap);
 
 /* ---- console ---- */
 
@@ -1024,6 +1042,7 @@ struct KlyEditor {
     EdShader *shader;               /* Shader Graph panel (ed_shader.c) */
     EdSettings *settings;           /* Project / World Settings, Environment (ed_settings.c) */
     EdInput *input;                 /* Input Map panel, input.kdl (ed_input.c) */
+    EdPlayerSettings *player_settings; /* Default player settings, settings.default (ed_player_settings.c) */
     EdMaterial *material;           /* Material panel, the open .kmat (ed_material.c) */
     EdUi *ui;                       /* UI Layout panel, .kui / .kstyle (ed_ui.c) */
     KlyGraphRegistry *graphs;
@@ -1222,6 +1241,15 @@ void ed_input_panel(KlyEditor *ed, void *user);
 /* The default map new projects get (the walkthrough's actions). */
 const char *ed_input_default_text(void);
 
+/* Default player settings (ed_player_settings.c): settings.default as the
+ * editor holds it. */
+void ed_player_settings_open(KlyEditor *ed);
+void ed_player_settings_close(KlyEditor *ed);
+/* The editor's settings.default (false: the project has none). */
+bool ed_player_settings_text(KlyEditor *ed, KlyStrBuf *out);
+/* Project Settings' "Default player settings" section. */
+void ed_player_settings_section(KlyEditor *ed);
+
 /* Character documents (ed_char.c): a .kchar asset edited in the Character
  * panel, saved with the documents. */
 uint32_t ed_char_doc_unsaved(KlyEditor *ed, KlyStrBuf *names);
@@ -1324,6 +1352,9 @@ void ed_gen_free(KlyEditor *ed);
 void ed_gen_world_settings(KlyEditor *ed, KlyWorld *w);
 void ed_gen_zone_settings(KlyEditor *ed);
 void ed_gen_zone_created(KlyEditor *ed, KlyZoneKey zone);
+/* A game module that registers zone generators reloaded: queues the
+ * loaded zones of the active world that hold a bake to be baked again. */
+void ed_gen_modules_reloaded(KlyEditor *ed);
 void ed_modules_destroy(EdModules *m);
 void ed_modules_update(KlyEditor *ed);
 

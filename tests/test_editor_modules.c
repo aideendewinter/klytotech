@@ -658,8 +658,9 @@ static KlyEntity entity_named(KlyEcs *ecs, const char *name) {
 /* Each template, saved as New Project writes it and played headless as
  * klyto-player plays it: the player spawns at the player start and stands
  * on the floor (a static box collider), the camera rig follows it (the
- * view renders the rig's camera), crates rest on the floor and, when zig
- * can build the project's scripts, the sample Spinner turns its box. */
+ * view renders the rig's camera), crates rest on the floor, walking into
+ * one pushes it and, when zig can build the project's scripts, the sample
+ * Spinner turns its box. */
 KLY_TEST_SLOW(editor_templates_play_out_of_the_box) {
     static const KlyEditorTemplate tpls[] = { KLY_EDITOR_TEMPLATE_FIRST_PERSON, KLY_EDITOR_TEMPLATE_THIRD_PERSON };
     bool zig = zig_runs();
@@ -711,6 +712,26 @@ KLY_TEST_SLOW(editor_templates_play_out_of_the_box) {
         fprintf(stderr, "    camera %.2f m from the eyes\n", (double)eye);
         if (k) KLY_EXPECT(eye > 1.5f && eye < 6.0f); /* behind and above */
         else KLY_EXPECT(eye < 0.05f);                /* at the eyes */
+        /* walking into a crate pushes it: Crate 2 put 1.5 m ahead (W walks
+         * along the camera's forward on the ground), then W held for 1.5 s */
+        KlyVec3 fwd = kly_quat_rotate(cam_rot, kly_v3(0, 0, -1));
+        fwd.y = 0;
+        fwd = kly_v3_norm(fwd);
+        KlyEntity c2 = entity_named(ecs, "Crate 2");
+        KLY_REQUIRE(c2 != 0);
+        KlyVec3 at = kly_v3_add(kly_v3(pt->pos.x, 1.0f, pt->pos.z), kly_v3_scale(fwd, 1.5f));
+        kly_get_mut(ecs, c2, KlyTransform)->pos = at; /* a teleport */
+        kly_runtime_run_ticks(rt, 30);
+        KlyVec3 c2_start = kly_get(ecs, c2, KlyTransform)->pos;
+        rf_key(rt, KLY_KEY_W, true);
+        kly_runtime_run_ticks(rt, 90);
+        rf_key(rt, KLY_KEY_W, false);
+        kly_runtime_run_ticks(rt, 2);
+        KlyVec3 c2_end = kly_get(ecs, c2, KlyTransform)->pos;
+        float pushed = kly_v3_dot(kly_v3_sub(c2_end, c2_start), fwd);
+        fprintf(stderr, "    crate pushed %.2f m\n", (double)pushed);
+        KLY_EXPECT(pushed > 0.5f);
+        KLY_EXPECT_NEAR(c2_end.y, 1.0, 0.1); /* slid along the floor, not thrown */
         if (zig) {
             /* the Spinner script runs on its box */
             KlyQuat spin1 = kly_get(ecs, spinner, KlyTransform)->rot;
