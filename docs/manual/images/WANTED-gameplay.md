@@ -56,8 +56,7 @@ Captured: docs_gameplay.c shot_problems
 
 - Page: gameplay/hot-reload
 - Shows: play mode running the example: the Play panel in state `Running`
-  with its profiler plot and the Stop / Pause / Step / Record / Replay
-  buttons, the toast
+  with its profiler plot and the Stop / Pause / Step buttons, the toast
   `Hot reload: scripts loaded`, and the Console with the play session's
   lines (the scripts module built and loaded).
 - Panels: Play and Console visible; Viewport showing the play image.
@@ -85,10 +84,10 @@ Captured: docs_gameplay.c shot_new_script_dialog
 ## gameplay-replay-verified
 
 - Page: gameplay/replays
-- Shows: the Play panel after a replay of the example: the **Record** and
-  **Replay** buttons beside Play, the game holding the recording's last
-  frame, and the status *Replay verified: N ticks match the recording*;
-  the Console with the `[play]` lines.
+- Shows: the Play panel at the end of a replay of the example (Running,
+  the game holding the recording's last frame) with the status *Replay
+  verified: N ticks match the recording*; the Console with the `[play]`
+  lines. (Record and Replay show beside Play while no session runs.)
 - How: open `examples/jac` (Entrance Hall active),
   `kly_editor_play_record`, run about 180 ticks, stop, then
   `kly_editor_play_replay` and wait for the replay status

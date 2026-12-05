@@ -80,9 +80,9 @@ with a 75 degree field of view.
 
 ### Frame them
 With something selected, press **F**. The template draws its entities as
-simple boxes: a grey floor, three brown crates in a row and a small box
-floating ahead of the player start. The player start itself is the tall
-outlined box: the player's feet go where its bottom is.
+simple boxes: the floor, three crates in a row and the small Spinner box
+beyond the player start. The player start is the tall orange box: the
+player's feet go where its bottom is.
 
 ### Look at the Zone Map
 The **Zone Map** shows your zone with empty cells around it. Double-click

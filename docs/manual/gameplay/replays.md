@@ -106,7 +106,7 @@ Replay verified: 1342 ticks match the recording
 Press **Shift+F5** to stop.
 
 :::shot gameplay-replay-verified
-The Play panel after a replay: the Record and Replay buttons, and the status Replay verified with the number of ticks
+The Play panel at the end of a replay: Running, holding the last frame, with the status Replay verified: 181 ticks match the recording, and the same line in the Console
 caption: A replay that matched its recording, tick for tick.
 :::
 :::

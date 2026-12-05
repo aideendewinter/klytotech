@@ -424,7 +424,7 @@ static void shot_new_script(Ctx *c) {
     kly_editor_ui_click(e.ed, r.x + r.w * 0.5f, r.y + r.h * 0.5f, false);
     editor_frames(&e, 4);
     need(c, e.ed->new_script_mode, "New Script mode");
-    snprintf(e.ed->new_script, sizeof e.ed->new_script, "Bobber");
+    kly_editor_ui_type(e.ed, "Bobber"); /* over the selected NewScript */
     mouse(&e, 1500, 860);
     editor_frames(&e, 4);
     editor_capture(c, &e, "gameplay-new-script");
@@ -447,7 +447,8 @@ static void shot_new_script_dialog(Ctx *c) {
     }
     kly_editor_new_script_dialog(e.ed, true);
     editor_frames(&e, 4);
-    snprintf(e.ed->new_source, sizeof e.ed->new_source, "score");
+    kly_editor_ui_type(e.ed, "score"); /* over the selected default name */
+    editor_frames(&e, 2);
     mouse(&e, 1500, 860);
     editor_frames(&e, 4);
     need(c, e.ed->new_source_open, "the New Script dialog");
