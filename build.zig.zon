@@ -104,12 +104,12 @@
         // fetched only by `zig build dist -Ddist`.
         .zig_x86_64_linux = .{
             .url = "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz",
-            .hash = "N-V-__8AANUAURYFOLSr3_hHZ03930ELQN996v3R59CIPjQR",
+            .hash = "N-V-__8AANUAURZIjI3hbWCAlFb28dTqtUR06oarxEeK9G1M",
             .lazy = true,
         },
         .zig_x86_64_windows = .{
             .url = "https://ziglang.org/download/0.17.1/zig-x86_64-windows-0.17.1.zip",
-            .hash = "N-V-__8AAAaKlhZRceVssCLWWzbr8mkjKfdjwmTDDlgsGiMB",
+            .hash = "N-V-__8AAAaKlha3gqVkK3qJFsSB-0jykxg7MHiRCrNIwn2s",
             .lazy = true,
         },
         // Art for the example project (examples/jac), fetched only by
