@@ -583,3 +583,22 @@ KLY_TEST(editor_example_opens_as_a_copy_and_about_shows_the_version) {
     edt_fini(&t);
     set_env("KLY_EXAMPLE_DIR", NULL);
 }
+
+/* New Project makes only the folders something reads: no behaviors/ or
+ * fx/ at the root (effects are assets, under assets/). */
+KLY_TEST(editor_new_project_folders) {
+    EdT t;
+    edt_init(&t, "new_folders", 640, 480, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Folders", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    char p[700];
+    static const char *const want[] = { "assets", "tilesets", "ui", "shaders" };
+    for (uint32_t i = 0; i < KLY_ARRAY_COUNT(want); i++) {
+        snprintf(p, sizeof p, "%s/Folders/%s", t.dir, want[i]);
+        KLY_EXPECT(kly_fs_is_dir(p));
+    }
+    snprintf(p, sizeof p, "%s/Folders/behaviors", t.dir);
+    KLY_EXPECT(!kly_fs_exists(p));
+    snprintf(p, sizeof p, "%s/Folders/fx", t.dir);
+    KLY_EXPECT(!kly_fs_exists(p));
+    edt_fini(&t);
+}

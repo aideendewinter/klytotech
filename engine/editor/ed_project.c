@@ -333,7 +333,8 @@ bool kly_editor_new_project(KlyEditor *ed, const char *name, const char *locatio
         return false;
     }
     snprintf(ed->root, sizeof ed->root, "%s", kly_sb_cstr(&root));
-    static const char *dirs[] = { "assets", "tilesets", "ui", "shaders", "behaviors", "fx", ".klyto" };
+    /* only folders something reads (effects live under assets/, agents in code) */
+    static const char *dirs[] = { "assets", "tilesets", "ui", "shaders", ".klyto" };
     for (uint32_t i = 0; i < KLY_ARRAY_COUNT(dirs); i++) {
         KlyStrBuf d = { 0 };
         kly_path_join(&d, kly_sb_cstr(&root), dirs[i]);
