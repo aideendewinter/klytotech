@@ -35,8 +35,8 @@ floor in the **Viewport**. A new entity appears where you drop it, selected.
 At the top of the **Inspector**, type `bobbing crate` into the name field.
 
 ### Let it move
-Click **Add Component** and choose **KlyDynamic**. A crate that never moves
-is baked into the room when the game loads; `KlyDynamic` tells the engine
+Click **Add Component** and choose **Dynamic**. A crate that never moves
+is baked into the room when the game loads; **Dynamic** tells the engine
 this one will move, so it is drawn wherever your script puts it.
 :::
 
@@ -45,7 +45,8 @@ this one will move, so it is drawn wherever your script puts it.
 :::steps
 ### Add a new script
 With the crate still selected, click **Add Component > New Script...**.
-Type `Bobber` and press Enter (or click **Create and Add**).
+The menu stays open and turns into a name field. Type `Bobber` and press
+Enter (or click **Create and Add**).
 
 The editor writes `scripts/Bobber.c` from a template, opens it in the
 **Code** panel and compiles it. A toast says *Script Bobber created:
@@ -82,8 +83,8 @@ Three parts make a script:
 
 ### Save
 Press **Ctrl+S**. The Code panel's header says *Building...*, then *Built:
-hot reloaded*. The Inspector now shows the crate's `Bobber` with **height**
-`0.5` and **period** `2`, and an **Edit Script** button that brings the
+hot reloaded*. The Inspector now shows the crate's **Bobber** with **Height**
+`0.5` and **Period** `2`, and an **Edit Script** button that brings the
 file back into the Code panel.
 :::
 
@@ -96,7 +97,7 @@ the crate floats half a metre up and down every two seconds. Walk Jac over
 with **W A S D** to look at it.
 
 ### Tune it
-Press **Shift+F5** to stop. Set **height** to `1.5` and **period** to `4` in
+Press **Shift+F5** to stop. Set **Height** to `1.5` and **Period** to `4` in
 the Inspector and play again: a slower, bigger bob. Values you set in the
 Inspector are saved with the zone when you press **Ctrl+S**.
 
@@ -144,8 +145,15 @@ Put the `;` back and save. The header says *Built: hot reloaded* again.
   the scripts just the same.
 
 Scripts are listed at the top of **Add Component** (under *Scripts*) and as
-tiles at the top of the **Assets** panel. Every `.c` file in the project's
-`scripts/` folder is built together; adding or deleting one rebuilds them.
+tiles at the top of the **Assets** panel (double-click one to open it).
+Every `.c` file in the project's `scripts/` folder is built together;
+adding or deleting one rebuilds them.
+
+To make a script without adding it to anything yet (one for the player, or
+for entities a tile spawns), choose **File > New Script...**, or **New** in
+the Code panel. The same dialog makes a header (`scripts/<name>.h`) for
+types your scripts share; [Scripts and components](gameplay/components)
+uses one.
 
 ## What just happened
 

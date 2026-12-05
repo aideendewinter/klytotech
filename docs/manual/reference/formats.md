@@ -68,7 +68,7 @@ and `.klyto`; the first script you add creates `scripts/`.
 | `.kchar` | **Character** panel (*Save as preset*) |
 | `.kfx` | **Effects** panel |
 | `.kui`, `.kstyle` | **UI Layout** panel |
-| `scripts/*.c` | You, in the **Code** panel (**Add Component > New Script...**) |
+| `scripts/*.c`, `scripts/*.h` | You, in the **Code** panel (**Add Component > New Script...**, **File > New Script...**) |
 | `settings.user` | The game's options screen |
 | save files, recordings | The game (`klyto-player --save`, `--record`) |
 

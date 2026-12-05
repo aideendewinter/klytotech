@@ -60,7 +60,7 @@ static void Door_on_update(KlyScript *s, Door *self, float dt) {
   then by name), and `player` adds it to the player automatically when the
   player appears, as the example does for its controller.
 
-Every script also gets an **`enabled`** checkbox, like Unity's: clear it
+Every script also gets an **Enabled** checkbox (`enabled`), like Unity's: clear it
 (in the Inspector, or `self->enabled = false` in code) and the script
 stops getting updates and contacts until it's enabled again.
 
@@ -89,6 +89,7 @@ Options combine with spaces: `KLY_RANGE(0, 10) KLY_UNITS("m/s")`.
 | `KLY_READ_ONLY` | Shown, but not editable: good for state you want to watch. |
 | `KLY_HIDDEN` | Not shown: state only the script needs. It's still saved. |
 | `KLY_TRANSIENT` | Not saved either (use with `KLY_HIDDEN`). |
+| `KLY_DISPLAY("Field of View")` | The Inspector's label. Without it a field shows by its name made readable (`jump_height` as **Jump Height**); hovering shows the name itself. |
 
 `enabled` and `script_flags` are taken: don't use them as field names.
 
@@ -148,7 +149,9 @@ A script with no fields works as a **tag**:
 (`kly_get(s, e, Door)` from another file), put its fields in a header with
 `KLY_SCRIPT_TYPE(Door, DOOR_FIELDS)`, include that header from both files,
 and use `KLY_SCRIPT_DEFINE` instead of `KLY_SCRIPT` in `Door.c` (same
-arguments). The example's `scripts/jac.h` does this for `JacVitals`.
+arguments). **File > New Script...** with **Header (.h)** makes the header
+(`scripts/<name>.h`). The example's `scripts/jac.h` does this for
+`JacVitals`.
 
 ## Rules your scripts follow
 
@@ -161,9 +164,8 @@ game going. Your scripts keep it that way by following four rules:
   Use `KLY_HIDDEN` for fields only the script needs.
 - **Use the game's time**: `dt`, `s->time` and `s->tick`, never the
   computer's clock.
-- **No `rand()`.** If you need randomness, seed it from something the
-  game controls (such as `kly_guid(s, kly_self(s))`) and keep the
-  generator's state in a field.
+- **No `rand()`.** Use `kly_random` and its friends, which draw the same
+  numbers in every run.
 - **No threads of your own.** Callbacks run one at a time, always in the
   same order: script by script (by `order`, then by name), and entity by
   entity in a fixed order within each script.
@@ -179,7 +181,10 @@ Two things work differently from Unity:
 ## In the editor
 
 - **Add Component > New Script...** makes a script and adds it to the
-  selected entity (undoable). Your scripts are listed first in **Add
+  selected entity (undoable). **File > New Script...** (also **New
+  Script** in the Assets panel and **New** in the Code panel) makes a
+  script attached to nothing, for the player or for entities a tile
+  spawns, or a header. Your scripts are listed first in **Add
   Component**, under *Scripts*, and as tiles at the top of the **Assets**
   panel; double-click one, or press **Edit Script** on its component in
   the Inspector, to open it.
