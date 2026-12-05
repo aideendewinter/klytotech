@@ -512,6 +512,40 @@ KLY_TEST(code_panel_reloads_external_changes_and_prompts_when_both_changed) {
     edt_fini(&t);
 }
 
+/* The project root as it was given: on Windows %TEMP% gives backslashes
+ * and the code panel's paths have forward slashes; anywhere a doubled
+ * separator. The tab is still the ledger's file: a save over an external
+ * change is refused. */
+KLY_TEST(code_panel_refuses_saving_over_a_change_whatever_the_root_separators) {
+    char dir[512], root[520];
+    rf_line_project(rf_dir("edcode-sep", dir, sizeof dir));
+    rf_write(dir, "scripts/Mover.c", MOVER_SRC);
+    /* <parent>//edcode-sep, and with backslashes on Windows */
+    const char *last = strrchr(dir, '/');
+    KLY_REQUIRE(last != NULL);
+    snprintf(root, sizeof root, "%.*s//%s", (int)(last - dir), dir, last + 1);
+#if defined(_WIN32)
+    for (char *c = root; *c; c++)
+        if (*c == '/') *c = '\\';
+#endif
+    EdT t;
+    edt_init(&t, "edcode_sep", 1280, 800, false);
+    KLY_REQUIRE(kly_editor_open_project(t.ed, root));
+    KLY_REQUIRE(kly_editor_code_open(t.ed, "scripts/Mover.c", 0));
+    edt_frames(&t, 2);
+    kly_editor_code_set_cursor(t.ed, 1, 1);
+    kly_editor_code_insert(t.ed, "// mine\n");
+    kly_thread_sleep_ms(20);
+    rf_write(dir, "scripts/Mover.c", "/* theirs */\n");
+    kly_editor_files_poll(t.ed);
+    KLY_EXPECT_EQ_INT(kly_editor_prompt(t.ed), KLY_EDITOR_PROMPT_FILE_CHANGED);
+    KLY_EXPECT(!kly_editor_code_save(t.ed));
+    char *disk = read_rel(dir, "scripts/Mover.c");
+    KLY_EXPECT_STR(disk, "/* theirs */\n");
+    kly_free(disk);
+    edt_fini(&t);
+}
+
 KLY_TEST(code_panel_completes_api_names_and_script_fields) {
     char root[512];
     rf_line_project(rf_dir("edcode-comp", root, sizeof root));

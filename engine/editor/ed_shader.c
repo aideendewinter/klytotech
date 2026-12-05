@@ -189,8 +189,8 @@ void ed_shader_free(KlyEditor *ed) {
 static uint64_t graph_key(KlyEditor *ed) {
     const char *path = ed_graph_view_path(ed);
     if (!path || !path[0]) return kly_hash_cstr("unsaved shader graph");
-    size_t rl = strlen(ed->root);
-    const char *rel = strncmp(path, ed->root, rl) == 0 ? path + rl + 1 : path;
+    char key[ED_FILES_KEY];
+    const char *rel = ed_files_key(ed, path, key, sizeof key);
     if (strncmp(rel, "assets/", 7) == 0) rel += 7;
     KlyAssetDb *db = kly_editor_assets(ed);
     uint64_t id = db ? kly_assets_find(db, rel) : 0;

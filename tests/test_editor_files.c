@@ -179,6 +179,29 @@ static bool file_has(const char *root, const char *rel, const char *what) {
 
 /* ---- saving only what changed ---- */
 
+/* Root-relative paths match the root in either separator style, with
+ * doubled separators and a trailing one; the ledger key has forward
+ * slashes. */
+KLY_TEST(editor_files_rel_either_separator) {
+    KlyEditor *ed = calloc(1, sizeof *ed);
+    KLY_REQUIRE(ed != NULL);
+    char key[ED_FILES_KEY];
+    snprintf(ed->root, sizeof ed->root, "%s", "C:\\proj\\game");
+    KLY_EXPECT_STR(ed_files_rel(ed, "C:/proj/game/scripts/Mover.c"), "scripts/Mover.c");
+    KLY_EXPECT_STR(ed_files_rel(ed, "C:\\proj\\game\\scripts\\Mover.c"), "scripts\\Mover.c");
+    KLY_EXPECT_STR(ed_files_key(ed, "C:\\proj\\game\\scripts\\Mover.c", key, sizeof key), "scripts/Mover.c");
+    KLY_EXPECT_STR(ed_files_key(ed, "C:/proj/game//scripts\\/Mover.c", key, sizeof key), "scripts/Mover.c");
+    KLY_EXPECT_STR(ed_files_rel(ed, "C:/proj/gamey/a.c"), "C:/proj/gamey/a.c");
+    KLY_EXPECT_STR(ed_files_rel(ed, "C:/proj/game"), "C:/proj/game");
+    snprintf(ed->root, sizeof ed->root, "%s", "/proj//game/");
+    KLY_EXPECT_STR(ed_files_rel(ed, "/proj/game/a.c"), "a.c");
+    KLY_EXPECT_STR(ed_files_rel(ed, "/proj/game/"), "/proj/game/");
+    KLY_EXPECT_STR(ed_files_rel(ed, "/proj/gam/a.c"), "/proj/gam/a.c");
+    snprintf(ed->root, sizeof ed->root, "%s", "/");
+    KLY_EXPECT_STR(ed_files_rel(ed, "/a/b.c"), "a/b.c");
+    free(ed);
+}
+
 KLY_TEST(editor_files_save_writes_only_the_changed_zone) {
     EdT t;
     edt_init(&t, "files_only_changed", 1280, 800, false);
