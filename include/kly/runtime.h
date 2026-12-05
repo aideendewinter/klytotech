@@ -256,6 +256,15 @@ KLY_COMPONENT(KlyEnvironment, KLY_ENVIRONMENT_FIELDS)
 KLY_COMPONENT(KlyLight, KLY_LIGHT_FIELDS)
 #define KLY_RUNTIME_MAX_LIGHTS 64u
 
+/* What views draw (render.h), shared by the runtime and the editor's
+ * viewport: `d` (a world file's environment) with a KlyEnvironment over it,
+ * and a KlyLight with its defaults filled in, at the origin pointing along
+ * the rotation's -Z (false: it gives no light). */
+struct KlyEnvironmentDesc;
+struct KlyRenderLight;
+void kly_environment_override(struct KlyEnvironmentDesc *d, const KlyEnvironment *ev);
+bool kly_light_render(const KlyLight *l, KlyQuat rot, struct KlyRenderLight *out);
+
 /* ---- creation ---------------------------------------------------------------- */
 
 /* KlyRuntimeDesc.workers: run every job inline on the calling thread. */

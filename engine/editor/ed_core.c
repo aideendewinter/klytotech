@@ -394,6 +394,7 @@ void kly_editor_destroy(KlyEditor *ed) {
     kly_vec_free(&ed->scene.boxes);
     kly_vec_free(&ed->scene.meshes);
     kly_vec_free(&ed->scene.skins);
+    kly_vec_free(&ed->scene.lights);
     kly_vec_free(&ed->scene.skin_matrices);
     kly_vec_free(&ed->scene.skin_weights);
     kly_sb_free(&ed->clipboard);

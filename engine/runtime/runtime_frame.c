@@ -183,7 +183,7 @@ static void collect_environments(KlyRuntime *rt, RtFrame *f) {
     }
     for (uint32_t k = 0; k < n; ++k) {
         RtEnvironment *e = &rt->s_envs.data[k];
-        if (win[k]) environment_override(&e->desc, win[k]);
+        if (win[k]) kly_environment_override(&e->desc, win[k]);
         sky_model(rt, &e->desc.sky, &e->sky);
     }
     kly_free(prio);
@@ -191,6 +191,20 @@ static void collect_environments(KlyRuntime *rt, RtFrame *f) {
     kly_free(win);
     f->environments = rt->s_envs.data;
     f->environment_count = rt->s_envs.len;
+}
+
+bool kly_light_render(const KlyLight *l, KlyQuat rot, KlyRenderLight *out) {
+    if (!(l->intensity > 0)) return false;
+    KlyQuat q = kly_quat_norm(rot);
+    KlyVec3 col = kly_v3_len2(l->color) > 0 ? l->color : kly_v3(1, 1, 1);
+    float inner = l->inner_angle > 0 ? l->inner_angle : 25.0f;
+    float outer = l->outer_angle > 0 ? l->outer_angle : 40.0f;
+    *out = (KlyRenderLight){ .type = l->type == 1 ? KLY_LIGHT_SPOT : KLY_LIGHT_POINT,
+                             .direction = kly_quat_rotate(q, kly_v3(0, 0, -1)), .color = col,
+                             .intensity = l->intensity, .range = l->range > 0 ? l->range : 10.0f,
+                             .inner_angle = KLY_MIN(inner, outer) * KLY_DEG2RAD, .outer_angle = outer * KLY_DEG2RAD,
+                             .shadows = l->shadows };
+    return true;
 }
 
 /* Every KlyLight of a resident world, by GUID (presentation only). */
@@ -207,21 +221,15 @@ static void collect_lights(KlyRuntime *rt, RtFrame *f) {
         for (uint32_t r = 0; r < it.count; ++r) {
             KlyWorld *w;
             KlyGlobalPos g;
+            KlyRenderLight rl;
             if (l[r].intensity <= 0 || !kly_runtime_entity_global(rt, it.entities[r], &w, &g)) continue;
             const KlyTransform *t = kly_get(rt->ecs, it.entities[r], KlyTransform);
-            KlyQuat q = t ? kly_quat_norm(t->rot) : kly_quat_identity();
-            KlyVec3 col = kly_v3_len2(l[r].color) > 0 ? l[r].color : kly_v3(1, 1, 1);
-            float inner = l[r].inner_angle > 0 ? l[r].inner_angle : 25.0f;
-            float outer = l[r].outer_angle > 0 ? l[r].outer_angle : 40.0f;
+            if (!kly_light_render(&l[r], t ? t->rot : kly_quat_identity(), &rl)) continue;
             RtLight *o = kly_vec_push_zero(&rt->s_lights);
             o->world = w;
             o->guid = kly_entity_guid(rt->ecs, it.entities[r]);
             o->pos = kly_world_pos_to_d(w, g);
-            o->light = (KlyRenderLight){ .type = l[r].type == 1 ? KLY_LIGHT_SPOT : KLY_LIGHT_POINT,
-                                         .direction = kly_quat_rotate(q, kly_v3(0, 0, -1)), .color = col,
-                                         .intensity = l[r].intensity, .range = l[r].range > 0 ? l[r].range : 10.0f,
-                                         .inner_angle = KLY_MIN(inner, outer) * KLY_DEG2RAD,
-                                         .outer_angle = outer * KLY_DEG2RAD, .shadows = l[r].shadows };
+            o->light = rl;
         }
     }
     if (rt->s_lights.len > 1) qsort(rt->s_lights.data, rt->s_lights.len, sizeof(RtLight), light_guid_cmp);

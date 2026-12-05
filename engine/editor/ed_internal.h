@@ -45,6 +45,7 @@
 #include "kly/kdl.h"
 #include "kly/math.h"
 #include "kly/mem.h"
+#include "kly/render.h"
 #include "kly/shift_fx.h"
 
 /* Forward declarations of engine types (see the note above). */
@@ -485,6 +486,7 @@ typedef struct EdViewport {
     uint32_t image_w, image_h; /* scene image size */
     bool show_grid;
     bool show_sky;             /* the world's sky behind the scene instead of the theme's background */
+    bool show_lights;          /* the scene's KlyLights light the viewport (on by default) */
 } EdViewport;
 
 void ed_viewport_init(KlyEditor *ed);
@@ -574,6 +576,10 @@ typedef struct EdSceneZone {
     uint32_t first_box, box_count;
     uint32_t first_mesh, mesh_count;
 } EdSceneZone;
+typedef struct EdSceneLight {
+    uint64_t guid;
+    KlyRenderLight light;  /* position relative to the active zone */
+} EdSceneLight;
 typedef struct EdScene {
     KlyVec(EdSceneZone) zones;
     KlyVec(EdSceneBox) boxes;
@@ -593,6 +599,15 @@ typedef struct EdScene {
      * defaults) and whether its sky is drawn behind the scene */
     const KlyKdlNode *environment;
     bool sky;
+    /* env_set: env is what the view lights with instead of that node (the
+     * node with the winning KlyEnvironment of the active world's resident
+     * zones over it, like the game's: kly_environment_override) */
+    bool env_set;
+    KlyEnvironmentDesc env;
+    /* KlyLights of the active world's resident zones (positions relative to
+     * the active zone, GUID order), drawn like the game's; none when the
+     * viewport's lights are off (EdViewport.show_lights) */
+    KlyVec(EdSceneLight) lights;
     /* a panel's view of one of the viewport's skins (ed_scene_gpu_add_panel):
      * that skin's key, and the camera in the skin's object space (eye,
      * target, up); view/proj/cam_pos and skins are the panel's own scene,
@@ -700,6 +715,8 @@ typedef struct EdSceneGpuStats {
     uint32_t tinted_zones;    /* Full / LOD zones the tier pass covered */
     uint32_t textures;        /* resident GPU textures */
     uint32_t models;          /* cooked models known */
+    uint32_t lights;          /* KlyLights the viewport drew */
+    bool lut;                 /* the grade's LUT applied */
 } EdSceneGpuStats;
 EdSceneGpuStats ed_scene_gpu_stats(const EdSceneGpu *s);
 /* The viewport's scene renderer (NULL without a GPU). */

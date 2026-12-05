@@ -3,8 +3,12 @@
  * cooked model) on the same FULL path as the runtime, proxies only for
  * entities without a mesh, and the selection gets an outline. */
 #include "editor/ed_internal.h"
+#include "kly/assets.h"
 #include "kly/ecs.h"
+#include "kly/runtime.h"
 #include "test_editor_util.h"
+
+#include <math.h>
 
 /* Copies a directory tree (the example project) file by file. */
 static void copy_tree(const char *src, const char *dst) {
@@ -82,5 +86,98 @@ KLY_TEST(render_editor_viewport_draws_real_meshes) {
     fprintf(stderr, "    note: outline pixels %u -> %u\n", before, after);
     KLY_EXPECT(after > before + 20);
     edt_shot(&t, "render_editor_selected");
+    edt_fini(&t);
+}
+
+/* Mean red minus mean green over the viewport image (0..255). */
+static float viewport_redness(EdT *t) {
+    KlyEditorRect r;
+    if (!kly_editor_ui_find(t->ed, "viewport.image", &r)) return 0;
+    double red = 0, green = 0;
+    uint32_t n = 0;
+    for (float y = r.y + 4; y < r.y + r.h - 4; y += 6)
+        for (float x = r.x + 4; x < r.x + r.w - 4; x += 6) {
+            uint32_t p = edt_pixel(t, x, y);
+            red += (p >> 24) & 0xff;
+            green += (p >> 16) & 0xff;
+            n++;
+        }
+    return n ? (float)((red - green) / n) : 0.0f;
+}
+
+/* The viewport is lit like the game: the scene's KlyLights (with a toggle),
+ * a KlyEnvironment over the world's environment node, and the grade's LUT. */
+KLY_TEST(render_editor_viewport_lit_like_the_game) {
+    EdT t;
+    edt_init(&t, "render_editor_lit", 1280, 720, true);
+    if (!t.rhi) {
+        edt_fini(&t);
+        return;
+    }
+    char src[512], root[700];
+    example_root(src, sizeof src);
+    snprintf(root, sizeof root, "%s/jac", t.dir);
+    copy_tree(src, root);
+    KLY_REQUIRE(kly_editor_open_project(t.ed, root));
+    kly_editor_assets_wait(t.ed);
+    KLY_REQUIRE(kly_editor_set_active_zone(t.ed, "Main", kly_iv3(0, 0, 0)));
+    t.ed->vp.cam.pos = kly_v3(12, 1.6f, 13);
+    t.ed->vp.cam.yaw = 0.588f;
+    t.ed->vp.cam.pitch = -0.15f;
+    edt_frames(&t, 4);
+    float base = viewport_redness(&t);
+    uint32_t lamps = ed_scene_gpu_stats(ed_gpu_scene(t.ed->gpu)).lights; /* the example's own */
+    /* a strong red lamp by the crate reddens the view */
+    KlyEntity lamp = kly_editor_create_entity(t.ed, "Lamp", kly_v3(10.5f, 1.5f, 11.0f));
+    KLY_REQUIRE(lamp != KLY_ENTITY_NULL);
+    kly_set(t.ed->ecs, lamp, KlyLight, { .color = { 1, 0, 0 }, .intensity = 400.0f, .range = 12.0f });
+    edt_frames(&t, 4);
+    float lit = viewport_redness(&t);
+    fprintf(stderr, "    note: redness %.2f -> %.2f with the lamp\n", (double)base, (double)lit);
+    KLY_EXPECT_EQ_INT(ed_scene_gpu_stats(ed_gpu_scene(t.ed->gpu)).lights, lamps + 1);
+    KLY_EXPECT(lit > base + 3.0f);
+    edt_shot(&t, "render_editor_lamp");
+    /* the toggle turns the scene's lights off */
+    t.ed->vp.show_lights = false;
+    edt_frames(&t, 4);
+    KLY_EXPECT(ed_scene_gpu_stats(ed_gpu_scene(t.ed->gpu)).lights == 0);
+    KLY_EXPECT(viewport_redness(&t) < lit - 3.0f);
+    t.ed->vp.show_lights = true;
+    kly_entity_delete(t.ed->ecs, lamp);
+    /* a KlyEnvironment overrides the world's node: the scene's env */
+    KlyEntity env = kly_editor_create_entity(t.ed, "Environment", kly_v3(10, 0, 10));
+    KLY_REQUIRE(env != KLY_ENTITY_NULL);
+    kly_set(t.ed->ecs, env, KlyEnvironment, { .exposure = 0.25f, .grade_saturation = 2.5f });
+    edt_frames(&t, 2);
+    KLY_EXPECT(t.ed->scene.env_set);
+    KLY_EXPECT(fabsf(t.ed->scene.env.exposure - 0.25f) < 1e-6f);
+    KLY_EXPECT(fabsf(t.ed->scene.env.grade.saturation - 2.5f) < 1e-6f);
+    /* a LUT that maps everything to red: the grade applies it */
+    uint8_t strip[16 * 4 * 4];
+    for (uint32_t i = 0; i < 16 * 4; i++) {
+        strip[i * 4 + 0] = 255;
+        strip[i * 4 + 1] = strip[i * 4 + 2] = 0;
+        strip[i * 4 + 3] = 255;
+    }
+    char png[800];
+    snprintf(png, sizeof png, "%s/red_lut.png", t.dir);
+    KLY_REQUIRE(kly_editor_write_png(png, strip, 16, 4));
+    const char *paths[] = { png };
+    KLY_REQUIRE(kly_editor_import_assets(t.ed, paths, 1, "luts") == 1);
+    kly_editor_assets_wait(t.ed);
+    uint64_t lut = kly_assets_find(kly_editor_assets(t.ed), "luts/red_lut.png");
+    KLY_REQUIRE(lut != 0);
+    KlyEnvironmentDesc e;
+    kly_editor_environment(t.ed, "Main", &e);
+    e.grading = true;
+    e.grade_lut = lut;
+    e.grade.lut_strength = 1.0f;
+    KLY_REQUIRE(kly_editor_set_environment(t.ed, "Main", &e));
+    kly_entity_delete(t.ed->ecs, env);
+    edt_frames(&t, 4);
+    KLY_EXPECT(ed_scene_gpu_stats(ed_gpu_scene(t.ed->gpu)).lut);
+    float graded = viewport_redness(&t);
+    fprintf(stderr, "    note: redness %.2f with the red LUT\n", (double)graded);
+    KLY_EXPECT(graded > base + 60.0f);
     edt_fini(&t);
 }
