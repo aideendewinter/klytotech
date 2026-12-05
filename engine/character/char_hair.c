@@ -196,39 +196,9 @@ static KlyVec3 head_out(const CharBody *bd, KlyVec3 p) {
     return kly_v3_norm(kly_v3_sub(p, kly_v3(hc.x, hc.y - 0.02f, hc.z - 0.01f)));
 }
 
-/* What a strand keeps clear of: the head, neck, torso and arms, and each
- * ear as its flap's smooth hull (not its rim's and ridges' relief: a
- * strand pushed off a union of small forms bends where the nearest one
- * changes, so its rest would jump between nearby bodies). */
-static float strand_sdf(const CharBody *bd, KlyVec3 q) {
-    uint32_t mask = GB(G_HEAD) | GB(G_NECK) | GB(G_TORSO) | GB(G_ARM_L) | GB(G_ARM_R);
-    float d = body_sdf(bd, q, mask);
-    for (int side = 0; side < 2; ++side) {
-        int g = side ? G_EAR_R : G_EAR_L;
-        for (uint32_t i = 0; i < bd->prim_count; ++i) {
-            if (bd->prims[i].group != g) continue;
-            /* (the flap, the ear's first form, as thick as its relief) */
-            Prim hull = bd->prims[i];
-            hull.r.x = fmaxf(hull.r.x, 0.0062f);
-            float e = char_prim_sdf(&hull, q), k = 0.006f, h = fmaxf(k - fabsf(d - e), 0.0f) / k;
-            d = fminf(d, e) - h * h * k * 0.25f;
-            break;
-        }
-    }
-    return d;
-}
-
-static KlyVec3 strand_sdf_grad(const CharBody *bd, KlyVec3 q) {
-    const float e = 0.0005f;
-    KlyVec3 g = kly_v3(strand_sdf(bd, kly_v3_add(q, kly_v3(e, 0, 0))) - strand_sdf(bd, kly_v3_sub(q, kly_v3(e, 0, 0))),
-                       strand_sdf(bd, kly_v3_add(q, kly_v3(0, e, 0))) - strand_sdf(bd, kly_v3_sub(q, kly_v3(0, e, 0))),
-                       strand_sdf(bd, kly_v3_add(q, kly_v3(0, 0, e))) - strand_sdf(bd, kly_v3_sub(q, kly_v3(0, 0, e))));
-    float l = kly_v3_len(g);
-    return l > 1e-12f ? kly_v3_scale(g, 1.0f / l) : kly_v3(0, 1, 0);
-}
-
 /* A strand grown down from a root, kept outside the body (template). */
 static bool grow_strand(const CharBody *bd, KlyVec3 root, KlyVec3 dir, float len, float clear, KlyVec3 *pts) {
+    uint32_t mask = GB(G_HEAD) | GB(G_NECK) | GB(G_TORSO) | GB(G_ARM_L) | GB(G_ARM_R) | GB(G_EAR_L) | GB(G_EAR_R);
     float step = len / (float)(HAIR_PTS - 1);
     KlyVec3 p = root;
     pts[0] = p;
@@ -236,9 +206,9 @@ static bool grow_strand(const CharBody *bd, KlyVec3 root, KlyVec3 dir, float len
         dir = kly_v3_norm(kly_v3_add(dir, kly_v3(0, -0.55f, 0)));
         KlyVec3 q = kly_v3_add(p, kly_v3_scale(dir, step));
         for (int it = 0; it < 4; ++it) {
-            float d = strand_sdf(bd, q);
+            float d = body_sdf(bd, q, mask);
             if (d >= clear) break;
-            KlyVec3 g = strand_sdf_grad(bd, q);
+            KlyVec3 g = body_sdf_grad(bd, q, mask);
             q = kly_v3_add(q, kly_v3_scale(g, clear - d));
         }
         /* keep the step length (the rig's bones are rigid) */

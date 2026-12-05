@@ -393,7 +393,14 @@ KLY_TEST(character_base_models_ears) {
                 for (int j = last; j <= i; ++j)
                     if (reach[j] > -1e8f) dip = fminf(dip, reach[j]);
                 float depth = fminf(reach[i], reach[last]) - dip;
-                if (depth < 0.001f) continue;
+                /* (no bowl between them: one ridge, at the higher of the
+                 * two; else a low band at the outline's edge, a "peak"
+                 * only for the empty bands beside it, would hide every
+                 * ridge after it) */
+                if (depth < 0.001f) {
+                    if (reach[i] > reach[last]) last = i;
+                    continue;
+                }
                 deepest = fmaxf(deepest, depth);
             }
             peaks++, last = i;
