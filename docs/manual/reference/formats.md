@@ -37,6 +37,8 @@ MyGame/
   scripts/*.c                        component scripts
   shaders/                           custom shader code (shift composites)
   ui/hud.kui, ui/*.kstyle            the game's HUD and its styles
+  ui/*.kui                           other layouts scripts show (ui/credits.kui: the credits)
+  ui/strings/<lang>.kstrings         string tables, one per language
   ui/fonts/                          fonts for the game UI
   CREDITS.md, LICENSE                your credits and licence, shipped with the game
   settings.user                      graphics settings while testing (not committed)
@@ -67,7 +69,7 @@ and `.klyto`; the first script you add creates `scripts/`.
 | `.kmat` | **Material** panel |
 | `.kchar` | **Character** panel (*Save as preset*) |
 | `.kfx` | **Effects** panel |
-| `.kui`, `.kstyle` | **UI Layout** panel |
+| `.kui`, `.kstyle`, `.kstrings` | **UI Layout** panel |
 | `scripts/*.c`, `scripts/*.h` | You, in the **Code** panel (**Add Component > New Script...**, **File > New Script...**) |
 | `settings.user` | The game's options screen |
 | save files, recordings | The game (`klyto-player --save`, `--record`) |
@@ -649,6 +651,32 @@ box id="hud" position="absolute" left=16 top=16 padding=8 gap=4 direction="colum
   text with `{0}` for the value (`{0:.0}`: no decimals), `bind-prop`
   binds `value`, `visible`, `enabled` or `checked` instead of the text.
   `player` is the player's entity name.
+- `image="assets/path.png"`: an image asset, at its own size unless the
+  style sets one.
+
+Other layouts in `ui/` are shown by scripts (`kly_ui_show`). A
+`ui/credits.kui` replaces the built-in credits screen; a button with
+`on-click="credits.close"` closes it.
+
+## .kstrings {#kstrings}
+
+A string table: the text of `loc` keys in one language,
+`ui/strings/<lang>.kstrings`. Edited in the **UI Layout** panel.
+
+```kdl
+strings lang="fr" name="Français" {
+    "menu.play" "Jouer"
+    "menu.quit" "Quitter"
+}
+```
+
+- `lang` is the language code the **Interface > Language** setting
+  stores; `name` is what the options screen shows (the code when absent).
+- Each child is a key and its text. A key missing from the chosen table
+  takes the `en` table's text (else the first table's by file name), and
+  a key in no table shows itself.
+- Built-in keys the game uses: `options.*` (the options screen) and
+  `credits.title`, `credits.open`, `credits.close`.
 
 ## .kstyle {#kstyle}
 
@@ -700,6 +728,7 @@ committed), in a game build in the player's config folder.
 ```kdl
 settings version=1 preset="high"
 render.shadows.quality "medium"
+interface.language "fr"
 ```
 
 Choices are stored by option name, so reordering options never changes

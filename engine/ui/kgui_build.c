@@ -222,6 +222,18 @@ static void builder_attr(KlyGuiBuilder *b, const char *name, const KlyKdlValue *
             im->texture = (uint32_t)kly_kdl_as_uint(&v[0], isnan(num) ? 0 : (uint64_t)num);
             return;
         }
+        if (!strcmp(name, "image")) { /* an asset path, through the host */
+            uint32_t tex = 0;
+            float w = 0, h = 0;
+            if (str && str[0] && ctx->image_fn && ctx->image_fn(ctx->image_user, str, &tex, &w, &h)) {
+                im = kly_get_mut_id(ecs, e, KlyGuiImage__kly_type);
+                im->texture = tex;
+                if (im->natural_w == 0) im->natural_w = w;
+                if (im->natural_h == 0) im->natural_h = h;
+                kly_gui_mark_dirty(ctx, e);
+            }
+            return;
+        }
         float *dst = !strcmp(name, "u0") ? &im->u0 : !strcmp(name, "v0") ? &im->v0 : !strcmp(name, "u1") ? &im->u1
                    : !strcmp(name, "v1") ? &im->v1 : !strcmp(name, "natural-width") ? &im->natural_w
                    : !strcmp(name, "natural-height") ? &im->natural_h : NULL;
@@ -254,6 +266,11 @@ static void builder_attr(KlyGuiBuilder *b, const char *name, const KlyKdlValue *
     kly_gui_style_apply(gui_inline_style(ctx, e), &tmp);
     gui_mark_style(ctx, n);
     gui_mark_layout(ctx, n);
+}
+
+void kly_gui_set_image_resolver(KlyGuiCtx *ctx, KlyGuiImageFn fn, void *user) {
+    ctx->image_fn = fn;
+    ctx->image_user = user;
 }
 
 void kly_gui_b_prop(KlyGuiBuilder *b, const char *name, const char *value) {

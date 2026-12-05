@@ -4,6 +4,7 @@
  * (applied at frame boundaries), input routing, the draw list and its
  * composite over the frame (on lavapipe when there is a Vulkan device). */
 #include "runtime_fixtures.h"
+#include "kly/character.h"
 #include "kly/kgui.h"
 #include "kly/text.h"
 
@@ -357,5 +358,258 @@ KLY_TEST(runtime_ui_gpu_pass_matches_the_cpu_reference) {
     kly_free(base);
     kly_free(gpu);
     kly_free(ref);
+    kly_runtime_destroy(rt);
+}
+
+/* ---- string tables, credits, scripts, the character creator ---- */
+
+static KlyRuntime *ui_runtime_files(const char *name, char *root, size_t cap, const char *const (*files)[2], uint32_t n) {
+    rf_line_project(rf_dir(name, root, cap));
+    rf_write(root, "ui/hud.kui", hud_kui);
+    for (uint32_t i = 0; i < n; i++) rf_write(root, files[i][0], files[i][1]);
+    KlyRuntimeFont font = { kly_test_font_latin, (size_t)(kly_test_font_latin_end - kly_test_font_latin), "SourceSans3" };
+    return kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "", .ui = true,
+                                                 .fonts = &font, .font_count = 1 });
+}
+
+/* ui/strings/<lang>.kstrings: loc keys show their text in the language the
+ * Interface > Language setting picks, falling back to English, then to
+ * the key; a change applies at the frame boundary. */
+KLY_TEST(runtime_ui_string_tables_language_and_fallback) {
+    static const char *const files[][2] = {
+        { "ui/strings/en.kstrings", "strings lang=\"en\" name=\"English\" {\n  \"menu.play\" \"Play\"\n  \"menu.quit\" \"Quit\"\n}\n" },
+        { "ui/strings/fr.kstrings", "strings lang=\"fr\" name=\"Français\" {\n  \"menu.play\" \"Jouer\"\n}\n" },
+        { "ui/menu.kui", "box id=\"menu\" {\n  text id=\"play\" loc=\"menu.play\"\n  text id=\"quit\" loc=\"menu.quit\"\n"
+                         "  text id=\"odd\" loc=\"menu.missing\"\n}\n" },
+    };
+    char root[512];
+    KlyRuntime *rt = ui_runtime_files("ui-strings", root, sizeof root, files, 3);
+    KLY_REQUIRE(rt);
+    KlySettings *s = kly_runtime_settings(rt);
+    KLY_EXPECT_STR(kly_setting_get_enum(s, KLY_RUNTIME_LANGUAGE_KEY), "en"); /* the default */
+    KLY_EXPECT_STR(kly_runtime_ui_language(rt), "en");
+    const KlyGameApi *g = kly_runtime_game_api(rt);
+    KLY_REQUIRE(g->ui_show(rt, "menu", true));
+    kly_runtime_ui_update(rt, 1.0f / 60, 1280, 720);
+    KlyGuiCtx *gui = kly_runtime_gui(rt);
+    KLY_EXPECT_STR(kly_gui_text(gui, find_any(gui, "play")), "Play");
+    KLY_EXPECT_STR(kly_gui_text(gui, find_any(gui, "odd")), "menu.missing");
+    /* the options screen lists the languages */
+    KLY_REQUIRE(kly_runtime_ui_options(rt, true));
+    kly_runtime_ui_update(rt, 1.0f / 60, 0, 0);
+    KLY_EXPECT(find_any(gui, "opt." KLY_RUNTIME_LANGUAGE_KEY) != 0);
+    kly_runtime_ui_options(rt, false);
+    KLY_REQUIRE(kly_setting_set_enum(s, KLY_RUNTIME_LANGUAGE_KEY, "fr"));
+    kly_runtime_ui_update(rt, 1.0f / 60, 0, 0);
+    KLY_EXPECT_STR(kly_gui_text(gui, find_any(gui, "play")), "Play"); /* not before the boundary */
+    kly_runtime_frame_boundary(rt);
+    kly_runtime_ui_update(rt, 1.0f / 60, 0, 0);
+    KLY_EXPECT_STR(kly_runtime_ui_language(rt), "fr");
+    KLY_EXPECT_STR(kly_gui_text(gui, find_any(gui, "play")), "Jouer");
+    KLY_EXPECT_STR(kly_gui_text(gui, find_any(gui, "quit")), "Quit"); /* English fallback */
+    KLY_EXPECT_STR(kly_gui_text(gui, find_any(gui, "odd")), "menu.missing");
+    kly_runtime_destroy(rt);
+}
+
+/* The credits screen: the options screen's Credits button opens one made
+ * from the project's CREDITS and LICENSE files; Escape goes back to the
+ * options; ui/credits.kui replaces it. */
+KLY_TEST(runtime_ui_credits_screen) {
+    static const char *const files[][2] = {
+        { "CREDITS.md", "Design and code: Ada\n\nMusic: the River Band" },
+        { "LICENSE", "Do what you like with it." },
+    };
+    char root[512];
+    KlyRuntime *rt = ui_runtime_files("ui-credits", root, sizeof root, files, 2);
+    KLY_REQUIRE(rt);
+    KLY_REQUIRE(kly_runtime_ui_options(rt, true));
+    kly_runtime_ui_update(rt, 1.0f / 60, 1280, 720);
+    KlyGuiCtx *gui = kly_runtime_gui(rt);
+    KlyEntity btn = find_any(gui, "opt.credits");
+    KLY_REQUIRE(btn);
+    kly_gui_focus(gui, btn);
+    key(rt, KLY_KEY_RETURN, true);
+    key(rt, KLY_KEY_RETURN, false);
+    kly_runtime_ui_update(rt, 1.0f / 60, 0, 0);
+    KLY_REQUIRE(kly_runtime_ui_credits_open(rt));
+    kly_runtime_ui_update(rt, 1.0f / 60, 0, 0);
+    const KlyGuiDrawList *dl = kly_runtime_ui_draw_list(rt);
+    KLY_EXPECT(text_runs_with(dl, "Credits") >= 1); /* the title */
+    KlyEntity root_node = kly_runtime_ui_credits_root(rt);
+    bool music = false, licence = false, heading = false;
+    for (uint32_t i = 0; i < kly_gui_child_count(gui, root_node); i++) {
+        const char *t = kly_gui_text(gui, kly_gui_child(gui, root_node, i));
+        music |= t && !strcmp(t, "Music: the River Band");
+        licence |= t && !strcmp(t, "Do what you like with it.");
+        heading |= t && !strcmp(t, "CREDITS.md");
+    }
+    KLY_EXPECT(music && licence && heading);
+    key(rt, KLY_KEY_ESCAPE, true);
+    key(rt, KLY_KEY_ESCAPE, false);
+    KLY_EXPECT(!kly_runtime_ui_credits_open(rt));
+    KLY_EXPECT(kly_runtime_ui_options_open(rt)); /* back to the options */
+    kly_runtime_ui_options(rt, false);
+    /* a project's own screen */
+    rf_write(root, "ui/credits.kui", "box id=\"mine\" { text \"Thanks for playing\"\n"
+                                     "  button id=\"credits.close\" on-click=\"credits.close\" { text \"OK\" } }\n");
+    KLY_REQUIRE(kly_runtime_ui_credits(rt, true));
+    KLY_EXPECT(kly_gui_id(gui, kly_runtime_ui_credits_root(rt)) && !strcmp(kly_gui_id(gui, kly_runtime_ui_credits_root(rt)), "mine"));
+    kly_runtime_ui_update(rt, 1.0f / 60, 0, 0);
+    kly_gui_focus(gui, find_any(gui, "credits.close"));
+    key(rt, KLY_KEY_RETURN, true);
+    key(rt, KLY_KEY_RETURN, false);
+    kly_runtime_ui_update(rt, 1.0f / 60, 0, 0);
+    KLY_EXPECT(!kly_runtime_ui_credits_open(rt));
+    kly_runtime_destroy(rt);
+}
+
+/* Scripts and the UI: clicks and changes made between ticks are the next
+ * tick's events (one tick only); ui_set writes widgets, ui_get reads what
+ * ticks wrote and the delivered changes set; ui_show loads a layout. */
+KLY_TEST(runtime_ui_script_api) {
+    static const char *const files[][2] = {
+        { "ui/pause.kui", "box id=\"pause\" {\n  button id=\"resume\" on-click=\"game.resume\" { text \"Resume\" }\n"
+                          "  slider id=\"volume\" min=0 max=1 value=0.5\n  text id=\"score\" \"0\"\n}\n" },
+    };
+    char root[512];
+    KlyRuntime *rt = ui_runtime_files("ui-script", root, sizeof root, files, 1);
+    KLY_REQUIRE(rt && kly_runtime_new_game(rt));
+    const KlyGameApi *g = kly_runtime_game_api(rt);
+    KLY_REQUIRE(g->size >= sizeof(KlyGameApi) && g->ui_show && g->ui_event);
+    KLY_EXPECT(!g->ui_show(rt, "../escape", true));
+    KLY_EXPECT(!g->ui_show(rt, "nothere", true));
+    KLY_REQUIRE(g->ui_show(rt, "pause", true));
+    kly_runtime_ui_update(rt, 1.0f / 60, 1280, 720);
+    KlyGuiCtx *gui = kly_runtime_gui(rt);
+    KlyEntity resume = find_any(gui, "resume");
+    KLY_REQUIRE(resume);
+    /* a click (Enter on the focused button) is the next tick's event */
+    kly_gui_focus(gui, resume);
+    key(rt, KLY_KEY_RETURN, true);
+    key(rt, KLY_KEY_RETURN, false);
+    kly_runtime_ui_update(rt, 1.0f / 60, 0, 0);
+    KlyGameUiEvent ev;
+    KLY_EXPECT(!g->ui_event(rt, 0, &ev)); /* not before a tick */
+    kly_runtime_tick(rt);
+    KLY_REQUIRE(g->ui_event(rt, 0, &ev));
+    KLY_EXPECT_EQ_INT(ev.type, KLY_GAME_UI_CLICK);
+    KLY_EXPECT_STR(ev.id, "resume");
+    KLY_EXPECT_STR(ev.action, "game.resume");
+    KLY_EXPECT(!g->ui_event(rt, 1, &ev));
+    kly_runtime_tick(rt);
+    KLY_EXPECT(!g->ui_event(rt, 0, &ev)); /* one tick only */
+    /* a change: delivered, and ui_get reads it */
+    float v = -1;
+    KLY_EXPECT(!g->ui_get(rt, "volume", KLY_GAME_UI_PROP_VALUE, &v));
+    kly_runtime_ui_push_event(rt, KLY_GAME_UI_CHANGED, "volume", NULL, 0.25f, NULL);
+    KLY_EXPECT(!g->ui_get(rt, "volume", KLY_GAME_UI_PROP_VALUE, &v)); /* not before the tick */
+    kly_runtime_tick(rt);
+    KLY_EXPECT(g->ui_get(rt, "volume", KLY_GAME_UI_PROP_VALUE, &v) && v == 0.25f);
+    /* writes */
+    KLY_EXPECT(g->ui_set(rt, "score", KLY_GAME_UI_PROP_TEXT, 0, "42"));
+    KLY_EXPECT(g->ui_set(rt, "volume", KLY_GAME_UI_PROP_VALUE, 0.75f, NULL));
+    KLY_EXPECT(g->ui_set(rt, "resume", KLY_GAME_UI_PROP_ENABLED, 0, NULL));
+    KLY_EXPECT(!g->ui_set(rt, "nobody", KLY_GAME_UI_PROP_TEXT, 0, "x"));
+    kly_runtime_ui_update(rt, 1.0f / 60, 0, 0);
+    KLY_EXPECT_STR(kly_gui_text(gui, find_any(gui, "score")), "42");
+    KLY_EXPECT(kly_gui_value(gui, find_any(gui, "volume")) == 0.75f);
+    KLY_EXPECT(kly_gui_flags(gui, resume) & KLY_GUI_DISABLED);
+    KLY_EXPECT(g->ui_get(rt, "volume", KLY_GAME_UI_PROP_VALUE, &v) && v == 0.75f);
+    KLY_REQUIRE(g->ui_show(rt, "pause", false));
+    KLY_EXPECT(kly_gui_flags(gui, find_any(gui, "pause")) & KLY_GUI_HIDDEN);
+    kly_runtime_destroy(rt);
+}
+
+/* A recorded session replays the UI events the ticks saw, at the same
+ * ticks, without the UI: the reads agree. */
+KLY_TEST(runtime_ui_script_events_replay) {
+    char root[512], session[700];
+    KlyRuntime *rt = ui_runtime_files("ui-replay", root, sizeof root, NULL, 0);
+    KLY_REQUIRE(rt && kly_runtime_new_game(rt));
+    snprintf(session, sizeof session, "%s/session.krec", root);
+    KLY_REQUIRE(kly_runtime_record_start(rt, session, KLY_DIGEST_PORTABLE));
+    kly_runtime_run_ticks(rt, 3);
+    kly_runtime_ui_push_event(rt, KLY_GAME_UI_CHANGED, "volume", NULL, 0.3f, NULL);
+    kly_runtime_ui_push_event(rt, KLY_GAME_UI_SUBMIT, "name", NULL, 0, "Ada");
+    kly_runtime_run_ticks(rt, 2);
+    kly_runtime_ui_push_event(rt, KLY_GAME_UI_CLICK, "go", "game.go", 0, NULL);
+    kly_runtime_run_ticks(rt, 2);
+    KLY_REQUIRE(kly_runtime_record_stop(rt));
+    kly_runtime_destroy(rt);
+    /* headless, no UI: the events come from the recording */
+    rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "" });
+    KLY_REQUIRE(rt && kly_runtime_new_game(rt));
+    KLY_REQUIRE(kly_runtime_replay_start(rt, session, true));
+    const KlyGameApi *g = kly_runtime_game_api(rt);
+    uint32_t seen[8] = { 0 };
+    float v = 0;
+    for (int t = 0; t < 7; t++) {
+        kly_runtime_ui_push_event(rt, KLY_GAME_UI_CLICK, "live", "ignored", 0, NULL); /* a replay ignores the live UI */
+        kly_runtime_tick(rt);
+        KlyGameUiEvent ev;
+        for (uint32_t i = 0; g->ui_event(rt, i, &ev); i++) {
+            seen[t]++;
+            KLY_EXPECT(strcmp(ev.id, "live") != 0);
+            if (ev.type == KLY_GAME_UI_SUBMIT) KLY_EXPECT_STR(ev.text, "Ada");
+        }
+    }
+    KLY_EXPECT_EQ_INT(seen[3], 2);
+    KLY_EXPECT_EQ_INT(seen[5], 1);
+    KLY_EXPECT_EQ_INT(seen[0] + seen[1] + seen[2] + seen[4] + seen[6], 0);
+    KLY_EXPECT(g->ui_get(rt, "volume", KLY_GAME_UI_PROP_VALUE, &v) && v == 0.3f);
+    KlyReplayResult r;
+    kly_runtime_replay_result(rt, &r);
+    KLY_EXPECT(!r.diverged);
+    kly_runtime_destroy(rt);
+}
+
+/* The player character creator opened for an entity: Done gives the
+ * entity the edited look at the next tick, which sees the event; copy_look
+ * swaps one character's look for another's. */
+KLY_TEST(runtime_ui_character_creator_and_look) {
+    char root[512];
+    KlyRuntime *rt = ui_runtime_files("ui-creator", root, sizeof root, NULL, 0);
+    KLY_REQUIRE(rt);
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyEntity a = kly_entity_new(ecs), b = kly_entity_new(ecs);
+    kly_entity_set_guid(ecs, a, 0xa11ce);
+    kly_entity_set_guid(ecs, b, 0xb0b);
+    KlyCharacter c;
+    kly_char_init(&c);
+    kly_char_copy(kly_ensure(ecs, a, KlyCharacter), &c);
+    c.seed = 77;
+    kly_char_add_garment(&c, KLY_CHAR_GARMENT_TSHIRT, kly_v3(1, 0, 0));
+    kly_char_copy(kly_ensure(ecs, b, KlyCharacter), &c);
+    const KlyGameApi *g = kly_runtime_game_api(rt);
+    KLY_EXPECT(g->char_copy_look(rt, a, b));
+    KLY_EXPECT(kly_char_equal(kly_get(ecs, a, KlyCharacter), &c));
+    KLY_EXPECT(!g->char_set_look(rt, a, 0));
+    /* the creator */
+    KLY_REQUIRE(g->char_creator(rt, b));
+    KLY_EXPECT(kly_runtime_char_creator_open(rt));
+    KLY_EXPECT(!g->char_creator(rt, a)); /* one at a time */
+    kly_runtime_ui_update(rt, 1.0f / 60, 1280, 720);
+    KlyGuiCtx *gui = kly_runtime_gui(rt);
+    KlyEntity done = find_any(gui, "cc-done");
+    KLY_REQUIRE(done);
+    KlyEntity rnd = find_any(gui, "cc-random");
+    KLY_REQUIRE(rnd);
+    kly_gui_focus(gui, rnd);
+    key(rt, KLY_KEY_RETURN, true);
+    key(rt, KLY_KEY_RETURN, false);
+    kly_runtime_ui_update(rt, 1.0f / 60, 0, 0);
+    kly_gui_focus(gui, done);
+    key(rt, KLY_KEY_RETURN, true);
+    key(rt, KLY_KEY_RETURN, false);
+    kly_runtime_ui_update(rt, 1.0f / 60, 0, 0);
+    KLY_EXPECT(!kly_runtime_char_creator_open(rt));
+    KLY_EXPECT(kly_char_equal(kly_get(ecs, b, KlyCharacter), &c)); /* not before a tick */
+    kly_runtime_tick(rt);
+    KlyGameUiEvent ev;
+    KLY_REQUIRE(g->ui_event(rt, 0, &ev));
+    KLY_EXPECT_EQ_INT(ev.type, KLY_GAME_UI_CHARACTER);
+    KLY_EXPECT(ev.value == 1.0f);
+    KLY_EXPECT(!kly_char_equal(kly_get(ecs, b, KlyCharacter), &c)); /* randomized, then Done */
+    kly_char_fini(&c);
     kly_runtime_destroy(rt);
 }

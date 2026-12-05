@@ -98,9 +98,18 @@ CC0).
 
 ## A credits screen
 
-Klytotech has no built-in credits screen. Many games show their credits
-in the game too: make a screen with the **UI Layout** editor
-([A HUD with kgui](look/hud)) and copy your `CREDITS.md` into it.
+Every game has one: the options screen (**Escape** or a gamepad's
+**Start**) has a **Credits** button. The screen shows your `CREDITS`
+files, then your `LICENSE` and `NOTICE` files, one paragraph per block of
+text, and ends with "Made with Klytotech". **Escape** goes back to the
+options.
+
+To make your own, lay out `ui/credits.kui` in **UI Layout** ([A HUD with
+kgui](look/hud)): the game shows it instead. Give a button the **On
+click** `credits.close` to close it. Style the built-in screen with the
+selectors `scroll.credits` and the classes `.credits-title`,
+`.credits-heading`, `.credits-body`, `.credits-engine` and
+`.credits-close`.
 
 ## Next
 

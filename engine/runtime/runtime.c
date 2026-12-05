@@ -1170,6 +1170,7 @@ void kly_runtime_tick(KlyRuntime *rt) {
     rt_hlod_hidden_apply(rt);
     /* 1. input; edited tiles get their colliders before physics runs */
     kly_input_tick(rt->input);
+    rt_ui_tick_begin(rt); /* the UI events since the last tick become this tick's */
     rt_tiles_update(rt);
     /* 1a. HLOD atlases' shader-graph triangles (presentation; parents wait for them) */
     rt_hlod_gpu_bakes(rt);
@@ -1538,6 +1539,7 @@ static void load_settings(KlyRuntime *rt) {
     kly_settings_register_engine_defaults(rt->settings);
     /* the player may opt into nudity only where the project allows it */
     if (kly_project_content(rt->project).nudity) kly_char_register_settings(rt->settings);
+    rt_ui_register_language(rt); /* ui/strings/<lang>.kstrings */
     /* Capabilities the engine always has (before the user's file loads, so
      * a saved choice of them survives): the built-in FSR-style upscaler. */
     static const KlySettingCap caps[] = { { "gpu.upscaler", 1 }, { "gpu.upscaler.fsr", 1 }, { "gpu.upscaler.temporal", 1 },
@@ -1861,6 +1863,7 @@ void kly_runtime_destroy(KlyRuntime *rt) {
     rt_scripts_shutdown(rt); /* zones unloading below don't call on_destroy */
     rt_ui_destroy(rt->ui); /* its bindings read the ECS */
     rt->ui = NULL;
+    rt_ui_script_free(rt);
     rt_session_free(rt);
     if (rt->shifts && kly_shift_current() == rt->shifts) kly_shift_set_current(NULL);
     kly_shift_system_destroy(rt->shifts);
