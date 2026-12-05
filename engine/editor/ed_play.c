@@ -26,6 +26,7 @@
 #include "kly/log.h"
 #include "kly/module.h"
 #include "kly/rhi.h"
+#include "kly/serial.h"
 #include "kly/thread.h"
 #include "kly/world.h"
 
@@ -42,6 +43,14 @@ typedef struct FieldValue {
     char comp[64];
     char *text;
 } FieldValue;
+
+/* A component of the selected entity as last sent (or seen): the baseline
+ * live Inspector edits are diffed against. */
+typedef struct LiveComp {
+    KlyId id;
+    KlyTypeId type;
+    void *value;
+} LiveComp;
 
 /* One game module built before the child starts. */
 typedef struct ModuleBuild {
@@ -90,6 +99,12 @@ struct EdPlay {
     KlyThread build_thread;
     BuildJob *build;           /* in flight or finished, not yet joined */
     bool build_reported;
+    /* live edits: the selected entity's components and each world's
+     * environment text (hash) as the game last had them */
+    KlyEntity live_entity;
+    KlyVec(LiveComp) live;
+    KlyVec(uint64_t) live_env;
+    bool live_started;
 };
 
 const char *kly_play_state_name(KlyPlayState s) {
@@ -239,7 +254,10 @@ static void values_clear(EdPlay *p) {
     kly_vec_clear(&p->values);
 }
 
+static void live_clear(EdPlay *p);
+
 static void end_session(EdPlay *p) {
+    live_clear(p);
     if (p->proc) {
         int code;
         if (!ed_proc_wait(p->proc, 2000, &code)) ed_proc_kill(p->proc);
@@ -261,6 +279,8 @@ void ed_play_destroy(EdPlay *p) {
     build_free(p); /* waits for a build in flight */
     values_clear(p);
     kly_vec_free(&p->values);
+    kly_vec_free(&p->live);
+    kly_vec_free(&p->live_env);
     kly_sb_free(&p->crash);
     kly_sb_free(&p->error);
     kly_sb_free(&p->snap);
@@ -636,6 +656,137 @@ static void pump(EdPlay *p) {
     }
 }
 
+/* ---- live edits ----
+ *
+ * While the game runs, what is edited in the editor reaches it: the
+ * selected entity's components (the Inspector, the gizmo) as the fields
+ * that changed since the last frame, and each world's environment node.
+ * The child applies them between ticks, so the simulation stays a pure
+ * function of its inputs from there on. */
+
+static void live_comps_free(EdPlay *p) {
+    const KlyTypeRegistry *reg = p->ed->ecs ? kly_ecs_types(p->ed->ecs) : NULL;
+    kly_vec_foreach(LiveComp, c, &p->live) {
+        if (reg) kly_value_fini(reg, c->type, c->value, 1);
+        kly_free(c->value);
+    }
+    kly_vec_clear(&p->live);
+}
+
+static void live_clear(EdPlay *p) {
+    live_comps_free(p);
+    kly_vec_clear(&p->live_env);
+    p->live_entity = KLY_ENTITY_NULL;
+    p->live_started = false;
+}
+
+typedef struct LiveIds {
+    KlyVec(KlyId) ids;
+} LiveIds;
+static void live_collect(KlyId id, void *user) { kly_vec_push(&((LiveIds *)user)->ids, id); }
+
+/* Sends the fields of the selected entity's components that differ from
+ * the baseline, then makes them the baseline. A new selection only takes
+ * its baseline. */
+static void live_components(EdPlay *p) {
+    KlyEditor *ed = p->ed;
+    KlyEcs *ecs = ed->ecs;
+    KlyEntity e = ed->selected;
+    bool alive = ecs && e && kly_entity_alive(ecs, e);
+    bool fresh = e != p->live_entity;
+    if (fresh || !alive) live_comps_free(p);
+    p->live_entity = alive ? e : KLY_ENTITY_NULL;
+    if (!alive) return;
+    uint64_t guid = kly_entity_guid(ecs, e);
+    if (!guid) return;
+    const KlyTypeRegistry *reg = kly_ecs_types(ecs);
+    KlySerialCtx sc = kly_serial_ctx(reg);
+    LiveIds li = { 0 };
+    kly_entity_each_id(ecs, e, live_collect, &li);
+    kly_vec_foreach(KlyId, idp, &li.ids) {
+        KlyId id = *idp;
+        if (kly_id_is_pair(id) || id == KLY_ID(KlyGuid) || id == KLY_ID(KlyName)) continue;
+        const KlyTypeDesc *t = kly_component_type(ecs, id);
+        const void *v = kly_get_id(ecs, e, id);
+        if (!t || !t->size || !v) continue;
+        LiveComp *lc = NULL;
+        kly_vec_foreach(LiveComp, c, &p->live) if (c->id == id) lc = c;
+        if (!lc) { /* new to the baseline (a component added during Play isn't in the game) */
+            void *copy = kly_alloc(t->size);
+            kly_value_init(reg, t->id, copy, 1);
+            kly_value_copy(reg, t->id, copy, v, 1);
+            kly_vec_push(&p->live, ((LiveComp){ id, t->id, copy }));
+            continue;
+        }
+        if (lc->type != t->id || kly_value_equal(reg, t->id, v, lc->value)) continue;
+        KlyKdlDoc doc;
+        kly_kdl_init(&doc);
+        KlyKdlNode *n = kly_kdl_add(&doc, &doc.root, "c");
+        if (kly_serial_write_kdl(&sc, t->id, v, lc->value, &doc, n)) {
+            KlyStrBuf text = { 0 };
+            kly_kdl_write(&doc.root, &text);
+            const char *name = t->name ? t->name : "";
+            size_t nl = strlen(name) + 1;
+            if (8 + nl + text.len + 1 <= 8000) { /* the child's message buffer */
+                KlyStrBuf msg = { 0 };
+                kly_sb_append(&msg, (KlyStr){ (const char *)&guid, 8 });
+                kly_sb_append(&msg, (KlyStr){ name, nl });
+                kly_sb_append(&msg, (KlyStr){ kly_sb_cstr(&text), text.len + 1 });
+                ed_ring_send(&p->sh->to_child, ED_MSG_WRITE_NODE, msg.data, (uint32_t)msg.len);
+                kly_sb_free(&msg);
+            } else {
+                kly_log_warn("play: %s of the selected entity is too large to send to the game", name);
+            }
+            kly_sb_free(&text);
+        }
+        kly_kdl_free(&doc);
+        kly_value_copy(reg, t->id, lc->value, v, 1);
+    }
+    kly_vec_free(&li.ids);
+}
+
+/* Sends each world's environment node when its text changed (the first
+ * pass only notes them: the game started with them). */
+static void live_environments(EdPlay *p) {
+    KlyEditor *ed = p->ed;
+    if (!ed->project) return;
+    uint32_t n = kly_project_world_count(ed->project);
+    for (uint32_t i = 0; i < n; i++) {
+        KlyWorld *w = kly_project_world_at(ed->project, i);
+        KlyStrBuf text = { 0 };
+        kly_world_read_lock(w);
+        const KlyKdlNode *env = kly_kdl_child(&kly_world_extras(w)->root, "environment");
+        if (env) {
+            KlyKdlNode root = { 0 };
+            KlyKdlNode one = *env;
+            one.next = NULL;
+            root.first_child = root.last_child = &one;
+            root.child_count = 1;
+            kly_kdl_write(&root, &text);
+        }
+        kly_world_read_unlock(w);
+        uint64_t h = kly_hash_bytes(text.data ? text.data : "", text.len, 0x656e76u) | 1u;
+        if (p->live_env.len <= i) kly_vec_push(&p->live_env, 0);
+        if (p->live_started && p->live_env.data[i] != h) {
+            const char *key = kly_world_key(w);
+            KlyStrBuf msg = { 0 };
+            kly_sb_append(&msg, (KlyStr){ key, strlen(key) + 1 });
+            kly_sb_append(&msg, (KlyStr){ text.len ? kly_sb_cstr(&text) : "", text.len + 1 });
+            if (msg.len <= 8000) ed_ring_send(&p->sh->to_child, ED_MSG_ENVIRONMENT, msg.data, (uint32_t)msg.len);
+            kly_sb_free(&msg);
+        }
+        p->live_env.data[i] = h;
+        kly_sb_free(&text);
+    }
+}
+
+static void live_edits(EdPlay *p) {
+    if (p->state != KLY_PLAY_RUNNING && p->state != KLY_PLAY_PAUSED) return;
+    live_components(p);
+    live_environments(p);
+    p->live_started = true;
+}
+
 void ed_play_update(KlyEditor *ed) {
     EdPlay *p = ed->play;
     if (!p) return;
@@ -646,6 +797,7 @@ void ed_play_update(KlyEditor *ed) {
     if (p->build && atomic_load(&p->build->done)) build_free(p); /* left over from a failed start */
     if (!p->sh || !p->proc) return;
     pump(p);
+    if (ed_play_running(ed)) live_edits(p);
     /* Forward input while the play viewport has the mouse. */
     if (p->forward_input)
         kly_vec_foreach(KlyEvent, e, &ed->queued) {

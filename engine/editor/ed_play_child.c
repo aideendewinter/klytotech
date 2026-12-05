@@ -258,11 +258,24 @@ static void answer_read(Child *c, const uint8_t *buf) {
     memcpy(&guid, buf, 8);
     const char *comp = (const char *)buf + 8;
     bool terrain = strncmp(comp, "@terrain ", 9) == 0, ui = strcmp(comp, "@ui") == 0;
+    bool env = strncmp(comp, "@environment ", 13) == 0;
+    terrain |= env; /* not an entity's either */
     KlyEntity e = terrain || ui ? 0 : kly_entity_by_guid(c->ecs, guid);
     KlyId id = terrain || ui ? 0 : kly_component_lookup(c->ecs, comp);
     const void *v = e && id ? kly_get_id(c->ecs, e, id) : NULL;
     KlyStrBuf text = { 0 };
-    if (terrain) {
+    KlyEnvironmentDesc ed;
+    if (env) {
+        if (kly_runtime_world_environment(c->rt, comp + 13, &ed)) {
+            KlyKdlDoc doc;
+            kly_kdl_init(&doc);
+            kly_environment_write(&ed, &doc, NULL);
+            kly_kdl_write(&doc.root, &text);
+            kly_kdl_free(&doc);
+        } else {
+            kly_sb_append_c(&text, "(missing)");
+        }
+    } else if (terrain) {
         terrain_query(c, comp, &text);
     } else if (ui) {
         ui_query(c, &text);
@@ -286,7 +299,10 @@ static void answer_read(Child *c, const uint8_t *buf) {
     kly_sb_free(&text);
 }
 
-static void apply_write(Child *c, const uint8_t *buf) {
+/* Field edits, between ticks (commands() runs before the tick): fields as
+ * children ("pos 1.0 2.0 3.0", ED_MSG_WRITE) or a whole node with them as
+ * properties and children (ED_MSG_WRITE_NODE). */
+static void apply_write(Child *c, const uint8_t *buf, bool node) {
     uint64_t guid;
     memcpy(&guid, buf, 8);
     const char *comp = (const char *)buf + 8;
@@ -296,17 +312,34 @@ static void apply_write(Child *c, const uint8_t *buf) {
     void *v = e && id ? kly_get_mut_id(c->ecs, e, id) : NULL;
     if (!v) return;
     KlyStrBuf text = { 0 };
-    kly_sb_appendf(&text, "c { %s }", fields);
+    if (node) kly_sb_append_c(&text, fields);
+    else kly_sb_appendf(&text, "c { %s }", fields);
     KlyKdlDoc doc;
     kly_kdl_init(&doc);
-    if (kly_kdl_parse(&doc, kly_sb_str(&text))) {
+    if (kly_kdl_parse(&doc, kly_sb_str(&text)) && doc.root.first_child) {
         KlySerialCtx sc = kly_serial_ctx(kly_ecs_types(c->ecs));
-        kly_serial_read_kdl(&sc, kly_component_type(c->ecs, id)->id, v, kly_kdl_child(&doc.root, "c"));
+        kly_serial_read_kdl(&sc, kly_component_type(c->ecs, id)->id, v, doc.root.first_child);
     } else {
         kly_log_warn("play: bad field edit: %s", doc.error);
     }
     kly_kdl_free(&doc);
     kly_sb_free(&text);
+}
+
+/* A world's environment edited in the editor (presentation only). */
+static void apply_environment(Child *c, const uint8_t *buf) {
+    const char *world = (const char *)buf;
+    const char *text = world + strlen(world) + 1;
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    if (!text[0] || kly_kdl_parse(&doc, kly_str(text))) {
+        const KlyKdlNode *env = text[0] ? kly_kdl_child(&doc.root, "environment") : NULL;
+        if (kly_runtime_set_world_environment(c->rt, world, env))
+            kly_log_info("play: took the edited environment of %s", world);
+    } else {
+        kly_log_warn("play: bad environment edit: %s", doc.error);
+    }
+    kly_kdl_free(&doc);
 }
 
 /* Debug crash, the way gameplay code would crash: a fatal signal (a null
@@ -339,7 +372,9 @@ static void commands(Child *c) {
             break;
         }
         case ED_MSG_READ: answer_read(c, buf); break;
-        case ED_MSG_WRITE: apply_write(c, buf); break;
+        case ED_MSG_WRITE: apply_write(c, buf, false); break;
+        case ED_MSG_WRITE_NODE: apply_write(c, buf, true); break;
+        case ED_MSG_ENVIRONMENT: apply_environment(c, buf); break;
         case ED_MSG_CRASH: debug_crash(); break;
         default: break;
         }

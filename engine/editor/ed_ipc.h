@@ -42,7 +42,7 @@ bool ed_ring_recv(EdRing *r, EdMsgHeader *hdr, void *buf, uint32_t cap);
 /* ---- the shared block ---- */
 
 #define ED_PLAY_MAGIC 0x6b6c7970u /* "klyp" */
-#define ED_PLAY_VERSION 3u /* 3: zero-copy frames */
+#define ED_PLAY_VERSION 4u /* 3: zero-copy frames, 4: live edits */
 #define ED_PLAY_MAX_W 1920u
 #define ED_PLAY_MAX_H 1200u
 #define ED_CRASH_TEXT 8192u
@@ -124,6 +124,8 @@ enum {
     ED_MSG_READ,         /* u64 guid, component name (NUL) */
     ED_MSG_WRITE,        /* u64 guid, component name (NUL), KDL fields (NUL) */
     ED_MSG_CRASH,        /* debug: crash on purpose */
+    ED_MSG_WRITE_NODE,   /* u64 guid, component name (NUL), KDL node of the fields to set (NUL): a live Inspector edit */
+    ED_MSG_ENVIRONMENT,  /* world key (NUL), KDL `environment` node (NUL; "" = the defaults): a live Environment edit */
     /* child -> editor */
     ED_MSG_LOG = 64,     /* u8 level, text */
     ED_MSG_PROFILE,      /* EdProfileSample */

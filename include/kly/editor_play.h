@@ -37,7 +37,11 @@
  *     memory (a CPU readback in the child, an upload in the editor).
  *  4. Two ring buffers carry commands (pause, step, stop, input, field reads
  *     and writes by reflected field) and messages (log lines, profiler
- *     samples, field values, hot-reload reports).
+ *     samples, field values, hot-reload reports). Edits made in the editor
+ *     while the game runs reach it: the fields of the selected entity's
+ *     components that changed (the Inspector, the gizmo) and each world's
+ *     environment node (the Environment panel), applied by the child
+ *     between ticks. They stay in the editor after Stop, like any edit.
  *  5. If the child dies, the editor shows its stack trace and last log lines
  *     and offers Restart; nothing in the editor changed. Stop ends the child,
  *     so there is nothing to restore. */
@@ -85,7 +89,8 @@ void kly_editor_play_debug_crash(KlyEditor *ed);
  * child; the reply arrives in a later frame as reflected KDL text
  * ("KlyTransform { pos 1.0 2.0 3.0; ... }"). The pseudo-component
  * "@terrain <world> <x> <z>" (guid 0) reads the game's terrain height at a
- * world position ("height 3.2500"). */
+ * world position ("height 3.2500"), "@environment <world>" its environment
+ * node for that world. */
 void kly_editor_play_request_component(KlyEditor *ed, uint64_t guid, const char *component);
 const char *kly_editor_play_component_text(const KlyEditor *ed, uint64_t guid, const char *component);
 /* The snapshot's text Play would send now (project, world, link and loaded

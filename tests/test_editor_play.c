@@ -12,6 +12,7 @@
 #include "kly/ecs.h"
 #include "kly/editor_play.h"
 #include "kly/editor_ui.h"
+#include "kly/render.h"
 #include "kly/rhi.h"
 #include "kly/terrain.h"
 
@@ -325,6 +326,58 @@ KLY_TEST(editor_play_uses_unsaved_terrain_edits) {
     fprintf(stderr, "    note: editor height %.3f, game height %.3f\n", (double)h, (double)child_h);
     KLY_EXPECT_NEAR(child_h, h, 0.01);
     KLY_EXPECT(!kly_fs_exists(tile)); /* still unsaved */
+    kly_editor_play_stop(t.ed);
+    edt_fini(&t);
+}
+
+static char g_live_comp[96];
+static const char *g_live_want;
+static bool live_has(const KlyEditor *ed) {
+    const char *v = kly_editor_play_component_text(ed, g_guid, g_live_comp);
+    return v && strstr(v, g_live_want) != NULL;
+}
+
+/* Asks the child for a component (or pseudo-component) until it holds want. */
+static bool wait_live(EdT *t, uint64_t guid, const char *comp, const char *want) {
+    g_guid = guid;
+    snprintf(g_live_comp, sizeof g_live_comp, "%s", comp);
+    g_live_want = want;
+    for (int i = 0; i < 400 && !live_has(t->ed); i++) {
+        kly_editor_play_request_component(t->ed, guid, comp);
+        kly_editor_play_wait(t->ed, live_has, 50);
+    }
+    bool ok = live_has(t->ed);
+    if (!ok) fprintf(stderr, "    %s: %s\n", comp, kly_editor_play_component_text(t->ed, guid, comp));
+    return ok;
+}
+
+/* Edits made while the game runs reach it: the selected entity's changed
+ * fields (only those: what the game moved stays), and a world's
+ * environment without saving. */
+KLY_TEST(editor_play_takes_live_edits) {
+    EdT t;
+    play_editor(&t, "play_live", false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Live", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyEntity marker = kly_editor_create_entity(t.ed, "Marker", kly_v3(3, 0, 3));
+    KLY_REQUIRE(marker);
+    uint64_t guid = kly_entity_guid(ecs, marker);
+    kly_editor_select(t.ed, marker);
+    KLY_REQUIRE(kly_editor_play_start(t.ed));
+    KLY_REQUIRE(wait_running(&t));
+    /* the game moves it; the editor then changes only its scale */
+    kly_editor_play_write_fields(t.ed, guid, "KlyTransform", "pos 9.0 0.0 9.0");
+    KLY_EXPECT(wait_live(&t, guid, "KlyTransform", "pos 9.0"));
+    kly_get_mut(ecs, marker, KlyTransform)->scale = kly_v3(2.5f, 2.5f, 2.5f);
+    KLY_EXPECT(wait_live(&t, guid, "KlyTransform", "scale 2.5"));
+    const char *v = kly_editor_play_component_text(t.ed, guid, "KlyTransform");
+    KLY_EXPECT(v && strstr(v, "pos 9.0") != NULL); /* the game's position stayed */
+    /* an environment edit, unsaved */
+    KlyEnvironmentDesc e;
+    kly_editor_environment(t.ed, "Main", &e);
+    e.sky.time_of_day = 7.25f;
+    KLY_REQUIRE(kly_editor_set_environment(t.ed, "Main", &e));
+    KLY_EXPECT(wait_live(&t, 0, "@environment Main", "time_of_day=7.25"));
     kly_editor_play_stop(t.ed);
     edt_fini(&t);
 }

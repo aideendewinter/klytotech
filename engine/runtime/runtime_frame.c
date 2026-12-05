@@ -93,6 +93,19 @@ void rt_poll_world_environments(KlyRuntime *rt) {
     }
 }
 
+bool kly_runtime_set_world_environment(KlyRuntime *rt, const char *world, const KlyKdlNode *env) {
+    KlyWorld *w = world ? kly_project_world(rt->project, world) : NULL;
+    if (!w) return false;
+    kly_world_extras_set(w, "environment", env, NULL, 0);
+    RtWorld *rw = rt_world(rt, w);
+    if (rw && rw->env_file) { /* the extras hold the newest now */
+        kly_kdl_free(rw->env_file);
+        kly_free(rw->env_file);
+        rw->env_file = NULL;
+    }
+    return true;
+}
+
 /* The world file's `environment` node (KlyEnvironmentDesc in render.h),
  * from the file as reloaded when it changed. */
 static void world_environment(KlyRuntime *rt, KlyWorld *w, RtEnvironment *out) {
@@ -103,9 +116,18 @@ static void world_environment(KlyRuntime *rt, KlyWorld *w, RtEnvironment *out) {
     kly_environment_read(kly_kdl_child(root, "environment"), &out->desc);
 }
 
+bool kly_runtime_world_environment(KlyRuntime *rt, const char *world, KlyEnvironmentDesc *out) {
+    KlyWorld *w = world ? kly_project_world(rt->project, world) : NULL;
+    if (!w) return false;
+    RtEnvironment e;
+    world_environment(rt, w, &e);
+    *out = e.desc;
+    return true;
+}
+
 /* A KlyEnvironment over the world file's environment: fog and exposure
  * replace it, the sky and grade fields override where they are not 0. */
-static void environment_override(KlyEnvironmentDesc *d, const KlyEnvironment *ev) {
+void kly_environment_override(KlyEnvironmentDesc *d, const KlyEnvironment *ev) {
     d->fog = (KlyRenderFog){ .density = ev->fog_density, .height_falloff = ev->fog_height_falloff,
                              .base_height = ev->fog_base_height, .anisotropy = ev->fog_anisotropy,
                              .albedo = ev->fog_albedo, .distance = ev->fog_distance, .color = d->fog.color };

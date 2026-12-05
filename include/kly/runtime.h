@@ -839,6 +839,14 @@ bool kly_runtime_environment(KlyRuntime *rt, uint32_t view, KlyRuntimeEnvironmen
 /* The same environment in full (sky and grade too; render.h). */
 struct KlyEnvironmentDesc;
 bool kly_runtime_environment_desc(KlyRuntime *rt, uint32_t view, struct KlyEnvironmentDesc *out);
+/* Replaces world `world`'s `environment` node (NULL: the defaults) while
+ * the game runs, as a saved .kworld's hot reload does: the editor's live
+ * Environment edits during Play. Presentation only. False: no such world. */
+struct KlyKdlNode;
+bool kly_runtime_set_world_environment(KlyRuntime *rt, const char *world, const struct KlyKdlNode *env);
+/* World `world`'s environment as the game holds it (its file's, hot
+ * reloaded or set live; no KlyEnvironment over it). False: no such world. */
+bool kly_runtime_world_environment(KlyRuntime *rt, const char *world, struct KlyEnvironmentDesc *out);
 
 /* Camera of a view (from its camera entity, else the focus): this tick's,
  * or for a camera brain its output interpolated by kly_runtime_alpha
