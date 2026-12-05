@@ -3,11 +3,14 @@
 #include "kly/editor_ext.h"
 #include "kly/editor_play.h"
 #include "kly/fs.h"
+#include "kly/editor_code.h"
+#include "kly/editor_modules.h"
 #include "kly/graph.h"
 #include "kly/mem.h"
 #include "kly/platform.h"
 #include "kly/thread.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,7 +19,6 @@
  * <prefix>/extensions; the screenshot step doesn't build it). */
 #define EXT_PREFIX "/tmp/klyto-docs-ext/zig-out"
 #define EXT_DIR EXT_PREFIX "/extensions"
-#define SHORT_COPY "/tmp/klyto-docs"
 
 static void need(Ctx *c, bool ok, const char *what) {
     if (ok) return;
@@ -85,7 +87,9 @@ static bool build_extension(void) {
 
 /* editor_open with options of the editor's own: extensions from EXT_DIR,
  * a play child. */
-static bool open_ext(Ctx *c, Ed *e, const char *name, const char *play_child) {
+static bool open_with(Ctx *c, Ed *e, const char *name, const char *play_child, bool ext);
+static bool open_ext(Ctx *c, Ed *e, const char *name, const char *play_child) { return open_with(c, e, name, play_child, true); }
+static bool open_with(Ctx *c, Ed *e, const char *name, const char *play_child, bool ext) {
     memset(e, 0, sizeof *e);
     e->w = 1600, e->h = 900;
     e->rhi = kly_editor_rhi_create(0, false);
@@ -93,8 +97,8 @@ static bool open_ext(Ctx *c, Ed *e, const char *name, const char *play_child) {
     snprintf(e->cfg, sizeof e->cfg, "%s/.klyto/screenshots-%s", c->example, name);
     kly_fs_mkdirs(e->cfg);
     static const char *dirs[] = { EXT_DIR };
-    e->ed = kly_editor_create(&(KlyEditorDesc){ .config_dir = e->cfg, .rhi = e->rhi, .extension_dirs = dirs,
-                                                .extension_dir_count = 1, .play_child_exe = play_child });
+    e->ed = kly_editor_create(&(KlyEditorDesc){ .config_dir = e->cfg, .rhi = e->rhi, .extension_dirs = ext ? dirs : NULL,
+                                                .extension_dir_count = ext ? 1 : 0, .play_child_exe = play_child });
     if (!kly_editor_open_project(e->ed, c->example)) return false;
     kly_editor_assets_wait(e->ed);
     editor_frames(e, 4);
@@ -118,38 +122,6 @@ static void mouse(Ed *e, float x, float y) {
     "      DockNode  ID=0x00000001 Parent=0x00000009 SizeRef=980,450 CentralNode=1\n"        \
     "    DockNode    ID=0x00000004 Parent=0x00000007 SizeRef=340,450\n"                      \
     "  DockNode      ID=0x00000002 Parent=0xC4128935 SizeRef=1600,368\n"
-
-static void shot_console_unknown(Ctx *c) {
-    static const Win wins[] = { { "Viewport", 1 }, { "Outliner", 3 }, { "Inspector", 4 }, { "Console", 2 }, { NULL, 0 } };
-    /* a copy at a short path: the warnings name the zone files */
-    kly_fs_remove_tree(SHORT_COPY);
-    copy_tree(c->example, SHORT_COPY "/jac");
-    write_layout_at(SHORT_COPY "/jac", MAIN_LAYOUT, wins);
-    Ed e;
-    memset(&e, 0, sizeof e);
-    e.w = 1600, e.h = 900;
-    e.rhi = kly_editor_rhi_create(0, false);
-    snprintf(e.cfg, sizeof e.cfg, "%s", SHORT_COPY "/config");
-    kly_fs_mkdirs(e.cfg);
-    if (e.rhi) e.ed = kly_editor_create(&(KlyEditorDesc){ .config_dir = e.cfg, .rhi = e.rhi });
-    if (!e.ed || !kly_editor_open_project(e.ed, SHORT_COPY "/jac")) {
-        c->failed++;
-        editor_close(&e);
-        kly_fs_remove_tree(SHORT_COPY);
-        return;
-    }
-    kly_editor_assets_wait(e.ed);
-    show_only(&e, wins);
-    kly_editor_set_active_zone(e.ed, "Main", kly_iv3(0, 0, 0));
-    editor_frames(&e, 2);
-    KlyEntity g = kly_entity_by_guid(kly_editor_ecs(e.ed), GREETER_GUID);
-    need(c, g != 0, "greeter");
-    if (g) kly_editor_select(e.ed, g);
-    editor_frames(&e, 4);
-    editor_capture(c, &e, "gameplay-console-unknown");
-    editor_close(&e);
-    kly_fs_remove_tree(SHORT_COPY);
-}
 
 static void shot_extensions_panel(Ctx *c) {
     static const Win wins[] = { { "Viewport", 1 }, { "Outliner", 3 }, { "Inspector", 4 }, { "Extensions", 2 }, { NULL, 0 } };
@@ -269,6 +241,168 @@ static void shot_play_running(Ctx *c) {
     editor_close(&e);
 }
 
+/* ---- scripts: the bobbing crate of gameplay/first-module ---- */
+
+#define BOBBER_GUID 7310000000000000001ull
+#define HALL_ZONE "/worlds/Main/zones/x+0000.y+0000.z+0000.kzone"
+
+/* The camera at `eye` looking at `at` (zone-local; yaw 0 looks down -Z). */
+static void cam_at(Ed *e, KlyVec3 eye, KlyVec3 at) {
+    KlyVec3 d = kly_v3_sub(at, eye);
+    cam(e, eye, atan2f(-d.x, -d.z), atan2f(d.y, sqrtf(d.x * d.x + d.z * d.z)));
+}
+
+/* The example's copy with the bobbing crate in the Entrance Hall (with its
+ * Bobber when `script` is set: scripts/Bobber.c from the manual's snippet,
+ * its first `;` after base_y taken out when `broken`). Returns the zone
+ * file as it was, for scripts_restore. */
+static char *scripts_setup(Ctx *c, bool script, bool broken) {
+    char path[1200];
+    snprintf(path, sizeof path, "%s" HALL_ZONE, c->example);
+    size_t n;
+    char *old = kly_fs_read(path, &n);
+    if (!old) return NULL;
+    KlyStrBuf z = { 0 };
+    kly_sb_append_c(&z, old);
+    kly_sb_append_c(&z, "entity 7310000000000000001 {\n"
+                        "    KlyName name=\"bobbing crate\"\n"
+                        "    KlyTransform { pos 15.0 0.7 19.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }\n"
+                        "    KlyStaticMesh asset=8614101272992829041 mesh=0\n"
+                        "    KlyDynamic\n");
+    if (script) kly_sb_append_c(&z, "    Bobber height=0.5 period=2.0\n");
+    kly_sb_append_c(&z, "}\n");
+    kly_fs_write(path, kly_sb_cstr(&z), strlen(kly_sb_cstr(&z)));
+    kly_sb_free(&z);
+    if (script) {
+        size_t sn;
+        char *src = kly_fs_read("docs/manual/snippets/gameplay-bobber.c", &sn);
+        KlyStrBuf out = { 0 };
+        bool in = false;
+        for (char *line = src; line && *line;) {
+            char *end = strchr(line, '\n');
+            size_t len = end ? (size_t)(end - line) : strlen(line);
+            if (!strncmp(line, "// [script]", 11)) in = true;
+            else if (!strncmp(line, "// [/script]", 12)) in = false;
+            else if (in) {
+                char buf[512];
+                snprintf(buf, sizeof buf, "%.*s\n", (int)len, line);
+                char *semi = broken ? strstr(buf, "pos.y;") : NULL;
+                if (semi && strstr(buf, "base_y =")) semi[5] = ' ';
+                kly_sb_append_c(&out, buf);
+            }
+            line = end ? end + 1 : NULL;
+        }
+        snprintf(path, sizeof path, "%s/scripts/Bobber.c", c->example);
+        kly_fs_write(path, kly_sb_cstr(&out), strlen(kly_sb_cstr(&out)));
+        kly_sb_free(&out);
+        kly_free(src);
+    }
+    return old;
+}
+
+static void scripts_restore(Ctx *c, char *old) {
+    char path[1200];
+    snprintf(path, sizeof path, "%s/scripts/Bobber.c", c->example);
+    kly_fs_remove(path);
+    if (!old) return;
+    snprintf(path, sizeof path, "%s" HALL_ZONE, c->example);
+    kly_fs_write(path, old, strlen(old));
+    kly_free(old);
+}
+
+/* Waits until the scripts module has built (or failed), up to a few minutes. */
+static void scripts_wait(Ed *e) {
+    for (int i = 0; i < 9000; ++i) {
+        editor_frames(e, 1);
+        if (kly_editor_module_count(e->ed) && !kly_editor_modules_busy(e->ed)) break;
+        kly_thread_sleep_ms(20);
+    }
+    editor_frames(e, 6);
+}
+
+/* Opens the copy with `wins`, the crate selected, the camera on it. */
+static bool scripts_open(Ctx *c, Ed *e, const char *name, const Win *wins, const char *layout) {
+    write_layout(c, layout, wins);
+    if (!open_with(c, e, name, NULL, false)) return false;
+    show_only(e, wins);
+    kly_editor_set_active_zone(e->ed, "Main", kly_iv3(0, 0, 0));
+    scripts_wait(e);
+    KlyEntity crate = kly_entity_by_guid(kly_editor_ecs(e->ed), BOBBER_GUID);
+    if (crate) kly_editor_select(e->ed, crate);
+    cam_at(e, kly_v3(11.5f, 2.4f, 24.5f), kly_v3(15.0f, 1.0f, 19.0f));
+    editor_frames(e, 4);
+    return crate != 0;
+}
+
+static void shot_code_panel(Ctx *c) {
+    static const Win wins[] = { { "Viewport", 1 }, { "Outliner", 3 }, { "Inspector", 4 }, { "Code", 2 }, { NULL, 0 } };
+    char *old = scripts_setup(c, true, false);
+    Ed e;
+    if (!scripts_open(c, &e, "gameplay-code-panel", wins, MAIN_LAYOUT)) {
+        c->failed++;
+        editor_close(&e);
+        scripts_restore(c, old);
+        return;
+    }
+    need(c, kly_component_lookup(kly_editor_ecs(e.ed), "Bobber") != 0, "Bobber built");
+    char path[1200];
+    snprintf(path, sizeof path, "%s/scripts/Bobber.c", c->example);
+    need(c, kly_editor_code_open(e.ed, path, 6), "open Bobber.c");
+    editor_frames(&e, 6);
+    editor_capture(c, &e, "gameplay-code-panel");
+    editor_close(&e);
+    scripts_restore(c, old);
+}
+
+static void shot_new_script(Ctx *c) {
+    static const Win wins[] = { { "Viewport", 1 }, { "Outliner", 3 }, { "Inspector", 4 }, { "Console", 2 }, { NULL, 0 } };
+    char *old = scripts_setup(c, false, false);
+    Ed e;
+    if (!scripts_open(c, &e, "gameplay-new-script", wins, MAIN_LAYOUT)) {
+        c->failed++;
+        editor_close(&e);
+        scripts_restore(c, old);
+        return;
+    }
+    /* Add Component, then its New Script... form with a name typed in. The
+     * form is set up directly: clicking the menu item closes the popup
+     * (ImGui menu items do), so a click can't get there. */
+    KlyEditorRect r;
+    need(c, kly_editor_ui_find(e.ed, "Add Component", &r), "Add Component");
+    kly_editor_ui_click(e.ed, r.x + r.w * 0.5f, r.y + r.h * 0.5f, false);
+    editor_frames(&e, 4); /* open, past its first (appearing) frames */
+    e.ed->new_script_mode = true;
+    e.ed->new_script_error[0] = 0;
+    snprintf(e.ed->new_script, sizeof e.ed->new_script, "Bobber");
+    mouse(&e, 1500, 860);
+    editor_frames(&e, 4);
+    editor_capture(c, &e, "gameplay-new-script");
+    editor_close(&e);
+    scripts_restore(c, old);
+}
+
+static void shot_problems(Ctx *c) {
+    static const Win wins[] = { { "Code", 1 }, { "Outliner", 3 }, { "Inspector", 4 }, { "Problems", 2 }, { NULL, 0 } };
+    char *old = scripts_setup(c, true, true);
+    Ed e;
+    if (!scripts_open(c, &e, "gameplay-problems", wins, MAIN_LAYOUT)) {
+        c->failed++;
+        editor_close(&e);
+        scripts_restore(c, old);
+        return;
+    }
+    uint32_t errors = 0;
+    kly_editor_problem_count(e.ed, &errors);
+    need(c, errors > 0, "a compile error");
+    char path[1200];
+    snprintf(path, sizeof path, "%s/scripts/Bobber.c", c->example);
+    need(c, kly_editor_code_open(e.ed, path, 16), "open Bobber.c");
+    editor_frames(&e, 6);
+    editor_capture(c, &e, "gameplay-problems");
+    editor_close(&e);
+    scripts_restore(c, old);
+}
+
 static bool ext_ready;
 static void ensure_extension(Ctx *c) {
     if (!ext_ready) ext_ready = build_extension();
@@ -285,7 +419,9 @@ static void shot_quest_graph_alone_entry(Ctx *c) {
 }
 
 const Shot docs_gameplay_shots[] = {
-    { "gameplay-console-unknown", shot_console_unknown },
+    { "gameplay-code-panel", shot_code_panel },
+    { "gameplay-new-script", shot_new_script },
+    { "gameplay-problems", shot_problems },
     { "gameplay-extensions-panel", shot_ext_panel_entry },
     { "gameplay-quest-browser", shot_quest_browser_entry },
     { "gameplay-quest-graph-error", shot_quest_graph_entry }, /* writes -error and gameplay-quest-graph */

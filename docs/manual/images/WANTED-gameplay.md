@@ -1,35 +1,65 @@
 # Shots wanted by the gameplay section
 
 Captured with `apps/screenshots` on `examples/jac` (editor at its default
-layout unless a panel is named, dark theme, 1280 x 800). Every shot below
+layout unless a panel is named, dark theme, 1600 x 900). Every shot below
 is reachable through the editor API: open the project, show panels
 (`kly_editor_show_panel`), run commands (`kly_editor_run_command`), select
 entities, build graphs on the open graph (`kly_editor_open_graph` plus the
 `kly_graph_*` calls).
 
-## gameplay-console-unknown
+## gameplay-code-panel
+
+- Page: gameplay/first-module (the result, at the top)
+- Shows: the bobbing crate selected in the Entrance Hall; the Inspector with
+  its `Bobber` component (height 0.5, period 2) and the **Edit Script**
+  button on its header; the Code panel along the bottom on
+  `scripts/Bobber.c` (the snippet's `script` region), its header reading
+  *Built: hot reloaded*.
+- How: before opening, append the crate (GUID 7310000000000000001,
+  `crate.gltf`, KlyDynamic, `Bobber height=0.5 period=2.0`) to the hall's
+  zone file and write `scripts/Bobber.c` from the snippet; open, wait for
+  the scripts module (`kly_editor_modules_busy`), select the crate,
+  `kly_editor_code_open` on the file. Restore the zone file and remove the
+  script afterwards (the copy is shared by later shots).
+- Panels: Outliner left, Viewport, Inspector right, Code in the bottom dock.
+
+Captured: docs_gameplay.c shot_code_panel
+
+## gameplay-new-script
 
 - Page: gameplay/first-module
-- Shows: the Console panel right after opening `examples/jac`, listing the
-  warnings `skipping unknown component "JacGreeter"` and `... "JacDoor"` the
-  editor logs because it doesn't load game modules.
-- Panels: Console open and tall enough for the warnings (scrolled to them);
-  Viewport, Outliner and Inspector at their default places.
-- World / zone: Main, active zone `x+0000.y+0000.z+0000` (Entrance Hall).
-- Selection: the entity named `greeter` (GUID 5350631499571922176), so the
-  Inspector shows its components without `JacGreeter`.
-- Camera: the editor's default camera for the zone.
+- Shows: the Inspector's Add Component popup in New Script mode: *New
+  script*, the name `Bobber`, `scripts/Bobber.c` under it, **Create and
+  Add** and **Cancel**, over the crate (without Bobber) selected.
+- How: as gameplay-code-panel without the script; click `Add Component`,
+  then put the popup in New Script mode with the name `Bobber` directly
+  (`new_script_mode`, `new_script`): clicking the `New Script...` menu
+  item closes the popup today. Don't create it.
 
-Captured: docs_gameplay.c shot_console_unknown
+Captured: docs_gameplay.c shot_new_script
+
+## gameplay-problems
+
+- Page: gameplay/first-module
+- Shows: a compile error: the Problems panel listing
+  `scripts/Bobber.c:LINE: ...` (expected ';'), the Code panel large on the
+  file with the line marked (squiggle, gutter dot) and the header *Build
+  failed: 1 error*.
+- How: as gameplay-code-panel with the `;` after `base_y = ...pos.y`
+  removed from the script; the build fails, the last good version is none
+  (the component is kept unread). Open the file at the broken line.
+- Panels: Code in the centre, Outliner left, Inspector right, Problems in
+  the bottom dock.
+
+Captured: docs_gameplay.c shot_problems
 
 ## gameplay-play-running
 
 - Page: gameplay/hot-reload
 - Shows: play mode running the example: the Play panel in state `Running`
   with its profiler plot and the Stop / Pause / Step buttons, the toast
-  `Hot reload: jac_game loaded`, and the Console lines `[play] built game
-  module jac_game (...)` and `[play] [info] ... jac_game generation 1 loaded`
-  (whatever form the forwarded log line takes).
+  `Hot reload: scripts loaded`, and the Console with the play session's
+  lines (the scripts module built and loaded).
 - Panels: Play and Console visible; Viewport showing the play image.
 - How: open `examples/jac`, run the command `play.start`, wait until
   `kly_editor_play_state` is Running (needs `zig` on PATH and
