@@ -842,6 +842,12 @@ static const void *added_value(KlyId id) {
         body = (KlyRigidBody){ .gravity_factor = 1.0f, .allow_sleeping = true };
         return &body;
     }
+    /* a 10 x 10 m pool 2 m deep (its look and density at their defaults) */
+    static KlyWater water;
+    if (id == KLY_ID(KlyWater)) {
+        water = (KlyWater){ .half_extents = kly_v3(5, 1, 5) };
+        return &water;
+    }
     return NULL;
 }
 

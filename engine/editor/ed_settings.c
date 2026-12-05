@@ -45,6 +45,9 @@ typedef struct WorldSnap {
     char tileset[64];          /* "" = no tileset node */
     bool has_env;
     KlyEnvironmentDesc env;
+    bool has_wind, has_ocean;  /* the `wind` and `ocean` nodes (ed_water.c) */
+    KlyWindDesc wind;
+    KlyOceanDesc ocean;
 } WorldSnap;
 
 typedef struct PairSnap {
@@ -256,12 +259,15 @@ static void world_take(KlyWorld *w, WorldSnap *s) {
     s->has_env = en != NULL;
     kly_environment_read(en, &s->env);
     kly_world_read_unlock(w);
+    ed_world_read_water(w, &s->has_wind, &s->wind, &s->has_ocean, &s->ocean);
 }
 
 static bool world_equal(const WorldSnap *a, const WorldSnap *b) {
     return !strcmp(a->key, b->key) && !strcmp(a->name, b->name) && a->seed == b->seed && kly_iv3_eq(a->cell, b->cell) &&
            a->overlap == b->overlap && a->hlod == b->hlod && !strcmp(a->tileset, b->tileset) && a->has_env == b->has_env &&
-           (!a->has_env || env_same(&a->env, &b->env));
+           (!a->has_env || env_same(&a->env, &b->env)) && a->has_wind == b->has_wind &&
+           (!a->has_wind || ed_wind_same(&a->wind, &b->wind)) && a->has_ocean == b->has_ocean &&
+           (!a->has_ocean || ed_ocean_same(&a->ocean, &b->ocean));
 }
 
 static const char *const k_env_after[] = { "tileset" };
@@ -310,6 +316,10 @@ static void world_apply(KlyEditor *ed, const WorldSnap *s) {
     if (strcmp(now.tileset, s->tileset)) put_tileset(w, s->tileset);
     if (now.has_env != s->has_env || (s->has_env && !env_same(&now.env, &s->env)))
         ed_world_put_environment(w, s->has_env ? &s->env : NULL);
+    if (now.has_wind != s->has_wind || (s->has_wind && !ed_wind_same(&now.wind, &s->wind)))
+        ed_world_put_wind(w, s->has_wind ? &s->wind : NULL);
+    if (now.has_ocean != s->has_ocean || (s->has_ocean && !ed_ocean_same(&now.ocean, &s->ocean)))
+        ed_world_put_ocean(w, s->has_ocean ? &s->ocean : NULL);
     if (!kly_iv3_eq(now.cell, s->cell) && ed->zones.world == w) /* residency and the viewport follow the new size */
         kly_editor_set_active_zone(ed, kly_world_key(w), ed->zones.anchor);
 }

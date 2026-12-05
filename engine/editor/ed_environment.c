@@ -8,7 +8,8 @@
  * it, ed_settings.c). A world without the node uses the defaults; the
  * first edit adds it, "Use defaults" removes it. The grade's LUT is an
  * image asset, shown as a thumbnail and applied in the viewport like in
- * the game, as are KlyEnvironment components over the node and KlyLights. */
+ * the game, as are KlyEnvironment components over the node and KlyLights.
+ * The world's wind and ocean follow (ed_water.c). */
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "kly/assets.h"
@@ -172,6 +173,7 @@ void ed_environment_panel(KlyEditor *ed, void *user) {
         if (!ed_world_edit_active(ed)) ed_world_edit_begin(ed, w);
         ed_world_put_environment(w, &e);
     }
+    ed_water_sections(ed, w); /* wind and ocean (ed_water.c) */
     if (ed_world_edit_active(ed) && !igIsAnyItemActive()) ed_world_edit_end(ed, "Environment");
     if (has) {
         if (kui_button("Use defaults")) kly_editor_set_environment(ed, kly_world_key(w), NULL);

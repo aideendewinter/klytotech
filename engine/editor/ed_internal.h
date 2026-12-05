@@ -47,6 +47,7 @@
 #include "kly/mem.h"
 #include "kly/render.h"
 #include "kly/shift_fx.h"
+#include "kly/water.h"
 
 /* Forward declarations of engine types (see the note above). */
 typedef struct KlyTileset KlyTileset;
@@ -489,6 +490,7 @@ typedef struct EdViewport {
     uint32_t image_w, image_h; /* scene image size */
     bool show_grid;
     bool show_sky;             /* the world's sky behind the scene instead of the theme's background */
+    double water_hours;        /* the Environment panel's preview time: waves and tide in the viewport */
     bool show_lights;          /* the scene's KlyLights light the viewport (on by default) */
 } EdViewport;
 
@@ -623,6 +625,13 @@ typedef struct EdScene {
      * with this blend (ed_fx.c) */
     bool fx_preview;
     KlyShiftBlend fx_blend;
+    /* the active world's ocean and its KlyWater volumes (camera-relative,
+     * GUID order) at the Environment panel's preview time (ed_water.c),
+     * and its wind there (has_wind: the world has one) */
+    KlyWaterView water;
+    KlyVec(KlyWaterBodyView) water_bodies;
+    bool has_wind;
+    KlyVec3 wind;
 } EdScene;
 
 /* ---- GPU (ed_gpu.c) ---- */
@@ -1144,6 +1153,19 @@ void ed_world_edit_end(KlyEditor *ed, const char *label);
  * viewport reads it); NULL removes the node. */
 struct KlyEnvironmentDesc;
 void ed_world_put_environment(KlyWorld *w, const struct KlyEnvironmentDesc *env);
+/* A world's wind and ocean (ed_water.c): the nodes written or removed
+ * (NULL), read, compared, and the Environment panel's sections for them. */
+void ed_world_put_wind(KlyWorld *w, const KlyWindDesc *wind);
+void ed_world_put_ocean(KlyWorld *w, const KlyOceanDesc *ocean);
+void ed_world_read_water(KlyWorld *w, bool *has_wind, KlyWindDesc *wind, bool *has_ocean, KlyOceanDesc *ocean);
+bool ed_wind_same(const KlyWindDesc *a, const KlyWindDesc *b);
+bool ed_ocean_same(const KlyOceanDesc *a, const KlyOceanDesc *b);
+void ed_water_sections(KlyEditor *ed, KlyWorld *w);
+double ed_water_preview_seconds(const KlyEditor *ed);
+double ed_water_tide(KlyWorld *w, const KlyOceanDesc *ocean, double seconds);
+/* The world's ocean seen from `camera` (world metres) at the preview time
+ * (no volumes); true when it has one. */
+bool ed_water_view(KlyEditor *ed, KlyWorld *w, KlyDVec3 camera, KlyWaterView *out, bool *has_wind, KlyVec3 *wind);
 /* The world stops being shown or edited (deleted, undone): another world
  * becomes active, its terrain is dropped. */
 void ed_world_leave(KlyEditor *ed, KlyWorld *w);

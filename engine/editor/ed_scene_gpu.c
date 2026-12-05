@@ -60,6 +60,7 @@
 #include "kly/render.h"
 #include "kly/render_assets.h"
 #include "kly/terrain_render.h"
+#include "kly/water_render.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -143,6 +144,7 @@ struct EdSceneGpu {
     KlyRenderer *renderer;
     KlyViewHistory *history;
     KlyTerrainRenderer *terrain;
+    KlyWaterRenderer *water;
     KlyVec(CachedZone) zones;
     /* project assets (owned by the editor) */
     KlyAssetDb *db;
@@ -221,6 +223,7 @@ EdSceneGpu *ed_scene_gpu_create(KlyRhi *rhi) {
      * (drawn once resident); kly_editor_wait_resident for captures */
     if (s->renderer) kly_renderer_set_async_uploads(s->renderer, true);
     if (s->renderer) s->terrain = kly_terrain_renderer_create(rhi, KLY_RENDER_HDR_FORMAT, 0);
+    if (s->renderer) s->water = kly_water_renderer_create(rhi, KLY_RENDER_HDR_FORMAT, 0);
     make_cube(s);
     return s;
 }
@@ -344,6 +347,7 @@ void ed_scene_gpu_destroy(EdSceneGpu *s) {
     kly_vec_free(&s->zones);
     kly_map_free(&s->path_models);
     kly_terrain_renderer_destroy(s->terrain);
+    kly_water_renderer_destroy(s->water);
     terrain_mats_release(s, NULL);
     kly_vec_free(&s->terrain_mats);
     skins_free(s);
@@ -586,14 +590,23 @@ static bool terrain_animates(const EdSceneGpu *s, const KlyTerrain *t) {
     return false;
 }
 
+static bool scene_has_water(const EdScene *scene) { return scene->water.ocean || scene->water.body_count; }
+
 static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookContext *c) {
     const EdTerrainDraw *t = user;
     EdSceneGpu *s = t->s;
     KlyTerrain *terrain = t->scene->terrain;
+    if (!terrain || !s->terrain) {
+        /* water only: after the opaque pass */
+        if (c->stage == KLY_RENDER_HOOK_OPAQUE && s->water && scene_has_water(t->scene))
+            kly_water_render_add(g, s->water, &t->scene->water, c, "water");
+        return;
+    }
     KlyTerrainView tv = { .view = t->view->view, .proj = c->proj, .camera = t->scene->cam_world,
                           .sun_direction = t->view->sun_direction, .sun_color = t->view->sun_color,
                           .ambient = t->view->ambient, .view_constants = c->view_constants,
-                          .textures = kly_renderer_residency_table(t->s->renderer) };
+                          .textures = kly_renderer_residency_table(t->s->renderer),
+                          .wind = t->scene->has_wind ? &t->scene->wind : NULL };
     const KlyTerrainSettings *ts = kly_terrain_settings(terrain);
     KlyTerrainLayerMaterial lm[KLY_TERRAIN_MAX_LAYERS];
     KlyFoliageMaterial fm[KLY_TERRAIN_MAX_FOLIAGE];
@@ -645,6 +658,7 @@ static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookConte
                                  c->sun_shadows, c->local_shadows, c->ao };
         tv.lighting = c->view_constants.id ? &l : NULL;
         kly_terrain_render_add(g, s->terrain, terrain, &tv, c->color, c->depth, "terrain");
+        if (s->water && scene_has_water(t->scene)) kly_water_render_add(g, s->water, &t->scene->water, c, "water");
         break;
     }
     }
@@ -1055,6 +1069,9 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
         rv.hook = terrain_hook;
         rv.hook_user = &td;
         rv.hook_motion = terrain_animates(s, scene->terrain);
+    } else if (s->water && scene_has_water(scene)) {
+        rv.hook = terrain_hook;
+        rv.hook_user = &td;
     }
     KlyViewOutputs vo = kly_render_add_view(g, s->renderer, &rv, "editor/scene");
     kly_vec_free(&vz);

@@ -33,6 +33,7 @@
 #include "kly/world.h"
 
 #include <float.h>
+#include <math.h>
 #include <stdlib.h>
 #include <stdio.h>
 
@@ -235,6 +236,24 @@ static void scene_light_env(KlyEditor *ed, KlyEntity e, KlyMat4 full, KlyVec3 of
     kly_vec_push(&ed->scene.lights, ((EdSceneLight){ kly_entity_guid(ed->ecs, e), rl }));
 }
 
+/* A KlyWater volume: its surface for the viewport's water, relative to
+ * the active zone for now (made camera-relative once the camera is known). */
+static void scene_water(KlyEditor *ed, KlyEntity e, KlyMat4 full, KlyVec3 offset) {
+    const KlyWater *wv = kly_get(ed->ecs, e, KlyWater);
+    if (!wv) return;
+    KlyVec3 sx = kly_v3(full.m[0], full.m[1], full.m[2]), sy = kly_v3(full.m[4], full.m[5], full.m[6]),
+            sz = kly_v3(full.m[8], full.m[9], full.m[10]);
+    float lx = kly_v3_len(sx), ly = kly_v3_len(sy), lz = kly_v3_len(sz);
+    KlyVec3 h = kly_v3(fabsf(wv->half_extents.x) * lx, fabsf(wv->half_extents.y) * ly, fabsf(wv->half_extents.z) * lz);
+    if (!(h.x > 0 && h.y > 0 && h.z > 0)) return;
+    float l = sqrtf(sx.x * sx.x + sx.z * sx.z);
+    KlyWaterBodyView b = { .center = kly_v3_add(offset, kly_v3(full.m[12], full.m[13] + h.y, full.m[14])),
+                           .half_x = h.x, .half_z = h.z, .yaw = l > 1e-6f ? atan2f(sx.z / l, sx.x / l) : 0.0f,
+                           .depth = 2.0f * h.y };
+    kly_water_volume_look(wv, &b.look);
+    kly_vec_push(&ed->scene.water_bodies, b);
+}
+
 static void extract(KlyEditor *ed) {
     EdScene *s = &ed->scene;
     kly_vec_clear(&s->zones);
@@ -245,6 +264,9 @@ static void extract(KlyEditor *ed) {
     kly_vec_clear(&s->skin_matrices);
     kly_vec_clear(&s->skin_weights);
     kly_vec_clear(&s->lights);
+    kly_vec_clear(&s->water_bodies);
+    memset(&s->water, 0, sizeof s->water);
+    s->has_wind = false;
     s->env_set = false;
     s->view = ed_viewport_view(ed);
     s->proj = ed_viewport_proj(ed);
@@ -297,6 +319,7 @@ static void extract(KlyEditor *ed) {
                         parent = kly_target(ed->ecs, parent, KLY_ID(ChildOf), 0);
                     }
                     scene_light_env(ed, e, full, z.offset, &env_win, &env_guid);
+                    scene_water(ed, e, full, z.offset);
                     /* tier tint and desaturation come from the GPU pass */
                     uint32_t c = entity_color(ed, e);
                     bool selected = e == ed->selected;
@@ -318,6 +341,11 @@ static void extract(KlyEditor *ed) {
                         if (ed_scene_gpu_mesh_bounds(sg, sm->asset, sm->mesh, &mb))
                             pick = kly_mat4_mul(full, kly_mat4_trs(kly_aabb_center(mb), kly_quat_identity(),
                                                                    kly_v3_max(kly_v3_sub(mb.max, mb.min), kly_v3(0.01f, 0.01f, 0.01f))));
+                    } else if (kly_has(ed->ecs, e, KlyWater)) {
+                        /* drawn as water: picked by its box */
+                        const KlyWater *wv = kly_get(ed->ecs, e, KlyWater);
+                        pick = kly_mat4_mul(full, kly_mat4_trs(kly_v3(0, 0, 0), kly_quat_identity(),
+                                                               kly_v3_max(kly_v3_scale(wv->half_extents, 2.0f), kly_v3(0.01f, 0.01f, 0.01f))));
                     } else {
                         kly_vec_push(&s->boxes, ((EdSceneBox){ .model = m, .color = c, .zone = s->zones.len,
                                                               .selected = selected }));
@@ -349,6 +377,11 @@ static void extract(KlyEditor *ed) {
     if (s->lights.len > 1) qsort(s->lights.data, s->lights.len, sizeof(EdSceneLight), light_guid_cmp);
     KlyDVec3 o = ed_active_origin(ed);
     s->cam_world = kly_dv3(o.x + s->cam_pos.x, o.y + s->cam_pos.y, o.z + s->cam_pos.z);
+    /* the water: the ocean at the preview time, the volumes camera-relative */
+    ed_water_view(ed, w, s->cam_world, &s->water, &s->has_wind, &s->wind);
+    kly_vec_foreach(KlyWaterBodyView, b, &s->water_bodies) b->center = kly_v3_sub(b->center, s->cam_pos);
+    s->water.bodies = s->water_bodies.data;
+    s->water.body_count = s->water_bodies.len;
 }
 
 /* ---- placement ---- */
