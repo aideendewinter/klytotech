@@ -69,6 +69,12 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   a shape doesn't move take the body's own normals). Searching from the
   binding's own faces first, a finer grid or the quads' corners copied
   next to their bounding spheres don't speed the push up (measured).
+  These figures predate the bend correctives' growth from 12 morphs to
+  36 (three angles a joint, and the arm back, the thigh out, the hip's
+  torso side and the clavicle) and the template's from 27,904 triangles
+  to the modelled toes' and nostrils' (about a sixth more), which add to
+  the expressions and correctives stage and to every per-vertex stage
+  roughly in proportion; not measured yet.
 - With live shape morphs (the editor's bakes and the in-game creators')
   a skeletal re-bake also builds the live shapes' targets, their strand
   rig and collider deltas, the garment and hair corrective and, per
@@ -114,79 +120,59 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   The upper lids rest at 9 degrees above the eye's centre, the lower ones
   at 37 below (a closing upper lid now stops where its own vertex
   is as high as the lower lid's top, at its own distance from the eye,
-  so the lid's thickness no longer crosses the lower margin). The lips' seam is a narrow gap at rest (about a
-  millimetre, the cage's own); the teeth and tongue sit behind it, so it
-  reads as a dark line, and open lips show the teeth a little less than
-  before. Brows are painted with the hair (not arched by the face's
-  stylization).
+  so the lid's thickness no longer crosses the lower margin). The lips' seam is a narrow gap at rest (half a
+  millimetre: closing it fully would let the lips cross each other in
+  some expressions); the teeth and tongue sit behind it, so it reads as
+  a fine dark line.
 - Shading and textures (`char_skin.c`, `char_cloth.c`, `char_paint.c`):
-  the face gets a small part of the atlas (about 200 by 100 texels of
-  the 1024 square skin), so its pores and fine lines are band-limited
-  away and read as soft relief only up close; the clothes' texture is
-  half the skin's size (a texel is about 4 mm), so fabrics are painted
-  at the scale they read at (ribs at hems and cuffs, twill, slubs,
-  grain), not thread by thread. Hair (`char_sculpt.c`, `char_hair.c`, `char_locks.c`):
+  the head's chart gives the face about 1.4 times the texels across and
+  1.3 times down that it had, but the face is still a small part of the
+  1024 square skin, so its pores and fine lines read as soft relief only
+  up close; the clothes' texture is half the skin's size (a texel is
+  about 4 mm: doubling it would quadruple the clothes' painting, most of
+  a first bake), so fabrics are painted at the scale they read at (ribs
+  at hems and cuffs, twill, slubs, grain), not thread by thread.
+- Hair (`char_sculpt.c`, `char_hair.c`, `char_locks.c`, `char_beard.c`):
   the sculpted mass is a height field over the scalp (along rays from
   inside the head), so it can't overhang: a lock can't curl under
   another, and what leaves the scalp (tips, long hair's hanging locks,
   curls, a ponytail's tail) is a separate swept lock overlapping it, its
-  seam a crease rather than a merge; the mass's vertices are about 5 mm
-  apart, so its grooves are soft and its painted strokes (vertex colours)
+  seam a crease rather than a merge. A volumetric mass (an implicit field
+  meshed per style) would lift that, and the rest of this entry with it;
+  it is the hair's open work. The mass's vertices are about 5 mm apart,
+  so its grooves are soft and its painted strokes (vertex colours)
   broad; its locks are placed by the growth field's streamlines, not
   designed one by one: the cut's recipe (parting, fringe, volume on top,
   length in front) makes a style a particular cut, but within it the
-  locks' layout is the field's, not an artist's (a short cut's top still
-  reads a little lumpy up close).
-  The free locks over the scalp are bound to the head; long hair's hanging
-  locks and a ponytail's tail follow the strand rig a few centimetres below
-  where they leave the mass; afro puffs and bantu knots are rigid on the
-  head (no guides of their own); the growth direction is baked into the
-  tangents at rest (live shapes don't turn it). A beard's mass is a
-  height field along horizontal rays round the lower face (`char_beard.c`),
-  so under the chin it is a single surface hanging over the neck (its
-  underside closes over a short band, not modelled from below), what
-  hangs below the jaw binds to the jaw (it swings with the jaw open and
-  doesn't press against the neck or chest); coils are a texture on the
-  cap and the mass's clumps (Curly-Cue's helices painted, not modelled;
-  curly hair's ringlets are modelled). The levels of detail switch
-  (coarser triangles while the head covers under 5% of the view's
-  height, coarser again and the `hair.tips` submesh out under 2%,
-  `rt_anim_set_material_lod`, with a 15% margin back), so they pop
-  rather than fade; the coarser levels' blocks meet the finer cells at
-  the mass's edges with T-junctions (hairline cracks a pixel wide at
-  most at that size); the editor's viewport (its own skinned instances)
-  always draws full detail. Changing the hair's colour repaints
-  the cap's texture as well as the skin's (the sculpted hair takes its
-  colour from its material). The thumb is
-  adducted along the hand's side (it grows from the whole side), so a
-  thumb posed away from the palm stretches the web's few rings; a few
-  square millimetres of skin stay folded in the crease on the palm's
-  side of the web (`character_thumb_root_has_no_folds` allows 12), and
-  the skin's painted value steps where the hand's back and palm charts
-  meet on the thumb, which now covers the hand's side from the wrist: on
-  mid tones a lighter patch with stepped edges shows on the back of the
-  hand by the thumb's root (each chart's coarse value field is its own). The thumb's smoothed root leaves about
-  1.5% of the template's fitted vertices more than 1 mm off the field
-  (the fit test allows 2.5%). The head's cage
-  models the lid crease, the lip line, the philtrum and the cupid's bow,
-  but still with 16 columns: the nose's wings and nostrils are the
-  field's forms over a few rings (no modelled nostril openings), the ears
-  are one ellipsoid's shell, and the lids' crease and the lip line are
-  a ring each (soft at a lineup's distance, a little faceted in close
-  ups of a half-closed lid). The skull stays as wide as before (the hair's
-  head collider is a sphere through the skull's back and top: a
-  narrower skull shrank it and let the long hair's strands sink 6.7 mm
-  into it under a raised arm, against the 4 mm the test allows), so the
-  oval reads from the temples' hollows and the face's narrower planes
-  rather than a narrower skull. Under full cheeks (`cheek_fullness`,
-  `fat_face`) the lower lid's lowest vertices are lifted onto the cheek
-  and smoothed into it, which leaves a slight bump there. Toes are
-  painted on the foot's one
-  rounded front (grooves, nails); the template's triangle budget (27,904
-  of 28,000 used: the head's new rings took 1,696, the fingertips' and
-  thumbs' last rings 1,280, the thumbs grown from the hand's whole side
-  96) leaves no room for modelled toes. Changing a
-  garment's colour repaints the clothes' texture (tens of milliseconds
+  locks' layout is the field's (a short cut's top still reads a little
+  lumpy up close). The growth direction is baked into the tangents at
+  rest (live shapes don't turn it). A beard's mass is a height field
+  along horizontal rays round the lower face, so under the chin it is a
+  single surface hanging over the neck (its underside closes over a
+  short band, not modelled from below); what hangs below the chin is
+  skinned to the neck and upper chest rather than the jaw, but nothing
+  keeps it from passing into them when the head bows (no collision).
+  Coils are a texture on the cap and the mass's clumps (Curly-Cue's
+  helices painted, not modelled; curly hair's ringlets are modelled).
+  Changing the hair's colour repaints the cap's texture as well as the
+  skin's (the sculpted hair takes its colour from its material).
+- Hands, feet and head (`char_cage.c`, `char_body.c`, `char_template.c`):
+  the thumb is adducted along the hand's side (it grows from the whole
+  side), so a thumb posed away from the palm stretches the web's few
+  rings; a few square millimetres of skin stay folded in the crease on
+  the palm's side of the web (`character_thumb_root_has_no_folds` allows
+  12). The thumb's smoothed root leaves about 1.5% of the template's
+  fitted vertices more than 1 mm off the field (the fit test allows
+  2.5%). The head's cage has 16 columns: the nose's wings and the lids'
+  crease and the lip line are a ring each (soft at a lineup's distance, a
+  little faceted in close ups of a half-closed lid), and the ears are one
+  ellipsoid's shell. The nostrils and toes are modelled (each nostril an
+  opening into a shallow pocket that follows the nose's tip, each toe a
+  tube of its own); the template's budget is now 36,000 triangles. Under
+  full cheeks (`cheek_fullness`, `fat_face`) the lower lid's lowest
+  vertices are moved out along the field's gradient onto the cheek
+  rather than lifted, which keeps the slight bump there smaller.
+- Changing a garment's colour repaints the clothes' texture (tens of milliseconds
   on the workers), as a skin edit repaints the skin's. Painting is most
   of a first bake: `character_bake_timings`' full bake (512 square
   textures, one thread, ReleaseFast) went from 58 to 127 ms with the
@@ -226,26 +212,16 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   The levels of detail cut the mass and locks to about a third and an
   eighth (short hair: 4.9k / 1.4k / 0.6k) without a vertex more.
 - Twist and bends (`char_correct.c`, `joint_bend_morphs` in `char_bake.c`):
-  the forearm's twist bone takes the hand's twist about the forearm, so a
-  clip that keys pronation on the forearm bone itself (some do) still
-  turns the whole forearm against the upper arm at the elbow (dual
-  quaternions keep that from collapsing, but it isn't spread). The inner
-  thigh takes none of the thigh's twist (the legs' contact cones are
-  fitted to it, and a twisted inner thigh would cross the other leg
-  where the cones don't). Each bend corrective is made at 90 degrees and
-  weighted linearly with the bend (sections within about 8% of rest at
-  90 degrees, less exact in between and beyond, clamped at 90); bends
-  in other directions (the arm back, the thigh out to the side) have
-  none, and the hip's keeps the limb's side of the joint only, not the
-  torso's. The shoulder has two (the arm to the side, which also covers
-  overhead, and forward) and pushes only the arm's share of the skin; the
-  armpit's hollow is a third, made with the arm to the side and driven by
-  the elevation alone, so an arm raised forward gets the side raise's
-  hollow (turned with the arm's share of the skin), and the folds are the
-  hollow's edges rather than modelled muscle. The shoulder rhythm
-  (the clavicle rising with the arm) adds some volume: the skin round
-  the clavicle stretches up with it (the body's volume 0.7% over rest
-  with an arm out to the side, 2.4% overhead).
+  the elbow's, knee's, hip's and the arm's side raise's correctives are
+  made at 45, 90 and 135 degrees (the arm forward at 45 and 90, the arm
+  back and the thigh out at 45) and blended by hat weights, so a bend is
+  exact at those angles and interpolated linearly between them (sections
+  within about 12% of rest at the samples, 14% between them); past the
+  last sample it holds (the arm forward's fades out overhead).
+  The armpit's folds are cords at the pectoral's and the latissimus'
+  edges on the hollow, not simulated muscle. The clavicle's corrective
+  takes out the volume the shoulder rhythm adds to first order only
+  (the change is measured on the rest pose's rhythm, not per pose).
 
 **Example project** (`examples/jac`)
 - The furniture and props from the art packs (`zig build example-assets
