@@ -1,226 +1,193 @@
 ---
 title: Determinism rules
-summary: The rules simulation code follows so that the same content, seeds and input always give the same game, with do and don't examples for game modules.
+summary: What determinism gives your game (replays, exact saves, hot reload), the rules your scripts follow to keep it, and how to check them with a recorded replay.
 ---
 
-Klytotech's simulation is deterministic: the same project, the same seeds
-and the same input produce the same state, tick for tick. That is what
-makes a recorded session replay exactly (`klyto-player --replay FILE
---verify`), a save load and continue exactly, and a hot reload keep a game
-running. The engine follows these rules everywhere; your game code has to
-follow them too, because the engine can't check it for you.
+Klytotech's simulation is deterministic: the same project and the same
+input give the same game, tick for tick, every time it runs. That gives
+you three things:
 
-The rules come from [Conventions](contrib/conventions) ("Determinism") and
-the [Design document](contrib/design) ("Determinism"). This page turns them
-into practical do and don't rules for game modules, with a module that
-follows all of them:
+- **Replays.** A recorded session is only the player's input. Played
+  back, it reproduces the whole game exactly, so a bug report can be a
+  recording you watch happen again.
+- **Small, exact saves.** A save stores only what changed since the zone
+  was authored, and a loaded game continues exactly as the saved one
+  would have.
+- **Hot reload.** Rebuilt scripts carry on from the state they left,
+  without restarting the game.
 
-:::snippet snippets/reference-determinism.c#component
+The engine keeps its side of this everywhere: physics, animation,
+timelines, streaming, world shifts, tile solving, foliage scatter and
+zone generators give the same results on any number of worker threads.
+Your scripts keep their side by following a few rules, because the
+engine can't check them for you. This chest follows all of them:
+
+:::snippet snippets/reference-determinism.c#fields
 :::
 
-## What is deterministic, and what isn't
+## What is part of the simulation
 
-| Deterministic (simulation) | Not part of it (presentation) |
+| Part of the simulation (deterministic) | Not part of it (presentation) |
 | --- | --- |
-| Components of every entity, ECS systems in every phase | Rendering, frame rate, interpolation between ticks |
-| Physics (Jolt, built with its cross-platform determinism option) | Audio mixing |
-| Animation, timelines and cameras (their state is in components) | UI animation (kgui transitions) |
-| Zone streaming: what is resident, decided at tick boundaries | How long loading takes |
-| World shifts, portals, offscreen agents | Graphics settings (`settings.user`) |
-| Tile solving (WFC), zone generators, foliage scatter, terrain brushes | The editor's own GUIDs for new entities |
+| Every component field of every entity | Rendering, frame rate, smoothing between ticks |
+| Physics, contacts and character controllers | Audio mixing |
+| Animation, timelines, cameras | UI animation (kgui transitions) |
+| Which zones are loaded, decided at tick boundaries | How long loading takes |
+| World shifts, portals, offscreen NPC agents | Graphics settings (`settings.user`) |
+| Tile solving, zone generators, foliage scatter, terrain brushes | The GUIDs the editor gives new entities |
 
-The guarantee is the same results on the same platform with the same
-build. Identical results across platforms or compilers are not promised
-(an open question in the design). Rendering aims to be a deterministic
-function of the scene too, but drawing any number of frames never changes
-the simulation.
+Drawing any number of frames never changes the simulation. The
+guarantee is the same results with the same build on the same platform;
+identical results across platforms or compilers are not promised.
 
-## Time
+## The rules for scripts
 
-**Do** advance by the fixed step. A tick is `1/tick_hz` seconds (60 Hz
-unless the runtime is created with another `tick_hz`). In a system the
-step is `it->dt`; through the game API it is `g->dt(rt)`, and
-`g->tick(rt)` is the tick index.
+### Keep state in fields
 
-:::snippet snippets/reference-determinism.c#system
+Everything that carries from one tick to the next goes in the script's
+fields. Fields are what saves store, what replays compare and what hot
+reload keeps (matched by field name).
+
+- **Don't** keep game state in `static` variables or memory of your own:
+  it is lost on reload, and saves and replays never see it.
+- A field only the script needs: `KLY_HIDDEN`. A cache you can rebuild:
+  `KLY_TRANSIENT` (never saved). Don't put real state in a transient
+  field.
+- **Don't** keep an entity handle from one tick to the next in your own
+  memory: an entity can be destroyed or unloaded with its zone. Keep its
+  GUID (`kly_guid`) in a `uint64_t` field and find it again with
+  `kly_by_guid`, or use a field tagged `KLY_ENTITY_REF`, which zone files
+  and saves store as the target's GUID.
+
+### Use simulation time
+
+A tick is a fixed step: 1/60 s unless the game sets another rate. Use the
+`dt` a callback receives (or `s->dt`), `s->time` (simulated seconds) and
+`s->tick`.
+
+:::snippet snippets/reference-determinism.c#time
 :::
 
 **Don't** read the wall clock to decide anything: `time()`, `clock()`,
 `gettimeofday()`, `clock_gettime()`, `QueryPerformanceCounter()`,
-`GetTickCount64()` or `kly_time_ns()`. A frame's time depends on the
-machine and its load; a tick's doesn't. If you need "seconds since the
-door opened", count it in a component, as `open_for` does above.
+`GetTickCount64()`. A frame's length depends on the machine; a tick's
+doesn't. For "seconds since the chest opened", count it in a field, as
+`open_for` does.
 
-## Randomness
+### Random numbers from a seed you keep
 
-**Do** keep a generator's state in a component and derive its seed from
-something stable: the entity's GUID, the world seed, a name. Then the
-sequence is saved with the entity, replayed with the session and kept
-across a reload.
+Keep a seed in a field and derive it from something stable: the entity's
+GUID, a name, a counter. A counter-based roll, where the n-th roll is a
+hash of the seed and n, is the simplest correct generator. The hash
+helpers (`kly_hash_u64`, `kly_hash_combine`, `kly_hash_cstr`) come with
+`kly/script.h`, and their results never change between engine versions.
 
-Game modules link no engine symbols (see [Your first game
-module](gameplay/first-module)), and neither the module API table nor the
-game API (`KlyGameApi`) offers the engine's random streams. The inline
-hash helpers of `kly/mem.h` are available, so a counter-based roll (the
-n-th roll is a hash of the seed and n) is the simplest correct generator:
+:::snippet snippets/reference-determinism.c#seed
+:::
 
 :::snippet snippets/reference-determinism.c#roll
 :::
 
-Engine code, and code linked into the executable, uses the named streams
-of `kly/rng.h`:
+**Don't** use `rand()`, `srand()`, `random()`, `drand48()` or the
+operating system's entropy for anything that affects the game.
 
-```c
-KlyRng rng = kly_rng_stream("loot.chest");      /* seeded from the world seed + the name */
-uint32_t roll = kly_rng_below(&rng, 6);
-```
+### Read input through actions
 
-`kly_rng_stream` returns a fresh generator every call, so calling it again
-next tick gives the same numbers again. Keep the `KlyRng` (16 bytes, two
-`uint64_t`) where it survives, and register it with `kly_save_track_rng`
-so saves carry its state. Named streams keep systems independent: a new
-roll in one stream never shifts another. The world seed is the `seed` of
-the start zone's `.kworld`.
+Read input only through the project's input actions: `kly_action`,
+`kly_action_down` and `kly_action_pressed`. The actions are set up in the
+**Input Map** panel and stored in [input.kdl](reference/formats#input).
+They are what a recording stores, tick by tick.
 
-**Don't** use `rand()`, `srand()`, `random()`, `drand48()` or OS entropy
-for anything that affects the game. `kly_rng_entropy()` is the engine's
-one explicit opt-in to nondeterminism: a session that uses it for
-simulation won't replay.
+**Don't** read keys, the mouse or gamepads any other way in a script. A
+replay can't reproduce input it never recorded.
 
-## State
+### Don't depend on an order you didn't choose
 
-**Do** keep everything that carries from one tick to the next in
-components. Component data is what saves store (as field deltas against
-the authored zone), what replays compare and what hot reload migrates by
-field name.
+Callbacks run in a fixed order: script by script (by `order`, then by
+name), entity by entity in GUID order, and contacts in the physics'
+sorted order (the scripting guide, `docs/scripting.md`, lists the whole
+order). `kly_find_all_with` returns entities lowest GUID first. Keep it
+that way:
 
-**Don't** keep game state in `static` variables, in the module's
-`module_user` memory or in your own heap structures. The module's
-per-load memory is for caches and queries; it is thrown away on every
-reload, and saves and replay digests never see it. A field marked
-`KLY_TRANSIENT` is never saved either: use it for caches that can be
-rebuilt, not for state.
+- **Don't** sort or iterate by pointer value, or use a hash map whose
+  iteration order depends on addresses.
+- If you gather entities yourself, sort them by GUID before acting on
+  them.
 
-**Don't** keep pointers or entity handles in your own memory across
-ticks: an entity can be destroyed, unloaded with its zone or moved to a
-new handle. Keep references in component fields (a `uint64_t` field
-tagged `KLY_ENTITY_REF`, which zone files and saves write as the target's
-GUID), or keep the GUID (`g->entity_guid`) and look the entity up each
-tick with `g->entity_by_guid`.
+### Don't wait on loading
 
-## Order
+Loading takes a different time on every machine, so the engine applies
+zone loads only at tick boundaries, decided by the simulation itself.
+Don't make gameplay depend on how long a load takes; `kly_shift_to`
+already waits for its destination in simulation terms.
 
-**Do** make results independent of iteration order, or impose an order.
-Queries visit tables in creation order, which is a function of the
-operations alone, but it changes when a save loads (tables are recreated in
-an order of their own). The engine's own systems never depend on query
-order: when order matters, they sort by GUID. Do the same.
+### Floating point
 
-**Don't** iterate anything keyed by pointer value, and don't use a hash
-map whose iteration order depends on addresses. `KlyMap` iterates in
-insertion order; sort anything else before iterating it.
+Scripts are compiled with `-ffp-contract=off` and `-fno-fast-math`, like
+the engine. Don't base game decisions on `long double` or on maths
+functions whose results differ between C libraries.
 
-**Do** merge parallel work by index. A system with `multi_threaded = true`
-has its query's chunks split across jobs; structural changes (add, remove,
-destroy) go through command buffers, which flush in system order and, per
-buffer, in recorded order, so the result is the same on any number of
-workers. Never combine results in the order jobs finish.
+## Check it with a replay {#verify}
 
-Systems with `main_thread = true` and no query run exclusively, in
-registration order within their phase (or by `KlySystemDesc.order`), as the
-example's `jac_game` systems do.
-
-## Input
-
-**Do** read input only through the project's input actions
-(`g->action_value`, `g->action_down`, `g->action_pressed`; see
-[input.kdl](reference/formats#input)). Actions are what recordings store,
-per tick.
-
-**Don't** read keys, the mouse or gamepads any other way in simulation
-code. A replay can't reproduce input it never recorded.
-
-## Streaming and loading
-
-**Don't** make gameplay wait for a zone to load, or behave differently
-depending on whether a load has finished. Loading takes a variable amount
-of time, so the engine applies residency changes only at tick boundaries,
-decided by simulation state (focus position, hints, portals); loads
-requested in one tick apply in the next. Use stream hints to ask for zones
-in advance; they raise priority but never force a synchronous load.
-
-## Floating point
-
-Engine code and game modules are compiled with `-ffp-contract=off` and
-`-fno-fast-math`, so the same binary gives the same results (module
-builds add the same flags; see [Build steps](reference/build)).
-
-**Don't** add `-ffast-math`, `-Ofast` or `-ffp-contract=fast` to anything
-that runs simulation, and don't rely on `long double` or on functions
-whose results differ between libraries for game decisions.
-
-## Seeds and hashes
-
-**Do** derive seeds and generated names from `kly_hash_*`
-(`kly_hash_u64`, `kly_hash_combine`, `kly_hash_cstr`). Their output never
-changes between versions: changing it would change every world built from
-it.
-
-## Checking your work
-
-### Replays
-
-Record a session and verify it, on any worker count:
+Record a session while you play, then replay it and compare the state
+every tick:
 
 ```sh
-zig-out/bin/klyto-player examples/jac --headless --modules --ticks 600 --record session.rec
-zig-out/bin/klyto-player examples/jac --headless --modules --replay session.rec --verify --workers 0
+klyto-player MyGame --modules --record session.rec
+klyto-player MyGame --modules --headless --replay session.rec --verify
 ```
 
-A verified replay prints `replay verified: 600 ticks`. A divergence exits
-with code 2 and names the first tick, component and entity:
+Use `--modules` in both runs when the project has scripts: it builds and
+loads them (a [game build](reference/build#game-builds) has them built
+in). `--record FILE` writes two files: `FILE`, the input actions per
+tick, and `FILE.khash`, a digest of the state per tick. A verified replay
+prints:
+
+```text
+replay verified: 1832 ticks
+```
+
+A divergence exits with code 2 and names the first tick, component and
+entity where the state differs; the component named is usually the
+script that broke a rule:
 
 ```text
 klyto-player: replay diverged at tick TICK: COMPONENT of entity GUID (expected HASH, got HASH)
 ```
 
-The digest compared every tick covers each entity's components (one cell
-per GUID and component), the agent table, the physics state, the tick's
-input actions and the runtime's own state (residency, GUID allocation,
-RNG seed, time). A replay must start like its recording (a new game, or
-the same `--load SAVE`), with the same tick rate (`runtime: session was
-recorded at N Hz, the runtime ticks at M Hz`). A changed input map
-replays by action name, with a warning: `runtime: session input map
-differs; actions are matched by name`.
+- A replay must start the way its recording did: a new game, or the same
+  `--load SAVE`, at the same tick rate.
+- It must verify on any number of workers: try `--workers 0` (everything
+  on one thread) as well as the default.
+- A changed input map replays by action name, with the warning
+  `runtime: session input map differs; actions are matched by name`.
+- A game build runs the same simulation as its project: a session
+  recorded with one verifies with the other.
+- `--digest` prints the state digest at the end of a run
+  (`digest TICK HASH`), a quick way to compare two runs.
 
-### The lint {#lint}
+The flags are in [Command line](reference/cli#klyto-player); recording
+in practice is in [Deterministic replays](gameplay/replays).
 
-`tools/lint-determinism.sh` searches `engine/` for
-calls to `rand`, `srand`, `random`, `drand48`, `time`, `clock`,
-`gettimeofday`, `clock_gettime`, `QueryPerformanceCounter`,
-`GetTickCount`, `GetTickCount64`, `timespec_get`, `kly_time_ns` and
-`kly_rng_entropy`:
+## The engine's lint {#lint}
 
-```text
-Nondeterministic calls in engine code (add '// determinism: <reason>' if intentional):
-engine/...
-```
-
-A line that reads the clock for presentation only (frame pacing, timing a
-build) opts out with a trailing comment saying why:
+For engine contributors: `tools/lint-determinism.sh` searches `engine/`
+for wall-clock reads and unseeded randomness (`rand`, `srand`, `random`,
+`drand48`, `time`, `clock`, `gettimeofday`, `clock_gettime`,
+`QueryPerformanceCounter`, `GetTickCount`, `GetTickCount64`,
+`timespec_get`, `kly_time_ns`, `kly_rng_entropy`). A line that reads the
+clock for presentation only opts out with a comment saying why:
 
 ```c
 uint64_t t0 = kly_time_ns(); // determinism: editor frame timing (presentation only)
 ```
 
-The renderer and RHI, the module build tooling and the platform's thread
-and RNG implementations are exempt. The lint reads `engine/` only: it does
-not check your project's `src/`. Search your module for the same names
-yourself.
+The renderer, the RHI, the module build tooling and the platform's
+thread and RNG implementations are exempt. The lint does not read a
+project's `scripts/` or `src/`: search your own code for the same names.
 
 ## Next
 
 - [Deterministic replays](gameplay/replays): recording and verifying sessions in practice.
 - [Saves](gameplay/saves): what saves store and how loads continue exactly.
-- [Components and systems](gameplay/components): phases, queries and command buffers.
 - [Worlds, zones and determinism](start/concepts): the ideas behind these rules.

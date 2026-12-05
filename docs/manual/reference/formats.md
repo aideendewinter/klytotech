@@ -1,73 +1,81 @@
 ---
 title: File formats
-summary: Every file in a Klytotech project, what it holds, who writes it (the editor, a tool or you), and a real excerpt from the example project.
+summary: Every file in a Klytotech project, which panel of the editor writes it, and what is in it, with real excerpts from the example project.
 ---
 
-A project is a directory of text files in [KDL](https://kdl.dev), plus
-source assets (glTF, images, audio) and a few binary files. Text files
-diff and merge cleanly; each zone is its own file, so two people editing
-different zones don't conflict. Everything under `.klyto/` is generated
-and is not committed.
+You don't need this page to make a game: the editor writes every one of
+these files. It is here for when you want to read a diff, merge two
+people's work, generate content with a tool of your own, or find out
+exactly what the editor stored.
 
-The excerpts below are from `examples/jac`, which `klyto-example-jac`
-writes (see [Command line](reference/cli#example-jac)).
+A project is a folder of text files in [KDL](https://kdl.dev) (a small,
+readable configuration language: `node arg prop=value { children }`),
+plus your source assets (glTF, images, audio) and a few binary files.
+Text files diff and merge cleanly in version control, and each zone is a
+file of its own, so two people working in different zones don't
+conflict. Everything under `.klyto/` is generated: don't commit it.
 
-## Project layout
+Every writer is deterministic: the same content always gives the same
+bytes (lists sorted, numbers written the same way), so saving without
+changes never shows up as a change. Readers report problems as
+`file:line: message`.
+
+The excerpts below are from the example project, `examples/jac`.
+
+## Project layout {#layout}
 
 ```text
 MyGame/
-  project.kproj                     the project: worlds, world pairs, modules, start zone
-  links.klinks                      portal links and explicit edges between worlds
-  input.kdl                         input actions (optional)
-  settings.user                     the player's graphics and input settings (not committed)
-  worlds/<Key>/<Key>.kworld         one world: cell size, zones, environment, terrain settings
-  worlds/<Key>/zones/<id>.kzone     one zone's content
-  worlds/<Key>/terrain/<col>.kterr  terrain tiles, one per zone column (binary)
-  tilesets/*.ktiles                 tilesets for the Build tools
-  assets/                           source assets, each with a .kmeta sidecar
-  ui/hud.kui, ui/*.kstyle           the game UI
-  src/<module>/*.c or src/<module>.c  game module sources
-  .klyto/                           generated: cooked assets, module builds, editor layout
+  project.kproj                      the project: title, worlds, start zone, player character
+  links.klinks                       portal links between worlds
+  input.kdl                          input actions
+  worlds/<Key>/<Key>.kworld          a world: cells, zones, environment, terrain, tileset
+  worlds/<Key>/zones/<id>.kzone      one zone's entities, tiles and foliage
+  worlds/<Key>/terrain/<col>.kterr   terrain heights and paint (binary)
+  tilesets/*.ktiles                  tilesets for the tile tools
+  assets/                            your assets, each with a .kmeta sidecar
+  scripts/*.c                        component scripts
+  shaders/                           custom shader code (shift composites)
+  ui/hud.kui, ui/*.kstyle            the game's HUD and its styles
+  ui/fonts/                          fonts for the game UI
+  CREDITS.md, LICENSE                your credits and licence, shipped with the game
+  settings.user                      graphics settings while testing (not committed)
+  .klyto/                            generated: cooked assets, builds, editor layout
 ```
 
-New Project creates `project.kproj`, `links.klinks`,
-`worlds/Main/Main.kworld` and the folders `assets`, `tilesets`, `ui`,
-`shaders`, `behaviors`, `fx` and `.klyto` (see
-[Make a new project](start/new-project)).
+**File > New Project...** creates `project.kproj`, `input.kdl`,
+`worlds/Main/Main.kworld`, a `.gitignore` (for `.klyto/` and
+`settings.user`) and the folders `assets`, `tilesets`, `ui`, `shaders`
+and `.klyto`; the first script you add creates `scripts/`.
 
-## Who writes what
+## Who writes what {#writers}
 
-| File | Format | Written by |
-| --- | --- | --- |
-| `project.kproj` | KDL | Editor (New Project, every save); by hand for worlds, pairs and modules |
-| `links.klinks` | KDL | Editor (cross-world links from the Zone Map, every save); portal links by hand |
-| `input.kdl` | KDL | By hand |
-| `.kworld` | KDL | Editor (zones, names, edges, overlaps, notes); environment, terrain layers, foliage types and the tileset by hand |
-| `.kzone` | KDL | Editor (every save of a changed zone) |
-| `.kterr` | Binary | Editor (Terrain panel, on save) |
-| `.ktiles` | KDL | By hand |
-| `.kmeta` | KDL | The asset database (editor and player), on first sight of a source file |
-| `.kanim` | KDL | Editor (Animation, Dope Sheet, Graph Editor, Rig Setup), Blender export, or by hand |
-| `.kspline` | KDL | By hand |
-| `.ktimeline` | KDL | Editor (Timeline panel) or by hand |
-| `.kgraph` | KDL | Editor (Graph panel, through Shader Graph or Anim Graphs) |
-| `.kmat` | KDL | Editor (Shader Graph panel: *New material*) or by hand |
-| `.kchar` | KDL | Editor (Character panel: *Save as preset*) or by hand |
-| `.kfx` | KDL | By hand |
-| `.kui`, `.kstyle` | KDL | By hand |
-| `.kcbase` | Binary | `klyto-charbase` (generated at build time, never committed) |
-| save files | Binary | The runtime (`klyto-player --save`, `kly_runtime_save`) |
-| session recordings | Binary | The runtime (`klyto-player --record`) |
-
-Writers sort their output (zones by location ID, settings by key) so the
-bytes depend only on the content. Readers report errors as
-`file:line: message`.
+| File | Written by |
+| --- | --- |
+| `project.kproj` | **Project Settings** panel (title, version, start zone, worlds, pairs, player character, content) |
+| `links.klinks` | **Edit > Link Portal To...**, the **Links** panel, the **Zone Map** (links between worlds) |
+| `input.kdl` | **Input Map** panel |
+| `.kworld` | **World Settings** (seed, cell size, tileset), **Environment** (sky, fog, grade), **Terrain** and **Foliage** panels, the **Zone Map** (zones, names, links) |
+| `.kzone` | Every save of a changed zone: the Inspector, the viewport, the **Build** (tile) tools, Foliage |
+| `.kterr` | **Terrain** panel |
+| `.ktiles` | **Tileset** panel |
+| `.kmeta` | The editor, the first time it sees a file in `assets/` |
+| `.kanim` | **Animation**, **Dope Sheet**, **Graph Editor**, **Rig Setup**; the Blender add-on |
+| `.kspline` | **Splines** panel (**Tools > New Spline**) |
+| `.ktimeline` | **Timeline** panel (**Tools > New Timeline**) |
+| `.kgraph` | **Graph** panel: shader graphs (**Shader Graph**), animation graphs (**Tools > New Animation Graph**) |
+| `.kmat` | **Material** panel |
+| `.kchar` | **Character** panel (*Save as preset*) |
+| `.kfx` | **Effects** panel |
+| `.kui`, `.kstyle` | **UI Layout** panel |
+| `scripts/*.c` | You, in the **Code** panel (**Add Component > New Script...**) |
+| `settings.user` | The game's options screen |
+| save files, recordings | The game (`klyto-player --save`, `--record`) |
 
 ## project.kproj {#kproj}
 
-The project: its name and version, the worlds (each must have
-`worlds/<Key>/<Key>.kworld`), world pairs for world shifts, the game
-modules to build and the zone a new game starts in.
+The project's title and version, its worlds, world pairs for world
+shifts, the zone a new game starts in and the player's character.
 
 ```kdl
 project "Jac's First Session" version="0.1.0"
@@ -75,42 +83,40 @@ world "Main"
 world "Outdoors"
 world "Spirit"
 pair "Main" "Spirit" mirror="prefetch"
-module "jac_game"
 start "w:Main/x+0000.y+0000.z+0000"
 ```
 
 | Node | Meaning |
 | --- | --- |
-| `project NAME version=` | Required. |
-| `world KEY` | A world. Keys match `[A-Za-z][A-Za-z0-9_-]*`, never change, and name the world's folder. |
-| `pair A B mirror="prefetch"` (or `"lod"`) | Two worlds that shift into each other. Both must be listed before, share a cell size, and have no other partner. |
-| `module NAME` | A game module, built from `src/NAME/*.c` or else `src/NAME.c`. |
-| `start "w:World/x+0000.y+0000.z+0000"` | The start zone, fully qualified. |
-| `content nudity=#false young-ages=#false` | Content switches for the character creator. |
+| `project TITLE version=` | Required. The title names the game build. |
+| `world KEY` | A world, in `worlds/KEY/KEY.kworld`. Keys match `[A-Za-z][A-Za-z0-9_-]*` and never change (the display name is in the `.kworld`). |
+| `pair A B mirror="prefetch"` (or `"lod"`) | Two worlds the player shifts between, kept ready for each other. Both listed before, the same cell size, no other partner. |
+| `start "w:WORLD/ZONE-ID"` | The start zone. |
+| `player character=GUID` | The character asset (`.kchar`) the player is made from. |
+| `content nudity=#false young-ages=#false` | What the character creator may offer. |
+| `module NAME` | A hand-written game module in `src/NAME/` (see [Your scripts](reference/build#scripts-module)). Scripts in `scripts/` need no entry. |
 
-Other nodes are kept for other modules. Errors read like
+Unknown nodes are kept. Errors read like
 `project.kproj:4: pair "Main" "Spirit": a world can only have one partner`.
 
 ## links.klinks {#klinks}
 
-Portal links and explicit neighbour-graph edges between worlds.
+Portal links between worlds. A link between two portals of the same
+world is kept in that world's `.kworld` instead, in the same form.
 
 ```kdl
 portal a=5350631499571921664 b=5350631499571921665 zone-a="w:Main/x+0000.y+0000.z+0000" zone-b="w:Outdoors/x+0000.y+0000.z+0000"
 ```
 
-`portal` links two entities that carry a `KlyPortal` component, by GUID,
-with the zones they are in. `edge A B level="full"|"lod"|"none"` nodes
-hold explicit edges between zones of different worlds (the Zone Map's
-*Add link*). The editor has no tool for linking portals yet: write the
-`portal` node by hand; the editor keeps it when it saves.
+| Node | Meaning |
+| --- | --- |
+| `portal a=GUID b=GUID zone-a= zone-b= one-way=#true` | Two entities with a `KlyPortal` component, by GUID, and their zones. Two-way unless `one-way=#true` (then `a` is the source). |
+| `edge A B level="full"|"lod"|"none"` | An explicit edge of the neighbour graph between zones of different worlds (the Zone Map's links). |
 
 ## input.kdl {#input}
 
-Input actions: what game code reads by name
-(`action_value(rt, "move_x")`) and what recordings store per tick.
-Without the file the runtime uses a built-in map with `move_x`, `move_z`,
-`move_y` and `jump`.
+The input actions scripts read by name (`kly_action(s, "move_x")`) and
+that recordings store, tick by tick.
 
 ```kdl
 action "move_x" kind="axis" {
@@ -128,12 +134,21 @@ action "look_x" kind="axis" clamp=#false {
 }
 ```
 
+- `action NAME kind="button"|"axis" clamp=#true`: an action; axis values
+  are clamped to -1..1 unless `clamp=#false` (for mouse look).
+- Bindings: `key`, `mouse-button`, `mouse-axis` (`"x"`, `"y"`),
+  `mouse-wheel`, `gamepad-button`, `gamepad-axis`, each naming a control,
+  with `scale=` (default 1), `deadzone=` (0), `threshold=` (0.5: an axis
+  counts as pressed beyond it) and `gamepad=` (a pad slot; default any).
+
+Without the file the game uses a built-in map with `move_x`, `move_z`,
+`move_y` and `jump`.
+
 ## .kworld {#kworld}
 
-One world: its key and display name, seed, cell size (metres, powers of
-two), default overlap, HLOD levels, zones with their cells, edge overrides
-and the settings other modules keep here (environment, terrain, tileset).
-Abridged from `worlds/Main/Main.kworld`:
+One world: its seed, cell size, zones, and the settings of other parts of
+the engine (environment, terrain, tileset, same-world portal links). From
+`worlds/Main/Main.kworld`:
 
 ```kdl
 world "Main" name="Main" seed=1
@@ -147,42 +162,75 @@ environment {
         sun_direction 0.35 1.0 0.55
         clouds coverage=0.32 scale=0.75 speed=6.0 direction=30.0
     }
+    grade preset="neutral" saturation=1.06 contrast=0.9 temperature=0.12 tint=0.02 lut_strength=1.0 {
+        lift 0.012 0.01 0.016
+    }
 }
 zone "x+0000.y+0000.z+0000" name="Entrance Hall" {
     cell 0 0 0
-}
-zone "x+0001.y+0000.z+0000" name="Gallery" {
-    cell 1 0 0
 }
 ```
 
 | Node | Meaning |
 | --- | --- |
-| `world KEY name= seed=` | Header. Without `cell-size` the cell is 128 x 64 x 128 m; without `overlap` it is 16 m. |
-| `zone ID name= { cell X Y Z; alias ID; overlap ... }` | A zone: its anchor's location ID, display name, cells, aliases and per-face overlap overrides. |
-| `edge A B level="none"` (or `"lod"`, `"full"`) | An override of the neighbour graph inside this world. |
-| `tileset NAME` | The tileset the Build panel uses in this world (`tilesets/NAME.ktiles`). |
-| `environment { ... }` | Exposure, fog, sky and colour grade. |
-| `terrain resolution= height-min= height-max= { layer ...; foliage ... }` | Terrain settings, splat layers and foliage types. |
+| `world KEY name= seed=` | Header: the key, the display name, the seed procedural content derives from. |
+| `cell-size X Y Z` | The grid cell in metres (default 128 x 64 x 128). |
+| `overlap M` | How far (metres) zones load into their neighbours (default 16). |
+| `hlod-levels N` | Levels of the distant-scenery hierarchy. |
+| `zone ID name= { cell X Y Z; alias ID; overlap ... }` | A zone: its anchor's location ID, display name, the cells it covers, old IDs it answers to, per-face overlap overrides. |
+| `edge A B level="none"|"lod"|"full"` | An override of the neighbour graph inside the world. |
+| `tileset NAME` | The tileset the Build tools use here (`tilesets/NAME.ktiles`). |
+| `environment { ... }` | Sky, fog, exposure and grade ([below](#environment)). |
+| `terrain ... { layer ...; foliage ... }` | Terrain settings, paint layers and foliage types ([below](#terrain-settings)). |
+| `portal ...` | Portal links within the world, as in [links.klinks](#klinks). |
 
-The Outdoors world's terrain settings, abridged:
+Zone IDs are `x+0000.y+0000.z+0000`: the anchor cell's coordinates.
+Nodes the reader doesn't know are kept for whoever owns them.
+
+### The environment node {#environment}
+
+What the **Environment** panel edits. A world without the node uses the
+defaults; **Use defaults** in the panel removes it.
+
+| Node | Properties |
+| --- | --- |
+| `exposure E` | Exposure (a multiplier). |
+| `fog` | `density`, `height_falloff`, `base_height`, `anisotropy` (default 0.6), `distance`; children `albedo R G B`, `color R G B`. |
+| `sky` | `time_of_day` (hours), `sun_azimuth`, `sun_elevation` (degrees), `turbidity`, `sun_intensity`, `ambient`; children `sun_direction`, `sun_tint`, `zenith`, `horizon`, `ground` (each `R G B` or `X Y Z`), `clouds coverage= scale= speed= direction=`. |
+| `grade` | `preset` (`neutral`, or the default `painterly`, which the values then adjust), `off=#true` (no grading), `saturation`, `contrast`, `temperature`, `tint`, `lut=GUID` (an image), `lut_strength`; children `lift`, `gamma`, `gain` (`R G B`). |
+
+### The terrain node {#terrain-settings}
+
+What the **Terrain** and **Foliage** panels edit. From the Outdoors world:
 
 ```kdl
 terrain resolution=65 height-min=-32.0 height-max=96.0 {
-    layer "grass" detail=0.35 style="grass" {
-        color 0.22 0.4 0.11 1.0
+    layer "meadow" detail=0.4 style="grass" {
+        color 0.36 0.47 0.15 1.0
     }
-    foliage "oak" shape="tree" layer=0 density=0.0007 min-slope=0.0 max-slope=25.0 min-height=2.0 max-height=96.0 min-scale=0.55 max-scale=1.25 size=8.5 hlod=#true {
+    foliage "oak" shape="tree" layer=0 density=0.0007 min-slope=0.0 max-slope=25.0 min-height=2.0 max-height=96.0 min-scale=0.55 max-scale=1.25 size=8.5 hlod=#true clearance=6.0 {
         color 0.22 0.42 0.12 1.0
     }
 }
 ```
 
+- `terrain resolution= height-min= height-max=`: samples per zone column
+  edge and the height range (metres).
+- `layer NAME detail= style= material=GUID { color R G B A }`: a paint
+  layer, in order (layer 0 first).
+- `foliage NAME shape= layer= density= ...`: a foliage type: where it
+  grows (`layer`, `min-slope`/`max-slope` degrees, `min-height`/`max-height`),
+  how dense, its scale range and `size`, `hlod` (seen from far away),
+  `clearance` (metres kept free of other plants), and optionally `mesh=`
+  and `material=` (asset GUIDs), `wind`, `lod1`, `lod2`, `distance`, a
+  `color` and a `stem` colour.
+- `wind strength= direction=`: the world's wind, when not the default.
+
 ## .kzone {#kzone}
 
-One zone's authored content: entities with their components (by
-reflected field name), and sections that other modules own (tiles,
-foliage). Cells that were never edited have no file.
+One zone's content: its entities with their components, and sections
+other parts of the engine own (tiles, foliage). A cell nobody edited has
+no file.
 
 ```kdl
 zone "x+0000.y+0000.z+0000" world="Main"
@@ -194,47 +242,106 @@ entity 5350631499571922176 {
     KlySkinnedMesh mesh=6527534042745938575 rig=0 dual_quaternion=#false
     JacGreeter radius=4.0
 }
-section "tiles" {
-    tiles tileset="interior" version=1 {
-        layer "structure" {
-            row x=1 y=0 z=2 "outside" "wall_corner" "wall*8" "wall_corner@3" "outside"
-        }
-        layer "opening" {
-            row x=11 y=0 z=8 "door@1"
-        }
-    }
+entity 5352135737868780034 {
+    KlyRigidBody motion=2 friction=0.5 linear_damping=0.05 angular_damping=0.05 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 0.5 0.5 0.5; }
+    SaveProfile kind="ZoneLocal"
 }
 ```
 
 - `entity GUID { ... }`: the number is the entity's stable 64-bit GUID.
   Positions are zone-local metres.
-- A component the reader doesn't know is skipped with
-  `skipping unknown component "JacGreeter"`. Components of game modules
-  are known only when the module is loaded (`klyto-player --modules`).
-- `section "tiles"`: solved tiles per layer and row: `NAME`, `NAME@R`
-  (rotation in quarter turns), `NAME*N` (repeated). Loading never runs
-  the solver.
-- `section "foliage"` (Outdoors): scattered instances per foliage type.
+- Each child is a component, by name, with its fields by name: simple
+  fields as properties, vectors and structs as children. Fields left at
+  their defaults are not written.
+- A component the reader doesn't know (a script whose module isn't
+  loaded) is kept on its entity exactly as written and saved back in
+  place, so opening a project without its scripts built never loses
+  data.
+- `pair "ChildOf" GUID`: a relationship, here the entity's parent.
+- `generator seed= version=`: the zone was made by a zone generator.
+
+### Enum fields {#enums}
+
+Two kinds of fields show names in the Inspector:
+
+- **Engine enum types** are written by name: `SaveProfile
+  kind="ZoneLocal"`.
+- **Integer fields with a name list** (`KLY_ENUM("Static Kinematic
+  Dynamic")` in a script or component) show the names in the Inspector
+  but are written as the number: `motion=2` is *Dynamic*. Values count up
+  from 0 unless a name says `=value` (`"Calm Angry=5 Furious"` is 0, 5,
+  6). Renaming an entry never changes saved data; reordering does.
+
+### The tiles section {#tiles-section}
+
+The tiles the Build tools placed, by layer and row, and the intent they
+were built from:
+
+```kdl
+section "tiles" {
+    tiles tileset="interior" version=1 {
+        layer "structure" {
+            row x=1 y=0 z=2 "outside" "wall_corner" "wall*3" "wall_window" "wall*2" "wall_window" "wall" "wall_corner@3" "outside"
+            row x=1 y=0 z=8 "outside" "wall@1" "floor*8" "wall_door@1" "floor*4"
+        }
+        intent seed=1 ground-y=0 mode="auto" next-room=5 {
+            room 1 2 0 2 12 1 14
+            room 2 11 0 5 23 1 12
+        }
+    }
+}
+```
+
+**Rows** list the cells along +X from `x= y= z=`, one token per cell:
+
+| Token | Meaning |
+| --- | --- |
+| `NAME` | A tile, unrotated. |
+| `NAME@R` | Turned `R` quarter turns (0-3) around +Y; `NAME@Rm` mirrored first. |
+| `NAME*N` | The same tile `N` times. |
+| `-` | No tile. |
+| `NAME!` | Pinned: chosen by the solver, then locked. |
+| `NAME+` | Placed by hand (may break the tileset's rules). |
+
+**The intent block** is what the Room, Paint, Line and Reroll tools
+recorded, so they carry on exactly where you left them after a reload:
+
+| Node | Meaning |
+| --- | --- |
+| `intent seed= ground-y= mode=` | The solve's seed, ground row and `"auto"` or manual solving; `next-room=` is the next room ID. |
+| `room ID X0 Y0 Z0 X1 Y1 Z1` | A room drawn with the Room tool: its ID and the cell box (min inclusive, max exclusive). Its walls, floors and doors are derived from the rooms again on load. |
+| `voxels { row x= y= z= "1*10" 0 2 }` | Paint tool voxels along +X. |
+| `manual { cell X Y Z tags= flags= }`, `line { cell ... connects= }` | Intent painted on single cells and laid by the Line tool. |
+| `pending { dirty ...; reroll ... seed= }` | Work queued but not solved yet when the zone was saved. |
+
+Loading a zone never runs the solver: the rows are the result.
+
+### Other sections
+
+`section "foliage"` (outdoor zones) holds the scattered and planted
+foliage instances standing in the zone, per foliage type.
 
 ## .kterr {#kterr}
 
 Terrain for one zone column (`terrain/x+0000.z+0000.kterr`): heights,
-splat weights per layer and holes, compressed. Binary, written by the
-editor; the format is documented at the top of
-`engine/terrain/terrain_file.c` (a 48-byte header starting `KTER`, then
-the encoded planes). The bytes are a pure function of the data.
+paint weights per layer and holes. Binary and compressed: a 48-byte
+header starting `KTER` (resolution, layer count, height range, flags,
+CRC-32s), then each plane as predicted, variable-length deltas. The
+format is documented at the top of `engine/terrain/terrain_file.c`.
 
 ## .ktiles {#ktiles}
 
-A tileset: the grid unit, sockets and their compatibility, and tiles
-with their layer, mesh, weight, rotations, face sockets and constraints.
+A tileset: the grid size, sockets (the edge profiles that decide which
+tiles may touch) and the tiles, each with its mesh, layer, weight,
+rotations and rules. Edited in the **Tileset** panel. From
+`tilesets/interior.ktiles`:
 
 ```kdl
 tileset "interior" version=1 {
     grid 2.0 4.0 2.0
     tags "wall" "doorway" "floor" "ceiling" "air" "outside"
     socket "W"
-    socket "S"
     socket "open" any=#true
     socket "v" vertical=#true
     compat "S" "F"
@@ -243,41 +350,70 @@ tileset "interior" version=1 {
         tags "wall"
         connects "px" "nx"
     }
-    tile "wall_window" layer="structure" mesh="kit/wall_window.gltf" weight=3 rotations=2 {
-        faces px="W" nx="W" py="v" ny="v" pz="S" nz="S"
-        tags "wall"
-        connects "px" "nx"
-        exterior-only
+    tile "door" layer="opening" mesh="kit/door.gltf" weight=10 rotations=2 {
+        faces px="open" nx="open" py="v" ny="v" pz="open" nz="open"
+        on "structure" "wall_door" align=#true
+        spawn name="door" {
+            offset 0.0 1.5 0.0
+            KlyRigidBody motion=1 friction=0.5 gravity_factor=1.0
+            KlyCollider type=1 { half_extents 0.5 1.3 0.1; }
+            JacDoor radius=3.0 open_height=2.7 speed=2.0
+            SaveProfile kind="ZoneLocal"
+        }
     }
 }
 ```
 
-Mesh paths are relative to `assets/`. See
-[Build rooms with the tile tools](worlds/rooms).
+| Node | Meaning |
+| --- | --- |
+| `grid X Y Z` | The cell size in metres. |
+| `tags ...` | Tags tiles may carry; the Room tool asks for `wall`, `floor`, `ceiling`, `doorway`, `air` and `outside`. |
+| `socket NAME vertical= symmetry= self= any=` | An edge profile. Side sockets match themselves (unless `self=#false`) or their mirror image (`edge'`); vertical ones match by `symmetry` (`all`, `rot2`, `mirror`, `axis`, `none`); `any=#true` matches everything. |
+| `compat A B` | Two different sockets that may touch. |
+| `tile NAME layer= mesh= material= weight= rotations= mirror=` | A tile on the `structure`, `opening`, `trim` or `decor` layer. `mesh` and `material` (a `.kmat`) are paths under `assets/`; `weight` is how often the solver picks it; `rotations` 1, 2 or 4; `mirror=#true` adds mirrored variants. |
+| `faces px= nx= py= ny= pz= nz=` | The socket of each face (`sides=`, `top=`, `bottom=` as shorthands). |
+| `tags`, `corners "bbbb/tttt"`, `connects ...` | What the painting tools match: tags, which cell corners are filled, which neighbours a line piece links to. |
+| `grounded`, `exterior-only`, `empty` | Only on the ground row; only facing outside; places no mesh. |
+| `height min= max=`, `max-count N`, `needs TILE... faces=` | Where the tile may go, how many per solve, which neighbours it requires. |
+| `on LAYER TILE... align=`, `not-on LAYER TILE...` | Only on (or never on) these tiles of a lower layer in the same cell. |
+| `spawn name= { offset X Y Z; components... }` | An entity every placed tile of this kind brings with it ([below](#tile-spawns)). |
+
+Unknown nodes and properties are errors, reported with their line.
+
+### Tile spawns {#tile-spawns}
+
+A `spawn` block makes an entity wherever the tile is placed: a door's
+collider and door script, a lamp's light. The `offset` is from the
+tile's origin (bottom centre) and turns with the tile; the components
+follow, written as in a zone file, and may include your scripts. The
+entity appears when the tile's zone loads and goes with it, with a GUID
+made from the world, the tile cell and the layer, so saves and replays
+find it again. Spawns don't affect solving.
 
 ## .kmeta {#kmeta}
 
-The sidecar of every source file under `assets/` (`crate.gltf.kmeta`):
-the asset's stable GUID, its type, the source's content hash and importer
-settings. References between assets and from zones use the GUID, so a
-file can be renamed or moved with its sidecar (the Assets panel's
-*Rename / Move* does both).
+The sidecar of every file under `assets/` (`crate.gltf.kmeta`): the
+asset's GUID, its type, the source's content hash and import settings.
+Zones and other assets refer to assets by GUID, so renaming or moving a
+file in the **Assets** panel (which moves its sidecar too) breaks
+nothing. Keep sidecars in version control next to their files.
 
 ```kdl
 asset version=1 guid=8614101272992829041 type="model" hash=133261404607603900
 settings
 ```
 
-Types are `model` (glTF), `image`, `audio`, and those registered by
-importers: `graph` (`.kgraph`), `material` (`.kmat`), `character`
-(`.kchar`). Files no importer cooks (`.kanim`, `.kspline`, `.ktimeline`,
-`.kfx`) get `type="unknown"`: the GUID is all they need.
+Types: `model` (glTF), `image`, `audio`, `graph` (`.kgraph`), `material`
+(`.kmat`) and `character` (`.kchar`). Files no importer cooks (`.kanim`,
+`.kspline`, `.ktimeline`, `.kfx`) are `type="unknown"`: the GUID is all
+they need.
 
 ## .kanim {#kanim}
 
-An animation clip: channels of keyframes (and modifiers), or an override
-layer on an imported clip; a rig's setup (constraints, drivers) is a
-`rig` node in one.
+An animation clip: channels of keyframes on data paths, events and
+markers. Imported clips are read-only; your edits to them are an
+*override layer*, a `.kanim` with `source=GUID` holding only what you
+changed. A rig's setup (constraints, IK) is a `rig` node in a `.kanim`.
 
 ```kdl
 kanim version=1 name="greeter_idle" guid=15572367557287368251 fps=30.0 start=0.0 end=2.0 loop=#true {
@@ -289,9 +425,22 @@ kanim version=1 name="greeter_idle" guid=15572367557287368251 fps=30.0 start=0.0
 }
 ```
 
+| Item | Meaning |
+| --- | --- |
+| `channel PATH index= group= extrapolation=` | A curve. Paths: `loc`, `rot`, `euler`, `scale` (the entity), `Child/Path:loc` (a child entity by name), `bone:NAME.loc|rot|euler|axis_angle|scale`, `morph:NAME` (a shape key), `visible`, `flipbook`, or `Component.field` (any field, your scripts' included). `index` is the component (x, y, z, w). |
+| `key TIME VALUE interp= easing= left= right= lh= rh=` | A keyframe; bezier with automatic handles unless it says otherwise. |
+| `mod "noise" ...` | A modifier on the channel. |
+| `event TIME NAME value= payload=`, `marker TIME NAME` | Events scripts receive; markers for editing. |
+| `flipbook { frame ... }`, `cache ...` | Mesh or material swaps; baked vertex animation. |
+
+In a layer, a channel's `mode` is `merge` (keys set at their times,
+`delete`, `offset=`, `shift=`), `replace` or `remove`. Edits are keyed by
+path and time, so re-importing the source keeps them.
+
 ## .kspline {#kspline}
 
-A spline for dolly cameras and follow-path constraints.
+A spline: a dolly track for a camera, a path to follow. Edited in the
+**Splines** panel and in the viewport with **Edit points**.
 
 ```kdl
 kspline version=1 guid=669051733437656633 type="catmull_rom" closed=#false {
@@ -301,16 +450,35 @@ kspline version=1 guid=669051733437656633 type="catmull_rom" closed=#false {
 }
 ```
 
+- `type`: `polyline`, `catmull_rom` (a smooth curve through the points)
+  or `bezier`.
+- `point X Y Z tilt=`: a point (zone-local metres); `tilt` in radians.
+- In a `bezier` spline the points are anchors and handles in turn:
+  anchor, its out handle, the next anchor's in handle, the next anchor,
+  and so on (3n + 1 points open, 3n closed). An anchor may say
+  `handle="auto"` (smooth, from its neighbours; the default),
+  `"aligned"` (the two handles stay opposite, each keeping its length)
+  or `"free"`: how the editor moves its handles. The curve reads only
+  the points.
+
 ## .ktimeline {#ktimeline}
 
-A timeline for cutscenes: tracks of camera, property, animation and
-signal clips, bound to entities by role. A `KlyDirector` component plays
-it.
+A timeline for a cutscene: tracks of clips, each track driving one
+entity, bound by GUID or by a role the director fills in. Edited in the
+**Timeline** panel; a `KlyDirector` component plays it.
 
 ```kdl
 ktimeline version=1 name="intro" guid=17318042719113953329 duration=5.0 fps=30.0 {
     track "Shots" type="camera" role="brain" {
         clip "dolly" start=0.0 duration=5.0 camera=5350631499571922434 ease-out=1.5 ease-out-curve="smooth"
+    }
+    track "Dolly" type="property" guid=5350631499571922434 {
+        kanim version=1 name="Dolly" guid=0 fps=30.0 start=0.0 end=0.0 {
+            channel "KlyCamDolly.position" index=0 {
+                key 0.0 0.0
+                key 4.0 1.0
+            }
+        }
     }
     track "Greeter" type="animation" role="greeter" {
         clip "wave" start=0.5 duration=3.0 asset=10762529022638561871 ease-in=0.3 ease-out=0.3 ease-in-curve="smooth" ease-out-curve="smooth" loop=#true
@@ -322,25 +490,26 @@ ktimeline version=1 name="intro" guid=17318042719113953329 duration=5.0 fps=30.0
 }
 ```
 
+| Track `type` | Clips |
+| --- | --- |
+| `animation` | Animation clips (`asset=`) played on the bound character, blended by `weight=` or added. |
+| `camera` | Virtual cameras (`camera=` GUID) that take over the bound camera brain; overlapping clips blend. |
+| `property` | An embedded `kanim` animating the bound entity's fields; `local=#true` keys it in clip time. |
+| `activation` | The entity is visible while a clip covers the time; `post=` says what happens after: keep, `inactive`, `active`. |
+| `audio` | Sounds (`asset=`, `volume=`). |
+| `signal` | `signal TIME NAME payload= value= retroactive=`: events scripts receive; `retroactive` ones fire even when skipped over. |
+| `nested` | Other timelines (`asset=`), with the same bindings. |
+
+Clips take `start`, `duration`, `clip-in`, `speed`, `loop`, `ease-in`,
+`ease-out` (seconds) and `ease-in-curve`/`ease-out-curve` (`linear`,
+`smooth`, `in`, `out`). Overlapping clips on a track cross-fade.
+
 ## .kgraph {#kgraph}
 
-A node graph of any registered graph type: `type="animation"` (state
-machines, blend trees, layers) or `type="shader"` (a material). Abridged
-from `assets/anim/greeter.kgraph` and `assets/materials/portal_glow.kgraph`:
-
-```kdl
-graph type="animation" version=1 next-id=22 {
-    node 1 "anim.parameter" x=-400 y=-200 {
-        props name="near" type="bool"
-    }
-    node 4 "anim.state" x=0 y=-80 {
-        props name="idle" is_default=#true
-    }
-    node 6 "anim.clip" x=-200 y=-80 {
-        props clip=15572367557287368251
-    }
-}
-```
+A node graph: `type="shader"` (a material's shader, edited through
+**Shader Graph**) or `type="animation"` (state machines and blend trees,
+**Anim Graphs**). Both open in the **Graph** panel. From
+`assets/materials/portal_glow.kgraph`, abridged:
 
 ```kdl
 graph type="shader" version=1 next-id=31 {
@@ -350,13 +519,36 @@ graph type="shader" version=1 next-id=31 {
         }
     }
     node 16 "input.time" x=0 y=200
+    node 17 "graph.subgraph" x=200 y=220 {
+        props subgraph=1
+    }
     link 18 from=16 out="time" to=17 in="t"
+    subgraph 1 "pulse" {
+        node 2 "graph.input" x=0 y=0 {
+            props name="t" type="float"
+        }
+        node 4 "math.multiply" x=200 y=0
+    }
 }
 ```
 
+- `node ID TYPE x= y= group= { props ... }`: a node, its position in the
+  panel and its settings (only those that differ from the defaults).
+- `link ID from= out= to= in=`: a connection from an output pin to an
+  input pin.
+- `comment` and `group` nodes: the panel's notes and frames.
+- `subgraph ID NAME { ... }`: a subgraph (made with **Collapse to
+  subgraph**); `graph.input`/`graph.output` nodes are its pins, and a
+  `graph.subgraph` node with `subgraph=ID` uses it. Subgraphs are inlined
+  when the graph compiles.
+
+Shader graphs compile when cooked (with slangc); `.kgraph` files are
+never copied into a game build, only their cooked result.
+
 ## .kmat {#kmat}
 
-A material: a shader graph's GUID and parameter overrides.
+A material: a shader graph and the parameters it overrides. Edited in
+the **Material** panel.
 
 ```kdl
 material version=1 shader=18181638775040567505 {
@@ -364,15 +556,23 @@ material version=1 shader=18181638775040567505 {
 }
 ```
 
+- `shader=GUID`: the `.kgraph` (type `shader`).
+- `param NAME V...`: a float, vector, colour or bool parameter (1 to 4
+  numbers). Parameters not listed keep the graph's defaults.
+- `texture NAME GUID`: a texture parameter, an image asset (`0` = the
+  graph's default).
+
 ## .kchar {#kchar}
 
-A character made in the creator: shape, anatomy, skin, hair, eyes, limbs,
-clothing and accessories, as parameters (the mesh is baked from them).
+A character from the character creator: every slider and choice of the
+**Character** panel, as parameters (the mesh is baked from them).
 
 ```kdl
 kchar version=1
 character seed=4866371 shading="soft" nudity=#false cover_top=#false live_morphs=#false aligned_rest=#false {
-    hair length=0.35 volume=0.5 coil=0.6 clump=0.5 shrinkage=0.5 melanin=0.85 redness=0.3 gray=0.0 brows=0.5 style="curly" facial="none" dyed=#false {
+    shape presentation=0.0 height=1.7 age=30.0 muscle=0.4 fat=0.25 ...
+    skin tone=0.62 freckles=0.25 undertone="warm" ...
+    hair length=0.35 coil=0.6 melanin=0.85 style="curly" facial="none" dyed=#false {
         dye 0.55 0.2 0.65
     }
     eyes gaze=0.4 heterochromia=#false {
@@ -381,12 +581,16 @@ character seed=4866371 shading="soft" nudity=#false cover_top=#false live_morphs
 }
 ```
 
-(Abridged: the `shape`, `anatomy`, `skin`, `limbs` and clothing nodes are left out.)
+Children: `shape` (body and face), `anatomy`, `skin`, `hair`, `eyes`,
+`limbs`, `accessories`, garments and `shading`, each field by name, as
+the panel labels them. Choices are written by name (`style="curly"`).
+`project.kproj`'s `player character=` names the one the player uses.
 
 ## .kfx {#kfx}
 
-A world-shift effect: the composite, its duration and curve, the
-post-processing of the target world and sound cues.
+A world-shift effect: how the view blends from one world into another
+(the death shift into the Spirit world, for example). Edited in the
+**Effects** panel; scripts pass it to `kly_shift_to`.
 
 ```kdl
 kfx version=1
@@ -400,34 +604,72 @@ post "Spirit" desaturate=0.6 distortion=0.1 {
     tint 0.6 0.7 1.0
 }
 cue "sfx/shift_whoosh" at=0.0
+camera {
+    shake { key 0 0; key 0.2 1 interp="smooth"; key 1 0; }
+}
 ```
 
-A custom composite is a `NAME.slang` next to the effect or in `shaders/`
-or `assets/`, compiled with slangc when the effect is cooked.
+| Node | Meaning |
+| --- | --- |
+| `composite NAME` | `crossfade` (default), `dissolve`, `radial-wipe` (outwards from the player), `heat-haze`, or the name of a custom Slang composite (below). |
+| `duration S` | Seconds, when the shift doesn't give its own. |
+| `curve "t" { key TIME VALUE interp= }` | The blend's progress over the effect (time and value 0..1; `interp` `linear`, `step` or `smooth`, for the segment after the key). Without it, linear. Other curves are extra parameters for a custom composite, in order (up to 4). |
+| `post WORLD desaturate= distortion= { tint R G B }` | A post effect on one world's view during the blend, scaled by the blend: the destination's grows from 0, the source's fades out. Up to 4. |
+| `cue NAME at=` | A sound (or event name) fired once when the blend passes `at` (0..1). Up to 8. |
+| `camera { shake { keys }; fov { keys } }` | Camera shake strength and degrees added to the field of view over the blend. |
 
-## .kui and .kstyle {#kui}
+A custom composite is `NAME.slang` next to the effect, in `shaders/` or
+in `assets/`, compiled when the effect is cooked; a game build ships the
+compiled shader, never the source.
 
-The game UI. The runtime loads every `ui/*.kstyle` and then `ui/hud.kui`.
-Nodes bind to component fields of named entities.
+## .kui {#kui}
+
+The game's HUD: `ui/hud.kui`, loaded after every `ui/*.kstyle`. Edited
+in the **UI Layout** panel and previewed in **UI Preview**; the game
+reloads it when it changes. Nodes are widgets; text can be bound to a
+field of a named entity.
 
 ```kdl
 box id="hud" position="absolute" left=16 top=16 padding=8 gap=4 direction="column" {
     text id="health" bind="player.JacVitals.health" format="Health {0:.0}"
     text id="deaths" bind="player.JacVitals.deaths" format="Deaths {0}"
+    text "Furniture and props: KayKit by Kay Lousberg (CC0), see CREDITS.md" id="credits" font-size=11 color="#e8e0d0b0"
 }
 ```
 
-A game `.kstyle` holds style rules; the runtime's built-in sheet for the
-options screen is written the same way:
+- Node kinds: `box`, `text`, `button`, `slider`, `scroll`, `list`,
+  `image`, `custom`. A string argument becomes the text (or a text child).
+- Properties: `id`, `class`, `loc` (a localised string), `on-click`,
+  `disabled`, `hidden`, `focusable`, `toggle`, `checked`,
+  `nav-up`/`-down`/`-left`/`-right` (`"#id"`), the kind's data (`min`,
+  `max`, `value`, `step`, `texture`, ...) and the bindings below.
+  Everything else is an inline style property (`padding`, `color`,
+  `font-size`, `direction`, `gap`, ...).
+- `bind="ENTITY.Component.field"`: show a field's value; `format` is the
+  text with `{0}` for the value (`{0:.0}`: no decimals), `bind-prop`
+  binds `value`, `visible`, `enabled` or `checked` instead of the text.
+  `player` is the player's entity name.
+
+## .kstyle {#kstyle}
+
+Style rules for the game UI, CSS-like: every `ui/*.kstyle`, loaded in
+name order before the HUD.
 
 ```kdl
-style ".options-header" { color "#f0d890"; font-size 22 }
-style ".options-control:focus" { border-color "#f0d890"; border-width 2 }
+style "button" { background "#22303c"; padding 8 16; transition "background"; transition-duration 0.15; }
+style "button:hover" background="#2f4354"
+style ".options-header" { color "#f0d890"; font-size 22; }
+style "#title" font-size=32
 ```
 
-The editor's theme is also a `.kstyle` file, with `theme` nodes instead
-(`engine/editor/editor_theme.kstyle`; pass a copy with
-`klyto-editor --theme`):
+A selector is a widget kind, `.class`, `#id` and `:state` (`hover`,
+`focus`, `pressed`, `disabled`, `checked`, `selected`), with spaces for
+descendants; `*` matches any kind. More specific rules win, then later
+sheets and rules. Properties may be children or node properties.
+
+The editor's own theme is a `.kstyle` with `theme` nodes instead
+(`engine/editor/editor_theme.kstyle`; use a copy with
+`klyto-editor --theme FILE`):
 
 ```kdl
 kstyle version=1
@@ -435,33 +677,73 @@ kstyle version=1
 theme "Klytotech Dark" variant="dark" {
     colors {
         accent "#ff8a2a"
-        tier-full "#3d8bfd"
     }
     rounding window=6.0 frame=4.0 tab=4.0
     fonts ui="Inter" mono="JetBrains Mono" size=15.0 mono-size=14.0 icon-size=14.0
 }
 ```
 
-Unknown colour names in a theme are errors with their line.
+## Scripts {#scripts}
 
-## Binary and generated files
+`scripts/*.c` are C component scripts (`#include "kly/script.h"`); the
+scripting guide (`docs/scripting.md`) describes them. How they are
+compiled into the game is in
+[Your scripts](reference/build#scripts-module).
+
+## settings.user {#settings-user}
+
+The player's graphics, audio and input settings: the quality preset and
+every value that differs from it, sorted by key. Written by the game's
+options screen; while you test it lives in the project folder (not
+committed), in a game build in the player's config folder.
+
+```kdl
+settings version=1 preset="high"
+render.shadows.quality "medium"
+```
+
+Choices are stored by option name, so reordering options never changes
+a saved setting.
+
+## Saves and recordings {#saves}
 
 | File | What it is |
 | --- | --- |
-| `.kcbase` | The character creator's base (template mesh, skeleton, targets), from `klyto-charbase`. Cooked into a project as `.klyto/cooked/character/humanoid.kcbase`. |
-| save files (`--save`) | `KSAV` header with the type registry's hash and the types the file uses by name, then chunks: static state, the global chunk, one chunk per touched zone (field-level deltas), extension chunks; a checksum. Any extension works; the design calls them `.ksave`. See [Saves](gameplay/saves). |
-| `FILE` and `FILE.khash` (`--record`) | The input actions per tick, and the per-tick state digests used by `--verify`. See [Deterministic replays](gameplay/replays). |
-| `settings.user` | The player's settings (`settings version= preset= ...`), written by the options screen. |
-| `.klyto/cooked/*.kc` | Cooked assets, named `<guid>-<cook key>.kc`. |
-| `.klyto/bin/` | Game module libraries (`jac_game.1.so`, `jac_game.2.so`, ...: every build gets a new number). |
-| `.klyto/shaders/` | Compiled custom shaders. |
-| `.klyto/editor_layout.kdl` | The editor's dock layout and open panels for this project. |
-| `.klyto/anim_editor.kdl` | The animation editor's settings for this project. |
+| Save files (`--save`, any name; `.ksave` by convention) | Binary: a `KSAV` header with the type registry's hash and the types used, then the global state, one chunk per changed zone (field-level differences from the authored zone) and a checksum. See [Saves](gameplay/saves). |
+| `FILE` (`--record`) | The input actions of every tick. |
+| `FILE.khash` | The state digest of every tick (`KLYH` header), compared by `--replay FILE --verify`. See [Determinism rules](reference/determinism#verify). |
 
-Deleting `.klyto/` makes everything cook and build again (and resets the editor layout).
+## Game builds {#build-kdl}
+
+A game build's `data/` folder holds the cooked project, `assets.kidx`
+(the index of its cooked assets) and `build.kdl`, the manifest the
+player checks before it starts. Both are described in
+[Game builds](reference/build#game-builds).
+
+## Generated files {#generated}
+
+Everything under `.klyto/` is made by the editor and the game and can be
+deleted at any time (it is rebuilt; deleting it also resets the editor
+layout):
+
+| Path | What it is |
+| --- | --- |
+| `.klyto/cooked/` | Cooked assets (`<guid>-<cook key>.kc`) and the character base (`character/humanoid.kcbase`). |
+| `.klyto/bin/` | Compiled scripts and modules (`scripts.1.so`, `scripts.2.so`, ...: each build gets a new number, for hot reload). |
+| `.klyto/gen/scripts_module.c` | The generated glue that registers your scripts. |
+| `.klyto/shaders/` | Compiled custom shaders. |
+| `.klyto/build/` | Game build staging and `gamebuild.log`. |
+| `.klyto/gamebuild.kdl` | The **Build Game** panel's settings for this project. |
+| `.klyto/editor_layout.kdl` | The editor's dock layout and open panels. |
+| `.klyto/anim_editor.kdl` | The animation editor's settings. |
+| `.klyto/trash/` | The folders of worlds deleted in Project Settings, moved here when you save. |
+
+`.kcbase` files (the character creator's base: template mesh, skeleton
+and shape targets) are binary, made by `klyto-charbase`, and ship with
+the editor.
 
 ## Next
 
-- [Worlds, zones and determinism](start/concepts): what the files describe.
-- [Make a world of zones](worlds/zones): zones and the neighbour graph in the editor.
-- [Command line](reference/cli): the tools that write and read these files.
+- [Worlds, zones and determinism](start/concepts): what these files describe.
+- [Command line](reference/cli): the tools that read and write them.
+- [Build steps](reference/build): how scripts are compiled and what a game build contains.

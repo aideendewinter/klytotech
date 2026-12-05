@@ -1,442 +1,374 @@
 ---
 title: Cutscenes and cameras
-summary: Timelines with animation, property, camera and signal tracks, played by a director; virtual cameras, camera brains and blends; starting a cutscene from game code.
+summary: Lay a camera track on a spline, sequence shots, animation and signals on a timeline, and start the scene from a script when the player walks up.
 time: 45 minutes
-needs: The example project (examples/jac) open in the editor; a game module you can build (see Your first game module)
+needs: The example project (examples/jac) open in the editor
 ---
 
-A cutscene in Klytotech is a **timeline** (a `.ktimeline` file) played by
-a **director** (a `KlyDirector` component on an entity). Its tracks move
-cameras, play clips on characters, animate any reflected field and fire
-named signals into gameplay. Cameras are entities too: **virtual
-cameras** describe shots, and a **camera brain** on the camera a view
-renders picks the live shot and blends between them.
+A cutscene is a **timeline** played by a **director**. The timeline holds
+tracks, like Unity's Timeline or Godot's AnimationPlayer: camera shots,
+animation clips on characters, keyed values and named signals. The
+director is a component on an entity in the zone; it plays the timeline
+and says which entities the tracks drive.
 
-In this guide you take apart the example's intro (a 5-second dolly shot
-towards the greeter, who waves, ending in a blend back to the player's
-camera), preview it in the editor, retime it, then write a second
-cutscene and start it from game code when the player walks into a spot.
-
-## The pieces in the example
-
-The Entrance Hall zone (`worlds/Main/zones/x+0000.y+0000.z+0000.kzone`)
-holds every entity the intro uses:
-
-```kdl
-entity 5350631499571922432 {
-    KlyName name="main_camera"
-    KlyTransform { pos 17.4 1.95 21.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
-    KlyCamera fov_deg=60.0 near_m=0.1 far_m=4000.0
-    KlyCameraBrain default_style=2 default_time=1.0
-    KlyDynamic
-    KlyPortalTraveller
-    SaveProfile kind="Global"
-}
-entity 5350631499571922433 {
-    KlyName name="player_camera"
-    KlyTransform { pos 17.4 1.95 21.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
-    KlyVirtualCamera priority=10 follow=8100957003753586689 fov_deg=60.0
-    KlyCamThirdPerson arm=0.25 distance=4.0 collide=#true radius=0.25 damping_out=0.6 input_x="look_x" speed_x=120.0 {
-        shoulder 0.4 1.5 0.0
-        damping 0.1 0.25 0.1
-    }
-    KlyDynamic
-    KlyPortalTraveller
-    SaveProfile kind="Global"
-}
-entity 5350631499571922434 {
-    KlyName name="intro_camera"
-    KlyTransform { pos 21.0 2.6 22.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
-    KlyVirtualCamera enabled=#false look_at=5350631499571922176 fov_deg=50.0
-    KlyCamDolly path=669051733437656633
-    KlyCamHardLookAt
-}
-entity 5350631499571922435 {
-    KlyName name="intro"
-    KlyDirector timeline=17318042719113953329 playing=#true wrap=0 {
-        bindings { - role="greeter" guid=5350631499571922176; - role="brain" guid=5350631499571922432; }
-    }
-    SaveProfile kind="ZoneLocal"
-}
-```
-
-- `main_camera` is what view 0 renders: a `KlyCamera` (the lens) with a
-  `KlyCameraBrain`. The game module calls
-  `view_follow_camera(rt, 0, "main_camera")` when it first sees the
-  player.
-- `player_camera` is a virtual camera with priority 10 and a third-person
-  body following the player (by GUID), turned by the `look_x` input
-  action. Outside cutscenes it is the brain's live camera.
-- `intro_camera` is disabled, so the brain never picks it on its own. Its
-  body is a dolly on the spline `assets/anim/intro_dolly.kspline`, and
-  `KlyCamHardLookAt` aims it at the greeter (`look_at`).
-- `intro` is the director. `playing=#true` starts it with the game;
-  `wrap=0` stops it at the end and releases its effect. Its bindings map
-  the timeline's roles to entities: `greeter` to the greeter, `brain` to
-  `main_camera`.
-
-The dolly track is a plain spline file:
-
-```kdl
-kspline version=1 guid=669051733437656633 type="catmull_rom" closed=#false {
-    point 21.0 2.6 22.0
-    point 19.0 2.2 19.5
-    point 16.8 1.9 17.2
-}
-```
-
-`type` is `polyline`, `catmull_rom` (through the points) or `bezier`
-(anchors and handles as points); a point may carry `tilt=`.
-
-## The timeline
-
-`assets/cutscenes/intro.ktimeline`:
-
-```kdl
-ktimeline version=1 name="intro" guid=17318042719113953329 duration=5.0 fps=30.0 {
-    track "Shots" type="camera" role="brain" {
-        clip "dolly" start=0.0 duration=5.0 camera=5350631499571922434 ease-out=1.5 ease-out-curve="smooth"
-    }
-    track "Dolly" type="property" guid=5350631499571922434 {
-        kanim version=1 name="Dolly" guid=0 fps=30.0 start=0.0 end=0.0 {
-            channel "KlyCamDolly.position" index=0 {
-                key 0.0 0.0
-                key 4.0 1.0
-            }
-        }
-    }
-    track "Greeter" type="animation" role="greeter" {
-        clip "wave" start=0.5 duration=3.0 asset=10762529022638561871 ease-in=0.3 ease-out=0.3 ease-in-curve="smooth" ease-out-curve="smooth" loop=#true
-    }
-    track "Story" type="signal" {
-        signal 1.0 "greet" payload="Welcome, Jac"
-        signal 5.0 "intro_done" retroactive=#true
-    }
-}
-```
-
-A track drives one entity, bound by a fixed `guid`, by a `role` the
-director's bindings resolve, or (with neither) the director's own entity.
-
-| Track type | What it does |
-| --- | --- |
-| `camera` | overrides the bound camera brain with the clip's virtual camera (`camera=` GUID, or `role=`); overlapping clips blend cameras; ease-in and ease-out blend with the brain's own choice |
-| `property` | curves on the bound entity's reflected fields (an embedded `kanim`, keyed in timeline seconds; with `local` in clip-local time) |
-| `animation` | plays library clips on the bound rig over its animator, with the track's `weight` (or `additive`); overlapping clips cross-fade |
-| `activation` | the bound entity is visible while a clip covers the time; `post` (`keep`, `inactive`, `active`) says what happens after |
-| `audio` | starts sound assets as playback enters their clips, from the right offset |
-| `signal` | named markers that fire gameplay events when playback crosses them; `retroactive` ones also fire when skipped over |
-| `nested` | other timelines, with the same bindings |
-
-Clips have `start`, `duration`, `clip-in` (offset into the source),
-`speed`, `ease-in` / `ease-out` in seconds with a curve (`linear`,
-`smooth`, `in`, `out`) and `loop`. Where two clips of a track overlap, the
-later one eases in over the overlap and the earlier one out, so the
-weights sum to 1.
-
-So the intro: the shot is `intro_camera` for 5 seconds, easing back to the
-brain's own choice (the player camera) over the last 1.5; the property
-track moves `KlyCamDolly.position` along the spline from 0 to 1 in 4
-seconds; the greeter waves from 0.5 s to 3.5 s over its animation graph;
-`greet` fires at 1 s and `intro_done` at the end.
-
-## Preview the intro in the editor
-
-:::steps
-### Open the example
-```sh
-zig-out/bin/klyto-editor --project examples/jac
-```
-
-### Select the director
-In the **Outliner**, select `intro`. The **Inspector** shows its
-`KlyDirector`: `timeline`, `time`, `speed`, `playing`, `wrap` and the
-`bindings` list.
-
-### Open the Timeline panel
-Choose **View > Timeline**. The selected director's timeline opens by
-itself; the picker at the top left reads `intro`. There is one row per
-track, its header naming the track, its type and binding:
-
-- `Shots  (camera @brain)`
-- `Dolly  (property #602)` (a fixed GUID shows as its last six hex digits)
-- `Greeter  (animation @greeter)`
-- `Story  (signal director)`
-
-Clips are coloured bars with their ease ramps shaded, signals are flags,
-and the property track's keys are diamonds. The toolbar ends with
-`5.00 s  150 frames`.
-
-### Scrub
-Drag in the ruler above the tracks to move the time cursor. The greeter
-in the viewport waves between 0.5 s and 3.5 s: the editor previews the
-animation track on the bound rig.
-
-### Look through the shot
-Tick **Preview cameras** in the Timeline toolbar. The viewport now looks
-through the camera track's camera at the cursor: scrub from 0 to 4 s and
-the view slides down the dolly track towards the greeter, aimed at him.
-**View > Cameras** lists every virtual camera, the live one marked
-`(timeline)`.
-:::
+In this guide you look at the example's intro (a dolly shot towards the
+greeter, who waves, then a blend back to the player's camera), then make
+a short scene of your own: a dolly track, a camera on it, a timeline with
+a shot and a wave, and a script that starts it when Jac walks up.
 
 :::shot timeline
 The Timeline panel on the intro cutscene at t=1.6s, with the viewport looking through the dolly shot camera at the greeter
 caption: The intro in the Timeline panel, previewed through its camera.
 :::
 
-The camera system itself (bodies, aims, damping, blends) runs only in the
-game: the editor's previews place the viewport at the camera's position
-and aim, and never write the ECS.
+## Cameras in Klytotech
 
-## Edit the timing
+Cameras work the way Cinemachine does in Unity:
+
+- The **camera brain** is the camera a view renders: an entity with a
+  `KlyCamera` (the lens) and a `KlyCameraBrain`. In the example it is
+  `main_camera`. The brain shows the live **virtual camera** and blends
+  when that changes.
+- A **virtual camera** (`KlyVirtualCamera`) is a shot: where a camera
+  could be and what it looks at. The brain picks the enabled one with the
+  highest **priority**. `player_camera` (priority 10) follows Jac over the
+  shoulder.
+- A cutscene shot is a virtual camera that is **disabled**, so the brain
+  never picks it on its own. A timeline's camera track switches to it
+  while the scene plays and blends back when it ends.
+
+The example's script `JacController` points view 0 at `main_camera` when
+Jac appears (`kly_follow_camera(s, 0, "main_camera")`). Your own game does
+the same once, in any script.
+
+## Look at the intro
 
 :::steps
-### Move a signal
-In the `Story` row, drag the `greet` flag from 1.0 s to 2.0 s. With the
-magnet (**Snap to frames**) on, it snaps to frames at the timeline's fps.
+### Open the cameras
+Choose **View > Cameras**. The panel lists every virtual camera in the
+loaded zones with its priority and field of view: `player_camera` and
+`intro_camera` (marked `disabled`). Tick **Show camera gizmos**: the
+viewport draws each camera's frustum, a line to what it looks at, and the
+intro camera's dolly track.
 
-### Trim a clip
-Drag the right end of the `wave` clip in the `Greeter` row. Trimming the
-start moves `clip-in` with it, so the content stays where it was. Below
-the tracks, the selected clip's line updates, e.g.
-`wave: start 0.50 s, duration 2.50 s, clip-in 0.00 s, ease 0.30 / 0.30 s`.
+### Look through a shot
+Press **Look through** next to `intro_camera`. The viewport shows that
+camera's view. Press **Release** (or **Free camera**) to get your own view
+back.
 
-### Move a clip
-Drag the middle of a clip to move it; drop it on another track of the same
-type to move it there.
+### Open the intro's timeline
+In the **Outliner**, select `intro`, the director. Choose **View >
+Timeline**: it opens the director's timeline, `intro`. There is one row per
+track, its header naming the track, its type and what it drives:
 
-### Add and remove
-**+ Track** adds a track of the type you pick (named after it, e.g.
-`Signal 5`). Select a track, then **+ Clip** adds a clip at the cursor
-(an animation track gets the bound entity's current clip; a camera track
-the selected virtual camera), and **Signal** adds a signal named `signal`
-at the cursor on a signal track. **Delete** (or X) removes the selected
-clip, signal or track. The checkbox at the left of a track mutes it.
+- `Shots (camera @brain)`: the shot, on the entity bound to the role
+  `brain`
+- `Dolly (property #...)`: the dolly camera's position along its track
+- `Greeter (animation @greeter)`: the wave
+- `Story (signal director)`: two signals
 
-Every edit is one undo step (**Edit > Undo**, Ctrl+Z).
+Clips are coloured bars with their ease-in and ease-out ramps shaded,
+signals are flags and keys are ticks. The end of the toolbar reads
+`5.00 s  150 frames`.
 
-### Edit the clip's animation in context
-Double-click the `wave` clip. The editor selects the greeter and opens the
-clip in the **Dope Sheet** with its cursor at the matching clip time.
+### Scrub and preview
+Drag in the ruler above the tracks. The greeter waves between 0.5 s and
+3.5 s. Tick **Preview cameras**: the viewport now looks through the camera
+track's shot, so scrubbing from 0 to 4 s slides the view down the dolly
+track towards the greeter. The Cameras panel marks that camera
+`(timeline)`.
 
-### Save
-**File > Save** (Ctrl+S) writes the edited timelines back to their
-`.ktimeline` files.
+### Play it
+Press **Play** (F5). The intro runs when the game starts, because the
+director's **playing** box is ticked in the Inspector.
 :::
-
-:::note
-**Some fields are only in the file.** The Timeline panel moves, trims,
-adds and deletes, but it has no fields for a clip's name, ease times and
-curves, speed or loop, a track's role, GUID, weight or `post`, or a
-signal's name, payload and `retroactive` flag. Edit those in the
-`.ktimeline` text (it is plain KDL) while the editor is closed, or reopen
-the project afterwards: the editor reads timelines when it opens a
-project. There is also no "new timeline" command yet. See
-[Known issues](reference/known-issues) for unfinished editor work.
-:::
-
-## Cameras
-
-A virtual camera is an entity with `KlyVirtualCamera` (`priority`,
-`channel`, `enabled`, lens: `fov_deg`, `near_m`, `far_m`, `dutch_deg`;
-targets: `follow`, `look_at` as entity GUIDs) plus at most one **body**
-and one **aim** component, chosen in this order when several are present:
-
-| Kind | Component | Behaviour |
-| --- | --- | --- |
-| body | `KlyCamDolly` | along a spline (`path`), at `position` 0..1, or `auto_dolly` to the point closest to the follow target |
-| body | `KlyCamThirdPerson` | over the follow target's shoulder: `shoulder`, `arm`, `distance`, yaw and pitch from input (`input_x`, `input_y`, `speed_x`, `speed_y`) or the target's heading, `collide` with physics |
-| body | `KlyCamOrbital` | around the follow target at a `radius`, heading and elevation from input |
-| body | `KlyCamFraming` | keeps the follow target at a screen point and `distance` (dead and soft zones) |
-| body | `KlyCamFollow` | an `offset` from the follow target |
-| body | (none) | fixed where it is placed |
-| aim | `KlyCamGroupFraming` | frames a `KlyCamTargetGroup` by zooming or dollying |
-| aim | `KlyCamComposer` | keeps the look-at target in a dead zone, eases it back from the soft zone |
-| aim | `KlyCamHardLookAt` | looks straight at the look-at target |
-
-On top of those: `KlyCamDeoccluder` keeps the look-at target in sight
-(sphere casts; pull in or move round the obstacle), `KlyCamConfiner`
-keeps the camera in a box or volume, `KlyCamNoise` adds handheld shake and
-`KlyCamImpulseListener` reacts to `KlyCamImpulseSource` entities. Damping
-times are Cinemachine's: after a damping time T the camera has covered
-99% of the way; 0 is instant.
-
-The **brain** (`KlyCameraBrain`, on the entity with the `KlyCamera`) picks
-the live camera among the enabled ones on its `channel`: the highest
-priority wins, and on a tie the most recently activated. When the live
-camera changes it blends with `default_style` and `default_time`, unless
-a rule in its `blends` list matches the pair (`from`, `to`, `style`,
-`time`, `hint`). Styles: 0 cut, 1 linear, 2 ease in-out, 3 ease in,
-4 ease out, 5 hard in, 6 hard out, 7 custom (a clip's curve). A blend's
-`hint` moves the position linearly (0), or orbits the look-at targets
-spherically (1) or cylindrically (2).
-
-A `KlyStateDrivenCamera` is a virtual camera that shows one of its child
-cameras depending on the current state of an animator layer (`animator`,
-`layer`, `cameras` mapping state names to cameras), with blends of its
-own.
-
-The **Cameras** panel lists every virtual camera with its priority and
-FOV (`disabled` when it is), **Look through** / **Release** buttons, the
-**Show camera gizmos** checkbox (frustums, target lines, dolly tracks,
-deoccluder casts and group bounds in the viewport) and **Free camera**,
-which gives the viewport back.
 
 :::shot look-cutscenes-cameras
 The viewport in the Entrance Hall from under the ceiling behind the player start, showing the camera gizmos: the selected intro camera's frustum by the sitting room and the player camera's frustum behind the player start; the Cameras panel lists player_camera and intro_camera with Look through buttons
 caption: Camera gizmos and the Cameras panel.
 :::
 
-## Write a second cutscene and play it from game code
+The editor's previews put the viewport where a camera is and aim it.
+Damping, collision, blends and the rest of the camera behaviour run in
+Play.
 
-Now a short scene of your own: when the player steps onto the rug in the
-hall, the camera cuts to the intro shot, the greeter waves again and a
-signal fires. The director doesn't play on its own; game code starts it.
+## Make a dolly track
+
+A dolly shot rides a **spline**, a curve you draw in the viewport.
 
 :::steps
-### Write the timeline file
-Close the editor and create `examples/jac/assets/cutscenes/greeting.ktimeline`
-(or the same path in your own project):
+### Create the spline
+Choose **View > Splines**. Type `greeting_dolly` in the name field and
+press **+ New Spline**. The editor makes the spline with two points ahead
+of the view, lists it and opens it. (**Tools > New Spline** does the same
+with the name in the field.)
 
-```kdl
-ktimeline version=1 name="greeting" guid=1 duration=3.0 fps=30.0 {
-    track "Shots" type="camera" role="brain" {
-        clip "close" start=0.0 duration=3.0 camera=5350631499571922434 ease-in=0.5 ease-out=0.8 ease-in-curve="smooth" ease-out-curve="smooth"
-    }
-    track "Greeter" type="animation" role="greeter" {
-        clip "wave" start=0.2 duration=2.5 asset=15586576082864695711 ease-in=0.3 ease-out=0.3 loop=#true
-    }
-    track "Story" type="signal" {
-        signal 1.5 "greeting_wave"
-        signal 3.0 "greeting_done" retroactive=#true
-    }
-}
-```
+### Shape it
+With **Edit points in the viewport** ticked:
 
-The camera clip reuses `intro_camera`; the animation clip is
-`greeter_wave_small`.
+- click a point to select it, and drag it to move it;
+- **Ctrl**+click adds a point after the selected one;
+- **Shift**+click on the curve inserts a point there;
+- **Delete** (or X) removes the selected point.
 
-### Give it its GUID
-Open the editor on the project. The asset database tracks the new file
-and writes `greeting.ktimeline.kmeta` with a GUID. Close the editor, copy
-that GUID into the file's `guid=` (replacing `1`) and open the editor
-again. The director's `timeline` field picks assets by their `.kmeta`
-GUID, and the runtime finds timelines by the `guid` written in the file,
-so the two must be equal (the example's files are written that way by
-its generator).
+Tick **Snap to surfaces** to drop points onto the floor, raised by the
+offset next to it (1.6 m puts the track at eye height). The point rows and
+the fields below them edit the selected point by number: **position** and
+**tilt** (the camera's roll at that point).
 
-### Add the director
-With the Entrance Hall as the active zone (new entities belong to it), choose **Edit > Create Entity**
-(Ctrl+N), and with **Add Component** in the Inspector add `KlyName`
-(name `greeting`) and `KlyDirector`. Set `timeline` to `cutscenes/greeting.ktimeline`,
-leave `playing` off and `wrap` at 0, and add two `bindings`: role
-`greeter` with the greeter's GUID (5350631499571922176) and role `brain`
-with `main_camera`'s (5350631499571922432).
+### Pick the curve type
+**type** is **Polyline** (straight lines), **Catmull-Rom** (a smooth curve
+through every point) or **Bezier** (smooth, with handles you drag). With
+Bezier, each point has a **handles** mode:
 
-### Preview it
-With the director selected, the Timeline panel opens `greeting`. Tick
-**Preview cameras** and scrub: the view cuts to the dolly camera and the
-greeter waves.
+| Handles | What it does |
+| --- | --- |
+| **Auto** | the editor keeps the curve smooth through the point |
+| **Aligned** | the two handles stay in a line, each with a length of its own |
+| **Free** | each handle moves on its own, for a sharp corner |
 
-### Write the trigger
-In your game module, add a component that names a director by GUID and
-starts it once when the player comes within `radius`; while the director
-plays, Jump skips it:
-
-:::snippet snippets/look-cutscenes-trigger.c#component
+Dragging an Auto handle turns it Aligned. **closed** joins the last point
+to the first. **length** shows the curve's length in metres.
 :::
 
-:::snippet snippets/look-cutscenes-trigger.c#play
+## Put a camera on it
+
+:::steps
+### Pick what the camera looks at
+Select `greeter` in the Outliner. A new shot camera aims at the selected
+entity.
+
+### Create the camera
+In the Splines panel (with `greeting_dolly` open), press **Create Dolly
+Camera**. The editor adds `dolly_camera` at the start of the track:
+disabled, a 50 degree field of view, with a `KlyCamDolly` on the spline
+and a `KlyCamHardLookAt` aimed at the greeter.
+
+The same cameras come from the Edit menu (**Create Camera Brain**,
+**Create Third-Person Camera**, **Create Dolly Camera**, **Create Look-At
+Camera**) and from the Cameras panel's **+ Camera** list:
+
+| + Camera | What you get |
+| --- | --- |
+| **Camera brain (main camera)** | `main_camera`: the camera a view renders, blending ease in-out over 1 s |
+| **Third-person camera** | `player_camera`: priority 10, follows the player over the shoulder, turned by the `look_x` action, pulled in by walls |
+| **Dolly camera** | `dolly_camera`: a disabled shot on the open spline, looking at the selected entity |
+| **Look-at camera** | `look_at_camera`: a disabled shot where you made it, looking at the selected entity |
+
+Each is one undo step, created in the active zone.
+
+### Rename it
+In the Inspector, set the camera's `KlyName` to `greeting_camera`. Its
+`KlyCamDolly` **position** (0 at the start of the track, 1 at the end) is
+where it sits on the track; the timeline will animate it.
 :::
 
-### React to signals
-A second system reads the signals that fired this tick:
+## Build the timeline
 
-:::snippet snippets/look-cutscenes-trigger.c#signals
+:::steps
+### Create it
+In the Timeline panel press **+ New**, type `greeting`, tick **With a
+director entity playing it** and press **Create**. The editor makes the
+timeline (5 seconds long), opens it, and adds an entity named `greeting`
+with a director that plays it.
+
+That director starts with **playing** ticked, so the scene would run as
+soon as the game starts. Select `greeting` and untick **playing** in its
+`KlyDirector`: the script below starts it instead. Leave **wrap** at
+**None**, so it stops at the end and hands the camera back.
+
+### Set the length
+With nothing selected in the timeline, the inspector column on the right
+edits the timeline itself: set **duration** to 3.
+
+### Add the shot
+Choose **+ Track > camera**. Select `greeting_camera` in the Outliner,
+click the new track's row, and press **+ Clip**: the clip uses the
+selected camera. In the clip's inspector set **start** 0, **duration** 3,
+**ease in** 0.5 and **ease out** 0.8, both curves **Smooth**: the view
+blends into the shot and back out to the player's camera.
+
+A camera track drives a brain. Click the track's header and type `brain`
+in its **role**. Under **Director bindings** at the bottom of the
+inspector, `brain` now has an entity field: pick `main_camera` (press the
+picker button next to the field, then click `main_camera` in the
+Outliner).
+
+### Move the camera along the track
+Choose **+ Track > property**. In its inspector, set **guid** to
+`greeting_camera` with the picker: the track drives that entity. Open
+**+ Channel from the bound entity** and choose `KlyCamDolly.position [0]`.
+Move the cursor to 0 s and press **+ Key at cursor**; set the key's value
+to 0. Move the cursor to 2.5 s, press **+ Key at cursor** again and set
+that key's value to 1. Tick **Preview cameras** and scrub: the view slides
+along your spline.
+
+### Add the wave
+Choose **+ Track > animation**, give it the role `greeter`, and under
+**Director bindings** pick the greeter for it. Select the greeter, pick
+its wave clip in the **Animation** panel, then click the track and press
+**+ Clip**: the clip is the greeter's current clip, at the cursor. Set its
+**start** to 0.2, **ease in** and **ease out** to 0.3, and tick **loop**
+if the clip is shorter than the shot.
+
+### Add a signal
+Choose **+ Track > signal**, move the cursor to 1.5 s and press
+**Signal**. In its inspector, name it `greeting_wave`. Tick
+**retroactive** on a signal that must fire even when the player skips
+past it.
+
+### Save
+**File > Save** (Ctrl+S) writes the timeline, the spline and the zone.
 :::
 
-Register both systems in `kly_module_load`:
-
-:::snippet snippets/look-cutscenes-trigger.c#load
+:::shot look-cutscenes-timeline-inspector
+The Timeline panel on the example's intro timeline with its camera clip selected: its inspector on the right (start, duration, ease in and out with their curves, camera) and the Director bindings below it, brain bound to main_camera and greeter to the greeter
+caption: A clip's inspector and the director's bindings.
 :::
 
-### Place the trigger
-Put a `CutsceneTrigger` on an entity where the scene should start, with
-`director` set to the `greeting` entity's GUID and `radius` 1.5. Module
-components go into the `.kzone` the way the example's `JacGreeter` does
-(see [Components and systems](gameplay/components)).
+### Editing in the Timeline panel
+
+- Drag a clip to move it, or onto another track of the same type. Drag
+  its ends to trim it; the content stays where it is.
+- Drag a signal flag to retime it.
+- The magnet (**Snap to frames**) snaps to the timeline's frames.
+- **Delete** (or X) removes the selected clip, signal or track. The box at
+  the left of a track mutes it.
+- Double-click an animation clip to open it on its entity in the **Dope
+  Sheet**, at the matching time.
+- Every edit is one undo step.
+
+What each track type does:
+
+| Track | What it does |
+| --- | --- |
+| **camera** | switches the bound brain to the clip's camera; overlapping clips blend between shots |
+| **animation** | plays clips on the bound character over its animation graph, with a **weight**, or **additive** |
+| **property** | keys number fields of the bound entity |
+| **activation** | shows the bound entity while a clip covers the time; **post** (**Keep**, **Inactive**, **Active**) says what happens after |
+| **audio** | plays sounds, with a **volume** |
+| **signal** | named markers your game code can react to |
+| **nested** | plays another timeline with the same bindings |
+
+A track is bound by a **role** (a name the director's bindings resolve, so
+one timeline can be reused with other actors), by a fixed entity
+(**guid**), or, with neither, to the director's own entity.
+
+## Start it from a script
+
+The trigger is a component script: put it on an entity where the scene
+should start, pick the director, and it plays the scene once when the
+player comes close. Jump skips it.
+
+:::steps
+### Create the script
+Make an entity where the player should trigger the scene (**Edit > Create
+Entity**, then move it there). In the Inspector choose **Add Component >
+New Script...**, type `CutsceneTrigger` and press Enter. The editor writes
+`scripts/CutsceneTrigger.c` and opens it in the **Code** panel.
+
+### Write it
+Replace the file's text with:
+
+:::snippet snippets/look-cutscenes-trigger.c#script
+:::
+
+Save (Ctrl+S). The editor builds the script and adds the component to the
+entity.
+
+### Pick the director
+In the Inspector, set `CutsceneTrigger`'s **director** to the `greeting`
+entity with the picker, and **radius** to 1.5.
 
 ### Play
-Press Play in the editor, or run the player with `--modules`:
-
-```sh
-KLY_INCLUDE_DIR=include zig-out/bin/klyto-player examples/jac --modules
-```
-
-Walk onto the spot: the view blends to the dolly shot, the greeter waves,
-the log shows `timeline signal greeting_wave`, and after 3 seconds the
-view eases back to the player camera.
+Press **Play** (F5) and walk Jac to the spot. The view blends into the
+dolly shot, the camera slides along the track, the greeter waves, and
+after 3 seconds the view eases back to the player's camera. The
+**Console** shows `[CutsceneTrigger] cutscene finished`.
 :::
 
-## What just happened
+The script uses these calls from the script API:
 
-The trigger system runs in the Update phase. `director_play` sets the
-director's `playing` (rewinding it first if it had finished), and at the
-next tick `Timeline.tick` (PreUpdate, before `Anim.tick`) advances it and
-applies its tracks: the camera track overrides the brain for that tick,
-the animation track becomes an overlay on the greeter's rig over its
-animator, signals crossed by the tick fire. `timeline_signal(rt, i, &name,
-&director)` returns them in order; `director_skip` jumps to the end and
-fires the retroactive signals it passed, so `greeting_done` fires even
-when the player skips.
+| Call | What it does |
+| --- | --- |
+| `kly_play(s, director)` | starts the director, from the start if it had finished |
+| `kly_skip(s, director)` | jumps to the end; signals marked retroactive still fire |
+| `kly_playing(s, director)` | whether it is playing now |
+| `kly_follow_camera(s, view, "main_camera")` | makes a view render a camera brain |
 
-Game modules reach directors only through `KlyGameApi`: `director_play`,
-`director_skip` and `timeline_signal`. They can also read the
-`KlyDirector` component (as `in_cutscene()` in the example's
-`jac_game.c` does, to freeze Jac while the intro plays) and write its
-fields. The fuller C API in `kly/timeline.h` (`kly_director_pause`,
-`kly_director_stop`, `kly_director_scrub`, `kly_director_bind`) is for
-engine-side code that holds the timeline system.
+`kly_playing` is also how the example freezes Jac during the intro:
+`JacController` sets `frozen` while `kly_playing(s, kly_find(s, "intro"))`.
 
-A director's state (time, playing, loops) and the overlays' rest values
-are saved with the game, so a game saved mid-cutscene resumes exactly
-where it was, sounds included.
+:::note
+**Signals and scripts.** The script API has no call that reads timeline
+signals yet. To react to the end of a scene, watch `kly_playing` as the
+script above does.
+:::
+
+A director's state (its time, whether it plays) is saved with the game, so
+a game saved mid-scene resumes where it was.
+
+## More camera components
+
+Add these to a virtual camera with **Add Component**. A camera uses one
+**body** (where it is) and one **aim** (where it looks):
+
+| Component | Kind | What it does |
+| --- | --- | --- |
+| `KlyCamDolly` | body | rides a spline; **position** 0 to 1, or **auto_dolly** to the point nearest the follow target |
+| `KlyCamThirdPerson` | body | over the follow target's shoulder, turned by input, pulled in by walls |
+| `KlyCamOrbital` | body | circles the follow target, turned by input |
+| `KlyCamFraming` | body | keeps the follow target at a point on screen |
+| `KlyCamFollow` | body | an offset from the follow target |
+| `KlyCamHardLookAt` | aim | looks straight at the look-at target |
+| `KlyCamComposer` | aim | keeps the target in a screen zone, easing it back |
+| `KlyCamGroupFraming` | aim | frames a group of targets (`KlyCamTargetGroup`) |
+| `KlyCamDeoccluder` | extra | keeps the target in sight when something gets in the way |
+| `KlyCamConfiner` | extra | keeps the camera inside a box or volume |
+| `KlyCamNoise` | extra | handheld shake |
+
+A **damping** time works as in Cinemachine: after that many seconds the
+camera has covered nearly all the way to where it should be; 0 is instant.
+
+The brain's **default_style** and **default_time** say how it blends when
+the live camera changes. The Inspector shows the styles by name: **Cut**,
+**Linear**, **EaseInOut**, **EaseIn**, **EaseOut**, **HardIn**,
+**HardOut** and **Custom** (a curve of your own). Rules in its **blends**
+list override that for particular pairs of cameras.
 
 ## Troubleshooting
 
-**The Timeline panel says "Select a director, or pick a timeline
-(assets/**/*.ktimeline)."** Nothing is open. Select a director entity, or
-pick a timeline from the picker. A timeline that isn't in the picker
-wasn't loaded: the editor loads every `.ktimeline` under `assets/` when it
-opens the project, and skips files it can't parse or whose `guid` is 0.
+**The Timeline panel says "Select a director, or pick a timeline".**
+Nothing is open. Select a director entity, or pick a timeline from the
+list next to **+ New**.
 
-**The game logs `timeline: PATH: ...`.** The file failed to parse; the
-message says where. The timeline is skipped.
+**"No director plays this timeline" under Director bindings.** Select an
+entity, add a `KlyDirector` and set its **timeline**, or create the
+timeline with **With a director entity playing it** ticked.
 
-**The director plays but nothing moves.** A track whose role isn't in the
-director's `bindings` (or whose `guid` names no live entity) binds
-nothing. Check the role names, and that the director's `timeline` equals
-the file's `guid`.
+**The scene plays but nothing moves.** A track whose role isn't bound
+drives nothing. Every role the timeline uses is listed under **Director
+bindings** and needs an entity.
 
-**The camera doesn't change.** The camera track must bind the entity with
-the `KlyCameraBrain` (here the `brain` role, `main_camera`), and the view
-must follow that camera (`view_follow_camera`). The clip's `camera=` must
-be a virtual camera's GUID.
+**The camera doesn't change.** The camera track must drive the entity with
+the `KlyCameraBrain` (the `brain` role, bound to `main_camera`), and view 0
+must follow that brain (`kly_follow_camera`, which the example does in
+`JacController`).
 
-**The cutscene plays once and never again.** With `wrap` 0 the director
-stops at the end; `director_play` restarts a finished director from the
-start. The trigger above fires once per game (`fired` is saved).
+**The scene plays as soon as the game starts.** The director's **playing**
+box is ticked. Untick it and start the scene from a script.
 
-**`timeline_signal` gives no payload.** The game API passes the signal's
-name and director only; the payload and value are not exposed to game
-modules yet.
+**The scene plays once and never again.** The trigger fires once per game
+(`fired` is saved). `kly_play` restarts a finished director from the
+start.
 
 ## Next
 
-- [Animation graphs](look/anim-graphs): the animator the animation
-  tracks play over.
+- [Animation graphs](look/anim-graphs): the animator the animation tracks
+  play over.
 - [8. The intro cutscene](walkthrough/cutscene): the intro, built step by
-  step in the walkthrough.
-- [Saves](gameplay/saves): how directors and cameras are saved.
-- [File formats](reference/formats): `.ktimeline`, `.kspline` and the rest.
+  step.
+- [Saves](gameplay/saves): what a save keeps.
+- The [`.ktimeline`](reference/formats#ktimeline) and
+  [`.kspline`](reference/formats#kspline) file formats are in Reference >
+  File formats.

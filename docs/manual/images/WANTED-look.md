@@ -8,6 +8,7 @@ Shots the look/ pages need that are not captured yet. Each is framed in `example
 - Selection: entity `portal_to_meadow` (world Main, zone x+0000.y+0000.z+0000, GUID 5350631499571921664).
 - Camera: framed on the portal (Edit > Focus Selection / F), so the glowing frame is visible in the viewport.
 - UI state: no play session; Shader Graph panel closed.
+- Recapture after UI changes: the material field now has its pencil (edit) button beside the picker.
 - Captured: docs_look.c shot_shader_inspector
 
 ## look-sky-preview-off
@@ -22,15 +23,17 @@ Shots the look/ pages need that are not captured yet. Each is framed in `example
 - Captured: docs_look.c shot_sky_preview
 
 ## look-lights-selected
-- Shows: the Entrance Hall in the editor with the sitting-room pendant lamp selected: its warm star marker and its 10 m range drawn as three dashed circles in the viewport; the Inspector showing KlyTransform, KlyLight (type 0, intensity 14, range 10, shadows ticked, colour 1.0 0.7 0.42) and KlyStaticMesh.
+- Page: look/lights
+- Shows: the Entrance Hall in the editor with the sitting-room pendant lamp selected: its warm star marker and its 10 m range drawn as three dashed circles in the viewport; the Inspector showing KlyTransform, KlyLight (type **Point**, intensity 14, range 10, shadows ticked, colour 1.0 0.7 0.42) and KlyStaticMesh.
 - Panels: Viewport, Outliner, Inspector.
 - Selection: entity `hall_lamp_2` (world Main, zone x+0000.y+0000.z+0000, pos 19.5 2.9 23.6, GUID 5350631499571922690).
-- Camera: inside the hall, a few metres back from the lamp at about eye height, looking at it so the circles and the furniture under it are in view (Focus Selection then pull back).
-- Dropped: the editor drops KlyLight when it loads a zone (ed_register_types does not register it), so neither the light gizmo nor KlyLight in the Inspector appear; the page has a note instead
+- Camera: inside the hall at about eye height, a few metres back from the lamp, looking at it so the circles and the furniture under it are in view.
+- UI state: no play session.
+- Captured: docs_look.c shot_lights_selected
 
 ## look-characters-panel
 
-- Shows: the Character panel with a freshly added default character: the toolbar (Randomize, preset name field, Save as preset, "Presets:" with the `jac` button), the front preview of the character, and the Body section open with its sliders; the viewport beside it showing the same character standing in the room.
+- Shows: the Character panel with a freshly added default character: the "Character asset | new character name | + New Character" row and the **Seed** field at the top, the toolbar (Randomize, preset name field, Save as preset, "Presets:" with the `jac` button), the front preview of the character, and the Body section open with its sliders; the viewport beside it showing the same character standing in the room.
 - Panels: Viewport, Outliner, Inspector, Character (open it with `kly_editor_show_panel(ed, "Character", true)`; it is closed by default).
 - World/zone/camera: examples/jac, world Main, zone `x+0000.y+0000.z+0000` (Entrance Hall), the editor camera's default view of the sitting room.
 - State: run the command `edit.create_entity` (Edit > Create Entity) so a new entity named `Entity` is created 10 m in front of the camera and selected; then click the widget labelled `Add character` in the Character panel. Wait for the character base (generated or from `KLY_CHAR_BASE_DIR`) and the bake so the preview and viewport show the real character, not the stand-in. Expand the `Body` section header if it isn't open.
@@ -55,7 +58,7 @@ Shots the look/ pages need that are not captured yet. Each is framed in `example
 ## look-anim-graphs-greeter
 
 - Page: look/anim-graphs
-- Shows: the Graph panel with `anim/greeter.kgraph` open, its live debug showing the `wave` state, the idle -> wave transition and the 1D blend tree highlighted; the Anim Graphs panel beside it with the preview on.
+- Shows: the Graph panel with `anim/greeter.kgraph` open, its live debug showing the `wave` state, the idle -> wave transition and the 1D blend tree highlighted; the Anim Graphs panel beside it with the preview on, its name box (`agraph.name`) and **New Animation Graph** button (`agraph.new`) at the top.
 - Panels open: Viewport, Graph, Anim Graphs, Animation (transport), Inspector.
 - Selection: entity `greeter` (Main world, zone x+0000.y+0000.z+0000, the Entrance Hall).
 - Camera: viewport framing the greeter (zone-local about (14, 1, 14)) from the front, 3-4 m away.
@@ -71,6 +74,15 @@ Shots the look/ pages need that are not captured yet. Each is framed in `example
 - Camera: free viewport camera above and behind the dolly track, e.g. eye at zone-local (24, 5, 25) looking at (16, 1, 16).
 - UI state: `cam.gizmos` (Show camera gizmos) ticked; no Look through active; Timeline's Preview cameras off.
 - Captured: docs_look.c shot_cutscenes_cameras (from under the ceiling)
+
+## look-cutscenes-timeline-inspector
+
+- Page: look/cutscenes
+- Shows: the Timeline panel on the intro timeline with the camera clip `dolly` on the "Shots" track selected; the inspector column on the right with the clip's fields (name, start, duration, ease in / ease in curve, ease out 1.5 / ease out curve Smooth, camera intro_camera) and, below, **Director bindings** (brain -> main_camera, greeter -> greeter); tracks and ruler on the left.
+- Panels: the default layout, 1600 x 900, with the Timeline docked where the Viewport is (a tab beside it) so the inspector column has room.
+- Selection: the director `intro` (world Main, zone x+0000.y+0000.z+0000, GUID 0x4a41430000000603), so the panel opens its timeline.
+- UI state: `kly_editor_anim_set_time(ed, 1.6f)`; `kly_editor_timeline_select(ed, 0, 0, -1)` (track 0 "Shots", clip 0); Preview cameras off. The guide's own "greeting" timeline isn't in the example, so the intro stands in.
+- Captured: docs_look.c shot_timeline_inspector
 
 ## look-hud-example
 
@@ -89,6 +101,6 @@ Shots the look/ pages need that are not captured yet. Each is framed in `example
 ## look-hud-after
 
 - Page: look/hud (compare, after)
-- Shows: the same view and tick as look-hud-before, with the HUD of the guide: the `ui/hud.kui` and `ui/hud.kstyle` from look/hud ("Add a stamina bar") and the Stamina component from docs/manual/snippets/look-hud-stamina.c added to the example's game module (a copy of examples/jac), the stamina bar part-empty (feed move_z input for about 2 s before the capture).
-- Needs: as look-hud-example (game UI on, modules built), on a modified copy of the example.
+- Shows: the same view and tick as look-hud-before, with the HUD the guide's steps make: `ui/hud.kui` with `Tired` and `You died` warnings (bound with bind-prop `visible`) after `#deaths`, then a `meter` row (`Stamina` label, a slider bound to `player.Stamina.value` with bind-prop `value`, width 160) before `#credits`; `ui/hud.kstyle` with the four rules of the guide's table; the script `scripts/Stamina.c` from docs/manual/snippets/look-hud-stamina.c. The bar part-empty after Jac walks for 1.5 s.
+- Needs: as look-hud-example (game UI on, scripts built), on the example's copy (put back after).
 - Captured: docs_look.c shot_hud_after

@@ -28,6 +28,8 @@ void wt_clear_props(Ed *e);
 #define PORTAL_HALL_GUID 0x4a41430000000300ull /* examples/jac/gen_jac.c */
 #define SWING_DOOR_GUID 0x4a41430000000510ull
 #define INTRO_CAMERA_GUID 0x4a41430000000602ull
+#define INTRO_DIRECTOR_GUID 0x4a41430000000603ull
+#define HALL_LAMP_2_GUID 0x4a41430000000702ull
 
 static void select_guid(Ed *e, uint64_t guid) {
     KlyEntity x = kly_entity_by_guid(kly_editor_ecs(e->ed), guid);
@@ -46,6 +48,18 @@ static void shot_shader_inspector(Ctx *c) {
     wt_wheel(&e, (float)e.w - 170.0f, (float)e.h * 0.6f, -10.0f);
     editor_frames(&e, 20);
     editor_capture(c, &e, "look-shader-inspector-material");
+    editor_close(&e);
+}
+
+/* The sitting-room lamp selected: its marker and range circles in the
+ * viewport, KlyLight in the Inspector. */
+static void shot_lights_selected(Ctx *c) {
+    Ed e;
+    if (!wt_editor(c, &e, "look-lights", "Main")) return;
+    select_guid(&e, HALL_LAMP_2_GUID);
+    wt_aim(&e, kly_v3(15.0f, 2.2f, 19.5f), kly_v3(19.5f, 1.6f, 23.6f)); /* eye height, a few metres back */
+    editor_frames(&e, 20);
+    editor_capture(c, &e, "look-lights-selected");
     editor_close(&e);
 }
 
@@ -143,6 +157,26 @@ static void shot_cutscenes_cameras(Ctx *c) {
     editor_close(&e);
 }
 
+/* The Timeline panel on the intro, its camera clip selected: the inspector
+ * column with the clip's fields and the director's bindings. */
+static void shot_timeline_inspector(Ctx *c) {
+    Ed e;
+    if (!wt_editor(c, &e, "look-timeline", "Main")) return;
+    kly_editor_show_panel(e.ed, "Timeline", true);
+    editor_frames(&e, 3);
+    /* the Timeline where the viewport is, so the inspector has room */
+    static const char *const moves[] = { "Timeline", "Viewport" };
+    if (!wt_redock(c, &e, "look-timeline", "Main", moves, 1)) return;
+    select_guid(&e, INTRO_DIRECTOR_GUID);
+    kly_editor_show_panel(e.ed, "Timeline", true);
+    editor_frames(&e, 4);
+    kly_editor_anim_set_time(e.ed, 1.6f);
+    kly_editor_timeline_select(e.ed, 0, 0, -1); /* track 0 "Shots", its camera clip */
+    editor_frames(&e, 4);
+    editor_capture(c, &e, "look-cutscenes-timeline-inspector");
+    editor_close(&e);
+}
+
 /* ---- the game's HUD ---- */
 
 static void key(KlyRuntime *rt, KlyKey k, bool down) {
@@ -173,26 +207,25 @@ static void shot_hud(Ctx *c) {
     if (wanted(c, "look-hud-before")) hud_capture(c, "look-hud-before");
 }
 
+/* ui/hud.kui and ui/hud.kstyle as look/hud's steps leave them */
 static const char hud_kui[] =
     "box id=\"hud\" position=\"absolute\" left=16 top=16 padding=8 gap=4 direction=\"column\" {\n"
     "    text id=\"health\" bind=\"player.JacVitals.health\" format=\"Health {0:.0}\"\n"
     "    text id=\"deaths\" bind=\"player.JacVitals.deaths\" format=\"Deaths {0}\"\n"
+    "    text \"Tired\" class=\"warning\" bind=\"player.Stamina.tired\" bind-prop=\"visible\"\n"
+    "    text \"You died\" class=\"warning\" bind=\"player.JacVitals.dead\" bind-prop=\"visible\"\n"
     "    box class=\"meter\" direction=\"row\" gap=8 align-items=\"center\" {\n"
     "        text \"Stamina\" class=\"label\"\n"
-    "        slider id=\"stamina\" min=0 max=100 disabled=#true bind=\"player.Stamina.value\"\n"
-    "        text bind=\"player.Stamina.value\" format=\"{0:.0}\"\n"
+    "        slider bind=\"player.Stamina.value\" bind-prop=\"value\" width=160\n"
     "    }\n"
-    "    text \"Tired\" id=\"tired\" class=\"warning\" bind=\"player.Stamina.tired\" bind-prop=\"visible\"\n"
-    "    text \"You died\" id=\"dead\" class=\"warning\" bind=\"player.JacVitals.dead\" bind-prop=\"visible\"\n"
     "    text \"Furniture and props: KayKit by Kay Lousberg (CC0), see CREDITS.md\" id=\"credits\" font-size=11 "
     "color=\"#e8e0d0b0\"\n"
     "}\n";
 
 static const char hud_kstyle[] =
     "style \"#hud\" { background \"#10141cc0\"; radius 6 }\n"
-    "style \"text\" { color \"#e8e8e8\"; font-size 16 }\n"
     "style \".label\" { color \"#b8c4d0\" }\n"
-    "style \".meter slider\" { width 160; accent \"#7ac77a\"; border-color \"#ffffff30\" }\n"
+    "style \".meter slider\" { accent \"#7ac77a\"; border-color \"#ffffff30\" }\n"
     "style \".warning\" { color \"#ff7060\"; font-size 20 }\n";
 
 static bool put(const char *dir, const char *rel, const void *data, size_t size) {
@@ -201,38 +234,30 @@ static bool put(const char *dir, const char *rel, const void *data, size_t size)
     return kly_fs_write(p, data, size);
 }
 
-/* The guide's stamina bar: its HUD and style sheet, and the snippet's
- * Stamina module beside jac_game (on the example's copy; put back after). */
+/* The guide's stamina bar: its HUD, style sheet and the snippet's Stamina
+ * script (on the example's copy; put back after). */
 static void shot_hud_after(Ctx *c) {
     char p[1300];
-    size_t kui_n = 0, proj_n = 0, snip_n = 0;
+    size_t kui_n = 0, snip_n = 0;
     snprintf(p, sizeof p, "%s/ui/hud.kui", c->example);
     char *kui = kly_fs_read(p, &kui_n);
-    snprintf(p, sizeof p, "%s/project.kproj", c->example);
-    char *proj = kly_fs_read(p, &proj_n);
     char *snip = kly_fs_read("docs/manual/snippets/look-hud-stamina.c", &snip_n);
-    if (!kui || !proj || !snip) {
+    if (!kui || !snip) {
         fprintf(stderr, "klyto-screenshots: look-hud-after: can't read the example or the snippet\n");
         c->failed++;
     } else {
-        char *proj2 = kly_alloc(proj_n + 32);
-        memcpy(proj2, proj, proj_n);
-        size_t n2 = proj_n + (size_t)snprintf(proj2 + proj_n, 32, "module \"stamina\"\n");
         bool ok = put(c->example, "ui/hud.kui", hud_kui, sizeof hud_kui - 1) &&
                   put(c->example, "ui/hud.kstyle", hud_kstyle, sizeof hud_kstyle - 1) &&
-                  put(c->example, "src/stamina.c", snip, snip_n) && put(c->example, "project.kproj", proj2, n2);
-        kly_free(proj2);
+                  put(c->example, "scripts/Stamina.c", snip, snip_n);
         if (ok) hud_capture(c, "look-hud-after");
         else c->failed++;
         put(c->example, "ui/hud.kui", kui, kui_n);
-        put(c->example, "project.kproj", proj, proj_n);
         snprintf(p, sizeof p, "%s/ui/hud.kstyle", c->example);
         kly_fs_remove(p);
-        snprintf(p, sizeof p, "%s/src/stamina.c", c->example);
+        snprintf(p, sizeof p, "%s/scripts/Stamina.c", c->example);
         kly_fs_remove(p);
     }
     kly_free(kui);
-    kly_free(proj);
     kly_free(snip);
 }
 
@@ -243,6 +268,7 @@ static void shot_hud_before(Ctx *c) { if (!wanted(c, "look-hud-example")) shot_h
 
 const Shot docs_look_shots[] = {
     { "look-shader-inspector-material", shot_shader_inspector },
+    { "look-lights-selected", shot_lights_selected },
     { "look-sky-preview-off", shot_sky_preview },
     { "look-sky-preview-on", shot_sky_on },
     { "look-characters-panel", shot_characters },
@@ -250,6 +276,7 @@ const Shot docs_look_shots[] = {
     { "look-blender-animated-entity", shot_blender_animated },
     { "look-anim-graphs-greeter", shot_anim_graphs_greeter },
     { "look-cutscenes-cameras", shot_cutscenes_cameras },
+    { "look-cutscenes-timeline-inspector", shot_timeline_inspector },
     { "look-hud-example", shot_hud },
     { "look-hud-before", shot_hud_before },
     { "look-hud-after", shot_hud_after },
