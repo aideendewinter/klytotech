@@ -246,6 +246,12 @@ Fetched dependencies are pinned in `build.zig.zon` by URL and hash.
   unpack that copy and fail with a hash mismatch (delete
   `<global cache>/p/<hash>.tar.gz` to recover).
 - Then run `tools/check-deps.sh` and the full test run.
+- The bundled-toolchain packages (`zig_*`, fetched only with `-Ddist`) hold
+  paths that differ only by case, so they must unpack on a case-sensitive
+  file system. In a checkout on a Windows drive under WSL (`/mnt/...`), set
+  `ZIG_LOCAL_PKG_DIR` to a directory on the Linux file system before
+  `zig build dist -Ddist`; otherwise the unpack fails or gives a different
+  hash than CI's.
 
 ## Commits
 
