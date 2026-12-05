@@ -1206,6 +1206,11 @@ bool kly_runtime_ui_credits_open(const KlyRuntime *rt);
 void kly_runtime_ui_push_event(KlyRuntime *rt, uint32_t type, const char *id, const char *action, float value,
                                const char *text);
 KlyEntity kly_runtime_ui_credits_root(const KlyRuntime *rt);
+/* The credit lines the engine's libraries ask a game to carry in its
+ * documentation (FreeType's), one per entry: the credits screen ends with
+ * the ones the project's files don't already have, and Build Game adds
+ * them to the game's credits (licenses/project/). */
+const char *const *kly_engine_credit_lines(uint32_t *count);
 /* One UI frame at a viewport size (kly_runtime_frame does this with the
  * window's size; 0 keeps the last size). */
 void kly_runtime_ui_update(KlyRuntime *rt, float dt, uint32_t width, uint32_t height);

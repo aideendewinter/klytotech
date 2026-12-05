@@ -652,6 +652,45 @@ static bool build_modules(Gb *g, const KlyProject *proj) {
 
 #define MINGW_NOTICE "mingw-w64.txt" /* build.zig's player_notices */
 
+/* The acknowledgements the engine's libraries ask for in a game's
+ * documentation (kly_engine_credit_lines), added to the game's copy of the
+ * project's credits (licenses/project/<file>, made if the project has
+ * none) unless it carries them already. The project's own file is never
+ * changed. */
+static bool add_engine_credits(Gb *g, const char *licenses, const char *file) {
+    KlyStrBuf p = { 0 }, text = { 0 };
+    kly_sb_appendf(&p, "%s/project/%s", licenses, file);
+    size_t n = 0;
+    char *cur = kly_fs_read(kly_sb_cstr(&p), &n);
+    if (cur) kly_sb_append(&text, (KlyStr){ cur, n });
+    kly_free(cur);
+    uint32_t count = 0, added = 0;
+    const char *const *lines = kly_engine_credit_lines(&count);
+    for (uint32_t i = 0; i < count; i++) {
+        if (text.len && strstr(kly_sb_cstr(&text), lines[i])) continue;
+        if (!added) {
+            if (text.len && text.data[text.len - 1] != '\n') kly_sb_append_char(&text, '\n');
+            if (text.len) kly_sb_append_char(&text, '\n');
+            kly_sb_append_c(&text, "## Engine\n\n");
+        }
+        kly_sb_appendf(&text, "%s\n", lines[i]);
+        added++;
+    }
+    bool ok = true;
+    if (added) {
+        kly_sb_clear(&p);
+        kly_sb_appendf(&p, "%s/project", licenses);
+        kly_fs_mkdirs(kly_sb_cstr(&p));
+        kly_sb_appendf(&p, "/%s", file);
+        ok = kly_fs_write(kly_sb_cstr(&p), text.data, text.len);
+        if (ok) gb_log(g, KLY_LOG_INFO, "credits: added the engine's acknowledgements to licenses/project/%s", file);
+        else gb_log(g, KLY_LOG_ERROR, "cannot write %s", kly_sb_cstr(&p));
+    }
+    kly_sb_free(&p);
+    kly_sb_free(&text);
+    return ok;
+}
+
 static bool copy_licenses(Gb *g, const char *engine_licenses) {
     KlyStrBuf to = { 0 }, a = { 0 }, b = { 0 };
     kly_path_join(&to, kly_sb_cstr(&g->game), KLY_GAME_BUILD_LICENSE_DIR);
@@ -683,6 +722,7 @@ static bool copy_licenses(Gb *g, const char *engine_licenses) {
     /* the project's credits and licence files */
     KlyPathList names = { 0 };
     kly_fs_list(g->d->project, &names);
+    char credits[64] = { 0 }; /* the first CREDITS* file, by name */
     kly_vec_foreach(char *, n, &names) {
         if (strncmp(*n, "CREDITS", 7) != 0 && strncmp(*n, "LICENSE", 7) != 0 && strncmp(*n, "NOTICE", 6) != 0) continue;
         kly_sb_clear(&a);
@@ -691,8 +731,11 @@ static bool copy_licenses(Gb *g, const char *engine_licenses) {
         if (kly_fs_is_dir(kly_sb_cstr(&a))) continue;
         kly_sb_appendf(&b, "%s/project/%s", kly_sb_cstr(&to), *n);
         ok &= copy_checked(g, kly_sb_cstr(&a), kly_sb_cstr(&b), false);
+        if (!strncmp(*n, "CREDITS", 7) && strlen(*n) < sizeof credits && (!credits[0] || strcmp(*n, credits) < 0))
+            snprintf(credits, sizeof credits, "%s", *n);
     }
     kly_fs_list_free(&names);
+    ok &= add_engine_credits(g, kly_sb_cstr(&to), credits[0] ? credits : "CREDITS.md");
     kly_sb_free(&to);
     kly_sb_free(&a);
     kly_sb_free(&b);

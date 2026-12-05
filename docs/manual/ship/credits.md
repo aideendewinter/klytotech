@@ -54,12 +54,10 @@ The libraries inside every game, with their licences in `third-party/`:
 You don't have to copy or write anything for these. Ship the `licenses/`
 folder as the build made it.
 
-:::note
-**One line to add yourself.** The FreeType License also asks you to
-credit FreeType in your game's documentation. Add this line to your
-`CREDITS.md`: "Portions of this software are copyright © 2026 The
-FreeType Project (https://freetype.org). All rights reserved."
-:::
+The FreeType License also asks for a credit line in your game's
+documentation. **Build Game** adds it to the game's copy of your credits
+(`licenses/project/CREDITS.md`, made if your project has none), and the
+credits screen shows it. Your project's own `CREDITS.md` isn't changed.
 
 ## Your credits
 
@@ -101,7 +99,8 @@ CC0).
 Every game has one: the options screen (**Escape** or a gamepad's
 **Start**) has a **Credits** button. The screen shows your `CREDITS`
 files, then your `LICENSE` and `NOTICE` files, one paragraph per block of
-text, and ends with "Made with Klytotech". **Escape** goes back to the
+text, then the credit lines the engine's libraries ask for, and ends with
+"Made with Klytotech". **Escape** goes back to the
 options.
 
 To make your own, lay out `ui/credits.kui` in **UI Layout** ([A HUD with

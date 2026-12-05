@@ -50,7 +50,8 @@ name starts with `CREDITS`, `LICENSE` or `NOTICE` goes into
 `licenses/project/`. `licenses/third-party/` holds the notices of what the
 engine includes: each library's licence, FreeType's licence (FTL), msdfgen's
 and the mingw-w64 runtime's (linked into Windows builds). Starter content you added is credited in
-`CREDITS.md` already.
+`CREDITS.md` already, and the build adds the credit line FreeType's licence
+asks for to the game's copy of it.
 
 Players start the executable. If something is missing or damaged (a file
 deleted, a build for the other system), the game shows a message saying
@@ -61,10 +62,10 @@ Windows 10 or later, or a desktop Linux (glibc 2.28 or later). Your game
 keeps each player's settings in their own folder
 (`%APPDATA%\<Game>\settings.user`, `~/.config/<Game>/settings.user`),
 never next to the game, saved whenever they change. To give your game its
-own defaults (a preset, a field of view), put a `settings.default` at the
-root of your project, in the same format: copy a `settings.user` the game
-wrote while you chose them. It ships with the build; your own
-`settings.user` never does.
+own defaults (a preset, a field of view), set them in **Project Settings >
+Default player settings**: the editor writes them to `settings.default` at
+the root of your project, in the same format. It ships with the build; your
+own `settings.user` never does.
 
 A built game plays exactly like your project in the editor: a session
 recorded in one replays the same in the other.

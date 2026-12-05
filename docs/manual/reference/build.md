@@ -131,7 +131,10 @@ licenses/
 ```
 
 Every file at the root of your project whose name starts with `CREDITS`,
-`LICENSE` or `NOTICE` is copied into `licenses/project/`. What the
+`LICENSE` or `NOTICE` is copied into `licenses/project/`. The first
+`CREDITS` file's copy (or a new `CREDITS.md`) gets an *Engine* section with
+the credit lines the engine's libraries ask for in a game's documentation
+(FreeType's), unless it has them already. What the
 licence means for your game is in [The license,
 explained](ship/license).
 
