@@ -45,6 +45,7 @@
 #include "kly/kdl.h"
 #include "kly/math.h"
 #include "kly/mem.h"
+#include "kly/portal_types.h"
 #include "kly/render.h"
 #include "kly/shift_fx.h"
 
@@ -366,6 +367,11 @@ typedef KlyVec(EdPortalLink) EdPortalLinkVec;
 void ed_portals_free(KlyEditor *ed);
 /* Every portal link of the project (the worlds' and links.klinks' nodes). */
 void ed_portal_links(KlyEditor *ed, EdPortalLinkVec *out);
+/* The portal surfaces the viewport shows this frame: every linked portal
+ * of a loaded zone of the active world whose partner has a face, like the
+ * runtime's kly_portal_surfaces (GUID order). */
+typedef KlyVec(KlyPortalSurface) EdPortalSurfaceVec;
+void ed_portal_surfaces(KlyEditor *ed, EdPortalSurfaceVec *out);
 /* "name (World / Zone)" of a portal of the project. */
 const char *ed_portal_label(KlyEditor *ed, uint64_t guid, char *buf, size_t cap);
 /* The link tool: armed, the next portal clicked is linked. */
@@ -613,6 +619,13 @@ typedef struct EdScene {
     KlyVec(float) skin_weights;
     KlyMat4 view, proj;    /* active-zone relative camera */
     KlyVec3 cam_pos;
+    KlyWorld *world;       /* the active world, and its active zone's anchor */
+    KlyIVec3 anchor;
+    KlyQuat cam_rot;       /* looking down its -Z */
+    float near_m;
+    /* linked portals of the active world's loaded zones, GUID order
+     * (ed_portal_surfaces): drawn through the runtime's portal renderer */
+    EdPortalSurfaceVec portals;
     uint32_t width, height;
     uint32_t clear;        /* 0xRRGGBBAA */
     uint32_t accent;       /* selection outline, 0xRRGGBBAA */
@@ -742,6 +755,7 @@ typedef struct EdSceneGpuStats {
     uint32_t textures;        /* resident GPU textures */
     uint32_t models;          /* cooked models known */
     uint32_t lights;          /* KlyLights the viewport drew */
+    uint32_t portal_views;    /* portal views rendered (kly_portal_render_stats) */
     bool lut;                 /* the grade's LUT applied */
 } EdSceneGpuStats;
 EdSceneGpuStats ed_scene_gpu_stats(const EdSceneGpu *s);

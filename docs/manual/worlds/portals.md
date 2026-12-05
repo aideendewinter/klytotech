@@ -61,8 +61,10 @@ The editor in the Entrance Hall with the portal frame selected under its label, 
 caption: A linked portal: its label in the viewport, its edge on the Zone Map and its row in the Links panel.
 :::
 
-The editor's viewport draws the portal's outline, not the view through
-it. To see through a portal, press **Play**.
+The viewport draws the view through a linked portal the way the game
+does, when both ends are in the world you are editing. A portal into
+another world (like this one) shows a flat colour there; to see through
+it, press **Look through** or **Play**.
 
 ## Add a portal pair
 

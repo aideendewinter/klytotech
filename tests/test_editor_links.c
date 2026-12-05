@@ -203,6 +203,54 @@ KLY_TEST(editor_links_add_portal) {
     edt_fini(&t);
 }
 
+/* Two portals linked within the Entrance Hall show the hall through each
+ * other in the viewport: the runtime's portal renderer draws their views
+ * (the example's portal to the Meadow, in another world, shows the
+ * fallback colour). */
+KLY_TEST(editor_links_viewport_draws_portal_views) {
+    EdT t;
+    edt_init(&t, "links_view", 1280, 800, true);
+    char root[600];
+    jac_root(&t, root, sizeof root);
+    KLY_REQUIRE(kly_editor_open_project(t.ed, root));
+    kly_editor_assets_wait(t.ed);
+    KLY_REQUIRE(kly_editor_set_active_zone(t.ed, "Main", kly_iv3(0, 0, 0)));
+    KlyEntity a = kly_editor_add_portal(t.ed, PORTAL_MODEL, 0, kly_v3(8, 0.2f, 16));
+    KlyEntity b = kly_editor_add_portal(t.ed, PORTAL_MODEL, 0, kly_v3(13, 0.2f, 6));
+    KLY_REQUIRE(a && b);
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    uint64_t ga = kly_portal_guid(ecs, a), gb = kly_portal_guid(ecs, b);
+    KLY_REQUIRE(kly_editor_link_portals(t.ed, ga, gb, false));
+    kly_editor_select(t.ed, 0);
+    /* in front of portal A (the model faces +Z), looking at it */
+    t.ed->vp.cam.pos = kly_v3(8, 1.6f, 19);
+    t.ed->vp.cam.yaw = 0.0f;
+    t.ed->vp.cam.pitch = 0.0f;
+    edt_frames(&t, 4);
+    const EdScene *sc = &t.ed->scene;
+    uint32_t mine = 0;
+    for (uint32_t i = 0; i < sc->portals.len; i++) {
+        const KlyPortalSurface *s = &sc->portals.data[i];
+        if (i) KLY_EXPECT(sc->portals.data[i - 1].guid < s->guid);
+        if (s->guid == ga) KLY_EXPECT_EQ_U64(s->partner, gb);
+        mine += s->guid == ga || s->guid == gb;
+        KLY_EXPECT(s->flags & KLY_PORTAL_SOURCE);
+    }
+    KLY_EXPECT_EQ_INT(mine, 2);
+    if (t.rhi) {
+        EdSceneGpuStats st = ed_scene_gpu_stats(ed_gpu_scene(t.ed->gpu));
+        KLY_EXPECT(st.portal_views >= 1);
+        edt_shot(&t, "links_viewport_portal_view");
+    }
+    /* unlinked: no views */
+    KLY_EXPECT(kly_editor_unlink_portal(t.ed, ga));
+    edt_frames(&t, 2);
+    mine = 0;
+    for (uint32_t i = 0; i < sc->portals.len; i++) mine += sc->portals.data[i].guid == ga || sc->portals.data[i].guid == gb;
+    KLY_EXPECT_EQ_INT(mine, 0);
+    edt_fini(&t);
+}
+
 /* ---- linked in the editor, crossed by the runtime ---- */
 
 /* Worlds Main and Outdoors with a floor and a portal each (A in Main at
