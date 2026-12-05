@@ -1948,12 +1948,22 @@ KLY_TEST(character_bend_directions_have_correctives) {
         /* the corrective's effect: the skin moved by it, the most on the
          * torso above the hip joint, and on the other leg */
         float most = 0, torso = 0, other = 0;
+        uint32_t ov = UINT32_MAX;
         KlyVec3 hp = model_pos(mp, jhip);
         for (uint32_t v = 0; v < nv; ++v) {
             float dd = kly_v3_dist(pc[v], pr[v]);
             most = fmaxf(most, dd);
             if (j == jhip && pr[v].y > hp.y + 0.005f && fabsf(pr[v].x - hp.x) < 0.08f && top_joint(b, v) == jhips) torso = fmaxf(torso, dd);
-            if (j == jhip && pr[v].x < -0.03f && pr[v].y < hp.y - 0.1f) other = fmaxf(other, dd);
+            if (j == jhip && pr[v].x < -0.03f && pr[v].y < hp.y - 0.1f && dd > other) other = dd, ov = v;
+        }
+        /* (where the other leg's worst vertex is: at rest, posed with and
+         * without the secondary motion, its strongest bone) */
+        if (ov != UINT32_MAX && other >= 1e-4f) {
+            KlyVec3 q0 = b->positions[ov];
+            int tj = top_joint(b, ov);
+            fprintf(stderr, "    note: %s: the other leg's worst vertex %u at rest (%.3f, %.3f, %.3f), raw (%.3f, %.3f, %.3f), with the secondary (%.3f, %.3f, %.3f), on %s\n",
+                    dirs[i].name, (unsigned)ov, (double)q0.x, (double)q0.y, (double)q0.z, (double)pr[ov].x, (double)pr[ov].y, (double)pr[ov].z,
+                    (double)pc[ov].x, (double)pc[ov].y, (double)pc[ov].z, b->joints_desc[tj].name);
         }
         fprintf(stderr, "    note: %s at %.0f deg: weight %.3f, the skin moved up to %.1f mm (the torso above the hip %.1f, the other leg %.2f)\n",
                 dirs[i].name, dirs[i].deg, bw[idx], most * 1e3f, torso * 1e3f, other * 1e3f);
