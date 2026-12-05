@@ -88,10 +88,12 @@ Hand players the whole folder, or the zip. The game finds `data/` next
 to the executable. Your source files (C scripts, shader graphs, `.blend`
 files) are never copied.
 
-A player's graphics settings are kept in their own config folder
+A player's graphics settings are saved in their own config folder
 (`%APPDATA%\<Game>\` on Windows, `~/.config/<Game>/` on Linux), never in
 the game folder, so the game can live in a read-only place such as
-`C:\Program Files`.
+`C:\Program Files`. Your own test settings are never copied; to ship
+defaults of your own, see [Settings and
+performance](ship/performance#ship-your-own-defaults).
 
 ## When the build fails
 
