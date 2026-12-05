@@ -142,6 +142,33 @@ static KlyAudioClip sound_of(KlyRuntime *rt, uint64_t asset) {
     return s.clip;
 }
 
+/* A shift cue's sound: the name is an audio asset's path under assets/,
+ * with or without its extension; a name that is none (an event name for
+ * scripts' on_shift) plays nothing. */
+static uint64_t cue_asset(KlyRuntime *rt, const char *name) {
+    if (!rt->assets || !name[0]) return 0;
+    KlyAssetRef a = kly_assets_find(rt->assets, name);
+    static const char *const exts[] = { ".wav", ".ogg", ".mp3", ".flac" };
+    char path[96];
+    for (uint32_t i = 0; !a && i < KLY_ARRAY_COUNT(exts); i++) {
+        snprintf(path, sizeof path, "%s%s", name, exts[i]);
+        a = kly_assets_find(rt->assets, path);
+    }
+    return a;
+}
+
+void rt_shift_audio(KlyRuntime *rt, uint32_t first) {
+    uint32_t n;
+    const KlyShiftEvent *ev = kly_shift_events(rt->shifts, &n);
+    if (!rt->audio) return;
+    for (uint32_t i = first; i < n; i++) {
+        if (ev[i].type != KLY_SHIFT_EVENT_CUE) continue;
+        uint64_t asset = cue_asset(rt, ev[i].cue);
+        KlyAudioClip clip = asset ? sound_of(rt, asset) : 0;
+        if (clip) kly_audio_play(rt->audio, &(KlyAudioPlayDesc){ .clip = clip, .volume = 1.0f });
+    }
+}
+
 /* Frame boundary: plays and stops the timeline's audio cues of the ticks
  * since the last frame, starting each sound at its offset (a scrub or a
  * load resumes it mid-clip). */

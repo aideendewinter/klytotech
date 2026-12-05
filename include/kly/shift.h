@@ -137,6 +137,10 @@ typedef struct KlyShiftEvent {
 /* Events raised by kly_shift_update, in order. Copies up to cap, removes
  * them, returns the number copied. */
 uint32_t kly_shift_drain_events(KlyShiftSystem *sys, KlyShiftEvent *out, uint32_t cap);
+/* The events not drained yet, oldest first (valid until the next update or
+ * drain): a reader that mustn't take them from the drainer (the runtime
+ * plays cues' sounds; scripts drain). */
+const KlyShiftEvent *kly_shift_events(const KlyShiftSystem *sys, uint32_t *count);
 
 /* ---- saves ----
  * Shifts in flight are saved and resumed: a blend continues where it was

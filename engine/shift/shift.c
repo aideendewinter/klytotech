@@ -484,6 +484,11 @@ bool kly_shift_attach_save(KlyShiftSystem *sys, KlySave *save) {
                                                                .validate = chunk_validate });
 }
 
+const KlyShiftEvent *kly_shift_events(const KlyShiftSystem *sys, uint32_t *count) {
+    *count = sys ? sys->events.len : 0;
+    return sys ? sys->events.data : NULL;
+}
+
 uint32_t kly_shift_drain_events(KlyShiftSystem *sys, KlyShiftEvent *out, uint32_t cap) {
     uint32_t n = KLY_MIN(cap, sys->events.len);
     memcpy(out, sys->events.data, sizeof(KlyShiftEvent) * n);

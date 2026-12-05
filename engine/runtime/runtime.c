@@ -1035,6 +1035,8 @@ void kly_runtime_tick(KlyRuntime *rt) {
     /* saved references to zones that didn't load with them are gone now */
     kly_save_drop_unresolved(rt->save);
     /* 8. world shifts (move entities once the destination is resident) */
+    uint32_t shift_events = 0;
+    kly_shift_events(rt->shifts, &shift_events); /* the update's own come after these */
     kly_shift_update(rt->shifts, kly_runtime_time(rt));
     rt_assign_worlds(rt);
     /* 9. agents */
@@ -1045,8 +1047,9 @@ void kly_runtime_tick(KlyRuntime *rt) {
     rt->tick++;
     /* 10. record / verify */
     if (rt->session) rt_session_tick(rt);
-    /* the tick's timeline audio cues (presentation) */
+    /* the tick's timeline and shift audio cues (presentation) */
     rt_cine_audio(rt);
+    rt_shift_audio(rt, shift_events);
 }
 
 void kly_runtime_run_ticks(KlyRuntime *rt, uint64_t count) {
