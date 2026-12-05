@@ -330,10 +330,18 @@ bool kly_editor_anim_graph_new(KlyEditor *ed, const char *name) {
             snprintf(gp(a)->status, sizeof gp(a)->status, "Could not write %s", kly_sb_cstr(&rel));
         }
     }
-    /* the selected animator without a graph gets it */
-    const KlyAnimator *an = e ? kly_get(ecs, e, KlyAnimator) : NULL;
-    if (ok && an && !an->graph && ed->undo && ed_entity_zone(ed, e) == ed->zones.active) {
+    /* the selection plays it: its animator gets the graph (in place of the
+     * one it had), and an animated model without one (a dropped skinned
+     * glTF has a clip player) gets an animator in place of its clip player */
+    bool animated = e && (kly_has(ecs, e, KlyAnimator) || kly_has(ecs, e, KlyAnimPlayer) || kly_has(ecs, e, KlyAnimRig));
+    if (ok && animated && ed->undo && ed_entity_zone(ed, e) == ed->zones.active) {
+        kly_undo_begin(ed->undo, "New Animation Graph");
+        if (!kly_has(ecs, e, KlyAnimator)) {
+            if (kly_has(ecs, e, KlyAnimPlayer)) kly_undo_remove_component(ed->undo, e, KLY_ID(KlyAnimPlayer));
+            kly_undo_add_component(ed->undo, e, KLY_ID(KlyAnimator), NULL); /* playing, speed 1 */
+        }
         kly_undo_set_field(ed->undo, e, KLY_ID(KlyAnimator), "graph", &guid);
+        kly_undo_end(ed->undo);
         ed_zones_mark_dirty(ed, ed_entity_zone(ed, e));
         snprintf(gp(a)->status, sizeof gp(a)->status, "Created %s for %s", kly_sb_cstr(&rel), en && en[0] ? en : "the selection");
     } else if (ok) {

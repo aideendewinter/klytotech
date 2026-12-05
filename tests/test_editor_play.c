@@ -268,6 +268,40 @@ KLY_TEST(editor_play_child_crash_leaves_the_editor_untouched) {
     edt_fini(&t);
 }
 
+static bool g_ticks_120(const KlyEditor *ed) { return kly_editor_play_ticks(ed) >= 120; }
+static bool replay_done(const KlyEditor *ed) {
+    const char *s = kly_editor_play_replay_status(ed);
+    return strstr(s, "verified") || strstr(s, "diverged") || strstr(s, "could not");
+}
+
+/* Record plays and records the session; Replay plays it again from a new
+ * game with the recorded input and checks every tick against it (the
+ * template's player start, camera rig, crates and floor are deterministic). */
+KLY_TEST(editor_play_records_and_replays_a_session) {
+    use_engine_headers();
+    EdT t;
+    play_editor(&t, "play_replay", false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Replay", t.dir, KLY_EDITOR_TEMPLATE_THIRD_PERSON));
+    KLY_EXPECT(!kly_editor_play_has_recording(t.ed));
+    KLY_EXPECT(!kly_editor_play_replay(t.ed)); /* nothing recorded yet */
+    KLY_REQUIRE(kly_editor_play_record(t.ed));
+    KLY_REQUIRE(wait_running(&t));
+    KLY_EXPECT(kly_editor_play_wait(t.ed, g_ticks_120, 120000));
+    kly_editor_play_stop(t.ed);
+    KLY_REQUIRE(kly_editor_play_wait(t.ed, is_stopped, 60000));
+    KLY_EXPECT(kly_editor_play_has_recording(t.ed));
+    KLY_REQUIRE(kly_editor_play_replay(t.ed));
+    KLY_REQUIRE(wait_running(&t));
+    KLY_EXPECT(kly_editor_play_wait(t.ed, replay_done, 120000));
+    fprintf(stderr, "    %s\n", kly_editor_play_replay_status(t.ed));
+    KLY_EXPECT(strstr(kly_editor_play_replay_status(t.ed), "verified") != NULL);
+    kly_editor_show_panel(t.ed, "Play", true);
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "play.replay_status", NULL));
+    kly_editor_play_stop(t.ed);
+    edt_fini(&t);
+}
+
 /* A child that doesn't reach its first tick in time is ended, and the start
  * fails with the stage it was stuck in; the editor stays usable. */
 KLY_TEST(editor_play_start_timeout_names_the_stage) {

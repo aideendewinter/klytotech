@@ -124,6 +124,11 @@ struct KlyScript {
     const KlyGameApi *game;
     KlyEcs *ecs;
     const KlyScriptDef *def;    /* this script */
+    /* Random numbers (kly_random and friends): the generator's state,
+     * seeded for each callback from the world seed, the entity's GUID, the
+     * script, the tick and the callback, so every run draws the same
+     * numbers (and a reloaded save draws what the original run did). */
+    uint64_t rng;
 };
 
 typedef void (*KlyScriptFn)(KlyScript *s, void *self);
@@ -571,6 +576,34 @@ static inline void kly_follow_camera(KlyScript *s, uint32_t view, const char *ca
 }
 /* An asset's GUID from its path under assets/ (0 if none). */
 static inline uint64_t kly_asset_of(KlyScript *s, const char *path) { return s->game->asset(s->game->rt, path); }
+
+/* ---- random numbers ----
+ *
+ * Deterministic: the same in every run, on every platform and worker count,
+ * and after loading a save, because each callback's generator (s->rng) is
+ * seeded from the world seed, this entity's GUID, the script, the tick and
+ * the callback; the draws within a callback follow from there (splitmix64).
+ * Two entities, two scripts or two ticks draw different numbers. Never use
+ * rand() or time() in a script: a replay or a save would diverge. */
+static inline uint64_t kly_random_u64(KlyScript *s) {
+    uint64_t z = (s->rng += 0x9e3779b97f4a7c15ull);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+    return z ^ (z >> 31);
+}
+static inline uint32_t kly_random_u32(KlyScript *s) { return (uint32_t)(kly_random_u64(s) >> 32); }
+/* A float in [0, 1). */
+static inline float kly_random(KlyScript *s) { return (float)(kly_random_u64(s) >> 40) * (1.0f / 16777216.0f); }
+/* A float in [lo, hi). */
+static inline float kly_random_range(KlyScript *s, float lo, float hi) { return lo + (hi - lo) * kly_random(s); }
+/* An integer in [lo, hi], both included (lo when hi < lo). */
+static inline int32_t kly_random_int(KlyScript *s, int32_t lo, int32_t hi) {
+    if (hi <= lo) return lo;
+    uint64_t span = (uint64_t)((int64_t)hi - (int64_t)lo) + 1u;
+    return (int32_t)((int64_t)lo + (int64_t)(((kly_random_u64(s) >> 32) * span) >> 32));
+}
+/* True with probability p (0..1). */
+static inline bool kly_random_chance(KlyScript *s, float p) { return kly_random(s) < p; }
 
 /* ---- logging (the Console, the log file) ---- */
 

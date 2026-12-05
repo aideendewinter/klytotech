@@ -16,7 +16,11 @@
     F(uint64_t, start_tick, KLY_NONE)             \
     F(float, speed, KLY_NONE)                     \
     F(uint32_t, spawn_at, KLY_NONE)               \
-    F(uint64_t, spawned, KLY_ENTITY_GUID)
+    F(uint64_t, spawned, KLY_ENTITY_GUID)         \
+    F(float, roll, KLY_NONE)                      \
+    F(float, roll_again, KLY_NONE)                \
+    F(int32_t, dice, KLY_NONE)                    \
+    F(uint32_t, dice_out_of_range, KLY_NONE)
 KLY_SCRIPT(Probe, PROBE_FIELDS, on_awake, on_enable, on_start, on_fixed_update, on_update, on_late_update,
            on_disable, on_destroy)
 KLY_DEFAULTS(Probe, .speed = 2.5f)
@@ -37,6 +41,11 @@ static void Probe_on_fixed_update(KlyScript *s, Probe *self, float dt) {
 static void Probe_on_update(KlyScript *s, Probe *self, float dt) {
     self->updates++;
     self->update_stamp = probe_stamp(s);
+    /* random numbers: two draws in a row differ, dice stay in 1..6 */
+    self->roll = kly_random(s);
+    self->roll_again = kly_random_range(s, -1.0f, 1.0f);
+    self->dice = kly_random_int(s, 1, 6);
+    if (self->dice < 1 || self->dice > 6 || self->roll < 0 || self->roll >= 1) self->dice_out_of_range++;
     KlyTransform *t = kly_transform(s);
     if (t) t->pos.y += self->speed * dt;
     /* spawn a copy of this entity once (without the probe: it would spawn again) */

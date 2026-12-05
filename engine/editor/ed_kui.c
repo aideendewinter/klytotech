@@ -208,14 +208,126 @@ bool kui_props_begin(const char *id) {
 }
 void kui_props_end(void) { igEndTable(); }
 
+/* ---- display names ---- */
+
+static char g_display[128], g_display_tip[192];
+
+void ed_kui_next_display(const char *text, const char *tooltip) {
+    snprintf(g_display, sizeof g_display, "%s", text ? text : "");
+    snprintf(g_display_tip, sizeof g_display_tip, "%s", text && tooltip ? tooltip : "");
+}
+
+bool ed_kui_take_display(char *out, size_t cap) {
+    bool have = g_display[0] != 0;
+    if (have) snprintf(out, cap, "%s", g_display);
+    g_display[0] = g_display_tip[0] = 0;
+    return have;
+}
+
+/* Words that stay in capitals when a name is humanised. */
+static bool acronym(const char *w, size_t n) {
+    static const char *const list[] = { "fov", "id", "ui", "lod", "hlod", "ik", "rgb", "hdr", "lut", "gpu", "uv", "xyz", "ao" };
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(list); i++)
+        if (strlen(list[i]) == n && strncmp(list[i], w, n) == 0) return true;
+    return false;
+}
+
+/* "half_extents" -> "Half Extents", "fov_deg" -> "FOV Deg". */
+static void humanise_snake(const char *raw, char *out, size_t cap) {
+    size_t o = 0;
+    const char *p = raw;
+    while (*p && o + 1 < cap) {
+        while (*p == '_') p++;
+        if (!*p) break;
+        const char *w = p;
+        while (*p && *p != '_') p++;
+        size_t n = (size_t)(p - w);
+        if (o && o + 1 < cap) out[o++] = ' ';
+        bool caps = acronym(w, n);
+        for (size_t i = 0; i < n && o + 1 < cap; i++) {
+            char ch = w[i];
+            if (caps || i == 0) ch = (char)(ch >= 'a' && ch <= 'z' ? ch - 32 : ch);
+            out[o++] = ch;
+        }
+    }
+    out[o] = 0;
+}
+
+/* "RigidBody" -> "Rigid Body", "HLODLevel" -> "HLOD Level". */
+static void humanise_camel(const char *raw, char *out, size_t cap) {
+    size_t o = 0;
+    for (size_t i = 0; raw[i] && o + 2 < cap; i++) {
+        char ch = raw[i], prev = i ? raw[i - 1] : 0, next = raw[i + 1];
+        bool up = ch >= 'A' && ch <= 'Z';
+        bool prev_low = (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9');
+        bool prev_up = prev >= 'A' && prev <= 'Z';
+        bool next_low = next >= 'a' && next <= 'z';
+        if (ch == '_') {
+            if (o && out[o - 1] != ' ') out[o++] = ' ';
+            continue;
+        }
+        if (o && up && (prev_low || (prev_up && next_low)) && out[o - 1] != ' ') out[o++] = ' ';
+        out[o++] = ch;
+    }
+    out[o] = 0;
+}
+
+void ed_component_display_name(const char *raw, char *out, size_t cap) {
+    static const struct { const char *raw, *shown; } names[] = {
+        { "KlyTransform", "Transform" },        { "KlyRigidBody", "Rigid Body" },
+        { "KlyCollider", "Collider" },          { "KlyName", "Name" },
+        { "KlyPlayerStart", "Player Start" },   { "KlyCameraRig", "Camera Rig" },
+        { "KlyCamThirdPerson", "Third Person Camera" }, { "KlyCamOrbital", "Orbital Camera" },
+        { "KlyCamFollow", "Follow Camera" },    { "KlyCamDolly", "Dolly Camera" },
+        { "KlyCamFraming", "Framing Camera" },
+    };
+    if (!raw) raw = "";
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(names); i++)
+        if (strcmp(raw, names[i].raw) == 0) {
+            snprintf(out, cap, "%s", names[i].shown);
+            return;
+        }
+    const char *r = raw;
+    if (strncmp(r, "Kly", 3) == 0 && r[3] >= 'A' && r[3] <= 'Z') r += 3; /* the engine's prefix */
+    char tmp[160];
+    if (strncmp(r, "Cam", 3) == 0 && r[3] >= 'A' && r[3] <= 'Z') {
+        snprintf(tmp, sizeof tmp, "Camera%s", r + 3);
+        r = tmp;
+    }
+    humanise_camel(r, out, cap);
+    if (!out[0]) snprintf(out, cap, "%s", raw);
+}
+
+void ed_field_display_name(const KlyFieldDesc *f, const char *raw, char *out, size_t cap) {
+    if (f && f->display && f->display[0]) {
+        snprintf(out, cap, "%s", f->display);
+        return;
+    }
+    if (!raw || !raw[0] || raw[0] == '[') { /* array elements keep "[3]" */
+        snprintf(out, cap, "%s", raw ? raw : "");
+        return;
+    }
+    if (strchr(raw, '_') || (raw[0] >= 'a' && raw[0] <= 'z')) humanise_snake(raw, out, cap);
+    else humanise_camel(raw, out, cap);
+}
+
 void kui_prop_label(const char *label, const char *tooltip) {
     igTableNextRow(0, 0.0f);
     igTableSetColumnIndex(0);
     igAlignTextToFramePadding();
     const char *end = strstr(label, "##");
+    char tip[192] = "";
+    if (g_display[0]) {
+        label = g_display;
+        end = NULL;
+        snprintf(tip, sizeof tip, "%s", g_display_tip);
+        if (!tooltip && tip[0]) tooltip = tip;
+    }
     igPushStyleColor_Vec4(ImGuiCol_Text, tcol(ED_COL_TEXT_DIM));
     igTextUnformatted(label, end);
     igPopStyleColor(1);
+    if (label == g_display) ed_kui_anchor(g_display); /* the shown name finds the row too */
+    g_display[0] = g_display_tip[0] = 0;
     if (tooltip) kui_tooltip(tooltip);
     if (ed_kui_key.armed) {
         /* the inspector's "key this field": a key icon at the end of the label column */
@@ -552,12 +664,19 @@ bool kui_prop_entity(const char *label, uint64_t *entity, const KuiPickSource *s
 /* ---- headers and trees ---- */
 
 bool kui_component_header(const char *name, const char *icon, KuiHeaderAction *action) {
-    char label[160];
-    snprintf(label, sizeof label, "%s  %s", icon ? icon : KUI_ICON_CUBE, name);
+    /* the friendly name ("Rigid Body"), the type's own on hover (KlyRigidBody) */
+    char shown[128], label[320];
+    ed_component_display_name(name, shown, sizeof shown);
+    bool renamed = strcmp(shown, name) != 0;
+    snprintf(label, sizeof label, "%s  %s##%s", icon ? icon : KUI_ICON_CUBE, shown, name);
     if (ed_current && ed_current->font_bold) igPushFont(ed_current->font_bold, 0.0f);
     bool open = igCollapsingHeader_TreeNodeFlags(label, ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_AllowOverlap);
     if (ed_current && ed_current->font_bold) igPopFont();
     ed_kui_anchor(name);
+    if (renamed) {
+        ed_kui_anchor(shown);
+        kui_tooltip(name);
+    }
     if (action) {
         *action = KUI_HEADER_NONE;
         if (igBeginPopupContextItem(NULL, ImGuiPopupFlags_MouseButtonRight)) {

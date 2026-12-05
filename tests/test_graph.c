@@ -709,6 +709,58 @@ KLY_TEST(graph_recursive_subgraph_rejected) {
     env_free(&e);
 }
 
+static KlyGraphId port_node(KlyGraph *s, const char *type) {
+    for (uint32_t k = 0; k < kly_graph_node_count(s); ++k)
+        if (!strcmp(kly_graph_node_at(s, k).type, type)) return kly_graph_node_at(s, k).id;
+    return 0;
+}
+
+static const char *pin_into(const KlyGraph *g, KlyGraphId to) {
+    for (uint32_t k = 0; k < kly_graph_link_count(g); ++k)
+        if (kly_graph_link_at(g, k).to == to) return kly_graph_link_at(g, k).to_pin;
+    return NULL;
+}
+
+/* Renaming a subgraph's input or output keeps the wires on its instances
+ * (they follow the pin, not its old name), through undo and redo too. */
+KLY_TEST(graph_subgraph_port_rename_keeps_the_wires) {
+    Env e = env_make();
+    KlyGraph *g = kly_graph_create(e.math);
+    KlyGraphId sid = add_double_subgraph(g);
+    KlyGraph *s = kly_graph_subgraph(g, sid);
+    KlyGraphId p = kly_graph_add_node(g, "math.param", kly_v2(0, 0));
+    char xn[] = "x";
+    kly_graph_set_props(g, p, &(MathParam){ .name = xn });
+    KlyGraphId i1 = kly_graph_add_node(g, KLY_GRAPH_NODE_SUBGRAPH, kly_v2(100, 0));
+    kly_graph_set_props(g, i1, &(KlyGraphSubgraphRef){ sid });
+    KlyGraphId out = kly_graph_add_node(g, "math.output", kly_v2(300, 0));
+    KLY_REQUIRE(kly_graph_connect(g, p, "value", i1, "x", NULL) == KLY_GRAPH_CONNECTED);
+    KLY_REQUIRE(kly_graph_connect(g, i1, "y", out, "value", NULL) == KLY_GRAPH_CONNECTED);
+    char amount[] = "amount", twice[] = "twice", ft[] = "f32";
+    KLY_REQUIRE(kly_graph_set_props(s, port_node(s, KLY_GRAPH_NODE_INPUT), &(KlyGraphPort){ amount, ft }));
+    KLY_REQUIRE(kly_graph_set_props(s, port_node(s, KLY_GRAPH_NODE_OUTPUT), &(KlyGraphPort){ twice, ft }));
+    KLY_EXPECT_STR(pin_into(g, i1), "amount");
+    const char *from_pin = NULL;
+    KLY_EXPECT_EQ_U64(kly_graph_input_source(g, out, "value", &from_pin), i1);
+    KLY_EXPECT_STR(from_pin, "twice");
+    KlyGraphDiagList d = { 0 };
+    KLY_EXPECT_EQ_INT(kly_graph_validate(g, &d), 0);
+    KlyGraphCompiled c;
+    KLY_REQUIRE(kly_graph_compile(g, &c));
+    KLY_EXPECT_NEAR(math_eval(&c, "x", 3), 6, 0);
+    kly_graph_compiled_free(&c);
+    /* undo in the subgraph: the wires go back with the name */
+    KLY_REQUIRE(kly_graph_undo(s));
+    KLY_REQUIRE(kly_graph_undo(s));
+    KLY_EXPECT_STR(pin_into(g, i1), "x");
+    KLY_EXPECT_EQ_INT(kly_graph_validate(g, &d), 0);
+    KLY_REQUIRE(kly_graph_redo(s));
+    KLY_EXPECT_STR(pin_into(g, i1), "amount");
+    kly_vec_free(&d);
+    kly_graph_destroy(g);
+    env_free(&e);
+}
+
 /* Subgraph i instantiates subgraph i+1 `fanout` times. */
 static void add_subgraph_chain(KlyGraph *g, KlyGraphId *sids, uint32_t n, uint32_t fanout) {
     for (uint32_t i = 0; i < n; ++i) sids[i] = kly_graph_add_subgraph(g, "Level");

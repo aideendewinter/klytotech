@@ -3,6 +3,7 @@
  * player controller. */
 #include "runtime_internal.h"
 #include "kly/agents.h"
+#include "kly/camera.h"
 #include "kly/char_anim.h"
 #include "kly/gamebuild.h"
 #include "kly/module.h"
@@ -20,6 +21,8 @@ KLY_COMPONENT_IMPL(KlyCamera, KLY_CAMERA_FIELDS)
 KLY_COMPONENT_IMPL(KlyCameraFocus, KLY_CAMERA_FOCUS_FIELDS)
 KLY_COMPONENT_IMPL(KlyEnvironment, KLY_ENVIRONMENT_FIELDS)
 KLY_COMPONENT_IMPL(KlyLight, KLY_LIGHT_FIELDS)
+KLY_COMPONENT_IMPL(KlyPlayerStart, KLY_PLAYER_START_FIELDS)
+KLY_COMPONENT_IMPL(KlyCameraRig, KLY_CAMERA_RIG_FIELDS)
 
 /* Used when the project has no input.kdl. */
 static const char default_input[] =
@@ -802,8 +805,9 @@ static void player_system(KlyIter *it) {
             d = camera_relative(cam, d);
         if (cb) {
             /* walks with physics: desired velocity, gravity does the rest */
+            float jump_speed = pl[i].jump_speed > 0 ? pl[i].jump_speed : RT_JUMP_SPEED;
             cb[i].move = pl[i].frozen ? kly_v3(0, 0, 0)
-                                      : kly_v3(d.x * pl[i].speed, jumping ? RT_JUMP_SPEED : 0.0f, d.z * pl[i].speed);
+                                      : kly_v3(d.x * pl[i].speed, jumping ? jump_speed : 0.0f, d.z * pl[i].speed);
             continue;
         }
         if (pl[i].frozen) continue;
@@ -860,6 +864,152 @@ KlyEntity kly_runtime_spawn_player(KlyRuntime *rt, const KlyPlayerDesc *d) {
     return e;
 }
 
+/* ---- the player start and camera rig ---- */
+
+#define RT_GRAVITY 9.81f
+#define RT_VIEW_CAMERA_NAME "player_view"
+
+/* The player start a new game uses: the lowest GUID in the start zone,
+ * else in any loaded zone (by GUID: the same in every run). */
+static KlyEntity find_player_start(KlyRuntime *rt, KlyEntity start_zone) {
+    KlyEcs *ecs = rt->ecs;
+    KlyQuery *q = kly_query_new(ecs, &(KlyQueryDesc){ .terms = {
+        { KLY_ID(KlyPlayerStart), KLY_ACCESS_READ, KLY_OPER_AND }, { KLY_ID(KlyTransform), KLY_ACCESS_READ, KLY_OPER_AND } } });
+    KlyEntity best = KLY_ENTITY_NULL, best_any = KLY_ENTITY_NULL;
+    uint64_t bg = UINT64_MAX, bg_any = UINT64_MAX;
+    for (KlyIter it = kly_query_iter(ecs, q); kly_query_next(&it);)
+        for (uint32_t i = 0; i < it.count; ++i) {
+            KlyEntity e = it.entities[i];
+            KlyEntity z = kly_target(ecs, e, KLY_ID(InZone), 0);
+            if (!z) continue;
+            uint64_t g = kly_entity_guid(ecs, e);
+            if (g < bg_any || !best_any) bg_any = g, best_any = e;
+            if (z == start_zone && (g < bg || !best)) bg = g, best = e;
+        }
+    kly_query_free(ecs, q);
+    return best ? best : best_any;
+}
+
+/* The rig the start's view uses: its `camera`, else a rig targeting it. */
+static KlyEntity find_camera_rig(KlyRuntime *rt, KlyEntity start, const KlyPlayerStart *ps) {
+    KlyEcs *ecs = rt->ecs;
+    if (ps->camera && kly_entity_alive(ecs, (KlyEntity)ps->camera) && kly_has(ecs, (KlyEntity)ps->camera, KlyCameraRig))
+        return (KlyEntity)ps->camera;
+    KlyQuery *q = kly_query_new(ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(KlyCameraRig), KLY_ACCESS_READ, KLY_OPER_AND } } });
+    KlyEntity best = KLY_ENTITY_NULL;
+    uint64_t bg = UINT64_MAX;
+    for (KlyIter it = kly_query_iter(ecs, q); kly_query_next(&it);) {
+        const KlyCameraRig *r = kly_field(&it, KlyCameraRig, 0);
+        for (uint32_t i = 0; i < it.count; ++i) {
+            uint64_t g = kly_entity_guid(ecs, it.entities[i]);
+            if ((KlyEntity)r[i].target == start && (g < bg || !best)) bg = g, best = it.entities[i];
+        }
+    }
+    kly_query_free(ecs, q);
+    return best;
+}
+
+/* Heading (degrees about +Y, 0 = looking along -Z) of a rotation. */
+static float heading_deg(KlyQuat r) {
+    KlyVec3 f = kly_quat_rotate(kly_quat_norm(r), kly_v3(0, 0, -1));
+    if (f.x * f.x + f.z * f.z < 1e-8f) return 0.0f;
+    return atan2f(-f.x, -f.z) / KLY_DEG2RAD;
+}
+
+static KlyEntity camera_entity(KlyRuntime *rt, uint64_t guid, const char *name, KlyEntity zone, KlyVec3 pos) {
+    KlyEcs *ecs = rt->ecs;
+    KlyEntity e = kly_entity_by_guid(ecs, guid);
+    if (!e) {
+        e = kly_entity_new(ecs);
+        kly_entity_set_guid(ecs, e, guid);
+    }
+    kly_entity_set_name(ecs, e, name);
+    kly_add_id(ecs, e, kly_pair(KLY_ID(InZone), zone));
+    KlyTransform *t = kly_ensure(ecs, e, KlyTransform);
+    t->pos = pos;
+    t->rot = kly_quat_identity();
+    t->scale = kly_v3(1, 1, 1);
+    kly_add(ecs, e, KlyDynamic);
+    kly_save_set_profile(ecs, e, KLY_SAVE_GLOBAL);
+    return e;
+}
+
+/* The rig made real: a camera with a brain the view renders, and a
+ * virtual camera following the player as the rig's mode says. */
+static void make_player_camera(KlyRuntime *rt, KlyEntity player, const KlyCameraRig *rig, float heading) {
+    KlyEcs *ecs = rt->ecs;
+    KlyEntity zone = kly_target(ecs, player, KLY_ID(InZone), 0);
+    KlyVec3 at = kly_get(ecs, player, KlyTransform)->pos;
+    float fov = rig->fov > 0 ? rig->fov : 60.0f;
+    KlyEntity view = camera_entity(rt, KLY_RUNTIME_PLAYER_CAMERA_GUID, RT_VIEW_CAMERA_NAME, zone, at);
+    kly_set(ecs, view, KlyCamera, { .fov_deg = fov, .near_m = 0.05f, .far_m = 4000.0f });
+    kly_ensure(ecs, view, KlyCameraBrain);
+    KlyEntity vc = camera_entity(rt, KLY_RUNTIME_PLAYER_VCAM_GUID, "player_rig", zone, at);
+    KlyVirtualCamera *v = kly_ensure(ecs, vc, KlyVirtualCamera);
+    v->follow = KLY_RUNTIME_PLAYER_GUID;
+    v->fov_deg = fov;
+    v->near_m = 0.05f;
+    v->priority = 10;
+    if (rig->mode == KLY_CAMERA_ORBIT) {
+        KlyCamOrbital *o = kly_ensure(ecs, vc, KlyCamOrbital);
+        o->radius = rig->distance > 0 ? rig->distance : 5.0f;
+        o->heading = heading;
+        kly_free(o->input_x);
+        o->input_x = kly_strdup("look_x");
+        o->speed_x = 120.0f;
+        return;
+    }
+    KlyCamThirdPerson *tp = kly_ensure(ecs, vc, KlyCamThirdPerson);
+    tp->yaw = heading;
+    kly_free(tp->input_x);
+    tp->input_x = kly_strdup("look_x");
+    tp->speed_x = 120.0f;
+    if (rig->mode == KLY_CAMERA_FIRST_PERSON) {
+        /* the eyes: no arm, no distance, nothing to collide with */
+        tp->shoulder = kly_v3(0, 1.6f, 0);
+        tp->arm = 0;
+        tp->distance = 0;
+        tp->collide = false;
+        tp->damping = kly_v3(0, 0, 0);
+        tp->distance_now = 0;
+    } else {
+        tp->distance = rig->distance > 0 ? rig->distance : 4.0f;
+        tp->pitch = 10.0f;
+    }
+}
+
+/* A new game's player at a KlyPlayerStart: moved there, walking at its
+ * speed with its jump, drawn with its model, its camera rig made real.
+ * False when no loaded zone has a player start. */
+static bool start_at_player_start(KlyRuntime *rt, KlyEntity player, KlyEntity start_zone) {
+    KlyEcs *ecs = rt->ecs;
+    KlyEntity start = find_player_start(rt, start_zone);
+    if (!start) return false;
+    KlyPlayerStart ps = *kly_get(ecs, start, KlyPlayerStart);
+    KlyTransform st = *kly_get(ecs, start, KlyTransform);
+    KlyEntity sz = kly_target(ecs, start, KLY_ID(InZone), 0);
+    kly_get_mut(ecs, start, KlyPlayerStart)->spawn_count++;
+    kly_add_id(ecs, player, kly_pair(KLY_ID(InZone), sz));
+    KlyTransform *t = kly_get_mut(ecs, player, KlyTransform);
+    /* the feet where the box the editor draws for the start stands */
+    t->pos = kly_v3(st.pos.x, st.pos.y - 0.5f * fabsf(st.scale.y), st.pos.z);
+    float heading = heading_deg(st.rot);
+    t->rot = kly_quat_axis_angle(kly_v3(0, 1, 0), heading * KLY_DEG2RAD);
+    KlyPlayer *pl = kly_get_mut(ecs, player, KlyPlayer);
+    if (ps.move_speed > 0) pl->speed = ps.move_speed;
+    if (ps.jump_height > 0) pl->jump_speed = sqrtf(2.0f * RT_GRAVITY * ps.jump_height);
+    if (!kly_has(ecs, player, KlyCharacterBody) && kly_has(ecs, player, KlyRigidBody))
+        kly_set(ecs, player, KlyCharacterBody, { .radius = 0.4f, .height = 1.8f, .step_height = 0.4f });
+    if (ps.model && !kly_has(ecs, player, KlyCharacterAsset)) kly_set(ecs, player, KlyStaticMesh, { .asset = ps.model });
+    KlyEntity rig = find_camera_rig(rt, start, &ps);
+    if (rig) {
+        KlyCameraRig r = *kly_get(ecs, rig, KlyCameraRig);
+        make_player_camera(rt, player, &r, heading);
+        kly_runtime_view_follow_camera(rt, 0, RT_VIEW_CAMERA_NAME);
+    }
+    return true;
+}
+
 KlyEntity kly_runtime_new_game(KlyRuntime *rt) {
     KlyWorld *w = NULL;
     KlyZoneKey zone = kly_project_zone_resolve(rt->project, kly_project_start_zone(rt->project), &w);
@@ -877,7 +1027,12 @@ KlyEntity kly_runtime_new_game(KlyRuntime *rt) {
     KlyEntity e = kly_runtime_spawn_player(rt, &d);
     if (!e) return e;
     kly_runtime_settle(rt, 0);
-    /* Zones may name where the player starts. */
+    /* A player start placed in the editor, else an entity named so. */
+    if (start_at_player_start(rt, e, kly_world_zone_entity(w, zone))) {
+        rt_assign_worlds(rt);
+        kly_runtime_settle(rt, 0);
+        return e;
+    }
     KlyEntity start = find_named(rt, "player_start");
     KlyEntity sz = start ? kly_target(rt->ecs, start, KLY_ID(InZone), 0) : KLY_ENTITY_NULL;
     const KlyTransform *st = start ? kly_get(rt->ecs, start, KlyTransform) : NULL;
@@ -1415,6 +1570,20 @@ static void register_core(KlyEcs *ecs) {
     kly_register(ecs, KlyLight);
 }
 
+/* The player start and camera rig (and the rig's mode enum), registered
+ * after every other engine component so earlier ids stay what they were. */
+static void register_start(KlyEcs *ecs) {
+    static const KlyEnumConst modes[] = { { "FirstPerson", KLY_CAMERA_FIRST_PERSON },
+                                          { "ThirdPerson", KLY_CAMERA_THIRD_PERSON },
+                                          { "Orbit", KLY_CAMERA_ORBIT } };
+    KlyTypeDesc mode = { .name = "KlyCameraMode", .kind = KLY_KIND_ENUM, .size = sizeof(KlyCameraMode),
+                         .align = _Alignof(KlyCameraMode), .constants = modes, .constant_count = 3,
+                         .underlying = KLY_TYPE_I32 };
+    if (!kly_types_find(kly_ecs_types(ecs), "KlyCameraMode")) kly_types_register(kly_ecs_types(ecs), &mode);
+    if (!kly_component_lookup(ecs, "KlyPlayerStart")) kly_register(ecs, KlyPlayerStart);
+    if (!kly_component_lookup(ecs, "KlyCameraRig")) kly_register(ecs, KlyCameraRig);
+}
+
 void kly_runtime_register_components(KlyEcs *ecs) {
     /* the order a runtime registers them in (creation, then its systems),
      * so ids match a runtime's as far as they can */
@@ -1428,6 +1597,7 @@ void kly_runtime_register_components(KlyEcs *ecs) {
     kly_char_materials_register(ecs);
     kly_char_contacts_register(ecs);
     kly_agents_register_components(ecs);        /* KlyAgent (route tags are runtime-only) */
+    register_start(ecs);                        /* after rt_char_create */
 }
 
 KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
@@ -1629,6 +1799,7 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
     /* Characters: KlyCharacter, KlyCharacterAsset and their bakes (after
      * every engine component, so earlier ids stay what they were). */
     rt->char_bakes = rt_char_create(rt);
+    register_start(rt->ecs); /* the player start and camera rig the editor places */
     if (rt->assets && rt->desc.cook_assets && has_character_assets(rt)) rt_char_cook_base(rt);
 
     /* Game modules register their components and systems before any zone

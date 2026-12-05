@@ -127,6 +127,7 @@ the same; Klytotech has no variable-rate `Update`.
 | Spawn and destroy | `kly_spawn(s, original, pos)` (a copy of an entity, like Instantiate, placed in this entity's zone; `original` 0 makes an empty one), `kly_destroy(s, e)` |
 | Measure | `kly_distance(s, a, b)` (works across zones), `kly_world_pos(s, e, &world, &pos)` |
 | Read input | `kly_action(s, "move_x")` (an axis, -1 to 1), `kly_action_down(s, "jump")` (held), `kly_action_pressed(s, "jump")` (pressed this tick). Actions are set up in the **Input Map** panel. |
+| Roll random numbers | `kly_random(s)` (0 to 1), `kly_random_range(s, lo, hi)`, `kly_random_int(s, lo, hi)` (both ends included), `kly_random_chance(s, p)`, `kly_random_u32(s)`: the same every run (seeded from the world seed, the entity, the script, the tick and the callback); never `rand()` |
 | Ask physics | `kly_raycast(s, origin, dir, max_distance, &hit)`, `kly_overlap_sphere(s, center, radius, out, max)` |
 | Change worlds | `kly_shift_to(s, e, zone, pos, effect, seconds)`, then `kly_shift_done(s, shift)`; `kly_zone_world`, `kly_world_name` |
 | Play a cutscene | `kly_play(s, director)`, `kly_skip`, `kly_playing` |
@@ -225,6 +226,7 @@ Two things work differently from Unity:
 | `Input.GetAxis("Horizontal")` | `kly_action(s, "move_x")` |
 | `Input.GetButtonDown("Jump")` | `kly_action_pressed(s, "jump")` |
 | `Time.deltaTime`, `Time.time` | `dt` (or `s->dt`), `s->time` |
+| `Random.value`, `Random.Range(a, b)` | `kly_random(s)`, `kly_random_range(s, a, b)` / `kly_random_int(s, a, b)` |
 | `Physics.Raycast` | `kly_raycast(s, origin, dir, max, &hit)` |
 | `Physics.OverlapSphere` | `kly_overlap_sphere(s, center, r, out, max)` |
 | `SceneManager.LoadScene` | `kly_shift_to(s, e, zone, pos, effect, seconds)` (a world shift) |

@@ -220,7 +220,7 @@ static void extract(KlyEditor *ed) {
     s->clear = th(ed)->colors[ED_COL_VIEWPORT_BG];
     s->accent = th(ed)->colors[ED_COL_ACCENT];
     s->tint_full = th(ed)->colors[ED_COL_TIER_FULL];
-    s->environment = NULL;
+    kly_environment_read(NULL, &s->environment);
     s->sky = ed->vp.show_sky;
     EdSceneGpu *sg = ed_gpu_scene(ed->gpu);
     KlyWorld *w = ed->zones.world;
@@ -306,7 +306,7 @@ static void extract(KlyEditor *ed) {
     }
     ed_build_scene(ed, s);
     s->terrain = ed_terrain_current(ed);
-    s->environment = kly_kdl_child(&kly_world_extras(w)->root, "environment");
+    kly_environment_read(kly_kdl_child(&kly_world_extras(w)->root, "environment"), &s->environment);
     s->sky = ed->vp.show_sky;
     KlyDVec3 o = ed_active_origin(ed);
     s->cam_world = kly_dv3(o.x + s->cam_pos.x, o.y + s->cam_pos.y, o.z + s->cam_pos.z);

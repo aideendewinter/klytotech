@@ -45,6 +45,7 @@
 #include "kly/kdl.h"
 #include "kly/math.h"
 #include "kly/mem.h"
+#include "kly/render.h"
 #include "kly/shift_fx.h"
 
 /* Forward declarations of engine types (see the note above). */
@@ -589,9 +590,11 @@ typedef struct EdScene {
     uint32_t tint_full;    /* Full neighbours' tint, 0xRRGGBBAA */
     KlyTerrain *terrain;   /* the active world's terrain (may be NULL) */
     KlyDVec3 cam_world;    /* camera position in that world, metres */
-    /* the active world's `environment` node (lighting, grade; NULL = the
-     * defaults) and whether its sky is drawn behind the scene */
-    const KlyKdlNode *environment;
+    /* the active world's environment (lighting, grade), read from its
+     * `environment` node when the scene was built (a copy: the world's
+     * extras are rewritten in place, e.g. by a terrain stroke, before the
+     * scene is drawn), and whether its sky is drawn behind the scene */
+    KlyEnvironmentDesc environment;
     bool sky;
     /* a panel's view of one of the viewport's skins (ed_scene_gpu_add_panel):
      * that skin's key, and the camera in the skin's object space (eye,
@@ -834,6 +837,25 @@ typedef struct EdKuiKeySlot {
     char anchor[160];
 } EdKuiKeySlot;
 extern EdKuiKeySlot ed_kui_key;
+/* What the next kui_prop_label shows instead of its label (the label stays
+ * the widget's id and anchor), with tooltip on hover: the inspector's
+ * friendly field names over the raw ones. NULL clears it. take: returns
+ * and clears it (rows that draw no kui_prop_label: tree nodes). */
+void ed_kui_next_display(const char *text, const char *tooltip);
+bool ed_kui_take_display(char *out, size_t cap);
+/* Display names: a component's ("KlyRigidBody" -> "Rigid Body", a script's
+ * "JacDoor" -> "Jac Door") and a field's (its KLY_DISPLAY name, else
+ * "half_extents" -> "Half Extents"). */
+void ed_component_display_name(const char *raw, char *out, size_t cap);
+void ed_field_display_name(const KlyFieldDesc *f, const char *raw, char *out, size_t cap);
+/* Opens a project file (project-relative: "assets/fx/glow.kfx",
+ * "ui/hud.kui", "tilesets/interior.ktiles", "scripts/Door.c") in its
+ * editor and shows that panel: the Assets panel's double-click. */
+bool ed_open_project_file(KlyEditor *ed, const char *project_rel);
+/* The New Script dialog (ed_modules.c), drawn by the shell. */
+void ed_new_source_draw(KlyEditor *ed);
+/* <project>/.klyto/replays/last.krec: Record's file, Replay's input. */
+void ed_play_recording_path(const KlyEditor *ed, char *out, size_t cap);
 
 /* ---- console ---- */
 
@@ -958,8 +980,13 @@ struct KlyEditor {
     EdFiles *files;
     KlyEditorHost host;
     bool new_script_mode;           /* Add Component's New Script name field (ed_inspector.c) */
+    bool new_script_focus;          /* give the name field the keyboard on its first frame */
     char new_script[64];
     char new_script_error[160];
+    /* the New Script dialog (kly_editor_new_script_dialog) */
+    bool new_source_open, new_source_header, new_source_focus;
+    char new_source[64];
+    char new_source_error[160];
     KlyPathList script_names;       /* scripts/ names, read as Add Component opens */
     KlyEditorOpenSourceFn open_source; /* kly_editor_set_source_opener (default: the Code panel) */
     void *open_source_user;
