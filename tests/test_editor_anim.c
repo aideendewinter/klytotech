@@ -902,6 +902,36 @@ KLY_TEST(editor_anim_timeline_editor) {
     edt_fini(&t);
 }
 
+/* New Animation Graph on an animated entity: a clip player (what a dropped
+ * skinned glTF gets) gives way to an animator that plays the new graph; an
+ * animator that had a graph takes the new one; one undo step each. */
+KLY_TEST(editor_anim_new_graph_gives_the_selection_an_animator) {
+    EdT t;
+    edt_init(&t, "anim_new_graph", 1280, 800, false);
+    KlyEntity e = simple_project(&t, "NewGraph");
+    KLY_REQUIRE(e);
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyUndoStack *undo = kly_editor_undo_stack(t.ed);
+    KLY_REQUIRE(kly_undo_add_component(undo, e, KLY_ID(KlyAnimPlayer), NULL));
+    KLY_REQUIRE(kly_editor_anim_graph_new(t.ed, "walk"));
+    KLY_EXPECT(!kly_has(ecs, e, KlyAnimPlayer));
+    const KlyAnimator *an = kly_get(ecs, e, KlyAnimator);
+    KLY_REQUIRE(an != NULL);
+    uint64_t walk = an->graph;
+    KLY_EXPECT(walk != 0);
+    KLY_EXPECT(an->playing);
+    KLY_EXPECT_NEAR(an->speed, 1.0, 0.0);
+    KLY_REQUIRE(kly_editor_anim_graph_new(t.ed, "run"));
+    an = kly_get(ecs, e, KlyAnimator);
+    KLY_EXPECT(an->graph != 0 && an->graph != walk);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_U64(kly_get(ecs, e, KlyAnimator)->graph, walk);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT(!kly_has(ecs, e, KlyAnimator));
+    KLY_EXPECT(kly_has(ecs, e, KlyAnimPlayer));
+    edt_fini(&t);
+}
+
 KLY_TEST(editor_anim_graph_editor_and_preview) {
     EdT t;
     edt_init(&t, "anim_agraph", 1600, 1400, true);

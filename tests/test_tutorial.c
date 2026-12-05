@@ -1156,15 +1156,15 @@ static void ch7_greeter(Tut *u) {
     keys(u, "bone:Shoulder.euler", t3, wave, 3);
     static const float t5[5] = { 0, 0.5f, 1, 1.5f, 2 }, fore[5] = { 0, 0.3f, -0.2f, 0.3f, 0 };
     keys(u, "bone:Forearm.euler", t5, fore, 5);
-    /* a graph plays the clips: the clip player goes, an animator comes */
-    if (kly_has(u->ecs, g, KlyAnimPlayer)) KLY_EXPECT(kly_undo_remove_component(kly_editor_undo_stack(ed), g, KLY_ID(KlyAnimPlayer)));
-    inspect(u, g, "KlyAnimator");
     KLY_EXPECT(kly_editor_save(ed));
     map_asset(u, "anim/greeter_idle.kanim");
     map_asset(u, "anim/greeter_wave_small.kanim");
-    /* Anim Graphs panel: New, named greeter, assigned to the greeter */
+    /* Anim Graphs panel: New, named greeter: the greeter plays it (an
+     * animator in place of its clip player) */
     kly_editor_select(ed, g);
     KLY_REQUIRE(kly_editor_anim_graph_new(ed, "greeter"));
+    KLY_EXPECT(!kly_has(u->ecs, g, KlyAnimPlayer));
+    KLY_REQUIRE(kly_has(u->ecs, g, KlyAnimator));
     KLY_EXPECT(kly_get(u->ecs, g, KlyAnimator)->graph == asset(u, "anim/greeter.kgraph"));
     KlyGraph *gr = kly_editor_open_graph(ed);
     KLY_REQUIRE(gr);

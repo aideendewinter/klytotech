@@ -200,8 +200,11 @@ const char *kly_editor_anim_graph_state(const KlyEditor *ed, uint32_t layer);
 
 /* New Animation Graph: writes assets/anim/<name>.kgraph (an empty
  * `animation` graph; NULL name: the selected entity's name, else "graph")
- * with its .kmeta and opens it in the Graph panel; when the selected entity
- * has a KlyAnimator without a graph, it gets this one (one undo step). */
+ * with its .kmeta and opens it in the Graph panel. The selected entity
+ * plays it when it is animated: its KlyAnimator gets this graph (replacing
+ * the one it had), and one with a KlyAnimPlayer or a KlyAnimRig but no
+ * animator (a dropped skinned glTF) gets a KlyAnimator in place of its clip
+ * player (one undo step). */
 bool kly_editor_anim_graph_new(KlyEditor *ed, const char *name);
 
 /* ---- timelines: creating, inspectors, bindings ------------------------------------------------ */
