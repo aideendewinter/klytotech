@@ -1119,10 +1119,11 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
         out.color = kly_rg_texture(g, "color", &(KlyRgTextureDesc){ .format = r->color_format, .width = w, .height = hh });
         MeshDesc lm = { .kind = RP_BASIC, .which = MP_OPAQUE | MP_BLEND, .culled = culled, .phases = phases,
                         .cull = { cull[0], cull[1] }, .view_buf = view_buf, .frame = frame, .sorted = sorted,
-                        .sorted_count = nsorted };
+                        .sorted_count = nsorted, .depth = out.depth /* painted contours read it */ };
         KlyRgPass lp = add_mesh_pass(g, r, "lit", zones, n, &lm);
         kly_rg_color(g, lp, 0, out.color, KLY_LOAD_CLEAR, clear);
         kly_rg_depth(g, lp, out.depth, KLY_LOAD_LOAD, 0, false);
+        kly_rg_use_texture(g, lp, out.depth, KLY_RHI_ACCESS_SHADER_READ); /* (read-only attachment: one layout) */
         use_material_textures(g, lp, v);
         if (v->hook) { /* no lighting resources on the BASIC path */
             hook.stage = KLY_RENDER_HOOK_OPAQUE;
@@ -1233,10 +1234,11 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
             MeshDesc lm = { .kind = RP_PBR, .which = blend ? MP_BLEND : MP_OPAQUE, .culled = culled, .phases = phases,
                             .cull = { cull[0], cull[1] }, .view_buf = view_buf, .frame = frame,
                             .sky = !blend && !(v->flags & KLY_VIEW_NO_SKY), .sorted = sorted,
-                            .sorted_count = blend ? nsorted : 0 };
+                            .sorted_count = blend ? nsorted : 0, .depth = out.depth /* painted contours read it */ };
             KlyRgPass lp = add_mesh_pass(g, r, blend ? "transparent" : "lit", zones, n, &lm);
             kly_rg_color(g, lp, 0, out.hdr, blend ? KLY_LOAD_LOAD : KLY_LOAD_CLEAR, hdr_clear);
             kly_rg_depth(g, lp, out.depth, KLY_LOAD_LOAD, 0, false);
+            kly_rg_use_texture(g, lp, out.depth, KLY_RHI_ACCESS_SHADER_READ); /* (read-only attachment: one layout) */
             if (setup->sun_atlas.id) kly_rg_use_texture(g, lp, setup->sun_atlas, KLY_RHI_ACCESS_SHADER_READ);
             if (setup->local_atlas.id) kly_rg_use_texture(g, lp, setup->local_atlas, KLY_RHI_ACCESS_SHADER_READ);
             if (setup->ao.id && !blend) kly_rg_use_texture(g, lp, setup->ao, KLY_RHI_ACCESS_SHADER_READ);

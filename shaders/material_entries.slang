@@ -220,6 +220,8 @@ bool foliage_cut(SgSurface s, float2 frag) {
 [shader("fragment")]
 float4 fs_lit(SgVsOut i, bool front: SV_IsFrontFace) : SV_Target {
     if (dither_discard(pc, i.pos.xy)) discard;
+    Painted painted = load_painted(pc.materials, pc.material);
+    PaintedDerivatives pd = painted_derivatives(pc.view, i.world, i.normal, painted.width > 0.0); // (uniform control flow)
     SgMaterial m = sg_draw_material();
     SgPixel p = sg_pixel(i, front, m);
     SgSurface s = sg_surface(p);
@@ -242,11 +244,18 @@ float4 fs_lit(SgVsOut i, bool front: SV_IsFrontFace) : SV_Target {
         ls.ramp = s.ramp;
         ls.ramp_sampler = sg_sampler_index(m, s.ramp_sampler);
     }
+    if (!ls.unlit && (painted.tempera > 0.0 || painted.width > 0.0)) { // the material's painted shading
+        float view_depth = -mat_point(load_mat(pc.view, VIEW_VIEW), i.world).z;
+        float k = tempera_key(pc.view, ls.n, ls.ng, i.world, i.pos.xy, view_depth);
+        painted_apply(ls.base, ls.roughness, painted, pd, k, pc.view, pc.depth, i.pos.xy, front);
+    }
     return float4(lit_color(pc.view, ls, i.world, i.pos.xy), s.alpha);
 }
 
 [shader("fragment")]
 float4 fs_basic(SgVsOut i, bool front: SV_IsFrontFace) : SV_Target {
+    Painted painted = load_painted(pc.materials, pc.material);
+    PaintedDerivatives pd = painted_derivatives(pc.view, i.world, i.normal, painted.width > 0.0); // (uniform control flow)
     if (dither_discard(pc, i.pos.xy)) discard;
     SgMaterial m = sg_draw_material();
     SgPixel p = sg_pixel(i, front, m);
@@ -255,8 +264,13 @@ float4 fs_basic(SgVsOut i, bool front: SV_IsFrontFace) : SV_Target {
     if (SG_MODEL == SG_MODEL_UNLIT) return float4(s.base_color + s.emissive, s.alpha);
     ViewData view = load_view(pc.view);
     float3 n = sg_shading_normal(p, s);
-    float ndl = max(dot(n, view.sun_dir.xyz), 0.0);
-    return float4(s.base_color * (view.ambient.rgb + view.sun_color.rgb * ndl) + s.emissive, s.alpha);
+    float k = dot(n, view.sun_dir.xyz);
+    float3 base = s.base_color;
+    if (painted.tempera > 0.0 || painted.width > 0.0) {
+        float rough = 1.0;
+        painted_apply(base, rough, painted, pd, k, pc.view, pc.depth, i.pos.xy, front);
+    }
+    return float4(base * (view.ambient.rgb + view.sun_color.rgb * max(k, 0.0)) + s.emissive, s.alpha);
 }
 
 [shader("fragment")]

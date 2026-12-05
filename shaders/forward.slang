@@ -7,6 +7,7 @@
 // path's lit shader is in pbr.slang.
 import bindless;
 import render_common;
+import lighting;
 
 [[vk::push_constant]] ConstantBuffer<DrawPush> pc;
 
@@ -51,6 +52,8 @@ MeshVsOut vs_main(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstanceID) {
 float4 fs_main(MeshVsOut i, bool front: SV_IsFrontFace) : SV_Target {
     Material m = load_material(pc.materials, pc.material);
     float fade_cut = card_fade_cut(m.flags, i.world); // before any discard
+    Painted painted = load_painted(pc.materials, pc.material);
+    PaintedDerivatives pd = painted_derivatives(pc.view, i.world, i.normal, painted.width > 0.0); // (uniform control flow)
     if (dither_discard(pc, i.pos.xy)) discard;
     // hair's vertex colour is its shader's data (pbr.slang): only its
     // coverage and occlusion apply here
@@ -60,8 +63,12 @@ float4 fs_main(MeshVsOut i, bool front: SV_IsFrontFace) : SV_Target {
     if (alpha_rejected(m.flags, base.a, m.alpha_cutoff + fade_cut, pc.view, i.pos.xy, pc.frame)) discard;
     ViewData view = load_view(pc.view);
     float3 n = normalize(i.normal) * (front ? 1.0 : -1.0);
-    float ndl = max(dot(n, view.sun_dir.xyz), 0.0);
-    float3 color = base.rgb * (view.ambient.rgb + view.sun_color.rgb * ndl);
+    float k = dot(n, view.sun_dir.xyz);
+    if (!hair && (painted.tempera > 0.0 || painted.width > 0.0)) { // painted: the sun is the only light here
+        float rough = 1.0;
+        painted_apply(base.rgb, rough, painted, pd, k, pc.view, pc.depth, i.pos.xy, front);
+    }
+    float3 color = base.rgb * (view.ambient.rgb + view.sun_color.rgb * max(k, 0.0));
     return float4(color, base.a);
 }
 

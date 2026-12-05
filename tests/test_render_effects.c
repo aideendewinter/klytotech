@@ -655,6 +655,63 @@ KLY_TEST(render_effects_auto_exposure_adapts_over_presentation_time) {
     gpu_done(rhi);
 }
 
+/* ---- Painted contour --------------------------------------------------------------------------- */
+
+/* A box seen face on in front of a wall: no surface turns away from the
+ * eye at its edge, so only the depth gap draws the line; on both paths. */
+KLY_TEST(render_effects_painted_contour_at_depth_edges) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 320, H = 240 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KLY_REQUIRE(r != NULL);
+    KlySettings *set = settings_plain();
+    apply(r, set);
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    Rgba8 *img = kly_alloc(W * H * 4);
+    for (int path = 0; path < 2; path++) {
+        float edge[2], inner[2];
+        double lit_ms[2] = { 0, 0 };
+        for (int lined = 0; lined < 2; lined++) {
+            KlyMaterialDesc mats[1] = { mat(0.7f, 0.6f, 0.5f, 0.8f) };
+            if (lined) {
+                mats[0].contour_width = 2.5f;
+                mats[0].contour_color = kly_v3(0.25f, 0.2f, 0.2f);
+            }
+            /* at a face's scale (contours fade out where a pixel spans centimetres) */
+            BoxDesc boxes[2] = { { { 0, 0, -1 }, { 0.8f, 0.8f, 0.02f }, 0, 0 }, { { 0, 0, -0.5f }, { 0.1f, 0.1f, 0.1f }, 0, 0 } };
+            Scene *sc = scene_create(r, boxes, 2, mats, 1);
+            Cam cam = cam_make(kly_v3(0, 0, 0), kly_v3(0, 0, -0.5f), W, H, 50);
+            KlyViewZone vz;
+            KlyRenderView v = cam_view(&cam, &vz, sc);
+            v.path = path ? KLY_RENDER_PATH_FULL : KLY_RENDER_PATH_BASIC;
+            v.sun_direction = kly_v3(0, 0, 1); /* face on: flat light */
+            v.sun_color = kly_v3(0.5f, 0.5f, 0.5f);
+            render(rhi, r, g, &v, img);
+            KlyGpuScope gs[128];
+            uint32_t ns = kly_rhi_gpu_scopes(rhi, gs, 128);
+            for (uint32_t k = 0; k < ns; k++)
+                if (strstr(gs[k].name, "lit") || strstr(gs[k].name, "forward")) lit_ms[lined] += gs[k].ms;
+            int ex, ey, ix, iy;
+            cam_pixel(&cam, kly_v3(0.0985f, 0, -0.4f), &ex, &ey); /* a pixel inside the box's right edge */
+            cam_pixel(&cam, kly_v3(0.05f, 0, -0.4f), &ix, &iy);
+            edge[lined] = lum_at(img, W, H, ex, ey, 0);
+            inner[lined] = lum_at(img, W, H, ix, iy, 0);
+            if (lined) shot(path ? "effects_contour_full" : "effects_contour_basic", img, W, H);
+            scene_destroy(r, sc);
+        }
+        fprintf(stderr, "    contour (%s): edge %.0f -> %.0f, inside %.0f -> %.0f; lit pass GPU %.3f -> %.3f ms\n",
+                path ? "full" : "basic", (double)edge[0], (double)edge[1], (double)inner[0], (double)inner[1], lit_ms[0], lit_ms[1]);
+        KLY_EXPECT(edge[1] < edge[0] * 0.85f);              /* the line at the edge */
+        KLY_EXPECT_NEAR(inner[1], inner[0], 3.0f);          /* not across the face */
+    }
+    kly_free(img);
+    kly_rg_destroy(g);
+    kly_renderer_destroy(r);
+    kly_settings_destroy(set);
+    gpu_done(rhi);
+}
+
 /* ---- Reduced portal quality -------------------------------------------------------------------- */
 
 static bool has_pass(KlyRenderGraph *g, const char *name) { return kly_rg_find_pass(g, name).id != 0; }

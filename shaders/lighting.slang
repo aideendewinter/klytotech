@@ -568,3 +568,195 @@ public float3 lit_color(uint view, LitSurface m, float3 world, float2 frag) {
     }
     return color;
 }
+
+// ---- painted shading: the contour line and tempera modelling ----------------------------
+// KlyMaterialDesc.contour_* and .tempera (RenderGpuMaterial.contour_tempera,
+// .contour_width): the built-in shaders (pbr.slang, forward.slang) and
+// shader-graph materials (material_entries.slang) all paint with these.
+
+public float srgb_decode1(float v) { return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4); }
+
+// The material's contour colour (linear multiplier), width in pixels and
+// tempera amount; width 0 = no contour.
+public struct Painted {
+    public float3 color;
+    public float width;
+    public float tempera;
+};
+
+public Painted load_painted(uint materials, uint index) {
+    uint2 ct = buf(materials).Load2(index * MAT_STRIDE + 88);
+    Painted p;
+    p.color = float3(srgb_decode1(float(ct.x & 255u) / 255.0), srgb_decode1(float((ct.x >> 8) & 255u) / 255.0),
+                     srgb_decode1(float((ct.x >> 16) & 255u) / 255.0));
+    p.tempera = float(ct.x >> 24) / 255.0;
+    p.width = asfloat(ct.y);
+    return p;
+}
+
+// Björn Ottosson's Oklab (2020): a perceptual space where turning the hue
+// at a fixed lightness and chroma keeps a colour's value and richness.
+public float3 oklab_from_linear(float3 c) {
+    float l = 0.4122214708 * c.r + 0.5363325363 * c.g + 0.0514459929 * c.b;
+    float m = 0.2119034982 * c.r + 0.6806995451 * c.g + 0.1073969566 * c.b;
+    float s = 0.0883024619 * c.r + 0.2817188376 * c.g + 0.6299787005 * c.b;
+    float3 q = pow(max(float3(l, m, s), 0.0), 1.0 / 3.0);
+    return float3(0.2104542553 * q.x + 0.7936177850 * q.y - 0.0040720468 * q.z,
+                  1.9779984951 * q.x - 2.4285922050 * q.y + 0.4505937099 * q.z,
+                  0.0259040371 * q.x + 0.7827717662 * q.y - 0.8086757660 * q.z);
+}
+
+public float3 linear_from_oklab(float3 c) {
+    float l = c.x + 0.3963377774 * c.y + 0.2158037573 * c.z;
+    float m = c.x - 0.1055613458 * c.y - 0.0638541728 * c.z;
+    float s = c.x - 0.0894841775 * c.y - 1.2914855480 * c.z;
+    l = l * l * l;
+    m = m * m * m;
+    s = s * s * s;
+    return max(float3(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+                      -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+                      -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s), 0.0);
+}
+
+// The tempera painter's flesh: half-tones over a green-earth underlayer
+// (cooler, towards olive), lights in warm pinks, the deep shadows warm
+// umber. `k` is the light's turn on the surface (tempera_key: -1 away .. 1
+// facing, cast shadows counting as turned away). The hue turns at the same
+// chroma, a little darker in the half-tones, so a deep tone's half-tones
+// are olive-brown, never ashy, and a light one's a soft greenish pink.
+public float3 tempera_base(float3 base, float k, float amount) {
+    float ht = smoothstep(-0.30, 0.12, k) * (1.0 - smoothstep(0.18, 0.62, k));
+    float lights = smoothstep(0.50, 0.95, k);
+    float deep = 1.0 - smoothstep(-0.45, -0.05, k);
+    float3 lab = oklab_from_linear(base);
+    float turn = (0.42 * ht - 0.12 * lights - 0.16 * deep) * amount; // radians, + towards yellow-green
+    float cs = cos(turn), sn = sin(turn);
+    float2 ab = float2(lab.y * cs - lab.z * sn, lab.y * sn + lab.z * cs);
+    ab *= 1.0 + (0.06 * lights + 0.14 * deep) * amount;
+    float L = lab.x * (1.0 - 0.05 * ht * amount + 0.025 * lights * amount);
+    return linear_from_oklab(float3(L, ab));
+}
+
+// Where the painted modelling turns a surface: n.l of every light that
+// reaches it (the sun and the fragment's clustered lights), each weighted
+// by how bright it is there, a light the surface is in the cast shadow of
+// counting as turned away. The sun's n.l without lights.
+public float tempera_key(uint view, float3 n, float3 ng, float3 world, float2 frag, float view_depth) {
+    ViewData v = load_view(view);
+    float3 l = v.sun_dir.xyz;
+    float ws = dot(v.sun_color.rgb, float3(0.2126, 0.7152, 0.0722));
+    float ks = 0.0, wsum = 0.0;
+    if (ws > 0.0) {
+        float ndl = dot(n, l);
+        float sh = ndl > -0.4 ? sun_shadow(view, world, ng, view_depth) : 1.0;
+        ks += ws * lerp(min(ndl, -0.35), ndl, sh);
+        wsum += ws;
+    }
+    uint cluster = light_cluster(view, frag, view_depth);
+    if (cluster != 0xffffffffu) {
+        uint4 lb = buf(view).Load4(VIEW_LIGHTS);
+        uint count = min(buf(lb.z).Load(cluster * 4), CLUSTER_MAX_LIGHTS);
+        for (uint k = 0; k < count; k++) {
+            Light lt = load_light(lb.x, buf(lb.w).Load((cluster * CLUSTER_MAX_LIGHTS + k) * 4));
+            float3 ld;
+            float3 rad = light_radiance(lt, world, ld);
+            float w = dot(rad, float3(0.2126, 0.7152, 0.0722));
+            if (w <= 0.0) continue;
+            float ndl = dot(n, ld);
+            float sh = ndl > -0.4 ? local_shadow(view, lt, world, ng) : 1.0;
+            ks += w * lerp(min(ndl, -0.35), ndl, sh);
+            wsum += w;
+        }
+    }
+    return wsum > 0.0 ? ks / wsum : dot(n, l);
+}
+
+// How much of the contour line covers a fragment where the smooth normal
+// turns from the eye (ndv towards 0) within about `width` pixels (ndv's
+// screen derivative turns the distance into pixels), only where the
+// surface really turns away (ndv under ~0.35), heavier away from the light
+// (`lit` 0..1), fading as a pixel's footprint grows past a few
+// millimetres (far away a contour would only darken the figure).
+public float contour_cover(float ndv, float fw, float width, float lit, float footprint) {
+    float w = width * lerp(1.35, 0.7, lit);
+    float px = ndv / max(fw, 1e-5);
+    float c = 1.0 - smoothstep(0.35 * w, 1.1 * w, px);
+    c *= 1.0 - smoothstep(0.18, 0.38, ndv);
+    return c * contour_far_fade(footprint);
+}
+
+public float contour_far_fade(float footprint) { return 1.0 - smoothstep(0.012, 0.03, footprint); }
+
+// The contour where one form passes in front of another without turning
+// away (a cheek over the far wing of the nose in three-quarter view): the
+// view's depth (depth_tex, the read-only depth buffer) around the fragment
+// against its own plane (view depth z, its screen derivatives dz), within
+// `width` pixels: a neighbour well behind the plane means this fragment is
+// the front form's edge. 0..1 of the line, wider away from the light.
+public float contour_depth_cover(uint view, uint depth_tex, float2 frag, float z, float2 dz, float width, float lit) {
+    if (depth_tex == 0xffffffffu || width <= 0.0) return 0.0;
+    RWByteAddressBuffer vb = buf(view);
+    float4 screen = asfloat(vb.Load4(VIEW_SCREEN));
+    float4x4 ip = load_mat(view, VIEW_INV_PROJ);
+    float w = max(width * lerp(1.2, 0.8, lit), 1.0);
+    // a gap of a few percent of the distance: forms, not the surface's own relief
+    float gap = max(0.012 * z, 0.004);
+    float cover = 0.0;
+    for (uint k = 0; k < 8; k++) {
+        float a = float(k) * 0.78539816;
+        float2 dir = float2(cos(a), sin(a));
+        for (uint ri = 0; ri < 2; ri++) {
+            float r = ri == 0 ? 0.55 * w : w;
+            float2 q = frag + dir * r;
+            if (any(q < 0.0) || any(q >= screen.xy)) continue;
+            float d = tex(depth_tex).Load(int3(int2(q), 0)).r;
+            float zq = d >= 1.0 ? 1e6 : -view_position(ip, q * screen.zw, d).z;
+            float expect = z + dot(dz, dir * r);
+            if (zq > max(expect, z) + gap) cover = max(cover, ri == 0 ? 1.0 : 0.55);
+        }
+    }
+    return cover;
+}
+
+// The painted surface of a lit fragment: tempera's hue turn on the base
+// colour (and a broad, low sheen), then the contour (silhouettes and folds
+// from ndv, overlaps from the depth). ndv / ndv_fw / footprint / z / dz
+// come from painted_derivatives, taken in uniform control flow.
+public struct PaintedDerivatives {
+    public float ndv, ndv_fw, footprint, z;
+    public float2 dz;
+};
+
+public PaintedDerivatives painted_derivatives(uint view, float3 world, float3 normal, bool active) {
+    PaintedDerivatives d;
+    d.ndv = 1.0;
+    d.ndv_fw = 0.0;
+    d.footprint = 0.0;
+    d.z = 0.0;
+    d.dz = float2(0, 0);
+    if (!active) return d;
+    float4x4 vm = load_mat(view, VIEW_VIEW);
+    float3 pv = mat_point(vm, world).xyz, nv = mat_point(vm, world + normalize(normal)).xyz - pv;
+    d.ndv = dot(normalize(nv), normalize(-pv));
+    d.ndv_fw = fwidth(d.ndv);
+    d.footprint = length(fwidth(world));
+    d.z = -pv.z;
+    d.dz = float2(ddx(d.z), ddy(d.z));
+    return d;
+}
+
+// `k`: the light's turn (tempera_key, or the sun's n.l without lights);
+// `front`: the contour only on front faces.
+public void painted_apply(inout float3 base, inout float roughness, Painted p, PaintedDerivatives d, float k, uint view,
+                          uint depth_tex, float2 frag, bool front) {
+    if (p.tempera > 0.0) {
+        base = tempera_base(base, k, p.tempera);
+        roughness = lerp(roughness, max(roughness, 0.82), p.tempera);
+    }
+    if (p.width > 0.0 && front) {
+        float lit = saturate(k);
+        float c = contour_cover(d.ndv, d.ndv_fw, p.width, lit, d.footprint);
+        c = max(c, contour_depth_cover(view, depth_tex, frag, d.z, d.dz, p.width, lit) * contour_far_fade(d.footprint));
+        base = lerp(base, base * p.color, c);
+    }
+}
