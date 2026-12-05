@@ -55,7 +55,8 @@ The dolly camera starts disabled; the timeline turns it on.
 ## The timeline
 
 1. Open **View > Timeline** and click **New**. Name it `intro`, tick
-   **With a director entity playing it**, and click **Create**. A director
+   **With a director entity playing it**, leave **Play on start** ticked
+   so the intro plays as the game starts, and click **Create**. A director
    entity named `intro` appears in the Outliner.
 2. Add a **Camera** track named `Shots` with the role `brain`. Add a
    **Clip** on it from `0` to `5` seconds, with the camera
