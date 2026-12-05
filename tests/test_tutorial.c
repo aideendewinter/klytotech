@@ -1425,13 +1425,13 @@ static void type_script(Tut *u, const char *name) {
     kly_free(text);
 }
 
+/* Add Component > New Script... on `on`; File > New Script... (attached to
+ * nothing) without one. */
 static void new_script(Tut *u, const char *name, KlyEntity on) {
     char why[200];
-    KlyEntity e = on ? on : kly_editor_create_entity(u->t.ed, "scratch", kly_v3(1, 0.2f, 1));
-    if (!kly_editor_new_script(u->t.ed, name, e, why, sizeof why)) fprintf(stderr, "    New Script %s: %s\n", name, why);
+    if (!kly_editor_new_script(u->t.ed, name, on, why, sizeof why)) fprintf(stderr, "    New Script %s: %s\n", name, why);
     KLY_REQUIRE(scripts_loaded(u, name));
     frames(u, 3);
-    if (!on) KLY_EXPECT(kly_undo_delete_entity(kly_editor_undo_stack(u->t.ed), kly_entity_by_guid(u->ecs, kly_entity_guid(u->ecs, e))));
     char file[200];
     snprintf(file, sizeof file, "%s.c", name);
     type_script(u, file);
@@ -1440,11 +1440,10 @@ static void new_script(Tut *u, const char *name, KlyEntity on) {
 static void ch11_gameplay(Tut *u) {
     KlyEditor *ed = u->t.ed;
     KLY_REQUIRE(kly_editor_set_active_zone(ed, "Main", kly_iv3(0, 0, 0)));
-    /* the shared header: written next to the scripts (no editor command makes one) */
-    char *h = read_rel(u->ex, "scripts/jac.h");
-    KLY_REQUIRE(h);
-    rf_write(u->root, "scripts/jac.h", h);
-    kly_free(h);
+    /* the shared header: File > New Script..., Header, named jac */
+    char why[200];
+    if (!kly_editor_new_header(ed, "jac", why, sizeof why)) fprintf(stderr, "    New Header jac: %s\n", why);
+    type_script(u, "jac.h");
     /* the player's scripts, then the greeter's, the doors' and the death zone's */
     new_script(u, "JacVitals", 0);
     new_script(u, "JacController", 0);

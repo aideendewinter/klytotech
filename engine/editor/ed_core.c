@@ -811,6 +811,7 @@ static void project_shell(KlyEditor *ed, float dt, float w, float h) {
         }
     }
     ed_portals_frame(ed); /* the Add Portal dialog */
+    ed_new_source_draw(ed);
     ed_prompt_draw(ed);
     toast_and_message(ed, dt, w, h);
     if (!ed_prompt_open(ed)) shortcuts(ed);

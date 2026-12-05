@@ -852,6 +852,8 @@ void ed_field_display_name(const KlyFieldDesc *f, const char *raw, char *out, si
  * "ui/hud.kui", "tilesets/interior.ktiles", "scripts/Door.c") in its
  * editor and shows that panel: the Assets panel's double-click. */
 bool ed_open_project_file(KlyEditor *ed, const char *project_rel);
+/* The New Script dialog (ed_modules.c), drawn by the shell. */
+void ed_new_source_draw(KlyEditor *ed);
 /* <project>/.klyto/replays/last.krec: Record's file, Replay's input. */
 void ed_play_recording_path(const KlyEditor *ed, char *out, size_t cap);
 
@@ -981,6 +983,10 @@ struct KlyEditor {
     bool new_script_focus;          /* give the name field the keyboard on its first frame */
     char new_script[64];
     char new_script_error[160];
+    /* the New Script dialog (kly_editor_new_script_dialog) */
+    bool new_source_open, new_source_header, new_source_focus;
+    char new_source[64];
+    char new_source_error[160];
     KlyPathList script_names;       /* scripts/ names, read as Add Component opens */
     KlyEditorOpenSourceFn open_source; /* kly_editor_set_source_opener (default: the Code panel) */
     void *open_source_user;

@@ -443,6 +443,53 @@ KLY_TEST(editor_keeps_components_of_a_module_that_fails_to_build) {
  * entity as an edit; an edit to the source reloads it with the value kept;
  * saved, Play's snapshot carries it and a runtime built from the files runs
  * it (on_update moves the entity). */
+/* File > New Script... (and the Assets panel's New Script): a script that
+ * isn't attached to anything, or a header for the scripts to share. */
+KLY_TEST(editor_new_script_dialog_makes_scripts_and_headers) {
+    EdT t;
+    modules_editor(&t, "edmod_new_source");
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Sources", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    uint32_t entities = kly_entity_count(kly_editor_ecs(t.ed));
+    KLY_REQUIRE(kly_editor_run_command(t.ed, "file.new_script"));
+    edt_frames(&t, 3);
+    KLY_REQUIRE(kly_editor_ui_find(t.ed, "new_source.name", NULL));
+    edt_key(&t, KLY_KEY_A, KLY_MOD_CTRL);
+    kly_editor_ui_type(t.ed, "Lever");
+    edt_frames(&t, 2);
+    edt_key(&t, KLY_KEY_RETURN, 0);
+    edt_frames(&t, 3);
+    char file[700];
+    snprintf(file, sizeof file, "%s/Sources/scripts/Lever.c", t.dir);
+    KLY_EXPECT(kly_fs_exists(file));
+    KLY_EXPECT_EQ_INT(kly_editor_scripts_pending(t.ed), 0); /* attached to nothing */
+    KLY_EXPECT_EQ_INT(kly_entity_count(kly_editor_ecs(t.ed)), entities);
+    KLY_EXPECT(!kly_editor_ui_find(t.ed, "new_source.name", NULL));
+    /* a header, from the Assets panel's button */
+    kly_editor_show_panel(t.ed, "Assets", true);
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "assets.new_script", false));
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "new_source.header", false));
+    edt_frames(&t, 2);
+    KLY_REQUIRE(edt_click(&t, "new_source.name", false));
+    edt_frames(&t, 2);
+    edt_key(&t, KLY_KEY_A, KLY_MOD_CTRL);
+    kly_editor_ui_type(t.ed, "shared_math");
+    edt_frames(&t, 2);
+    KLY_REQUIRE(edt_click(&t, "new_source.create", false));
+    edt_frames(&t, 3);
+    snprintf(file, sizeof file, "%s/Sources/scripts/shared_math.h", t.dir);
+    KLY_EXPECT(kly_fs_exists(file));
+    size_t n = 0;
+    char *text = kly_fs_read(file, &n);
+    KLY_EXPECT(text && strstr(text, "#ifndef SHARED_MATH_H") && strstr(text, "kly/script.h"));
+    kly_free(text);
+    char why[200];
+    KLY_EXPECT(!kly_editor_new_header(t.ed, "shared_math", why, sizeof why) && strstr(why, "exists"));
+    KLY_EXPECT(!kly_editor_new_header(t.ed, "9bad", why, sizeof why));
+    edt_fini(&t);
+}
+
 #define MARKER_GUID 7000u
 
 /* The same from the Inspector's UI, as the manual teaches it: Add Component

@@ -15,6 +15,8 @@
 #include "kly/module.h"
 #include "kly/platform.h"
 #include "kly/thread.h"
+
+#include <ctype.h>
 #include "kly/world.h"
 
 #include <stdarg.h>
@@ -515,6 +517,97 @@ bool kly_editor_new_script(KlyEditor *ed, const char *name, KlyEntity e, char *w
     }
     ed_toast(ed, "Script %s created: compiling", name);
     return true;
+}
+
+bool kly_editor_new_header(KlyEditor *ed, const char *name, char *why, size_t why_cap) {
+    if (why && why_cap) why[0] = 0;
+    if (!ed->project) {
+        if (why && why_cap) snprintf(why, why_cap, "No project is open");
+        return false;
+    }
+    bool valid = name && (isalpha((unsigned char)name[0]) || name[0] == '_') && strlen(name) < 64;
+    for (const char *c = name; valid && *c; c++) valid = isalnum((unsigned char)*c) || *c == '_';
+    if (!valid) {
+        if (why && why_cap) snprintf(why, why_cap, "A header name is a C identifier (letters, digits, _; not starting with a digit)");
+        return false;
+    }
+    KlyStrBuf p = { 0 };
+    kly_sb_appendf(&p, "%s/scripts/%s.h", ed->root, name);
+    if (kly_fs_exists(kly_sb_cstr(&p))) {
+        if (why && why_cap) snprintf(why, why_cap, "scripts/%s.h already exists", name);
+        kly_sb_free(&p);
+        return false;
+    }
+    KlyStrBuf dir = { 0 };
+    kly_sb_appendf(&dir, "%s/scripts", ed->root);
+    kly_fs_mkdirs(kly_sb_cstr(&dir));
+    kly_sb_free(&dir);
+    KlyStrBuf text = { 0 };
+    char guard[80];
+    size_t k = 0;
+    for (const char *c = name; *c && k + 3 < sizeof guard; c++) guard[k++] = (char)toupper((unsigned char)*c);
+    guard[k] = 0;
+    kly_sb_appendf(&text,
+                   "/* %s.h: shared by the project's scripts (#include \"%s.h\"). */\n"
+                   "#ifndef %s_H\n#define %s_H\n\n#include \"kly/script.h\"\n\n#endif\n",
+                   name, name, guard, guard);
+    bool ok = kly_fs_write(kly_sb_cstr(&p), kly_sb_cstr(&text), text.len);
+    kly_sb_free(&text);
+    if (ok) {
+        console(ed, KLY_LOG_INFO, "[scripts] created %s", kly_sb_cstr(&p));
+        kly_editor_open_source(ed, kly_sb_cstr(&p), 0);
+        ed_toast(ed, "Header %s.h created", name);
+    } else if (why && why_cap) {
+        snprintf(why, why_cap, "Could not write scripts/%s.h", name);
+    }
+    kly_sb_free(&p);
+    return ok;
+}
+
+void kly_editor_new_script_dialog(KlyEditor *ed, bool header) {
+    if (!ed->project) return;
+    ed->new_source_open = true;
+    ed->new_source_header = header;
+    ed->new_source_focus = true;
+    ed->new_source_error[0] = 0;
+    snprintf(ed->new_source, sizeof ed->new_source, "%s", header ? "Shared" : "NewScript");
+}
+
+/* The dialog itself, drawn over everything. */
+void ed_new_source_draw(KlyEditor *ed) {
+    if (!ed->new_source_open) return;
+    if (!igIsPopupOpen_Str("New Script##new_source", 0)) igOpenPopup_Str("New Script##new_source", 0);
+    igSetNextWindowSize(ed_v2(420, 0), ImGuiCond_Appearing);
+    if (!igBeginPopupModal("New Script##new_source", NULL, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    if (igRadioButton_Bool("Script (.c)", !ed->new_source_header)) ed->new_source_header = false;
+    ed_kui_anchor("new_source.script");
+    igSameLine(0, -1);
+    if (igRadioButton_Bool("Header (.h)", ed->new_source_header)) ed->new_source_header = true;
+    ed_kui_anchor("new_source.header");
+    igSetNextItemWidth(260);
+    if (ed->new_source_focus) igSetKeyboardFocusHere(0);
+    ed->new_source_focus = false;
+    bool enter = igInputText("##new_source_name", ed->new_source, sizeof ed->new_source, ImGuiInputTextFlags_EnterReturnsTrue,
+                             NULL, NULL);
+    ed_kui_anchor("new_source.name");
+    igTextDisabled("scripts/%s.%s%s", ed->new_source, ed->new_source_header ? "h" : "c",
+                   ed->new_source_header ? "" : ": a component to add to entities");
+    bool create = kui_button_primary("Create") || enter;
+    ed_kui_anchor("new_source.create");
+    igSameLine(0, -1);
+    bool cancel = kui_button("Cancel") || igIsKeyPressed_Bool(ImGuiKey_Escape, false);
+    if (create) {
+        bool ok = ed->new_source_header
+                      ? kly_editor_new_header(ed, ed->new_source, ed->new_source_error, sizeof ed->new_source_error)
+                      : kly_editor_new_script(ed, ed->new_source, 0, ed->new_source_error, sizeof ed->new_source_error);
+        if (ok) cancel = true;
+    }
+    if (ed->new_source_error[0]) kui_text_error("%s", ed->new_source_error);
+    if (cancel) {
+        ed->new_source_open = false;
+        igCloseCurrentPopup();
+    }
+    igEndPopup();
 }
 
 uint32_t kly_editor_scripts_pending(const KlyEditor *ed) { return ed->modules ? ed->modules->attach.len : 0; }

@@ -1029,6 +1029,10 @@ void ed_asset_browser_panel(KlyEditor *ed, void *user) {
         igEndCombo();
     }
     ed_kui_anchor("assets.filter");
+    igSameLine(0, 8);
+    if (kui_button(KUI_ICON_CODE " New Script")) kly_editor_new_script_dialog(ed, false);
+    ed_kui_anchor("assets.new_script");
+    kui_tooltip("A script (scripts/<Name>.c, a component to add to entities) or a header for scripts to share");
     uint32_t n = kly_assets_count(a->db), cooked = 0, failed = 0, queued = 0;
     for (uint32_t i = 0; i < n; i++) {
         KlyAssetInfo info;

@@ -72,6 +72,13 @@ KlyModuleHost *kly_editor_module_host(const KlyEditor *ed);
  * says it, may be NULL) for a name that isn't a C identifier, starts with
  * Kly, or is taken. */
 bool kly_editor_new_script(KlyEditor *ed, const char *name, KlyEntity e, char *why, size_t why_cap);
+/* New Header: writes scripts/<name>.h (an include guard and kly/script.h,
+ * for code the project's scripts share) and opens it. False (why says
+ * it) for a name that isn't a C identifier or a file that exists. */
+bool kly_editor_new_header(KlyEditor *ed, const char *name, char *why, size_t why_cap);
+/* The New Script dialog (File > New Script..., the Assets and Code panels'
+ * New buttons): a script (attached to nothing) or a header, by name. */
+void kly_editor_new_script_dialog(KlyEditor *ed, bool header);
 /* New Script components still waiting for their build. */
 uint32_t kly_editor_scripts_pending(const KlyEditor *ed);
 /* File names of scripts/ *.c, appended (unsorted: sort if needed). */
