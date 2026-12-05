@@ -9,6 +9,9 @@ on:
     - cron: "23 3 * * *"
   workflow_dispatch:
 
+env:
+  ZIG_VERSION: 0.17.1 # as in ci.yml
+
 concurrency:
   group: checks-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -40,3 +43,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: tools/check-deps.sh
+
+  # The manual (docs/manual/): every guide snippet compiles against include/
+  # with the engine's warnings, and the site builds with no broken links.
+  # Missing screenshots are allowed until the docs shot set is captured;
+  # add -Ddocs-strict=true then.
+  manual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - run: zig build docs-snippets docs-site -Ddocs-out=zig-out/docs

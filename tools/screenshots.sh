@@ -1,12 +1,20 @@
 #!/usr/bin/env bash
 # Renders the README screenshots into docs/images (zig build screenshots:
 # offscreen, no window; lavapipe works) and keeps them small (below). Extra
-# args go to zig build, e.g. -Dshot=meadow or -Doptimize=ReleaseFast.
+# args go to zig build, e.g. -Dshot=meadow or -Doptimize=ReleaseFast;
+# -Dshot-set=docs renders the manual's into docs/manual/images instead.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 source "$root/tools/zig-env.sh"
 source "$root/tools/caches.sh"
 cd "$root"
+dir=docs/images
+for a in "$@"; do
+    case "$a" in
+    -Dshot-set=docs) dir=docs/manual/images ;;
+    -Dshots-dir=*) dir="${a#-Dshots-dir=}" ;;
+    esac
+done
 kly_zig_cache "$kly_cache_home/klytotech-zig" # shared by every checkout; wiped when due (tools/caches.sh)
 # Never a window: an inherited DISPLAY or WAYLAND_DISPLAY plays no part.
 env -u DISPLAY -u WAYLAND_DISPLAY "$ZIG" build screenshots \
@@ -16,7 +24,7 @@ env -u DISPLAY -u WAYLAND_DISPLAY "$ZIG" build screenshots \
 # pngquant does; else median cut); then optipng recompresses them all when
 # it is installed.
 if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import PIL' >/dev/null 2>&1; then
-    python3 -I - docs/images/*.png <<'PY'
+    python3 -I - "$dir"/*.png <<'PY'
 import os, sys
 from PIL import Image, features
 method = Image.Quantize.LIBIMAGEQUANT if features.check_feature("libimagequant") else Image.Quantize.MEDIANCUT
@@ -28,6 +36,6 @@ for path in sys.argv[1:]:
 PY
 fi
 if command -v optipng >/dev/null 2>&1; then
-    optipng -quiet -o5 -strip all docs/images/*.png
+    optipng -quiet -o5 -strip all "$dir"/*.png
 fi
-ls -l docs/images/*.png
+ls -l "$dir"/*.png

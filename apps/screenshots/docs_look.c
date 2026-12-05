@@ -1,0 +1,257 @@
+/* klyto-screenshots --set docs: the shots of docs/manual/look/ (framed as docs/manual/images/WANTED-look.md describes). */
+#include "shots.h"
+#include "kly/editor_anim.h"
+#include "kly/fs.h"
+#include "kly/mem.h"
+#include "kly/platform.h"
+#include "kly/thread.h"
+#include "editor/ed_anim.h"
+
+#include <stdio.h>
+#include <string.h>
+
+/* docs_walkthrough.c */
+KlyRuntime *wt_game(Ctx *c);
+KlyEntity wt_player(KlyRuntime *rt);
+void wt_place(KlyRuntime *rt, KlyVec3 pos, float yaw);
+void wt_capture_still(Ctx *c, KlyRuntime *rt, const char *name, uint32_t w, uint32_t h);
+void wt_aim(Ed *e, KlyVec3 eye, KlyVec3 at);
+void wt_settle(Ed *e, int n);
+void wt_hover_centre(Ed *e);
+bool wt_open(Ctx *c, Ed *e, const char *name, const char *world);
+bool wt_editor(Ctx *c, Ed *e, const char *name, const char *world);
+bool wt_redock(Ctx *c, Ed *e, const char *name, const char *world, const char *const *moves, int n);
+void wt_wheel(Ed *e, float x, float y, float steps);
+void wt_middle_drag(Ed *e, float ax, float ay, float dx, float dy);
+void wt_clear_props(Ed *e);
+
+#define PORTAL_HALL_GUID 0x4a41430000000300ull /* examples/jac/gen_jac.c */
+#define SWING_DOOR_GUID 0x4a41430000000510ull
+#define INTRO_CAMERA_GUID 0x4a41430000000602ull
+
+static void select_guid(Ed *e, uint64_t guid) {
+    KlyEntity x = kly_entity_by_guid(kly_editor_ecs(e->ed), guid);
+    if (x) kly_editor_select(e->ed, x);
+    else fprintf(stderr, "klyto-screenshots: no entity %016llx\n", (unsigned long long)guid);
+    editor_frames(e, 2);
+}
+
+static void shot_shader_inspector(Ctx *c) {
+    Ed e;
+    if (!wt_editor(c, &e, "look-material", "Main")) return;
+    select_guid(&e, PORTAL_HALL_GUID);
+    wt_aim(&e, kly_v3(12.5f, 2.0f, 25.0f), kly_v3(10.0f, 1.4f, 20.0f)); /* the frame from the front */
+    editor_frames(&e, 4);
+    /* the Inspector scrolled down to KlyStaticMesh */
+    wt_wheel(&e, (float)e.w - 170.0f, (float)e.h * 0.6f, -10.0f);
+    editor_frames(&e, 20);
+    editor_capture(c, &e, "look-shader-inspector-material");
+    editor_close(&e);
+}
+
+static void shot_sky_preview(Ctx *c) {
+    Ed e;
+    if (!wt_editor(c, &e, "look-sky", "Outdoors")) return;
+    wt_aim(&e, kly_v3(30.0f, 2.0f, 44.0f), kly_v3(34.0f, 4.5f, 70.0f));
+    e.ed->vp.show_sky = false;
+    editor_frames(&e, 4);
+    if (wanted(c, "look-sky-preview-off")) editor_capture(c, &e, "look-sky-preview-off");
+    /* the toolbar's sky toggle (viewport.sky), set as its click does: a
+     * scripted click there also reaches the viewport's picking */
+    e.ed->vp.show_sky = true;
+    editor_frames(&e, 10);
+    if (wanted(c, "look-sky-preview-on")) editor_capture(c, &e, "look-sky-preview-on");
+    editor_close(&e);
+}
+
+static void shot_characters(Ctx *c) {
+    Ed e;
+    if (!wt_editor(c, &e, "look-characters", "Main")) return;
+    kly_editor_show_panel(e.ed, "Character", true);
+    editor_frames(&e, 2);
+    /* in front of the sitting room, as walkthrough-character-panel frames it
+     * (made through the API: after edit.create_entity the viewport is
+     * washed red) */
+    KlyEntity ent = kly_editor_create_entity(e.ed, "Entity", kly_v3(17.0f, 0.2f, 14.0f));
+    if (ent) kly_editor_select(e.ed, ent);
+    editor_frames(&e, 3);
+    if (!click(&e, "Add character")) fprintf(stderr, "klyto-screenshots: no Add character\n");
+    wt_aim(&e, kly_v3(17.0f, 1.3f, 11.0f), kly_v3(17.0f, 1.1f, 14.0f));
+    wt_settle(&e, 200);
+    if (wanted(c, "look-characters-panel")) editor_capture(c, &e, "look-characters-panel");
+    if (wanted(c, "look-characters-randomized")) {
+        if (!click(&e, "Randomize")) fprintf(stderr, "klyto-screenshots: no Randomize\n");
+        wt_settle(&e, 200);
+        editor_capture(c, &e, "look-characters-randomized");
+    }
+    editor_close(&e);
+}
+
+static void shot_blender_animated(Ctx *c) {
+    Ed e;
+    if (!wt_editor(c, &e, "look-blender", "Main")) return;
+    select_guid(&e, SWING_DOOR_GUID);
+    kly_editor_run_command(e.ed, "edit.focus");
+    editor_frames(&e, 30);
+    editor_capture(c, &e, "look-blender-animated-entity");
+    editor_close(&e);
+}
+
+static void shot_anim_graphs_greeter(Ctx *c) {
+    Ed e;
+    if (!wt_editor(c, &e, "look-anim-graphs", "Main")) return;
+    kly_editor_show_panel(e.ed, "Anim Graphs", true);
+    editor_frames(&e, 3);
+    static const char *const moves[] = { "Anim Graphs", "Inspector" };
+    if (!wt_redock(c, &e, "look-anim-graphs", "Main", moves, 1)) return;
+    KlyEntity g = kly_entity_by_guid(kly_editor_ecs(e.ed), GREETER_GUID);
+    if (g) kly_editor_select(e.ed, g);
+    kly_editor_show_panel(e.ed, "Animation", true);
+    kly_editor_show_panel(e.ed, "Anim Graphs", true);
+    editor_frames(&e, 3);
+    if (!click(&e, "agraph.edit.anim/greeter.kgraph")) fprintf(stderr, "klyto-screenshots: no greeter graph Edit\n");
+    kly_editor_show_panel(e.ed, "Graph", true);
+    kly_editor_show_panel(e.ed, "Anim Graphs", true);
+    editor_frames(&e, 3);
+    click(&e, "agraph.compile");
+    wt_settle(&e, 10);
+    click(&e, "agraph.preview");
+    editor_frames(&e, 3);
+    kly_editor_anim_graph_param(e.ed, "near", 1.0f);
+    kly_editor_anim_graph_param(e.ed, "distance", 4.0f);
+    if (!kly_editor_run_command(e.ed, "anim.play")) kly_editor_anim_play(e.ed, true);
+    float ox = e.ed->vp.x + 4.0f, oy = e.ed->vp.y + 4.0f;
+    wt_wheel(&e, ox, oy, -1.0f);
+    wt_wheel(&e, ox, oy, -1.0f);
+    wt_middle_drag(&e, e.ed->vp.x + 200.0f, e.ed->vp.y + 200.0f, 330.0f, 170.0f);
+    editor_frames(&e, 60);
+    editor_capture(c, &e, "look-anim-graphs-greeter");
+    editor_close(&e);
+}
+
+static void shot_cutscenes_cameras(Ctx *c) {
+    Ed e;
+    if (!wt_editor(c, &e, "look-cameras", "Main")) return;
+    select_guid(&e, INTRO_CAMERA_GUID);
+    kly_editor_show_panel(e.ed, "Cameras", true);
+    EdAnim *a = ed_anim(e.ed);
+    if (a) a->cam.show_gizmos = true;
+    /* from behind the player start, under the ceiling */
+    wt_aim(&e, kly_v3(13.5f, 2.9f, 25.5f), kly_v3(18.5f, 1.6f, 17.5f));
+    editor_frames(&e, 4);
+    editor_capture(c, &e, "look-cutscenes-cameras");
+    editor_close(&e);
+}
+
+/* ---- the game's HUD ---- */
+
+static void key(KlyRuntime *rt, KlyKey k, bool down) {
+    KlyEvent ev = { .type = down ? KLY_EVENT_KEY_DOWN : KLY_EVENT_KEY_UP };
+    ev.key.key = k;
+    kly_runtime_feed_event(rt, &ev);
+}
+
+/* The HUD after the intro: Jac walks east from the hall's west side for
+ * about 1.5 s (the stamina bar drains while he moves), the frame is taken
+ * as he stops. */
+static void hud_capture(Ctx *c, const char *name) {
+    KlyRuntime *rt = wt_game(c);
+    if (!rt) { c->failed++; return; }
+    kly_runtime_run_ticks(rt, 360);
+    wt_place(rt, kly_v3(9.0f, 0.2f, 17.0f), -KLY_PI * 0.5f);
+    key(rt, KLY_KEY_W, true);
+    kly_runtime_run_ticks(rt, 90);
+    key(rt, KLY_KEY_W, false);
+    kly_runtime_run_ticks(rt, 1);
+    kly_runtime_ui_update(rt, 1.0f / 60.0f, 1280, 720);
+    wt_capture_still(c, rt, name, 1280, 720);
+    kly_runtime_destroy(rt);
+}
+
+static void shot_hud(Ctx *c) {
+    if (wanted(c, "look-hud-example")) hud_capture(c, "look-hud-example");
+    if (wanted(c, "look-hud-before")) hud_capture(c, "look-hud-before");
+}
+
+static const char hud_kui[] =
+    "box id=\"hud\" position=\"absolute\" left=16 top=16 padding=8 gap=4 direction=\"column\" {\n"
+    "    text id=\"health\" bind=\"player.JacVitals.health\" format=\"Health {0:.0}\"\n"
+    "    text id=\"deaths\" bind=\"player.JacVitals.deaths\" format=\"Deaths {0}\"\n"
+    "    box class=\"meter\" direction=\"row\" gap=8 align-items=\"center\" {\n"
+    "        text \"Stamina\" class=\"label\"\n"
+    "        slider id=\"stamina\" min=0 max=100 disabled=#true bind=\"player.Stamina.value\"\n"
+    "        text bind=\"player.Stamina.value\" format=\"{0:.0}\"\n"
+    "    }\n"
+    "    text \"Tired\" id=\"tired\" class=\"warning\" bind=\"player.Stamina.tired\" bind-prop=\"visible\"\n"
+    "    text \"You died\" id=\"dead\" class=\"warning\" bind=\"player.JacVitals.dead\" bind-prop=\"visible\"\n"
+    "    text \"Furniture and props: KayKit by Kay Lousberg (CC0), see CREDITS.md\" id=\"credits\" font-size=11 "
+    "color=\"#e8e0d0b0\"\n"
+    "}\n";
+
+static const char hud_kstyle[] =
+    "style \"#hud\" { background \"#10141cc0\"; radius 6 }\n"
+    "style \"text\" { color \"#e8e8e8\"; font-size 16 }\n"
+    "style \".label\" { color \"#b8c4d0\" }\n"
+    "style \".meter slider\" { width 160; accent \"#7ac77a\"; border-color \"#ffffff30\" }\n"
+    "style \".warning\" { color \"#ff7060\"; font-size 20 }\n";
+
+static bool put(const char *dir, const char *rel, const void *data, size_t size) {
+    char p[1300];
+    snprintf(p, sizeof p, "%s/%s", dir, rel);
+    return kly_fs_write(p, data, size);
+}
+
+/* The guide's stamina bar: its HUD and style sheet, and the snippet's
+ * Stamina module beside jac_game (on the example's copy; put back after). */
+static void shot_hud_after(Ctx *c) {
+    char p[1300];
+    size_t kui_n = 0, proj_n = 0, snip_n = 0;
+    snprintf(p, sizeof p, "%s/ui/hud.kui", c->example);
+    char *kui = kly_fs_read(p, &kui_n);
+    snprintf(p, sizeof p, "%s/project.kproj", c->example);
+    char *proj = kly_fs_read(p, &proj_n);
+    char *snip = kly_fs_read("docs/manual/snippets/look-hud-stamina.c", &snip_n);
+    if (!kui || !proj || !snip) {
+        fprintf(stderr, "klyto-screenshots: look-hud-after: can't read the example or the snippet\n");
+        c->failed++;
+    } else {
+        char *proj2 = kly_alloc(proj_n + 32);
+        memcpy(proj2, proj, proj_n);
+        size_t n2 = proj_n + (size_t)snprintf(proj2 + proj_n, 32, "module \"stamina\"\n");
+        bool ok = put(c->example, "ui/hud.kui", hud_kui, sizeof hud_kui - 1) &&
+                  put(c->example, "ui/hud.kstyle", hud_kstyle, sizeof hud_kstyle - 1) &&
+                  put(c->example, "src/stamina.c", snip, snip_n) && put(c->example, "project.kproj", proj2, n2);
+        kly_free(proj2);
+        if (ok) hud_capture(c, "look-hud-after");
+        else c->failed++;
+        put(c->example, "ui/hud.kui", kui, kui_n);
+        put(c->example, "project.kproj", proj, proj_n);
+        snprintf(p, sizeof p, "%s/ui/hud.kstyle", c->example);
+        kly_fs_remove(p);
+        snprintf(p, sizeof p, "%s/src/stamina.c", c->example);
+        kly_fs_remove(p);
+    }
+    kly_free(kui);
+    kly_free(proj);
+    kly_free(snip);
+}
+
+/* The second name of a pair: nothing to do when the first ran the shot. */
+static void shot_sky_on(Ctx *c) { if (!wanted(c, "look-sky-preview-off")) shot_sky_preview(c); }
+static void shot_characters_rand(Ctx *c) { if (!wanted(c, "look-characters-panel")) shot_characters(c); }
+static void shot_hud_before(Ctx *c) { if (!wanted(c, "look-hud-example")) shot_hud(c); }
+
+const Shot docs_look_shots[] = {
+    { "look-shader-inspector-material", shot_shader_inspector },
+    { "look-sky-preview-off", shot_sky_preview },
+    { "look-sky-preview-on", shot_sky_on },
+    { "look-characters-panel", shot_characters },
+    { "look-characters-randomized", shot_characters_rand },
+    { "look-blender-animated-entity", shot_blender_animated },
+    { "look-anim-graphs-greeter", shot_anim_graphs_greeter },
+    { "look-cutscenes-cameras", shot_cutscenes_cameras },
+    { "look-hud-example", shot_hud },
+    { "look-hud-before", shot_hud_before },
+    { "look-hud-after", shot_hud_after },
+    { NULL, NULL },
+};

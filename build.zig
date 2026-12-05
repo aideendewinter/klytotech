@@ -155,25 +155,74 @@ pub fn build(b: *std.Build) void {
         b.installArtifact(addApp(b, target, opts, eng, editor, app[0], &app[1], false));
     }
 
-    // ---- README screenshots: rendered offscreen into docs/images ----
-    const shots_step = b.step("screenshots", "Render the README screenshots into docs/images (tools/screenshots.sh also recompresses them)");
+    // ---- screenshots: the README's (docs/images) or the manual's
+    // (-Dshot-set=docs: docs/manual/images), rendered offscreen ----
+    const shots_step = b.step("screenshots", "Render the README screenshots into docs/images, or -Dshot-set=docs the manual's into docs/manual/images (tools/screenshots.sh also recompresses them)");
     {
         const mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
         mod.addIncludePath(b.path("include"));
         mod.addIncludePath(b.path("engine")); // the editor's viewport camera
-        mod.addCSourceFiles(.{ .files = &.{"apps/screenshots/main.c"}, .flags = cflags });
+        mod.addCSourceFiles(.{ .files = &.{
+            "apps/screenshots/main.c",            "apps/screenshots/docs_start.c",
+            "apps/screenshots/docs_walkthrough.c", "apps/screenshots/docs_worlds.c",
+            "apps/screenshots/docs_gameplay.c",    "apps/screenshots/docs_look.c",
+            "apps/screenshots/docs_ship.c",        "apps/screenshots/docs_hero.c",
+        }, .flags = cflags });
         mod.linkLibrary(editor);
         mod.linkLibrary(engine);
         media.use(mod);
         const exe = b.addExecutable(.{ .name = "klyto-screenshots", .root_module = mod });
         const run = b.addRunArtifact(exe);
         run.setCwd(b.path("."));
-        run.addArg(b.option([]const u8, "shots-dir", "Where `zig build screenshots` writes (default: docs/images)") orelse "docs/images");
-        if (b.option([]const u8, "shot", "Only this screenshot (`zig build screenshots`)")) |only| run.addArgs(&.{ "--only", only });
+        const set = b.option([]const u8, "shot-set", "readme (default) or docs: the manual's shots (`zig build screenshots`)") orelse "readme";
+        const docs_set = std.mem.eql(u8, set, "docs");
+        run.addArg(b.option([]const u8, "shots-dir", "Where `zig build screenshots` writes (default: docs/images, docs/manual/images for -Dshot-set=docs)") orelse
+            if (docs_set) "docs/manual/images" else "docs/images");
+        run.addArgs(&.{ "--set", set });
+        // shots with game modules (runtime_with .build_modules) build them with this zig (and include/: main.c)
+        run.setEnvironmentVariable("ZIG", b.graph.zig_exe);
+        if (b.option([]const u8, "shot", "Only these screenshots: names separated by commas, NAME* by prefix (`zig build screenshots`)")) |only| run.addArgs(&.{ "--only", only });
         if (b.option([]const u8, "shot-look", "Render one view instead: \"WORLD CELL_X EX EY EZ AX AY AZ\" (`zig build screenshots`)")) |v| run.addArgs(&.{ "--look", v });
         if (deps.slangc(b)) |sc| run.addPrefixedFileArg("--slangc=", sc);
         run.has_side_effects = true;
         shots_step.dependOn(&run.step);
+    }
+
+    // ---- documentation site: docs/manual -> HTML (tools/docs-site) ----
+    const docs_step = b.step("docs-site", "Build the documentation site from docs/manual (-Ddocs-out=DIR, -Ddocs-version=main)");
+    {
+        // libc only: it never needs the engine, a GPU or the dependencies
+        const mod = b.createModule(.{ .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true });
+        mod.addCSourceFiles(.{ .files = &.{"tools/docs-site/main.c"}, .flags = cflags });
+        const exe = b.addExecutable(.{ .name = "klyto-docs-site", .root_module = mod });
+        const run = b.addRunArtifact(exe);
+        run.setCwd(b.path("."));
+        run.addArgs(&.{ "--repo", "." });
+        run.addArgs(&.{ "--out", b.option([]const u8, "docs-out", "Where `zig build docs-site` writes (default: zig-out/docs)") orelse "zig-out/docs" });
+        run.addArgs(&.{ "--version", b.option([]const u8, "docs-version", "The docs version, a path segment (default: main)") orelse "main" });
+        if (b.option([]const u8, "docs-image-ext", "Image extension the pages reference (png; webp when the site converts them)")) |ext| run.addArgs(&.{ "--image-ext", ext });
+        if (b.option(bool, "docs-strict", "Fail on screenshots not captured yet") orelse false) run.addArg("--strict");
+        run.has_side_effects = true;
+        docs_step.dependOn(&run.step);
+    }
+
+    // ---- the manual's C snippets compile against the public headers ----
+    const snippets_step = b.step("docs-snippets", "Compile docs/manual/snippets/*.c against include/ with the engine's warnings");
+    {
+        const io = b.graph.io;
+        const snip_dir = b.pathJoin(&.{ if (b.root.sub_path.len > 0) b.root.sub_path else ".", "docs/manual/snippets" });
+        if (b.root.root_dir.handle.openDir(io, snip_dir, .{ .iterate = true })) |dir| {
+            defer dir.close(io);
+            var it = dir.iterate();
+            while (it.next(io) catch null) |entry| {
+                if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".c")) continue;
+                const mod = b.createModule(.{ .target = target, .optimize = .Debug, .link_libc = true });
+                mod.addIncludePath(b.path("include"));
+                mod.addCSourceFiles(.{ .files = &.{b.fmt("docs/manual/snippets/{s}", .{entry.name})}, .flags = cflags });
+                const obj = b.addObject(.{ .name = b.dupe(entry.name[0 .. entry.name.len - 2]), .root_module = mod });
+                snippets_step.dependOn(&obj.step);
+            }
+        } else |_| {}
     }
 
     // ---- benchmarks: bench/bench_<name>.c ----

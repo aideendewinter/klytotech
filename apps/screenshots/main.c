@@ -3,6 +3,10 @@
  *   klyto-screenshots OUT_DIR [--example DIR] [--only NAME] [--slangc=PATH]
  *                     [--look "WORLD CELL_X EX EY EZ AX AY AZ"]
  *
+ * --only takes names separated by commas, and NAME* matches by prefix.
+ * TMPDIR decides where the example is copied (TMPDIR/klyto-screenshots):
+ * give concurrent runs different ones.
+ *
  * --look renders one extra view instead of the README's: from the eye at
  * the target (zone-local metres in the zone at cell (CELL_X, 0, 0)), saved
  * as NAME.png (--only) or look.png; for reviewing art.
@@ -16,9 +20,13 @@
  * takes). `zig build screenshots` writes them to docs/images;
  * tools/screenshots.sh does that and keeps them small.
  *
+ * --set docs renders the manual's shots instead (docs/manual/images; the
+ * docs_*.c files, one per manual section, framed as images/WANTED-*.md
+ * describes them).
+ *
  * The editor shots set the viewport camera directly (editor internals):
  * this is a developer tool, built beside the tests. */
-#include "editor/ed_internal.h"
+#include "shots.h"
 #include "kly/anim.h"
 #include "kly/char_creator.h"
 #include "kly/character.h"
@@ -39,17 +47,20 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct Ctx {
-    const char *out;      /* output directory */
-    const char *look;     /* --look: one custom view */
-    const char *only;     /* one shot by name, NULL = all */
-    char example[1024];   /* the example's copy */
-    int failed;
-} Ctx;
+/* --only: names separated by commas; a name ending in '*' matches by prefix
+ * ("start-*,worlds-zones-map"). */
+bool wanted(const Ctx *c, const char *name) {
+    if (!c->only) return true;
+    for (const char *p = c->only; *p;) {
+        const char *end = strchr(p, ',');
+        size_t n = end ? (size_t)(end - p) : strlen(p);
+        if (n > 0 && p[n - 1] == '*' ? strncmp(name, p, n - 1) == 0 : strlen(name) == n && strncmp(name, p, n) == 0) return true;
+        p += n + (end ? 1 : 0);
+    }
+    return false;
+}
 
-static bool wanted(const Ctx *c, const char *name) { return !c->only || strcmp(c->only, name) == 0; }
-
-static void save(Ctx *c, const char *name, const uint8_t *px, uint32_t w, uint32_t h) {
+void save(Ctx *c, const char *name, const uint8_t *px, uint32_t w, uint32_t h) {
     char path[1200];
     snprintf(path, sizeof path, "%s/%s.png", c->out, name);
     /* opaque: the engine's alpha channel is not meant for display */
@@ -62,7 +73,7 @@ static void save(Ctx *c, const char *name, const uint8_t *px, uint32_t w, uint32
     if (!ok) c->failed++;
 }
 
-static void copy_tree(const char *src, const char *dst) {
+void copy_tree(const char *src, const char *dst) {
     kly_fs_mkdirs(dst);
     KlyPathList names = { 0 };
     if (!kly_fs_list(src, &names)) return;
@@ -87,9 +98,15 @@ static void copy_tree(const char *src, const char *dst) {
 
 /* ---- the runtime ---------------------------------------------------------------- */
 
-static KlyRuntime *runtime(Ctx *c) {
-    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = c->example, .workers = 3, .settings_path = "",
-                                                           .renderer = true, .cook_assets = true });
+KlyRuntime *runtime(Ctx *c) { return runtime_with(c, (KlyRuntimeDesc){ 0 }); }
+
+KlyRuntime *runtime_with(Ctx *c, KlyRuntimeDesc d) {
+    d.project_path = c->example;
+    d.workers = 3;
+    d.settings_path = "";
+    d.renderer = true;
+    d.cook_assets = true;
+    KlyRuntime *rt = kly_runtime_create(&d);
     if (rt && !kly_runtime_renderer(rt)) {
         fprintf(stderr, "klyto-screenshots: no Vulkan device\n");
         kly_runtime_destroy(rt);
@@ -106,7 +123,7 @@ static KlyRuntime *runtime(Ctx *c) {
 }
 
 /* An entity in zone `cell` of `world` (zone-local position). */
-static KlyEntity place(KlyRuntime *rt, const char *world, KlyIVec3 cell, KlyVec3 pos, KlyQuat rot) {
+KlyEntity place(KlyRuntime *rt, const char *world, KlyIVec3 cell, KlyVec3 pos, KlyQuat rot) {
     KlyEcs *ecs = kly_runtime_ecs(rt);
     KlyWorld *w = kly_runtime_world(rt, world);
     KlyEntity e = kly_entity_new(ecs);
@@ -117,7 +134,7 @@ static KlyEntity place(KlyRuntime *rt, const char *world, KlyIVec3 cell, KlyVec3
 }
 
 /* View 0 looks from `eye` at `at` (zone-local, both in that zone). */
-static KlyEntity look(KlyRuntime *rt, const char *world, KlyIVec3 cell, const char *name, KlyVec3 eye, KlyVec3 at, float fov) {
+KlyEntity look(KlyRuntime *rt, const char *world, KlyIVec3 cell, const char *name, KlyVec3 eye, KlyVec3 at, float fov) {
     KlyQuat rot = kly_quat_look_rotation(kly_v3_norm(kly_v3_sub(at, eye)), kly_v3(0, 1, 0));
     KlyEntity e = place(rt, world, cell, eye, rot);
     KlyEcs *ecs = kly_runtime_ecs(rt);
@@ -128,17 +145,17 @@ static KlyEntity look(KlyRuntime *rt, const char *world, KlyIVec3 cell, const ch
 }
 
 /* Starts in `world` (the player has no body and stays out of the way). */
-static void start_in(KlyRuntime *rt, const char *world, KlyIVec3 cell, KlyVec3 pos) {
+void start_in(KlyRuntime *rt, const char *world, KlyIVec3 cell, KlyVec3 pos) {
     kly_runtime_spawn_player(rt, &(KlyPlayerDesc){ .world = world, .zone = kly_zone_key(world, cell), .pos = pos,
                                                   .no_body = true });
     kly_runtime_settle(rt, 0);
 }
 
-static void start(KlyRuntime *rt, const char *world, KlyVec3 pos) { start_in(rt, world, kly_iv3(0, 0, 0), pos); }
+void start(KlyRuntime *rt, const char *world, KlyVec3 pos) { start_in(rt, world, kly_iv3(0, 0, 0), pos); }
 
 /* Ticks, waits for streaming, shaders and uploads, then renders a few
  * seconds of frames (HLOD bakes land, LOD cross-fades finish). */
-static void capture(Ctx *c, KlyRuntime *rt, const char *name, uint32_t w, uint32_t h, int ticks) {
+void capture(Ctx *c, KlyRuntime *rt, const char *name, uint32_t w, uint32_t h, int ticks) {
     uint8_t *px = kly_alloc((size_t)w * h * 4);
     kly_runtime_run_ticks(rt, (uint64_t)ticks);
     kly_runtime_settle(rt, 0);
@@ -381,7 +398,6 @@ static void person(int i, KlyCharacter *c) {
 /* A relaxed stance for the lineup: the creator's idle (breathing, a weight
  * shift) with the arms lowered from the rest pose's A-shape. Keyed like the
  * creator's pose clips (character frame, identity rests). */
-#define STAND_CLIP_ID 0x7374616e64ull
 
 static void rot_key(KlyClip *c, const char *bone, float t, KlyVec3 axis, float angle) {
     char path[96];
@@ -453,7 +469,7 @@ static bool review_clip(const char *pose, KlyClip *out) {
     return true;
 }
 
-static KlyEntity character(KlyRuntime *rt, int i, KlyVec3 pos, float yaw, uint64_t clip, float t) {
+KlyEntity character(KlyRuntime *rt, int i, KlyVec3 pos, float yaw, uint64_t clip, float t) {
     KlyEntity e = place(rt, "Outdoors", kly_iv3(0, 0, 0), pos, kly_quat_axis_angle(kly_v3(0, 1, 0), yaw));
     KlyEcs *ecs = kly_runtime_ecs(rt);
     KlyCharacter ch;
@@ -467,7 +483,7 @@ static KlyEntity character(KlyRuntime *rt, int i, KlyVec3 pos, float yaw, uint64
     return e;
 }
 
-static void pose_clips(KlyRuntime *rt) {
+void pose_clips(KlyRuntime *rt) {
     KlyAnimLibrary *lib = kly_runtime_anim_library(rt);
     for (int k = 0; k < KLY_CHAR_POSE_COUNT; ++k) {
         KlyClip clip;
@@ -542,9 +558,8 @@ static void shot_characters(Ctx *c) {
 
 /* ---- the editor ---------------------------------------------------------------- */
 
-typedef struct Ed { KlyRhi *rhi; KlyEditor *ed; uint32_t w, h; char cfg[1200]; } Ed;
 
-static bool editor_open(Ctx *c, Ed *e, const char *name, uint32_t w, uint32_t h) {
+bool editor_open(Ctx *c, Ed *e, const char *name, uint32_t w, uint32_t h) {
     memset(e, 0, sizeof *e);
     e->w = w, e->h = h;
     e->rhi = kly_editor_rhi_create(0, false);
@@ -561,11 +576,11 @@ static bool editor_open(Ctx *c, Ed *e, const char *name, uint32_t w, uint32_t h)
     return true;
 }
 
-static void editor_frames(Ed *e, int n) {
+void editor_frames(Ed *e, int n) {
     for (int i = 0; i < n; ++i) kly_editor_frame(e->ed, 1.0f / 60.0f, e->w, e->h);
 }
 
-static void editor_capture(Ctx *c, Ed *e, const char *name) {
+void editor_capture(Ctx *c, Ed *e, const char *name) {
     editor_frames(e, 4);
     kly_editor_wait_resident(e->ed);
     editor_frames(e, 2);
@@ -576,13 +591,13 @@ static void editor_capture(Ctx *c, Ed *e, const char *name) {
     kly_free(px);
 }
 
-static void editor_close(Ed *e) {
+void editor_close(Ed *e) {
     if (e->ed) kly_editor_destroy(e->ed);
     if (e->rhi) kly_editor_rhi_destroy(e->rhi);
 }
 
 /* Clicks a widget by its label (after a frame drew it). */
-static bool click(Ed *e, const char *label) {
+bool click(Ed *e, const char *label) {
     KlyEditorRect r;
     if (!kly_editor_ui_find(e->ed, label, &r)) return false;
     kly_editor_ui_click(e->ed, r.x + r.w * 0.5f, r.y + r.h * 0.5f, false);
@@ -590,13 +605,12 @@ static bool click(Ed *e, const char *label) {
     return true;
 }
 
-static void cam(Ed *e, KlyVec3 pos, float yaw, float pitch) {
+void cam(Ed *e, KlyVec3 pos, float yaw, float pitch) {
     e->ed->vp.cam.pos = pos;
     e->ed->vp.cam.yaw = yaw;
     e->ed->vp.cam.pitch = pitch;
 }
 
-#define GREETER_GUID 0x4a41430000000500ull /* examples/jac/gen_jac.c */
 
 /* The editor in the Entrance Hall: viewport, outliner, inspector, the
  * tilemap Build panel and the Zone Map. */
@@ -634,7 +648,6 @@ static void shot_shader_graph(Ctx *c) {
     editor_close(&e);
 }
 
-#define INTRO_DIRECTOR 5350631499571922435ull
 
 /* The intro cutscene's timeline, with its cameras in the viewport. */
 static void shot_timeline(Ctx *c) {
@@ -666,6 +679,8 @@ int main(int argc, char **argv) {
             example = argv[++i];
         } else if (strcmp(argv[i], "--look") == 0 && i + 1 < argc) {
             c.look = argv[++i];
+        } else if (strcmp(argv[i], "--set") == 0 && i + 1 < argc) {
+            c.set = argv[++i];
         } else if (strcmp(argv[i], "--only") == 0 && i + 1 < argc) {
             c.only = argv[++i];
         } else if (!c.out && argv[i][0] != '-') {
@@ -676,10 +691,19 @@ int main(int argc, char **argv) {
         }
     }
     if (!c.out) {
-        fprintf(stderr, "usage: klyto-screenshots OUT_DIR [--example DIR] [--only NAME] [--slangc=PATH] [--look VIEW]\n");
+        fprintf(stderr, "usage: klyto-screenshots OUT_DIR [--set readme|docs] [--example DIR] [--only NAME] [--slangc=PATH] [--look VIEW]\n");
         return 2;
     }
     kly_fs_mkdirs(c.out);
+    /* game modules (runtime_with .build_modules) build against this checkout's headers */
+    char inc[1200];
+    if (!getenv("KLY_INCLUDE_DIR") && kly_fs_exists("include/kly")) {
+#if defined(_WIN32)
+        if (_fullpath(inc, "include", sizeof inc)) _putenv_s("KLY_INCLUDE_DIR", inc);
+#else
+        if (realpath("include", inc)) setenv("KLY_INCLUDE_DIR", inc, 1);
+#endif
+    }
     /* a private copy of the example */
     const char *tmp = getenv("TMPDIR");
 #if defined(_WIN32)
@@ -696,9 +720,25 @@ int main(int argc, char **argv) {
         { "meadow", shot_meadow },             { "nature", shot_nature },             { "hall", shot_hall },  { "sky", shot_sky },  { "pond", shot_pond },                { "characters", shot_characters }, { "editor", shot_editor },
         { "shader-graph", shot_shader_graph }, { "timeline", shot_timeline },
     };
+    bool docs = c.set && strcmp(c.set, "docs") == 0;
+    if (c.set && !docs && strcmp(c.set, "readme") != 0) {
+        fprintf(stderr, "klyto-screenshots: unknown set %s (readme, docs)\n", c.set);
+        return 2;
+    }
     if (c.look) shot_look(&c);
-    for (size_t i = 0; i < sizeof shots / sizeof shots[0] && !c.look; ++i)
+    for (size_t i = 0; i < sizeof shots / sizeof shots[0] && !c.look && !docs; ++i)
         if (wanted(&c, shots[i].name)) shots[i].fn(&c);
+    /* the manual's shots (docs/manual/images), one table per section */
+    const Shot *sets[] = { docs_start_shots, docs_walkthrough_shots, docs_worlds_shots,
+                           docs_gameplay_shots, docs_look_shots, docs_ship_shots, docs_hero_shots };
+    int ran = 0;
+    for (size_t k = 0; k < sizeof sets / sizeof sets[0] && docs && !c.look; ++k)
+        for (const Shot *s = sets[k]; s->name; ++s)
+            if (wanted(&c, s->name)) { s->fn(&c); ran++; }
+    if (docs && c.only && !ran) {
+        fprintf(stderr, "klyto-screenshots: no docs shot named %s\n", c.only);
+        c.failed++;
+    }
     kly_fs_remove_tree(c.example);
     return c.failed ? 1 : 0;
 }
