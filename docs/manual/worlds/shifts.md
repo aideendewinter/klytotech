@@ -111,6 +111,14 @@ reaches the next (linear, step or smooth); **+ Key** adds one. Shape it to
 ease in, hold, or snap. **+ strength** adds a curve the composite uses for
 its own parameter.
 
+### Shake the camera (optional)
+**+ shake** adds a camera shake curve: 0 is still, 1 a strong shake. Key
+it up early in the blend and back to 0 by the end. **+ fov** adds a curve
+of degrees added to the camera's field of view: a negative dip pulls the
+view in. The game applies both to the player's camera during the shift;
+the viewport preview doesn't. The shake is the same on every run, so a
+replay shows it the same way.
+
 ### Tint the spirit side
 Under **Post (per world)**, press **+ Post**, pick **Spirit** as
 **World**, and set **Desaturate** `0.6` and a pale blue **Tint**. While
@@ -131,9 +139,14 @@ The Effects panel on fx/shift_death.kfx: the effect picker, Preview in viewport 
 caption: The Effects panel, previewing the death shift's dissolve halfway through.
 :::
 
-**Cues** are names fired once when the blend passes their time (0 to 1):
-your scripts receive them in their `on_shift` callback, to play a sound or
-start a particle burst at the right moment.
+**Cues** fire once when the blend passes their time (0 to 1). **+ Cue**
+adds one, starting with `sfx/` for you to finish. A cue that names a sound
+in your project's `assets/` folder plays it: `sfx/shift_whoosh` plays
+`assets/sfx/shift_whoosh.wav` (or `.ogg`, `.mp3`, `.flac`), and so does
+the full name with its extension. Every cue, sound or not, also reaches
+your scripts' `on_shift` callback, so a cue such as `burst` can start a
+particle effect at the right moment. Cues aren't played in the viewport
+preview.
 
 ## Shift with a key
 
@@ -189,13 +202,6 @@ the same ticks, and a game saved mid-shift resumes mid-shift.
   `assets/` that blends the two views. See
   [Shader-graph materials](look/shader-graphs) for shaders in Klytotech.
 
-:::warn
-**Camera curves aren't applied yet.** The **shake** and **fov** curves are
-saved and previewed in the curve list, but the game doesn't move the
-camera with them yet. Cues reach your scripts; the engine doesn't play
-sounds for them on its own.
-:::
-
 ## Troubleshooting
 
 | You see | What to do |
@@ -205,6 +211,7 @@ sounds for them on its own.
 | *shift: ... keeps the position only between worlds with the same cell size; give a target* in the Console | Same-place shifts need paired worlds. Use `kly_shift_to` with a zone and a spot. |
 | *shift: entity ... is already shifting* | One shift at a time per object: wait for `kly_shift_done`, as the script does. |
 | *shift: effect ... not found; using crossfade* | The effect's path is wrong or the file has an error; open it in the Effects panel. |
+| A cue plays no sound | The name doesn't match a sound's path under `assets/` (without `assets/`, with or without the extension). Check it in the **Assets** panel. |
 | The shift never starts | The destination spot has no zone in the other world, so it never loads. Pick a spot inside a zone. |
 
 ## Next

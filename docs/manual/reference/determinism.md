@@ -147,9 +147,9 @@ prints:
 replay verified: 1832 ticks
 ```
 
-A divergence exits with code 2 and names the first tick, component and
-entity where the state differs; the component named is usually the
-script that broke a rule:
+A divergence exits with code 2 (code 3 is a game build that can't start
+at all) and names the first tick, component and entity where the state
+differs; the component named is usually the script that broke a rule:
 
 ```text
 klyto-player: replay diverged at tick TICK: COMPONENT of entity GUID (expected HASH, got HASH)

@@ -38,8 +38,9 @@ MyGame/
   shaders/                           custom shader code (shift composites)
   ui/hud.kui, ui/*.kstyle            the game's HUD and its styles
   ui/fonts/                          fonts for the game UI
-  CREDITS.md, LICENSE                your credits and licence, shipped with the game
-  settings.user                      graphics settings while testing (not committed)
+  CREDITS.md, LICENSE, NOTICE*       your credits, licence and notices, shipped with the game
+  settings.default                   the game's default settings, shipped with the game
+  settings.user                      settings of klyto-player runs of the project (not committed)
   .klyto/                            generated: cooked assets, builds, editor layout
 ```
 
@@ -69,7 +70,8 @@ and `.klyto`; the first script you add creates `scripts/`.
 | `.kfx` | **Effects** panel |
 | `.kui`, `.kstyle` | **UI Layout** panel |
 | `scripts/*.c`, `scripts/*.h` | You, in the **Code** panel (**Add Component > New Script...**, **File > New Script...**) |
-| `settings.user` | The game's options screen |
+| `settings.user` | The game's options screen, whenever a setting changes and when the game exits |
+| `settings.default` | You: a `settings.user` copied and renamed (see [Settings and performance](ship/performance#ship-your-own-defaults)) |
 | save files, recordings | The game (`klyto-player --save`, `--record`) |
 
 ## project.kproj {#kproj}
@@ -665,8 +667,8 @@ camera {
 | `duration S` | Seconds, when the shift doesn't give its own. |
 | `curve "t" { key TIME VALUE interp= }` | The blend's progress over the effect (time and value 0..1; `interp` `linear`, `step` or `smooth`, for the segment after the key). Without it, linear. Other curves are extra parameters for a custom composite, in order (up to 4). |
 | `post WORLD desaturate= distortion= { tint R G B }` | A post effect on one world's view during the blend, scaled by the blend: the destination's grows from 0, the source's fades out. Up to 4. |
-| `cue NAME at=` | A sound (or event name) fired once when the blend passes `at` (0..1). Up to 8. |
-| `camera { shake { keys }; fov { keys } }` | Camera shake strength and degrees added to the field of view over the blend. |
+| `cue NAME at=` | Fired once when the blend passes `at` (0..1); up to 8. NAME is looked up as an audio asset's path under `assets/`, as written, then with `.wav`, `.ogg`, `.mp3` and `.flac` added: a match plays that sound. Every cue also reaches scripts' `on_shift` (`KLY_SHIFT_EVENT_CUE`), matched or not. |
+| `camera { shake { keys }; fov { keys } }` | Camera shake strength (1 turns the view by up to about 1.5 degrees, from noise over game time: the same every run) and degrees added to the field of view over the blend, applied to the game's camera. |
 
 A custom composite is `NAME.slang` next to the effect, in `shaders/` or
 in `assets/`, compiled when the effect is cooked; a game build ships the
@@ -743,9 +745,11 @@ compiled into the game is in
 ## settings.user {#settings-user}
 
 The player's graphics, audio and input settings: the quality preset and
-every value that differs from it, sorted by key. Written by the game's
-options screen; while you test it lives in the project folder (not
-committed), in a game build in the player's config folder.
+every value that differs from it, sorted by key. The game writes it
+whenever a setting changes (the options screen, a script) and when it
+exits. A game build keeps it in the player's config folder; `klyto-player`
+run on the project keeps it in the project folder (not committed). Play in
+the editor neither reads nor writes it.
 
 ```kdl
 settings version=1 preset="high"
@@ -754,6 +758,11 @@ render.shadows.quality "medium"
 
 Choices are stored by option name, so reordering options never changes
 a saved setting.
+
+`settings.default`, at the root of the project, has the same format: the
+game's own defaults, read before the player's `settings.user` (and by
+Play in the editor). A game build ships it in `data/`; it never ships a
+`settings.user`.
 
 ## Saves and recordings {#saves}
 

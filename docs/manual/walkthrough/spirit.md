@@ -57,7 +57,9 @@ and the engine keeps the partner ready so a shift is instant.
    `Spirit`, **Desaturate** to `0.6`, **Distortion** to `0.1` and **Tint**
    to `0.6`, `0.7`, `1`: washed out, wavy and cold.
 5. Click **Cue** and name it `sfx/shift_whoosh`, at `0` seconds. A cue is
-   a named moment a game can hook a sound or event to.
+   a named moment in the shift: it plays the sound of that name if your
+   project has one (`assets/sfx/shift_whoosh.wav`, for example), and
+   scripts hear about it either way.
 6. Click **Save**. Click **Preview** to watch it over the viewport.
 
 ## Where Jac dies

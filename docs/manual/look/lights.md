@@ -50,17 +50,20 @@ Click `hall_lamp_2` in the **Outliner** and press **F** to frame it. The
 viewport draws the light's range as three circles (10 m), and the
 **Inspector** shows its **Transform**, **Light** and **Static Mesh**.
 
-### Press Play to see it lit
-The editor's viewport is lit by the sun and sky only: it shows where
-lights are, but not their light. Press **Play > Play** (F5). The game
-runs in the viewport with the lamps lit, the sitting-room lamp casting
-soft shadows from the furniture.
+The viewport is lit the way the game is: the lamps light the room, and
+the sitting-room lamp casts soft shadows from the furniture. To see the
+room by the sky alone, untick **Light the viewport with the scene's
+lights** in the **Environment** panel.
 
 ### Change the lamp
-Stop the game (**Play > Stop**, Shift+F5). In the Inspector, set the
-lamp's **Intensity** to 30 and its **Color** to a cooler white. Press F5
-again: the sitting room is brighter and whiter. **Edit > Undo** (Ctrl+Z)
-takes each change back.
+In the Inspector, set the lamp's **Intensity** to 30 and its **Color** to
+a cooler white. The sitting room turns brighter and whiter as you drag.
+**Edit > Undo** (Ctrl+Z) takes each change back.
+
+### Change it while the game runs
+Press **Play > Play** (F5) and keep the lamp selected. Change its
+**Intensity** again: the running game takes the new value at once. Stop
+the game (**Play > Stop**, Shift+F5); your change stays in the editor.
 :::
 
 :::shot look-lights-selected
@@ -107,7 +110,8 @@ Angle** to 35, pick a warm **Color**, and tick **Shadows**.
 ### Point it down
 A selected spot light draws its cone in the viewport. It points along the
 entity's forward axis, which is level at first. Switch to the rotate
-gizmo (**E**) and turn the entity until the cone points at the floor.
+gizmo (**E**) and turn the entity until the cone points at the floor. The
+pool of light follows in the viewport as you turn it.
 
 ### Give it a lamp (optional)
 Drag `kit/lamp.gltf` from the **Assets** panel into the viewport and move
@@ -116,8 +120,8 @@ pick the lamp in its **Asset** field. Keep the light below the shade, or
 the shade blocks it.
 
 ### Save and play
-Save (Ctrl+S) and press F5. A pool of warm light falls on the floor, with
-sharp shadows from what stands under it.
+Save (Ctrl+S) and press F5. In the game too, a pool of warm light falls on
+the floor, with sharp shadows from what stands under it.
 :::
 
 ## Shadows
@@ -186,8 +190,10 @@ Press F5. The lamp flickers.
 
 ## Troubleshooting
 
-**The lamp doesn't light anything in the editor.** The viewport shows a
-light's marker, not its light. Press Play (F5) to see lights.
+**The lamp doesn't light anything in the editor.** Check that **Light
+the viewport with the scene's lights** is ticked in the **Environment**
+panel, and that the lamp's zone is in the world you are viewing: the
+viewport, like the game, lights a world with its own lamps only.
 
 **A light has no shadows.** Check, in order: **Shadows** is ticked; the
 player's shadow quality is Medium or better; the shadow budget isn't

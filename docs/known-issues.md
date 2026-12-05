@@ -19,8 +19,6 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 - Auto exposure meters the sky with the scene (the 40th to 95th
   percentile of the whole image), so a bright sky darkens the ground; the
   example's worlds compensate with their environment's exposure.
-- The editor previews a world's grade without its LUT (the game's LUT
-  images are loaded by the runtime only).
 - Foliage (`engine/terrain/terrain_render.c`, `shaders/terrain.slang`):
   types drawn with a shader-graph material move only by their material's
   offset (no built-in wind) and switch levels of detail at the band edges

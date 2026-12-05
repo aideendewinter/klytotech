@@ -49,6 +49,7 @@ builds/Jacs-First-Session-0.1.0-x86_64-windows/
   data/
     build.kdl                what this build is (below)
     project.kproj, input.kdl, links.klinks, worlds/, tilesets/, ui/ ...
+    settings.default         your game's default settings, if the project has them
     assets/                  assets without an importer (.kanim, .kspline, .ktimeline, .kfx), as they are
     assets.kidx              the asset index
     cooked/                  cooked assets and the character base
@@ -84,9 +85,10 @@ builds/Jacs-First-Session-0.1.0-x86_64-windows.zip    with Zip ticked (--zip)
 Players start the executable. It finds `data/build.kdl` next to itself and
 checks the build first: if the manifest is for another system, or a
 module or cooked file is missing, it says what is wrong in a message box
-instead of starting. The game keeps its players' settings in their
-config folder (`%APPDATA%\<Game>\settings.user`,
-`~/.config/<Game>/settings.user`), never next to the game.
+instead of starting (and exits with code 3). The game keeps its players'
+settings in their config folder (`%APPDATA%\<Game>\settings.user`,
+`~/.config/<Game>/settings.user`), never next to the game, starting from
+`data/settings.default` and saving whenever they change.
 
 ### build.kdl {#build-kdl}
 
@@ -122,6 +124,9 @@ licenses/
                               Vulkan Memory Allocator, meshoptimizer, cgltf, stb,
                               miniaudio, FreeType, HarfBuzz, SheenBidi, and
                               Inter, the default UI font (SIL OFL 1.1)
+  third-party/freetype-FTL.txt   the FreeType Project License, FreeType's terms here
+  third-party/msdfgen.txt     msdfgen's (MIT), ported into the text renderer
+  third-party/mingw-w64.txt   the mingw-w64 runtime's, linked into Windows builds
   project/                    your CREDITS*, LICENSE* and NOTICE* files
 ```
 
