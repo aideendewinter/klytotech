@@ -51,7 +51,9 @@
  * (kly/portal_render.h): the same planning, budgets, oblique views and
  * composite, each view showing the zones the viewport drew this frame
  * from the virtual camera, lit like the viewport. A portal into another
- * world shows the fallback colour (the editor loads one world).
+ * world shows that world's zone, which the editor loads read-only for it
+ * (ed_portal_foreign_zones; EdSceneZone.world): its meshes are cooked like
+ * the active world's and drawn only in the views through the portal.
  *
  * Thumbnails (Assets panel): a model is rendered on its own through the
  * same FULL path into a small view; an image is uploaded through the
@@ -137,10 +139,13 @@ typedef struct EdLut {
     bool dead;           /* replaced by a newer cook */
 } EdLut;
 
-/* A zone drawn this frame, its origin relative to the active zone. */
+/* A zone drawn this frame, its origin relative to the active zone (for
+ * another world's zone: relative to its base cell in that world). */
 typedef struct DrawnZone {
     KlyRenderZone *zone;
     KlyVec3 offset;
+    KlyWorld *world;   /* NULL: the active world */
+    KlyIVec3 base;
 } DrawnZone;
 
 struct EdSceneGpu {
@@ -247,8 +252,9 @@ static void make_cube(EdSceneGpu *s) {
 static bool portal_scene(void *user, const KlyPortalSceneRequest *req, KlyRenderView *view) {
     EdSceneGpu *s = user;
     const EdScene *scene = s->portal_scene;
-    if (!scene || !s->portal_main || req->world != scene->world) return false;
-    KlyIVec3 cs = kly_world_cell_size(scene->world);
+    if (!scene || !s->portal_main || !req->world) return false;
+    bool other = req->world != scene->world;
+    KlyIVec3 cs = kly_world_cell_size(req->world);
     KlyVec3 cam = kly_v3_add(kly_portal_rebase(cs, req->camera_cell, scene->anchor), req->camera_local);
     *view = *s->portal_main;
     view->history = NULL;
@@ -257,10 +263,21 @@ static bool portal_scene(void *user, const KlyPortalSceneRequest *req, KlyRender
     view->camera_motion = kly_v3(0, 0, 0);
     if (req->reduced) view->flags |= KLY_VIEW_REDUCED;
     kly_vec_clear(&s->portal_zones);
-    kly_vec_foreach(DrawnZone, d, &s->drawn) kly_vec_push(&s->portal_zones, ((KlyViewZone){ d->zone, kly_v3_sub(d->offset, cam) }));
+    kly_vec_foreach(DrawnZone, d, &s->drawn) {
+        if (d->world != (other ? req->world : NULL)) continue;
+        /* another world's zones sit relative to their own base cell */
+        KlyVec3 c = other ? kly_v3_add(kly_portal_rebase(cs, req->camera_cell, d->base), req->camera_local) : cam;
+        kly_vec_push(&s->portal_zones, ((KlyViewZone){ d->zone, kly_v3_sub(d->offset, c) }));
+    }
     view->zones = s->portal_zones.data;
     view->zone_count = s->portal_zones.len;
     kly_vec_clear(&s->portal_lights);
+    if (other) { /* the viewport's lights belong to the active world */
+        view->lights = NULL;
+        view->light_count = 0;
+        view->probes = NULL;
+        return true;
+    }
     for (uint32_t i = 0; i < scene->lights.len && s->portal_lights.len < 64; i++) {
         KlyRenderLight l = scene->lights.data[i].light;
         if (kly_v3_dist(l.position, cam) - l.range > 250.0f) continue;
@@ -795,7 +812,7 @@ static KlyRgTexture add_tiers(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *s
     TierPass *t = KLY_NEW(TierPass);
     for (uint32_t i = 0; i < scene->zones.len && t->count < ED_TIER_MAX_ZONES; i++) {
         const EdSceneZone *z = &scene->zones.data[i];
-        if (z->tier != KLY_EDITOR_TIER_FULL && z->tier != KLY_EDITOR_TIER_LOD) continue;
+        if (z->world || (z->tier != KLY_EDITOR_TIER_FULL && z->tier != KLY_EDITOR_TIER_LOD)) continue;
         KlyVec3 o = kly_v3_sub(z->offset, scene->cam_pos);
         /* a hair inside the core, so the shared face belongs to the active zone */
         KlyVec3 mn = kly_v3_add(kly_v3_add(z->core.min, o), kly_v3(0.01f, -0.05f, 0.01f));
@@ -1126,10 +1143,12 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
         }
         KlyRenderZone *dm = ready ? c->meshes : c->old_meshes, *db = ready ? c->boxes : c->old_boxes;
         KlyVec3 offset = kly_v3_sub(z->offset, scene->cam_pos);
-        if (dm) kly_vec_push(&vz, ((KlyViewZone){ dm, offset }));
-        if (db) kly_vec_push(&vz, ((KlyViewZone){ db, offset }));
-        if (dm) kly_vec_push(&s->drawn, ((DrawnZone){ dm, z->offset }));
-        if (db) kly_vec_push(&s->drawn, ((DrawnZone){ db, z->offset }));
+        if (!z->world) { /* another world's zone shows through its portals only */
+            if (dm) kly_vec_push(&vz, ((KlyViewZone){ dm, offset }));
+            if (db) kly_vec_push(&vz, ((KlyViewZone){ db, offset }));
+        }
+        if (dm) kly_vec_push(&s->drawn, ((DrawnZone){ dm, z->offset, z->world, z->base }));
+        if (db) kly_vec_push(&s->drawn, ((DrawnZone){ db, z->offset, z->world, z->base }));
     }
     kly_vec_free(&inst);
     kly_vec_free(&boxes);

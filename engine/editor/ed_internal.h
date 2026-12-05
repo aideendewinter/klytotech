@@ -176,6 +176,10 @@ typedef struct EdResident {
     bool hlod_stale;
     uint32_t hlod_triangles;   /* last bake */
     float hlod_error;
+    /* a zone of another world, loaded read-only so a portal of the active
+     * world can show it (ed_portal_foreign_zones): never edited, drawn
+     * only through its portal */
+    bool foreign;
 } EdResident;
 
 /* A zone file to delete at the next save if its zone is still gone
@@ -204,6 +208,7 @@ typedef struct EdZoneState {
     int cell_tool;                 /* EdCellTool */
     KlyVec(KlyIVec3) marked;       /* cells marked to split off */
     KlyVec(EdGoneZone) gone;
+    uint64_t foreign_seen;         /* hash of the foreign zones the last refresh loaded */
 } EdZoneState;
 
 void ed_zones_init(KlyEditor *ed);
@@ -374,6 +379,11 @@ void ed_portal_links(KlyEditor *ed, EdPortalLinkVec *out);
  * runtime's kly_portal_surfaces (GUID order). */
 typedef KlyVec(KlyPortalSurface) EdPortalSurfaceVec;
 void ed_portal_surfaces(KlyEditor *ed, EdPortalSurfaceVec *out);
+/* Zones of other worlds that linked portals of the active world's
+ * resident zones open onto (their zone keys, sorted): the editor loads
+ * them read-only for the portal views, as the game streams them in. */
+typedef KlyVec(KlyZoneKey) EdZoneKeyVec;
+void ed_portal_foreign_zones(KlyEditor *ed, EdZoneKeyVec *out);
 /* "name (World / Zone)" of a portal of the project. */
 const char *ed_portal_label(KlyEditor *ed, uint64_t guid, char *buf, size_t cap);
 /* The link tool: armed, the next portal clicked is linked. */
@@ -611,7 +621,12 @@ typedef struct EdSceneZone {
     KlyZoneKey key;
     uint32_t revision;
     uint8_t tier;
-    KlyVec3 offset;        /* origin relative to the active zone */
+    /* NULL: the active world's. Else another world's zone, drawn only in
+     * the views through portals into it, its offset relative to `base` (a
+     * cell of that world) */
+    KlyWorld *world;
+    KlyIVec3 base;
+    KlyVec3 offset;        /* origin relative to the active zone (or base) */
     KlyAabb core;          /* zone-local core bounds (tier visuals) */
     uint32_t first_box, box_count;
     uint32_t first_mesh, mesh_count;

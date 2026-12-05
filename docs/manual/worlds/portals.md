@@ -62,9 +62,10 @@ caption: A linked portal: its label in the viewport, its edge on the Zone Map an
 :::
 
 The viewport draws the view through a linked portal the way the game
-does, when both ends are in the world you are editing. A portal into
-another world (like this one) shows a flat colour there; to see through
-it, press **Look through** or **Play**.
+does. For a portal into another world (like this one) the editor loads the
+zone on the other side for the view, read-only: you see its rooms and
+props, lit like the scene you are in, without that world's terrain. To
+edit it, press **Look through**.
 
 ## Add a portal pair
 

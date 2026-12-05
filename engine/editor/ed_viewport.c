@@ -29,6 +29,7 @@
 #include "kly/editor_tools.h"
 #include "kly/editor_undo.h"
 #include "kly/log.h"
+#include "kly/portal.h"
 #include "kly/runtime.h"
 #include "kly/world.h"
 
@@ -249,6 +250,55 @@ static void scene_light_env(KlyEditor *ed, KlyEntity e, KlyMat4 full, KlyVec3 of
     kly_vec_push(&ed->scene.lights, ((EdSceneLight){ kly_entity_guid(ed->ecs, e), rl }));
 }
 
+/* Zones of other worlds the active world's portals open onto (loaded
+ * read-only, ed_portal_foreign_zones): their meshes and boxes, drawn only
+ * in the views through those portals. Not pickable, not lit by their own
+ * lights (the portal views are lit like the viewport). */
+static void extract_foreign(KlyEditor *ed, EdScene *s) {
+    KlyWorld *w = ed->zones.world;
+    kly_vec_foreach(EdResident, r, &ed->zones.resident) {
+        KlyWorld *rw = NULL;
+        if (!r->foreign || !r->loaded || !kly_project_zone_resolve(ed->project, r->key, &rw) || !rw || rw == w) continue;
+        EdSceneZone z = { .key = r->key, .revision = r->revision, .tier = KLY_EDITOR_TIER_FULL, .world = rw,
+                          .base = r->anchor, .offset = kly_v3(0, 0, 0), .first_box = s->boxes.len,
+                          .first_mesh = s->meshes.len, .core = kly_world_zone_bounds(rw, r->key, KLY_REGION_CORE) };
+        KlyEntity zent = kly_world_zone_entity(rw, r->key);
+        KlyQuery *q = kly_query_new(ed->ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(KlyTransform), KLY_ACCESS_READ },
+                                                                        { kly_pair(KLY_ID(InZone), zent), KLY_ACCESS_NONE } } });
+        for (KlyIter it = kly_query_iter(ed->ecs, q); kly_query_next(&it);) {
+            const KlyTransform *t = kly_field(&it, KlyTransform, 0);
+            for (uint32_t i = 0; i < it.count; i++) {
+                KlyEntity e = it.entities[i];
+                const KlyEditorProxy *px = kly_get(ed->ecs, e, KlyEditorProxy);
+                if (px && px->hidden) continue;
+                KlyMat4 m = kly_transform_matrix(t[i]), full = m;
+                KlyEntity parent = kly_target(ed->ecs, e, KLY_ID(ChildOf), 0);
+                for (int d = 0; parent && d < 16; d++) {
+                    const KlyTransform *pt = kly_get(ed->ecs, parent, KlyTransform);
+                    if (pt) {
+                        full = kly_mat4_mul(kly_transform_matrix(*pt), full);
+                        KlyTransform pr = *pt;
+                        pr.scale = kly_v3(1, 1, 1);
+                        m = kly_mat4_mul(kly_transform_matrix(pr), m);
+                    }
+                    parent = kly_target(ed->ecs, parent, KLY_ID(ChildOf), 0);
+                }
+                uint32_t c = entity_color(ed, e);
+                const KlyStaticMesh *sm = kly_get(ed->ecs, e, KlyStaticMesh);
+                if (sm && sm->asset)
+                    kly_vec_push(&s->meshes, ((EdSceneMesh){ .model = sm->asset, .mesh = sm->mesh, .transform = full, .proxy = m,
+                                                             .proxy_color = c, .zone = s->zones.len, .material = sm->material }));
+                else if (!kly_has(ed->ecs, e, KlySkinnedMesh) && !kly_has(ed->ecs, e, KlyPortal))
+                    kly_vec_push(&s->boxes, ((EdSceneBox){ .model = m, .color = c, .zone = s->zones.len }));
+            }
+        }
+        kly_query_free(ed->ecs, q);
+        z.box_count = s->boxes.len - z.first_box;
+        z.mesh_count = s->meshes.len - z.first_mesh;
+        kly_vec_push(&s->zones, z);
+    }
+}
+
 static void extract(KlyEditor *ed) {
     EdScene *s = &ed->scene;
     kly_vec_clear(&s->zones);
@@ -360,6 +410,7 @@ static void extract(KlyEditor *ed) {
         z.mesh_count = s->meshes.len - z.first_mesh;
         kly_vec_push(&s->zones, z);
     }
+    extract_foreign(ed, s);
     ed_build_scene(ed, s);
     s->terrain = ed_terrain_current(ed);
     kly_environment_read(kly_kdl_child(&kly_world_extras(w)->root, "environment"), &s->environment);
