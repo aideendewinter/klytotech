@@ -43,6 +43,7 @@ bool ed_anim_key_field(KlyEditor *ed, KlyEntity e, const char *comp, const char 
 #include "kly/fs.h"
 #include "kly/editor_modules.h"
 #include "kly/module.h"
+#include "kly/physics.h"
 #include "kly/graph.h"
 #include "kly/world.h"
 
@@ -786,6 +787,19 @@ static bool new_script_menu(KlyEditor *ed, KlyEntity e) {
     return true;
 }
 
+/* What Add Component starts a component with, where zero isn't a useful
+ * start (zero stays the value of a field a file leaves out, so the
+ * component's own default can't change): a rigid body falls with gravity
+ * and may sleep. NULL: zeroed. */
+static const void *added_value(KlyId id) {
+    static KlyRigidBody body;
+    if (id == KLY_ID(KlyRigidBody)) {
+        body = (KlyRigidBody){ .gravity_factor = 1.0f, .allow_sleeping = true };
+        return &body;
+    }
+    return NULL;
+}
+
 static void add_component_menu(KlyEditor *ed, KlyEntity e) {
     bool clicked = kui_button(KUI_ICON_PLUS " Add Component");
     ed_kui_anchor("inspector.add_component");
@@ -834,7 +848,7 @@ static void add_component_menu(KlyEditor *ed, KlyEntity e) {
             ed_component_display_name(t->name, shown, sizeof shown);
             snprintf(label, sizeof label, "%s##%s", shown, t->name);
             if (igMenuItem_Bool(label, NULL, false, true)) {
-                kly_undo_add_component(ed->undo, e, id, NULL);
+                kly_undo_add_component(ed->undo, e, id, added_value(id));
                 ed_zones_mark_dirty(ed, ed->zones.active);
             }
             ed_kui_anchor(t->name);

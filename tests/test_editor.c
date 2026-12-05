@@ -227,6 +227,31 @@ KLY_TEST(editor_inspector_enum_fields_by_name) {
     edt_fini(&t);
 }
 
+/* Add Component > Rigid Body starts a body that falls and may sleep (a
+ * zeroed one floated: gravity_factor 0). */
+KLY_TEST(editor_add_component_rigid_body_starts_with_gravity) {
+    EdT t;
+    edt_init(&t, "add_rigid_body", 1280, 1400, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Bodies", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyEntity e = kly_editor_create_entity(t.ed, "Crate", kly_v3(4, 1, 4));
+    KLY_REQUIRE(e);
+    kly_editor_select(t.ed, e);
+    kly_editor_show_panel(t.ed, "Inspector", true);
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "inspector.add_component", false));
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "KlyRigidBody", false));
+    edt_frames(&t, 3);
+    const KlyRigidBody *rb = kly_get(ecs, e, KlyRigidBody);
+    KLY_REQUIRE(rb != NULL);
+    KLY_EXPECT_NEAR(rb->gravity_factor, 1.0, 0.0);
+    KLY_EXPECT(rb->allow_sleeping);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT(!kly_has(ecs, e, KlyRigidBody));
+    edt_fini(&t);
+}
+
 KLY_TEST(editor_build_panel_tools_resolve_locally) {
     EdT t;
     edt_init(&t, "build", 1280, 800, true);
