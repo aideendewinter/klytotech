@@ -837,6 +837,17 @@ typedef struct EdKuiKeySlot {
     char anchor[160];
 } EdKuiKeySlot;
 extern EdKuiKeySlot ed_kui_key;
+/* What the next kui_prop_label shows instead of its label (the label stays
+ * the widget's id and anchor), with tooltip on hover: the inspector's
+ * friendly field names over the raw ones. NULL clears it. take: returns
+ * and clears it (rows that draw no kui_prop_label: tree nodes). */
+void ed_kui_next_display(const char *text, const char *tooltip);
+bool ed_kui_take_display(char *out, size_t cap);
+/* Display names: a component's ("KlyRigidBody" -> "Rigid Body", a script's
+ * "JacDoor" -> "Jac Door") and a field's (its KLY_DISPLAY name, else
+ * "half_extents" -> "Half Extents"). */
+void ed_component_display_name(const char *raw, char *out, size_t cap);
+void ed_field_display_name(const KlyFieldDesc *f, const char *raw, char *out, size_t cap);
 
 /* ---- console ---- */
 

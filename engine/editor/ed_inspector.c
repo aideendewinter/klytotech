@@ -498,8 +498,12 @@ static bool draw_struct_fields(DrawCtx *c, const KlyTypeDesc *t, void *base) {
                 pin_driven = kly_graph_input_source(c->graph, c->node, shown, NULL) != 0;
             }
         }
+        char disp[96];
+        ed_field_display_name(f, shown, disp, sizeof disp);
         if (pin_driven) {
+            ed_kui_next_display(disp, f->name);
             kui_prop_readonly(shown, KUI_ICON_LINK " connected");
+            ed_kui_next_display(NULL, NULL);
             continue;
         }
         uint32_t n = f->count > 1 ? f->count : 1;
@@ -531,7 +535,13 @@ static bool draw_struct_fields(DrawCtx *c, const KlyTypeDesc *t, void *base) {
                 snprintf(ed_kui_key.anchor, sizeof ed_kui_key.anchor, "inspector.key.%s.%s", c->comp_name, path);
             }
             if (fd && fd->kind == KLY_KIND_STRUCT && n == 1) snprintf(c->prefix + plen, sizeof c->prefix - plen, "%s.", f->name);
+            /* shown by its display name, the field's own on hover */
+            char row[112];
+            if (n > 1) snprintf(row, sizeof row, "%s [%u]", disp, k);
+            else snprintf(row, sizeof row, "%s", disp);
+            ed_kui_next_display(row, f->name);
             changed |= draw_value(c, label, f, ft, (uint8_t *)fp + (size_t)stride * k);
+            ed_kui_next_display(NULL, NULL);
             c->prefix[plen] = 0;
             if (key && ed_kui_key.clicked) {
                 g_key_req.pending = true;
@@ -663,7 +673,10 @@ static bool draw_value(DrawCtx *c, const char *label, const KlyFieldDesc *f, Kly
             igTableNextRow(0, 0);
             igTableSetColumnIndex(0);
             igSetNextItemOpen(true, ImGuiCond_Once);
-            bool open = igTreeNodeEx_Str(label, ImGuiTreeNodeFlags_SpanAllColumns);
+            char disp[128], node[256];
+            bool named = ed_kui_take_display(disp, sizeof disp);
+            snprintf(node, sizeof node, "%s##%s", named ? disp : label, label);
+            bool open = igTreeNodeEx_Str(node, ImGuiTreeNodeFlags_SpanAllColumns);
             if (open) {
                 size_t wl = strlen(c->where);
                 snprintf(c->where + wl, sizeof c->where - wl, "%s/", label);
@@ -677,8 +690,9 @@ static bool draw_value(DrawCtx *c, const char *label, const KlyFieldDesc *f, Kly
             uint32_t esz = et ? et->size : kly_prim_size(t->elem_type);
             igTableNextRow(0, 0);
             igTableSetColumnIndex(0);
-            char hdr[128];
-            snprintf(hdr, sizeof hdr, "%s (%u)", label, v->len);
+            char hdr[300], disp[128];
+            bool named = ed_kui_take_display(disp, sizeof disp);
+            snprintf(hdr, sizeof hdr, "%s (%u)##%s", named ? disp : label, v->len, label);
             bool open = igTreeNodeEx_Str(hdr, ImGuiTreeNodeFlags_SpanAllColumns);
             igTableSetColumnIndex(1);
             igPushID_Str(label);
@@ -788,8 +802,9 @@ static void add_component_menu(KlyEditor *ed, KlyEntity e) {
             if (!id || kly_has_id(ed->ecs, e, id)) continue;
             if (!any_script) igSeparatorText("Scripts");
             any_script = true;
-            char label[96];
-            snprintf(label, sizeof label, KUI_ICON_CODE " %s", *n);
+            char label[300], shown[128];
+            ed_component_display_name(*n, shown, sizeof shown);
+            snprintf(label, sizeof label, KUI_ICON_CODE " %s##%s", shown, *n);
             if (igMenuItem_Bool(label, NULL, false, true)) {
                 kly_undo_add_component(ed->undo, e, id, NULL);
                 ed_zones_mark_dirty(ed, ed->zones.active);
@@ -806,11 +821,15 @@ static void add_component_menu(KlyEditor *ed, KlyEntity e) {
             if (is_script_name(ed, t->name)) continue;
             if (id == KLY_ID(KlyGuid) || id == KLY_ID(KlyName)) continue;
             if (id == kly_zone_raw_component(ed->ecs, false)) continue; /* kept zone data, not authored */
-            if (igMenuItem_Bool(t->name, NULL, false, true)) {
+            char label[300], shown[128];
+            ed_component_display_name(t->name, shown, sizeof shown);
+            snprintf(label, sizeof label, "%s##%s", shown, t->name);
+            if (igMenuItem_Bool(label, NULL, false, true)) {
                 kly_undo_add_component(ed->undo, e, id, NULL);
                 ed_zones_mark_dirty(ed, ed->zones.active);
             }
             ed_kui_anchor(t->name);
+            if (strcmp(shown, t->name) != 0) kui_tooltip(t->name);
         }
         igEndPopup();
     }
