@@ -340,7 +340,8 @@ jobs:
   # The same windowed tests on Windows: the hosted runner has a desktop
   # session but no GPU, so Mesa's lavapipe (software Vulkan with Win32
   # presentation) is installed along with the Vulkan loader. Skipping is
-  # not allowed here either.
+  # not allowed here either. Runs in the main tier (pushes to main, pull
+  # requests into main) and the nightly full tier.
   windowed-windows:
     needs: plan
     if: needs.plan.outputs.main == 'true'
@@ -403,17 +404,29 @@ jobs:
           install_runtime: true
           install_lavapipe: true
           cache: true
+      # Where the action puts the loader and lavapipe depends on its
+      # version and inputs: look in every place it has used, and say what
+      # was found.
       - name: Loader on PATH, lavapipe as the only driver
         shell: pwsh
         run: |
-          $loader = Get-ChildItem -Path C:\VulkanSDK -Recurse -Filter vulkan-1.dll | Select-Object -First 1
-          if (-not $loader) { throw "vulkan-1.dll not found" }
+          $roots = @($env:VULKAN_SDK, "C:\VulkanSDK", "C:\lavapipe", "$env:RUNNER_TOOL_CACHE", "$env:GITHUB_WORKSPACE\..") |
+            Where-Object { $_ -and (Test-Path $_) }
+          $loader = $roots | ForEach-Object { Get-ChildItem -Path $_ -Recurse -Filter vulkan-1.dll -ErrorAction SilentlyContinue } |
+            Select-Object -First 1
+          if (-not $loader) { throw "vulkan-1.dll not found under $($roots -join ', ')" }
+          Write-Output "loader: $($loader.FullName)"
           Add-Content $env:GITHUB_PATH $loader.DirectoryName
-          $icd = Get-ChildItem -Path C:\lavapipe -Recurse -Filter lvp_icd.x86_64.json | Select-Object -First 1
-          if (-not $icd) { throw "lavapipe ICD not found" }
+          $icd = $roots | ForEach-Object { Get-ChildItem -Path $_ -Recurse -Filter "lvp_icd*.json" -ErrorAction SilentlyContinue } |
+            Select-Object -First 1
+          if (-not $icd) { throw "lavapipe ICD not found under $($roots -join ', ')" }
+          Write-Output "lavapipe: $($icd.FullName)"
           Add-Content $env:GITHUB_ENV "VK_DRIVER_FILES=$($icd.FullName)"
           Add-Content $env:GITHUB_ENV "VK_ICD_FILENAMES=$($icd.FullName)"
+      # bash (-e): under pwsh only the last command's exit code would count,
+      # so a failing first suite would pass the step.
       - name: Swapchain and display settings (Win32)
+        shell: bash
         env:
           KLY_TEST_REQUIRE_WINDOW: 1
         run: |

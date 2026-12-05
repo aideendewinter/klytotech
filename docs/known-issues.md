@@ -249,8 +249,12 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   quits cleanly on the dead display, that a Vulkan surface made on the new
   connection presents, and what a compositor does with clients of its old
   instance are unverified. Other backends (Windows, macOS) stay lost.
-- The Windows windowed CI job (lavapipe through jakoch/install-vulkan-sdk-action)
-  has not had a run yet; locally, Windows test executables started through WSL
-  interop run in session 0 (no visible desktop), where the NVIDIA driver fails
-  `vkCreateSwapchainKHR` with `VK_ERROR_OUT_OF_DEVICE_MEMORY`, so the windowed
-  tests skip there (run them from a desktop terminal).
+- The Windows windowed CI job (`windowed-windows`: lavapipe through
+  jakoch/install-vulkan-sdk-action, in the main and nightly tiers) has not
+  had a green run yet: its first runs will show whether the loader and
+  lavapipe are where its search looks (it prints what it finds) and
+  whether lavapipe presents to the runner's desktop. Locally, Windows test
+  executables started through WSL interop run in session 0 (no visible
+  desktop), where the NVIDIA driver fails `vkCreateSwapchainKHR` with
+  `VK_ERROR_OUT_OF_DEVICE_MEMORY`, so the windowed tests skip there (run
+  them from a desktop terminal).
