@@ -801,7 +801,7 @@ static void ch1_project(Tut *u) {
     KlyEditorWorldDesc m = world_desc("Main", 1, kly_iv3(32, 16, 32), 4.0f, "interior");
     KLY_EXPECT(kly_editor_set_world(ed, "Main", &m));
     /* Environment: the afternoon */
-    KlyEnvironmentDesc env = afternoon(1.25f, kly_v3(0.22f, 0.2f, 0.17f));
+    KlyEnvironmentDesc env = afternoon(1.0f, kly_v3(0.22f, 0.2f, 0.17f));
     KLY_EXPECT(kly_editor_set_environment(ed, "Main", &env));
     /* Zone Map and Zone Settings: three named zones */
     zone(u, "Main", 0, 0, "Entrance Hall");
@@ -915,7 +915,7 @@ static void ch3_outdoors(Tut *u) {
     /* File > New World */
     KlyEditorWorldDesc o = world_desc("Outdoors", 8, kly_iv3(64, 32, 64), 16.0f, "terrain");
     KLY_REQUIRE(kly_editor_new_world(ed, &o));
-    KlyEnvironmentDesc env = afternoon(1.45f, kly_v3(0.16f, 0.21f, 0.1f));
+    KlyEnvironmentDesc env = afternoon(1.0f, kly_v3(0.16f, 0.21f, 0.1f));
     env.fog = (KlyRenderFog){ .density = 0.002f, .height_falloff = 0.05f, .base_height = 0.0f, .anisotropy = 0.6f, .distance = 160.0f,
                               .albedo = env.fog.albedo, .color = env.fog.color };
     KLY_EXPECT(kly_editor_set_environment(ed, "Outdoors", &env));

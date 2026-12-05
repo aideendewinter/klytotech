@@ -110,7 +110,7 @@ static void head(const char *text, uint32_t lines, char *out, size_t cap) {
 static KlyEnvironmentDesc outdoors_env(void) {
     KlyEnvironmentDesc e;
     kly_environment_default(&e);
-    e.exposure = 1.45f;
+    e.exposure = 1.0f;
     e.fog = (KlyRenderFog){ .density = 0.002f, .height_falloff = 0.05f, .base_height = 0.0f, .anisotropy = 0.6f, .distance = 160.0f,
                           .albedo = e.fog.albedo, .color = e.fog.color };
     e.sky.time_of_day = 16.0f;
@@ -363,7 +363,7 @@ KLY_TEST(editor_settings_new_world_then_paint_a_zone) {
     KLY_EXPECT(kly_editor_set_environment(t.ed, "Outdoors", &env));
     KlyEnvironmentDesc back;
     KLY_EXPECT(kly_editor_environment(t.ed, "Outdoors", &back));
-    KLY_EXPECT_NEAR(back.exposure, 1.45, 1e-6);
+    KLY_EXPECT_NEAR(back.exposure, 1.0, 1e-6);
     edt_frames(&t, 2);
     /* a terrain stroke in the empty cell creates the Meadow's zone */
     KlyTerrainBrush raise = { .tool = KLY_TERRAIN_RAISE, .falloff = KLY_FALLOFF_SMOOTH, .radius = 8, .strength = 1, .hardness = 0.3f };
