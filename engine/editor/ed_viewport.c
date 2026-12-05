@@ -252,7 +252,7 @@ static void extract(KlyEditor *ed) {
     s->clear = th(ed)->colors[ED_COL_VIEWPORT_BG];
     s->accent = th(ed)->colors[ED_COL_ACCENT];
     s->tint_full = th(ed)->colors[ED_COL_TIER_FULL];
-    s->environment = NULL;
+    kly_environment_read(NULL, &s->environment);
     s->sky = ed->vp.show_sky;
     EdSceneGpu *sg = ed_gpu_scene(ed->gpu);
     KlyWorld *w = ed->zones.world;
@@ -341,9 +341,9 @@ static void extract(KlyEditor *ed) {
     }
     ed_build_scene(ed, s);
     s->terrain = ed_terrain_current(ed);
-    s->environment = kly_kdl_child(&kly_world_extras(w)->root, "environment");
+    kly_environment_read(kly_kdl_child(&kly_world_extras(w)->root, "environment"), &s->environment);
     s->sky = ed->vp.show_sky;
-    kly_environment_read(s->environment, &s->env);
+    s->env = s->environment;
     if (env_win) kly_environment_override(&s->env, env_win);
     s->env_set = true;
     if (s->lights.len > 1) qsort(s->lights.data, s->lights.len, sizeof(EdSceneLight), light_guid_cmp);

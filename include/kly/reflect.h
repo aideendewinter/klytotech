@@ -87,6 +87,9 @@ typedef struct KlyFieldDesc {
     /* Names for an integer field's values (KLY_ENUM): a hint for the
      * editor, the field stays a plain integer everywhere else. */
     const char *enum_names;
+    /* The Inspector's label (KLY_DISPLAY); NULL = the name, humanised
+     * ("half_extents" shows as "Half Extents"). */
+    const char *display;
     /* Set by the registry: the exact descriptor of `type` at registration
      * time, so old layouts stay readable during migration. */
     const struct KlyTypeDesc *type_desc;
@@ -260,6 +263,11 @@ uint32_t kly_prim_size(KlyTypeId t);
  *   F(KlyString, blend, KLY_ENUM("override additive"))
  */
 #define KLY_ENUM(names) .enum_names = (names),
+/* The Inspector's label for a field, when its name humanised
+ * ("jump_height" -> "Jump Height") isn't the right one:
+ * F(float, fov_deg, KLY_DISPLAY("Field of View") KLY_UNITS("deg")). A hint:
+ * the field keeps its name everywhere else (files, saves, code). */
+#define KLY_DISPLAY(text) .display = (text),
 #define KLY_TRANSIENT .transient = true,
 #define KLY_EDITOR_ONLY .editor_only = true,
 

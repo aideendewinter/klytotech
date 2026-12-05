@@ -64,6 +64,21 @@ typedef enum KlyPlayState {
 const char *kly_play_state_name(KlyPlayState s);
 
 bool kly_editor_play_start(KlyEditor *ed);
+/* Record / Replay (the Play panel's buttons). Record plays like
+ * kly_editor_play_start and records the session (its input and a digest of
+ * the game's state every tick, kly_runtime_record_start) to
+ * <project>/.klyto/replays/last.krec, written when the session stops.
+ * Replay plays that recording again from a new game with its input and
+ * checks every tick against it (kly_runtime_replay_start with verify): the
+ * status says "Replay verified: N ticks" or where it diverged first (the
+ * tick, entity and component). Edits made since the recording count: a
+ * replay is checked against the project as it is now. */
+typedef enum KlyPlayRecordMode { KLY_PLAY_RECORD_NONE, KLY_PLAY_RECORD, KLY_PLAY_REPLAY } KlyPlayRecordMode;
+bool kly_editor_play_record(KlyEditor *ed);
+bool kly_editor_play_replay(KlyEditor *ed);
+bool kly_editor_play_has_recording(const KlyEditor *ed);
+/* "" when neither ran in this session. */
+const char *kly_editor_play_replay_status(const KlyEditor *ed);
 void kly_editor_play_stop(KlyEditor *ed);
 void kly_editor_play_pause(KlyEditor *ed, bool paused);
 void kly_editor_play_step(KlyEditor *ed);

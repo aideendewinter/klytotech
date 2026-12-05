@@ -24,24 +24,13 @@
 
 /* ---- editor and template component types ---- */
 
-KLY_COMPONENT_IMPL(KlyPlayerStart, KLY_PLAYER_START_FIELDS)
-KLY_COMPONENT_IMPL(KlyCameraRig, KLY_CAMERA_RIG_FIELDS)
 KLY_COMPONENT_IMPL(KlyEditorProxy, KLY_EDITOR_PROXY_FIELDS)
 
 void ed_register_types(KlyEcs *ecs) {
-    static const KlyEnumConst modes[] = { { "FirstPerson", KLY_CAMERA_FIRST_PERSON },
-                                          { "ThirdPerson", KLY_CAMERA_THIRD_PERSON },
-                                          { "Orbit", KLY_CAMERA_ORBIT } };
-    KlyTypeDesc mode = { .name = "KlyCameraMode", .kind = KLY_KIND_ENUM, .size = sizeof(KlyCameraMode),
-                         .align = _Alignof(KlyCameraMode), .constants = modes, .constant_count = 3,
-                         .underlying = KLY_TYPE_I32 };
-    if (!kly_types_find(kly_ecs_types(ecs), "KlyCameraMode")) kly_types_register(kly_ecs_types(ecs), &mode);
-    /* Every runtime component (the runtime's own list), so zone files the
-     * game reads open in the editor with every component (a runtime ECS
-     * already has them). */
+    /* Every runtime component (the runtime's own list, the player start
+     * and camera rig included), so zone files the game reads open in the
+     * editor with every component (a runtime ECS already has them). */
     kly_runtime_register_components(ecs);
-    kly_register(ecs, KlyPlayerStart);
-    kly_register(ecs, KlyCameraRig);
     kly_register(ecs, KlyEditorProxy);
 }
 
@@ -199,40 +188,153 @@ static KlyEntity spawn(KlyEditor *ed, KlyEntity zone_ent, const char *name, KlyV
     return e;
 }
 
+/* The templates' shapes: boxes as glTF models (positions, normals, one
+ * coloured material; the buffer inline as a data: URI) under
+ * assets/shapes/, each with a .kmeta of a fixed GUID the template's
+ * entities name. */
+#define ED_SHAPE_BOX_GUID 0x6b6c7974706c0001ull    /* assets/shapes/box.gltf: 1 m cube, centred */
+#define ED_SHAPE_CRATE_GUID 0x6b6c7974706c0002ull  /* assets/shapes/crate.gltf: 1 m cube, centred */
+#define ED_SHAPE_PLAYER_GUID 0x6b6c7974706c0003ull /* assets/shapes/player.gltf: 0.8 x 1.8 x 0.8, feet at 0 */
+
+static void base64(const uint8_t *in, size_t n, KlyStrBuf *out) {
+    static const char tab[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for (size_t i = 0; i < n; i += 3) {
+        uint32_t v = (uint32_t)in[i] << 16 | (i + 1 < n ? (uint32_t)in[i + 1] << 8 : 0) | (i + 2 < n ? in[i + 2] : 0);
+        char q[4] = { tab[v >> 18 & 63], tab[v >> 12 & 63], i + 1 < n ? tab[v >> 6 & 63] : '=', i + 2 < n ? tab[v & 63] : '=' };
+        kly_sb_append(out, (KlyStr){ q, 4 });
+    }
+}
+
+static void write_box_model(KlyEditor *ed, const char *name, KlyVec3 lo, KlyVec3 hi, KlyVec4 color, uint64_t guid) {
+    static const float faces[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+    float pos[24][3], nrm[24][3];
+    uint16_t idx[36];
+    for (int f = 0; f < 6; f++) {
+        int a = faces[f][0] != 0 ? 0 : faces[f][1] != 0 ? 1 : 2; /* the face's axis */
+        int u = (a + 1) % 3, v = (a + 2) % 3;
+        float side = faces[f][a];
+        /* corners counter-clockwise seen from outside */
+        static const float cu[4] = { 0, 1, 1, 0 }, cv[4] = { 0, 0, 1, 1 };
+        for (int k = 0; k < 4; k++) {
+            float c[3];
+            const float *lo3 = &lo.x, *hi3 = &hi.x;
+            c[a] = side > 0 ? hi3[a] : lo3[a];
+            float tu = cu[k], tv = side > 0 ? cv[k] : 1.0f - cv[k];
+            c[u] = lo3[u] + (hi3[u] - lo3[u]) * tu;
+            c[v] = lo3[v] + (hi3[v] - lo3[v]) * tv;
+            memcpy(pos[f * 4 + k], c, sizeof c);
+            memcpy(nrm[f * 4 + k], faces[f], sizeof faces[f]);
+        }
+        static const uint16_t quad[6] = { 0, 1, 2, 0, 2, 3 };
+        for (int k = 0; k < 6; k++) idx[f * 6 + k] = (uint16_t)(f * 4 + quad[k]);
+    }
+    uint8_t buf[sizeof pos + sizeof nrm + sizeof idx];
+    memcpy(buf, pos, sizeof pos);
+    memcpy(buf + sizeof pos, nrm, sizeof nrm);
+    memcpy(buf + sizeof pos + sizeof nrm, idx, sizeof idx);
+    KlyStrBuf b64 = { 0 }, json = { 0 }, path = { 0 };
+    base64(buf, sizeof buf, &b64);
+    kly_sb_appendf(&json,
+                   "{\n  \"asset\": {\"version\": \"2.0\", \"generator\": \"klytotech new project\"},\n"
+                   "  \"scene\": 0, \"scenes\": [{\"nodes\": [0]}], \"nodes\": [{\"name\": \"%s\", \"mesh\": 0}],\n"
+                   "  \"meshes\": [{\"name\": \"%s\", \"primitives\": [{\"attributes\": {\"POSITION\": 0, \"NORMAL\": 1}, "
+                   "\"indices\": 2, \"material\": 0}]}],\n"
+                   "  \"materials\": [{\"name\": \"%s\", \"pbrMetallicRoughness\": {\"baseColorFactor\": [%.3f, %.3f, %.3f, 1.0], "
+                   "\"metallicFactor\": 0.0, \"roughnessFactor\": 0.8}}],\n"
+                   "  \"accessors\": [\n"
+                   "    {\"bufferView\": 0, \"componentType\": 5126, \"count\": 24, \"type\": \"VEC3\", "
+                   "\"min\": [%g, %g, %g], \"max\": [%g, %g, %g]},\n"
+                   "    {\"bufferView\": 1, \"componentType\": 5126, \"count\": 24, \"type\": \"VEC3\"},\n"
+                   "    {\"bufferView\": 2, \"componentType\": 5123, \"count\": 36, \"type\": \"SCALAR\"}\n  ],\n"
+                   "  \"bufferViews\": [\n"
+                   "    {\"buffer\": 0, \"byteOffset\": 0, \"byteLength\": %u, \"target\": 34962},\n"
+                   "    {\"buffer\": 0, \"byteOffset\": %u, \"byteLength\": %u, \"target\": 34962},\n"
+                   "    {\"buffer\": 0, \"byteOffset\": %u, \"byteLength\": %u, \"target\": 34963}\n  ],\n"
+                   "  \"buffers\": [{\"byteLength\": %u, \"uri\": \"data:application/octet-stream;base64,%s\"}]\n}\n",
+                   name, name, name, (double)color.x, (double)color.y, (double)color.z, (double)lo.x, (double)lo.y,
+                   (double)lo.z, (double)hi.x, (double)hi.y, (double)hi.z, (unsigned)sizeof pos, (unsigned)sizeof pos,
+                   (unsigned)sizeof nrm, (unsigned)(sizeof pos + sizeof nrm), (unsigned)sizeof idx, (unsigned)sizeof buf,
+                   kly_sb_cstr(&b64));
+    kly_path_join(&path, ed->root, "assets/shapes");
+    kly_fs_mkdirs(kly_sb_cstr(&path));
+    kly_sb_appendf(&path, "/%s.gltf", name);
+    if (!kly_fs_exists(kly_sb_cstr(&path))) {
+        kly_fs_write(kly_sb_cstr(&path), json.data, json.len);
+        kly_sb_clear(&json);
+        kly_sb_appendf(&json, "asset version=1 guid=%llu type=\"model\"\n", (unsigned long long)guid);
+        kly_sb_append_c(&path, ".kmeta");
+        kly_fs_write(kly_sb_cstr(&path), json.data, json.len);
+    }
+    kly_sb_free(&b64);
+    kly_sb_free(&json);
+    kly_sb_free(&path);
+}
+
 static void apply_template(KlyEditor *ed, KlyEditorTemplate tpl) {
     KlyWorld *w = kly_project_world(ed->project, "Main");
     KlyZoneKey z = kly_project_start_zone(ed->project);
     KlyEntity ze = kly_world_zone_entity(w, z);
     KlyEcs *ecs = ed->ecs;
     if (tpl == KLY_EDITOR_TEMPLATE_EMPTY) return;
+    bool fps = tpl == KLY_EDITOR_TEMPLATE_FIRST_PERSON;
+    write_box_model(ed, "box", kly_v3(-0.5f, -0.5f, -0.5f), kly_v3(0.5f, 0.5f, 0.5f), kly_v4(0.62f, 0.64f, 0.6f, 1), ED_SHAPE_BOX_GUID);
+    write_box_model(ed, "crate", kly_v3(-0.5f, -0.5f, -0.5f), kly_v3(0.5f, 0.5f, 0.5f), kly_v4(0.72f, 0.5f, 0.3f, 1),
+                    ED_SHAPE_CRATE_GUID);
+    write_box_model(ed, "player", kly_v3(-0.4f, 0, -0.4f), kly_v3(0.4f, 1.8f, 0.4f), kly_v4(0.95f, 0.55f, 0.2f, 1),
+                    ED_SHAPE_PLAYER_GUID);
+    /* The floor: a 24 x 0.5 x 24 m slab, its top at y = 0.5, and a static
+     * box collider of the same size (colliders aren't scaled by the
+     * transform: half extents in metres). */
     KlyEntity floor = spawn(ed, ze, "Floor", kly_v3(64, 0.25f, 64), kly_v3(24, 0.5f, 24));
+    kly_ensure(ecs, floor, KlyStaticMesh)->asset = ED_SHAPE_BOX_GUID;
+    KlyRigidBody *frb = kly_ensure(ecs, floor, KlyRigidBody);
+    frb->motion = KLY_MOTION_STATIC;
+    frb->friction = 0.8f;
     KlyCollider *col = kly_ensure(ecs, floor, KlyCollider);
-    col->type = 0;
-    col->half_extents = kly_v3(0.5f, 0.5f, 0.5f);
+    col->type = KLY_SHAPE_BOX;
+    col->half_extents = kly_v3(12, 0.25f, 12);
+    /* Where the player starts (its box stands on the floor: the player's
+     * feet go where its bottom is) and the camera rig that follows it. */
     KlyEntity player = spawn(ed, ze, "Player", kly_v3(64, 1.4f, 64), kly_v3(0.8f, 1.8f, 0.8f));
     KlyPlayerStart *ps = kly_ensure(ecs, player, KlyPlayerStart);
-    ps->move_speed = tpl == KLY_EDITOR_TEMPLATE_FIRST_PERSON ? 5.0f : 4.0f;
+    ps->move_speed = fps ? 5.0f : 4.0f;
     ps->jump_height = 1.2f;
     ps->tint = kly_v4(0.95f, 0.55f, 0.2f, 1);
-    KlyRigidBody *rb = kly_ensure(ecs, player, KlyRigidBody);
-    rb->motion = 2;
-    rb->mass = 80;
-    rb->friction = 0.5f;
-    rb->gravity_factor = 1;
-    KlyEntity cam = spawn(ed, ze, "Camera", tpl == KLY_EDITOR_TEMPLATE_FIRST_PERSON ? kly_v3(0, 0.35f, 0) : kly_v3(0, 0.8f, 3.5f),
-                          kly_v3(0.3f, 0.3f, 0.3f));
+    ps->model = fps ? 0 : ED_SHAPE_PLAYER_GUID; /* first person: no body in front of the eyes */
+    KlyEntity cam = spawn(ed, ze, "Camera", fps ? kly_v3(0, 0.35f, 0) : kly_v3(0, 0.8f, 3.5f), kly_v3(0.3f, 0.3f, 0.3f));
     kly_add_id(ecs, cam, kly_pair(KLY_ID(ChildOf), player));
     KlyCameraRig *rig = kly_ensure(ecs, cam, KlyCameraRig);
-    rig->mode = tpl == KLY_EDITOR_TEMPLATE_FIRST_PERSON ? KLY_CAMERA_FIRST_PERSON : KLY_CAMERA_THIRD_PERSON;
-    rig->fov = tpl == KLY_EDITOR_TEMPLATE_FIRST_PERSON ? 75.0f : 60.0f;
-    rig->distance = tpl == KLY_EDITOR_TEMPLATE_FIRST_PERSON ? 0.0f : 3.5f;
+    rig->mode = fps ? KLY_CAMERA_FIRST_PERSON : KLY_CAMERA_THIRD_PERSON;
+    rig->fov = fps ? 75.0f : 60.0f;
+    rig->distance = fps ? 0.0f : 3.5f;
     rig->target = player;
     kly_get_mut(ecs, player, KlyPlayerStart)->camera = cam; /* re-fetched: adds moved the entity */
+    /* Crates to push around: dynamic boxes resting on the floor. */
     for (int i = 0; i < 3; i++) {
         char nm[32];
         snprintf(nm, sizeof nm, "Crate %d", i + 1);
-        spawn(ed, ze, nm, kly_v3(58.0f + 4.0f * (float)i, 0.5f + 0.5f, 70.0f), kly_v3(1, 1, 1));
+        KlyEntity c = spawn(ed, ze, nm, kly_v3(58.0f + 4.0f * (float)i, 0.5f + 0.5f, 70.0f), kly_v3(1, 1, 1));
+        kly_ensure(ecs, c, KlyStaticMesh)->asset = ED_SHAPE_CRATE_GUID;
+        KlyRigidBody *rb = kly_ensure(ecs, c, KlyRigidBody);
+        rb->motion = KLY_MOTION_DYNAMIC;
+        rb->mass = 20;
+        rb->friction = 0.6f;
+        rb->gravity_factor = 1;
+        rb->allow_sleeping = true;
+        KlyCollider *cc = kly_ensure(ecs, c, KlyCollider);
+        cc->type = KLY_SHAPE_BOX;
+        cc->half_extents = kly_v3(0.5f, 0.5f, 0.5f);
     }
+    /* The sample script on a box floating ahead of the player: the
+     * component is kept as written until the editor has built the
+     * scripts (then Add Component lists it too); KlyDynamic draws the
+     * box where the script turns it every frame. */
+    KlyEntity spin = spawn(ed, ze, "Spinner", kly_v3(64, 1.6f, 58), kly_v3(0.6f, 0.6f, 0.6f));
+    kly_ensure(ecs, spin, KlyStaticMesh)->asset = ED_SHAPE_CRATE_GUID;
+    kly_add(ecs, spin, KlyDynamic);
+    KlyZoneRaw *raw = kly_ensure_id(ecs, spin, kly_zone_raw_component(ecs, true));
+    kly_free(raw->kdl);
+    raw->kdl = kly_strdup("Spinner\n");
     /* A sample component script (scripts/, kly/script.h): Add Component
      * lists it under Scripts once the editor has built it. */
     static const char *spinner =

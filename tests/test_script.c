@@ -184,6 +184,42 @@ KLY_TEST(script_sees_timeline_signals) {
     kly_runtime_destroy(rt);
 }
 
+/* kly_random: the same numbers in every run (seeded from the world seed,
+ * the entity, the script, the tick and the callback), different ones for
+ * another entity, the next draw and the next tick. */
+KLY_TEST(script_random_numbers_are_deterministic_per_entity_and_tick) {
+    char root[512];
+    script_project(rf_dir("script-random", root, sizeof root));
+    float first[2][2], later[2];
+    uint32_t sixes = 0;
+    for (int run = 0; run < 2; run++) {
+        KlyRuntime *rt = script_runtime(root, run ? 1 : 2);
+        KLY_REQUIRE(rt != NULL);
+        kly_runtime_run_ticks(rt, 5);
+        Probe *a = GET(rt, PROBE_A_GUID, Probe), *b = GET(rt, PROBE_B_GUID, Probe);
+        KLY_REQUIRE(a && b);
+        first[run][0] = a->roll;
+        first[run][1] = b->roll;
+        KLY_EXPECT(a->roll != a->roll_again);
+        kly_runtime_run_ticks(rt, 1);
+        a = GET(rt, PROBE_A_GUID, Probe);
+        later[run] = a->roll;
+        for (int i = 0; i < 300; i++) {
+            kly_runtime_run_ticks(rt, 1);
+            a = GET(rt, PROBE_A_GUID, Probe);
+            sixes += a->dice == 6;
+        }
+        KLY_EXPECT_EQ_INT(a->dice_out_of_range, 0);
+        kly_runtime_destroy(rt);
+    }
+    KLY_EXPECT(first[0][0] == first[1][0]); /* the same in both runs */
+    KLY_EXPECT(first[0][1] == first[1][1]);
+    KLY_EXPECT(later[0] == later[1]);
+    KLY_EXPECT(first[0][0] != first[0][1]); /* per entity */
+    KLY_EXPECT(first[0][0] != later[0]);    /* per tick */
+    KLY_EXPECT(sixes > 50 && sixes < 150);  /* about one in six over 600 rolls */
+}
+
 KLY_TEST(script_spawn_copies_an_entity_with_a_guid_of_its_own) {
     char root[512];
     script_project(rf_dir("script-spawn", root, sizeof root));

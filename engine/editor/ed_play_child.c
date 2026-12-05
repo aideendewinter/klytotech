@@ -48,6 +48,9 @@ typedef struct Child {
     KlyTexture ext[2];
     KlyExternalMemory ext_mem[2];
     uint32_t ext_w[2], ext_h[2];
+    /* Record / Replay (kly_editor_play_record / _replay) */
+    bool recording, replaying, replay_reported;
+    char record_path[700];
 } Child;
 
 /* Zero-copy when the editor offers it on the same device and driver. */
@@ -153,6 +156,11 @@ static bool start_runtime(Child *c, KlyStr text) {
      * the runtime, with the engine headers the editor resolved (and built
      * them with before starting this process, so this build is a cache
      * hit). */
+    const char *rec = h ? kly_kdl_as_str(kly_kdl_get_prop(h, "record"), NULL) : NULL;
+    const char *rep = h ? kly_kdl_as_str(kly_kdl_get_prop(h, "replay"), NULL) : NULL;
+    if (rec || rep) snprintf(c->record_path, sizeof c->record_path, "%s", rec ? rec : rep);
+    c->recording = rec != NULL;
+    c->replaying = rep != NULL;
     char include_dir[700] = { 0 };
     snprintf(include_dir, sizeof include_dir, "%s", h ? kly_kdl_as_str(kly_kdl_get_prop(h, "engine_include"), "") : "");
     atomic_store(&c->sh->stage, ED_STAGE_RUNTIME);
@@ -204,7 +212,37 @@ static bool start_runtime(Child *c, KlyStr text) {
     kly_runtime_new_game(c->rt);
     kly_log_info("play: %u zone(s) and %u terrain tile(s) from the editor, %u entities", zones, tiles,
                  kly_entity_count(c->ecs));
+    /* from the first tick, as klyto-player --record / --replay --verify */
+    char msg[800];
+    if (c->recording) {
+        c->recording = kly_runtime_record_start(c->rt, c->record_path, KLY_DIGEST_ALL);
+        snprintf(msg, sizeof msg, c->recording ? "Recording (saved when the session stops)" : "Recording could not start (see the log)");
+        ed_ring_send(&c->sh->to_editor, ED_MSG_REPLAY, msg, (uint32_t)strlen(msg) + 1);
+    } else if (c->replaying) {
+        c->replaying = kly_runtime_replay_start(c->rt, c->record_path, true);
+        snprintf(msg, sizeof msg, c->replaying ? "Replaying the last recording" : "Replay could not start (see the log)");
+        ed_ring_send(&c->sh->to_editor, ED_MSG_REPLAY, msg, (uint32_t)strlen(msg) + 1);
+    }
     return true;
+}
+
+/* A replay's outcome, once: its end, or the first divergence. */
+static void replay_report(Child *c) {
+    if (!c->replaying || c->replay_reported) return;
+    KlyReplayResult r;
+    kly_runtime_replay_result(c->rt, &r);
+    bool done = kly_runtime_replay_finished(c->rt);
+    if (!r.diverged && !done) return;
+    char msg[400];
+    if (r.diverged)
+        snprintf(msg, sizeof msg, "Replay diverged at tick %llu: %s of entity %016llx (expected %016llx, got %016llx)",
+                 (unsigned long long)r.tick, r.component, (unsigned long long)r.guid, (unsigned long long)r.expected,
+                 (unsigned long long)r.actual);
+    else snprintf(msg, sizeof msg, "Replay verified: %llu ticks match the recording", (unsigned long long)r.verified);
+    kly_log_info("play: %s", msg);
+    ed_ring_send(&c->sh->to_editor, ED_MSG_REPLAY, msg, (uint32_t)strlen(msg) + 1);
+    c->replay_reported = true;
+    if (done) c->paused = true; /* the recording ends here: hold the last frame */
 }
 
 /* "@terrain <world> <x> <z>": the terrain height at a world position, as
@@ -444,6 +482,7 @@ int kly_editor_play_child_main(const char *shm_name) {
             kly_runtime_frame_boundary(c.rt);
             tick_ms = (float)((double)(kly_time_ns() - tt) / 1e6); // determinism: profiler sample
             atomic_store(&sh->ticks, kly_runtime_tick_index(c.rt));
+            replay_report(&c);
         }
         uint32_t w = KLY_CLAMP(atomic_load(&sh->want_w), 16u, ED_PLAY_MAX_W);
         uint32_t h = KLY_CLAMP(atomic_load(&sh->want_h), 16u, ED_PLAY_MAX_H);
@@ -482,6 +521,18 @@ int kly_editor_play_child_main(const char *shm_name) {
         if (frame_ms < budget) kly_thread_sleep_ms((uint32_t)(budget - frame_ms));
     }
     kly_log_info("play: stopping after %llu ticks", (unsigned long long)kly_runtime_tick_index(c.rt));
+    if (c.recording) {
+        bool saved = kly_runtime_record_stop(c.rt);
+        char msg[800];
+        if (saved) snprintf(msg, sizeof msg, "Recorded %llu ticks: Replay plays them again", (unsigned long long)kly_runtime_tick_index(c.rt));
+        else snprintf(msg, sizeof msg, "The recording could not be saved");
+        kly_log_info("play: %s", msg);
+        ed_ring_send(&sh->to_editor, ED_MSG_REPLAY, msg, (uint32_t)strlen(msg) + 1);
+    }
+    if (c.replaying) {
+        replay_report(&c);
+        kly_runtime_replay_stop(c.rt);
+    }
     if (kly_runtime_rhi(c.rt)) kly_rhi_wait_idle(kly_runtime_rhi(c.rt));
     for (uint32_t b = 0; b < 2; b++) ext_release(&c, b);
     kly_runtime_destroy(c.rt);

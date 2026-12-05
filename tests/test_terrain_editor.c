@@ -258,6 +258,37 @@ KLY_TEST(terrain_editor_panel_and_viewport_render) {
     edt_fini(&t);
 }
 
+/* The viewport's scene keeps a copy of the world's environment: a stroke
+ * that first gives the world its terrain node rewrites the world's extras
+ * (every node in them moves) between building the scene and drawing it, as
+ * the docs' worlds-terrain-after shot does with the Terrain panel open. */
+KLY_TEST(terrain_editor_stroke_after_an_environment_keeps_the_viewport_drawing) {
+    EdT t;
+    edt_init(&t, "terrain-env", 1280, 800, true);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Lit", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KlyEnvironmentDesc env;
+    kly_environment_default(&env);
+    env.exposure = 0.8f;
+    env.grading = true;
+    KLY_REQUIRE(kly_editor_set_environment(t.ed, "Main", &env));
+    kly_editor_show_panel(t.ed, "Terrain", true);
+    kly_editor_show_panel(t.ed, "Environment", true);
+    edt_frames(&t, 3);
+    KlyVec2 loop[] = { { 12, 22 }, { 16, 22 }, { 17, 25 }, { 14, 27 }, { 11, 25 }, { 12, 22 } };
+    KlyTerrainBrush b = tbrush(KLY_TERRAIN_RAISE, 12, 0.3f);
+    uint32_t changed = 0;
+    for (int i = 0; i < 6; ++i) {
+        changed += kly_editor_terrain_stroke(t.ed, &b, loop, 6, NULL);
+        edt_frames(&t, 2);
+    }
+    KLY_EXPECT(changed > 0);
+    KlyEnvironmentDesc back;
+    KLY_REQUIRE(kly_editor_environment(t.ed, "Main", &back));
+    KLY_EXPECT_NEAR(back.exposure, 0.8, 1e-5);
+    edt_frames(&t, 4);
+    edt_fini(&t);
+}
+
 /* ---- settings, layers, foliage types, planting, heightmaps ---- */
 
 static char *zone_text(const char *root, const char *world) {

@@ -915,11 +915,9 @@ static uint32_t grade_lut(EdSceneGpu *s, uint64_t guid, uint32_t *size) {
 
 /* The world's environment (sky model and grade), remade when it changed:
  * the scene's (its world's node with its KlyEnvironment over it), else the
- * node's. */
+ * node's copy. */
 static void scene_environment(EdSceneGpu *s, const EdScene *scene) {
-    KlyEnvironmentDesc d;
-    if (scene->env_set) d = scene->env;
-    else kly_environment_read(scene->environment, &d);
+    KlyEnvironmentDesc d = scene->env_set ? scene->env : scene->environment;
     if (s->have_env && memcmp(&d.sky, &s->env.sky, sizeof d.sky) == 0) {
         s->env = d;
     } else {

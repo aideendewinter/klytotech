@@ -105,6 +105,11 @@ struct EdPlay {
     KlyVec(LiveComp) live;
     KlyVec(uint64_t) live_env;
     bool live_started;
+    /* Record / Replay: the session being started records its input (and
+     * state digests) to the project's last recording, or replays it and
+     * checks each tick against it; replay_status: what the child reported */
+    KlyPlayRecordMode record;
+    char replay_status[256];
 };
 
 const char *kly_play_state_name(KlyPlayState s) {
@@ -135,6 +140,11 @@ static void snapshot(KlyEditor *ed, const char *include, KlyStrBuf *out, KlyStrB
     kly_kdl_prop(&doc, h, "root", kly_kdl_str(&doc, ed->root));
     kly_kdl_prop(&doc, h, "world", kly_kdl_str(&doc, kly_world_key(ed->zones.world)));
     kly_kdl_prop(&doc, h, "engine_include", kly_kdl_str(&doc, include));
+    if (ed->play && ed->play->record != KLY_PLAY_RECORD_NONE) {
+        char rec[700];
+        ed_play_recording_path(ed, rec, sizeof rec);
+        kly_kdl_prop(&doc, h, ed->play->record == KLY_PLAY_RECORD ? "record" : "replay", kly_kdl_str(&doc, rec));
+    }
     if (ed->play && ed->play->start_at) {
         /* Play from here: the child starts the game in this zone */
         KlyWorld *sw = NULL;
@@ -340,6 +350,46 @@ bool ed_play_start_at(KlyEditor *ed, KlyZoneKey zone) {
     return ok;
 }
 
+void ed_play_recording_path(const KlyEditor *ed, char *out, size_t cap) {
+    snprintf(out, cap, "%s/.klyto/replays/last.krec", ed->root);
+}
+
+static bool start_with(KlyEditor *ed, KlyPlayRecordMode mode) {
+    EdPlay *p = ed->play;
+    if (!p || !ed->project || ed_play_running(ed)) return false;
+    char rec[700];
+    ed_play_recording_path(ed, rec, sizeof rec);
+    if (mode == KLY_PLAY_REPLAY && !kly_fs_exists(rec)) {
+        snprintf(p->replay_status, sizeof p->replay_status, "No recording yet: Record a session first");
+        ed_toast(ed, "%s", p->replay_status);
+        return false;
+    }
+    if (mode == KLY_PLAY_RECORD) {
+        KlyStr dir = kly_path_dirname(kly_str(rec));
+        char d[700];
+        snprintf(d, sizeof d, "%.*s", KLY_STR_ARG(dir));
+        kly_fs_mkdirs(d);
+        kly_fs_remove(rec); /* the new one, or none: never the last one by mistake */
+        char hash[720];
+        snprintf(hash, sizeof hash, "%s.khash", rec);
+        kly_fs_remove(hash);
+    }
+    p->record = mode;
+    p->replay_status[0] = 0;
+    bool ok = kly_editor_play_start(ed);
+    p->record = KLY_PLAY_RECORD_NONE; /* the snapshot carries it */
+    return ok;
+}
+
+bool kly_editor_play_record(KlyEditor *ed) { return start_with(ed, KLY_PLAY_RECORD); }
+bool kly_editor_play_replay(KlyEditor *ed) { return start_with(ed, KLY_PLAY_REPLAY); }
+const char *kly_editor_play_replay_status(const KlyEditor *ed) { return ed->play ? ed->play->replay_status : ""; }
+bool kly_editor_play_has_recording(const KlyEditor *ed) {
+    char rec[700];
+    ed_play_recording_path(ed, rec, sizeof rec);
+    return ed->project && kly_fs_exists(rec);
+}
+
 bool kly_editor_play_start(KlyEditor *ed) {
     EdPlay *p = ed->play;
     if (!p || !ed->project || ed_play_running(ed)) return false;
@@ -512,7 +562,10 @@ void kly_editor_play_stop(KlyEditor *ed) {
     }
     if (!p->sh) return;
     if (ed_play_running(ed)) ed_ring_send(&p->sh->to_child, ED_MSG_STOP, NULL, 0);
-    end_session(p);
+    end_session(p); /* the child saves a recording before it exits */
+    if (strncmp(p->replay_status, "Recording (", 11) == 0)
+        snprintf(p->replay_status, sizeof p->replay_status, "%s",
+                 kly_editor_play_has_recording(ed) ? "Recorded: Replay plays the session again" : "The recording was not saved");
     if (p->state != KLY_PLAY_CRASHED && p->state != KLY_PLAY_FAILED) p->state = KLY_PLAY_STOPPED;
     p->progress[0] = 0;
     ed_console_add(ed, KLY_LOG_INFO, "[play] session stopped");
@@ -624,6 +677,14 @@ static void pump(EdPlay *p) {
             break;
         }
         case ED_MSG_READY: ed_console_add(ed, KLY_LOG_INFO, "[play] child ready"); break;
+        case ED_MSG_REPLAY: {
+            snprintf(p->replay_status, sizeof p->replay_status, "%s", (const char *)buf);
+            bool bad = strstr(p->replay_status, "diverged") || strstr(p->replay_status, "could not");
+            char line[300];
+            snprintf(line, sizeof line, "[play] %s", p->replay_status);
+            ed_console_add(ed, bad ? KLY_LOG_WARN : KLY_LOG_INFO, line);
+            break;
+        }
         case ED_MSG_SHADER_DIAGS: {
             uint64_t graph;
             uint32_t n;
@@ -965,6 +1026,19 @@ void ed_play_panel(KlyEditor *ed, void *user) {
                             : p->state == KLY_PLAY_FAILED ? KUI_ICON_REDO " Retry"
                                                           : KUI_ICON_PLAY " Play";
         if (kui_button_primary(label)) kly_editor_play_start(ed);
+        igSameLine(0, -1);
+        if (kui_button("\xef\x84\x91 Record")) kly_editor_play_record(ed); /* circle */
+        ed_kui_anchor("play.record");
+        kui_tooltip("Play and record the session (its input and a digest of the game's state every tick) to "
+                    ".klyto/replays/last.krec");
+        igSameLine(0, -1);
+        bool can_replay = kly_editor_play_has_recording(ed);
+        if (!can_replay) igBeginDisabled(true);
+        if (kui_button(KUI_ICON_REDO " Replay")) kly_editor_play_replay(ed);
+        if (!can_replay) igEndDisabled();
+        ed_kui_anchor("play.replay");
+        kui_tooltip("Play the last recording again with its input, checking every tick against the recorded state: the "
+                    "game is deterministic when the replay matches");
     } else {
         if (kui_button(KUI_ICON_STOP " Stop")) kly_editor_play_stop(ed);
         if (p->state != KLY_PLAY_PREPARING) {
@@ -981,6 +1055,13 @@ void ed_play_panel(KlyEditor *ed, void *user) {
     if (p->progress[0]) {
         kui_text_accent("%s", p->progress);
         ed_kui_anchor("play.progress");
+    }
+    if (p->replay_status[0]) {
+        bool bad = strstr(p->replay_status, "diverged") || strstr(p->replay_status, "could not") ||
+                   strstr(p->replay_status, "No recording");
+        if (bad) kui_text_error(KUI_ICON_WARNING " %s", p->replay_status);
+        else kui_text_accent("%s", p->replay_status);
+        ed_kui_anchor("play.replay_status");
     }
     if (p->state == KLY_PLAY_FAILED) {
         igSeparator();
@@ -1030,6 +1111,8 @@ static bool c_pause(KlyEditor *ed, void *u) {
 }
 static bool c_step(KlyEditor *ed, void *u) { (void)u; kly_editor_play_step(ed); return true; }
 static bool c_crash(KlyEditor *ed, void *u) { (void)u; kly_editor_play_debug_crash(ed); return true; }
+static bool c_record(KlyEditor *ed, void *u) { (void)u; return kly_editor_play_record(ed); }
+static bool c_replay(KlyEditor *ed, void *u) { (void)u; return kly_editor_play_replay(ed); }
 
 int ed_imgui_key(int kly_key);
 void ed_play_commands(KlyEditor *ed);
@@ -1039,6 +1122,8 @@ void ed_play_commands(KlyEditor *ed) {
         { "play.stop", KUI_ICON_STOP "  Stop", "Shift+F5", c_stop, KLY_KEY_F5, ImGuiMod_Shift },
         { "play.pause", KUI_ICON_PAUSE "  Pause / Resume", "F6", c_pause, KLY_KEY_F6, 0 },
         { "play.step", KUI_ICON_STEP "  Step", "F7", c_step, KLY_KEY_F7, 0 },
+        { "play.record", "\xef\x84\x91  Play and Record", NULL, c_record, 0, 0 },
+        { "play.replay", KUI_ICON_REDO "  Replay Last Recording", NULL, c_replay, 0, 0 },
         { "play.debug_crash", KUI_ICON_BUG "  Crash Play Session (debug)", NULL, c_crash, 0, 0 },
     };
     for (uint32_t i = 0; i < KLY_ARRAY_COUNT(cmds); i++) {

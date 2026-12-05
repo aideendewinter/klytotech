@@ -143,8 +143,54 @@ typedef struct KlyRuntimeFont {
 #define KLY_PLAYER_FIELDS(F)                                \
     F(float, speed, KLY_RANGE(0.0, 1000.0) KLY_UNITS("m/s")) \
     F(bool, frozen, KLY_NONE)                               \
-    F(bool, zone_axes, KLY_NONE)
+    F(bool, zone_axes, KLY_NONE)                            \
+    F(float, jump_speed, KLY_RANGE(0.0, 100.0) KLY_UNITS("m/s"))
 KLY_COMPONENT(KlyPlayer, KLY_PLAYER_FIELDS)
+/* jump_speed: the upward speed the `jump` action gives a walking player
+ * (0 = 5 m/s, a jump of about 1.3 m). */
+
+/* Where a new game puts the player (kly_runtime_new_game), placed in the
+ * editor: the first player start of the start zone (by GUID; else of any
+ * loaded zone) spawns the player at its heading with its feet at the
+ * bottom of the start's box (the position less half the scale's height:
+ * where the box the editor draws stands), walking
+ * (KlyCharacterBody: gravity, floors, walls) at move_speed, with jumps
+ * jump_height high. `camera` names the KlyCameraRig entity the view uses
+ * (else a rig whose target is this start; else the view is the player's
+ * eyes). `model` (a model asset) is drawn as the player when the project
+ * names no player character. `tint` is the colour the editor draws the
+ * start in; `spawn_count` counts the players spawned here. The marker
+ * entity itself stays where it is. */
+#define KLY_PLAYER_START_FIELDS(F)                                   \
+    F(float, move_speed, KLY_RANGE(0.0, 50.0) KLY_UNITS("m/s"))      \
+    F(float, jump_height, KLY_RANGE(0.0, 10.0) KLY_UNITS("m"))       \
+    F(uint64_t, camera, KLY_ENTITY_REF)                              \
+    F(uint64_t, model, KLY_ASSET_REF_OF("model"))                    \
+    F(KlyVec4, tint, KLY_COLOR)                                      \
+    F(uint32_t, spawn_count, KLY_READ_ONLY)                          \
+    F(uint32_t, internal_flags, KLY_HIDDEN)
+KLY_COMPONENT(KlyPlayerStart, KLY_PLAYER_START_FIELDS)
+
+/* The player's camera, placed in the editor (kly_runtime_new_game makes
+ * it real): mode FirstPerson looks from the player's eyes, ThirdPerson
+ * follows `distance` metres behind and above the player (turned by the
+ * look_x action, pulled in by walls), Orbit circles the player at
+ * `distance` (look_x turns it). `fov` is the vertical field of view;
+ * `target` the player start it serves (0: the start whose `camera` names
+ * this rig). The game spawns a camera of its own: "player_view" (a
+ * KlyCamera with a brain) and "player_rig" (a virtual camera following the player);
+ * the rig entity is the description. */
+typedef enum KlyCameraMode {
+    KLY_CAMERA_FIRST_PERSON,
+    KLY_CAMERA_THIRD_PERSON,
+    KLY_CAMERA_ORBIT,
+} KlyCameraMode;
+#define KLY_CAMERA_RIG_FIELDS(F)                                     \
+    F(KlyCameraMode, mode, KLY_NONE)                                 \
+    F(float, fov, KLY_RANGE(20.0, 120.0) KLY_UNITS("deg"))           \
+    F(float, distance, KLY_RANGE(0.0, 50.0) KLY_UNITS("m"))          \
+    F(uint64_t, target, KLY_ENTITY_REF)
+KLY_COMPONENT(KlyCameraRig, KLY_CAMERA_RIG_FIELDS)
 
 /* Entities whose (InZone, z) follows their position (with 2 m hysteresis). */
 KLY_TAG(KlyDynamic)
@@ -276,6 +322,11 @@ bool kly_light_render(const KlyLight *l, KlyQuat rot, struct KlyRenderLight *out
 #define KLY_RUNTIME_NO_THREADS UINT32_MAX
 /* GUID of the player spawned by kly_runtime_spawn_player by default. */
 #define KLY_RUNTIME_PLAYER_GUID 0x706c617965720001ull
+/* GUIDs of the camera kly_runtime_new_game makes for a KlyCameraRig: the
+ * view's camera (KlyCamera, KlyCameraBrain; named "player_view") and the
+ * virtual camera that follows the player ("player_rig"). */
+#define KLY_RUNTIME_PLAYER_CAMERA_GUID 0x706c617965720002ull
+#define KLY_RUNTIME_PLAYER_VCAM_GUID 0x706c617965720003ull
 
 typedef struct KlyRuntimeFrameView KlyRuntimeFrameView;
 
@@ -733,8 +784,11 @@ typedef struct KlyPlayerDesc {
  * KlyCharacterAsset when it names one) and makes the view follow it. */
 KlyEntity kly_runtime_spawn_player(KlyRuntime *rt, const KlyPlayerDesc *desc);
 
-/* A new game: spawns the player in the start zone (at an entity named
- * "player_start" if a loaded zone has one) and settles streaming. */
+/* A new game: spawns the player in the start zone and settles streaming.
+ * The player starts at a KlyPlayerStart (walking, with its camera rig made
+ * real: see KlyPlayerStart, KlyCameraRig), else at an entity named
+ * "player_start" if a loaded zone has one (flying), else at the bottom
+ * centre of the start zone. */
 KlyEntity kly_runtime_new_game(KlyRuntime *rt);
 
 /* The rotation camera-relative input uses for entity e: view 0's camera

@@ -1689,6 +1689,10 @@ void ed_code_panel(KlyEditor *ed, void *user) {
     }
     igEndDisabled();
     igSameLine(0, 4);
+    if (kui_button(KUI_ICON_PLUS " New")) kly_editor_new_script_dialog(ed, false);
+    ed_kui_anchor("code.new");
+    if (igIsItemHovered(0)) igSetTooltip("A new script or header in scripts/");
+    igSameLine(0, 4);
     if (kui_button(KUI_ICON_FILE " API Docs")) kly_editor_code_open_docs(ed);
     ed_kui_anchor("code.docs");
     if (igIsItemHovered(0)) igSetTooltip("The script API (docs/scripting.md), offline");

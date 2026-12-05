@@ -133,6 +133,7 @@ enum {
     ED_MSG_RELOAD,       /* text: hot-reload report */
     ED_MSG_READY,
     ED_MSG_SHADER_DIAGS, /* u64 graph, u32 count, count KlyGraphDiag: a background compile's Slang errors */
+    ED_MSG_REPLAY,       /* text: the recording or replay's state ("recording", "verified 600 ticks", "diverged ...") */
 };
 
 /* Splits an ED_MSG_VALUE payload. The child is another process that may be

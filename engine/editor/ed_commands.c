@@ -7,6 +7,7 @@
 #include "kly/editor_links.h"
 #include "kly/ecs.h"
 #include "kly/editor_code.h"
+#include "kly/editor_modules.h"
 #include "kly/editor_undo.h"
 #include "kly/world.h"
 
@@ -97,6 +98,12 @@ static bool cmd_new_world(KlyEditor *ed, void *u) {
     return true;
 }
 
+static bool cmd_new_script(KlyEditor *ed, void *u) {
+    if (!ed->project) return false;
+    kly_editor_new_script_dialog(ed, u != NULL);
+    return true;
+}
+
 static bool cmd_script_docs(KlyEditor *ed, void *u) {
     (void)u;
     return kly_editor_code_open_docs(ed);
@@ -172,6 +179,7 @@ void ed_builtin_commands(KlyEditor *ed) {
     reg(ed, "file.project_settings", KUI_ICON_GEAR "  Project Settings...", "File", NULL, cmd_show_panel, (void *)"Project Settings", 0, 0);
     reg(ed, "file.build_game", KUI_ICON_CUBES "  Build Game...", "File", NULL, cmd_show_panel, (void *)"Build Game", 0, 0);
     reg(ed, "file.new_world", KUI_ICON_GLOBE "  New World...", "File", NULL, cmd_new_world, NULL, 0, 0);
+    reg(ed, "file.new_script", KUI_ICON_CODE "  New Script...", "File", NULL, cmd_new_script, NULL, 0, 0);
     reg(ed, "file.quit", "Quit", "File", "Ctrl+Q", cmd_quit, NULL, KLY_KEY_Q, ImGuiMod_Ctrl);
     reg(ed, "edit.undo", KUI_ICON_UNDO "  Undo", "Edit", "Ctrl+Z", cmd_undo, NULL, KLY_KEY_Z, ImGuiMod_Ctrl);
     reg(ed, "edit.redo", KUI_ICON_REDO "  Redo", "Edit", "Ctrl+Y", cmd_redo, NULL, KLY_KEY_Y, ImGuiMod_Ctrl);
