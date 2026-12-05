@@ -1585,6 +1585,12 @@ static void save_settings(KlyRuntime *rt) {
     if (kly_settings_save_user(rt->settings, rt->settings_path)) rt->settings_saved = kly_settings_revision(rt->settings);
 }
 
+bool kly_runtime_save_settings(KlyRuntime *rt) {
+    if (!rt || !rt->settings || !rt->settings_path) return false;
+    save_settings(rt);
+    return kly_settings_revision(rt->settings) == rt->settings_saved;
+}
+
 /* The runtime's first registrations, in the order that fixes their ids. */
 static void register_core(KlyEcs *ecs) {
     kly_physics_ecs_register(ecs);

@@ -225,6 +225,23 @@ KLY_TEST(runtime_ui_settings_default_preset_row_and_saving) {
     s = kly_runtime_settings(rt);
     KLY_EXPECT_EQ_INT(kly_settings_preset(s), KLY_PRESET_MEDIUM);
     KLY_EXPECT_NEAR(kly_setting_get_float(s, "display.fov"), 90.0, 1e-9);
+    /* a game driven by ticks alone: ticks write nothing, saving is asked for */
+    uint64_t mtime = kly_fs_mtime(user);
+    size_t before_n = 0;
+    char *before = kly_fs_read(user, &before_n);
+    KLY_REQUIRE(kly_setting_set_float(s, "display.fov", 80.0));
+    kly_runtime_run_ticks(rt, 3);
+    size_t after_n = 0;
+    char *after = kly_fs_read(user, &after_n);
+    KLY_EXPECT(before && after && before_n == after_n && !memcmp(before, after, before_n));
+    KLY_EXPECT_EQ_U64(kly_fs_mtime(user), mtime);
+    kly_free(after);
+    KLY_EXPECT(kly_runtime_save_settings(rt));
+    after = kly_fs_read(user, &after_n);
+    KLY_EXPECT(after && strstr(after, "80") != NULL);
+    KLY_EXPECT(kly_runtime_save_settings(rt)); /* nothing changed: still true */
+    kly_free(before);
+    kly_free(after);
     kly_runtime_destroy(rt);
 }
 

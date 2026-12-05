@@ -356,7 +356,10 @@ typedef struct KlyRuntimeDesc {
     uint64_t world_seed;        /* designer RNG world seed; 0 = the start world's seed */
     /* the player's settings, loaded at start over the project's
      * KLY_SETTINGS_DEFAULT_FILE and saved whenever they change (at a frame
-     * boundary, and on destroy); NULL = <project>/settings.user, "" = none */
+     * boundary, and on destroy); NULL = <project>/settings.user, "" = none.
+     * A tick never writes files: a game that drives the simulation with
+     * kly_runtime_tick alone (no frames) calls kly_runtime_save_settings
+     * when it wants them on disk before it exits. */
     const char *settings_path;
     const char *input_path;     /* NULL = <project>/input.kdl (default map if missing); "" = default */
     bool assets;                /* open the asset database (implied by renderer, and by terrain
@@ -412,6 +415,10 @@ KlyStreamer *kly_runtime_streamer(const KlyRuntime *rt);
 KlySave *kly_runtime_save_state(const KlyRuntime *rt);
 KlyAgents *kly_runtime_agents(const KlyRuntime *rt);
 KlySettings *kly_runtime_settings(const KlyRuntime *rt);
+/* Writes the player's settings to KlyRuntimeDesc.settings_path now if they
+ * changed since the last write (what a frame boundary and destroy do).
+ * True when the file holds them (also when nothing changed). */
+bool kly_runtime_save_settings(KlyRuntime *rt);
 KlyPhysics *kly_runtime_physics(const KlyRuntime *rt);
 /* The physics world of a resident world, or NULL. */
 KlyPhysicsWorld *kly_runtime_physics_world(const KlyRuntime *rt, const KlyWorld *w);
