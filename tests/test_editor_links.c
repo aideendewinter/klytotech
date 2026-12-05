@@ -117,6 +117,9 @@ KLY_TEST(editor_links_relinks_the_example_portals) {
     KLY_REQUIRE(kly_editor_set_active_zone(t.ed, "Outdoors", kly_iv3(0, 0, 0)));
     kly_editor_show_panel(t.ed, "Links", false); /* it floats over the outliner */
     kly_editor_show_panel(t.ed, "Outliner", true);
+    /* the Meadow's list (props and their colliders) takes the column */
+    kly_editor_show_panel(t.ed, "Zone Map", false);
+    kly_editor_show_panel(t.ed, "Zone Settings", false);
     edt_frames(&t, 6);
     KLY_REQUIRE(edt_click(&t, "portal_to_hall", false));
     edt_frames(&t, 3);
