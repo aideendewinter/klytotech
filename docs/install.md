@@ -108,8 +108,14 @@ $sig.SignerCertificate.Subject
 $sig.SignerCertificate.Thumbprint
 ```
 
-The subject must be `CN=Klytotech` and the thumbprint must match the one
-published with the release. `$sig.Status` says `UnknownError` (or "not
+The subject must be `CN=Klytotech, O=Klytotech` and the thumbprint must be
+
+```
+1B0D72C0C03994D96CF1E773544A462936C348F2
+```
+
+(also published with each release; the certificate is valid until
+December 2031). `$sig.Status` says `UnknownError` (or "not
 trusted"): that is expected for a self-signed certificate, because Windows
 has no authority vouching for it. The thumbprint check is what tells you
 the file was signed by Klytotech's key. To do the same with the published
