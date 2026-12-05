@@ -250,12 +250,6 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   with an arm out to the side, 2.4% overhead).
 
 **Example project** (`examples/jac`)
-- The furniture and props from the art packs (`zig build example-assets
-  -Dfetch-art`) are drawn only: they have no colliders, so Jac walks
-  through the couch. A collider that exists only when a pack is fetched
-  would make the game play differently with and without it; colliders
-  authored by the generator for every prop (packs or not) would change
-  where Jac and the crate can go, and the story's tests with them.
 - The Meadow's pond is a transparent sheet over a basin in the terrain:
   no refraction, depth tint or foam at the shore; its reeds are the
   built-in grass clump drawn tall.

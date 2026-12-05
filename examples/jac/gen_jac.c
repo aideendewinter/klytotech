@@ -1713,8 +1713,11 @@ static void credits_md(KlyStrBuf *sb) {
 
 /* ---- dressing: lamps, paintings, furniture, props ----
  *
- * Everything here is drawn only: static meshes without colliders (the
- * pack models may be missing), placed by hand in zone-local metres. */
+ * Static meshes placed by hand in zone-local metres. The pieces you could
+ * bump into (furniture, screens, crates, rocks) also get a static box
+ * collider of their own: a second entity whose box comes from the table
+ * below, not from the mesh, so the game collides the same whether the art
+ * packs are fetched or not. */
 
 #define DRESS_HALL_GUID 0x4a41430000000800ull
 #define DRESS_GALLERY_GUID 0x4a41430000000900ull
@@ -1730,6 +1733,52 @@ typedef struct Prop {
     float scale;
     float sy;                  /* height scale when not `scale` (rugs) */
 } Prop;
+
+/* Collision boxes of the props that have one, in the model's own units
+ * (its bounds, measured from the meshes and kept here so they are there
+ * without the packs). Rugs, books, things on tables and on walls have
+ * none. */
+typedef struct PropBox {
+    const char *model;
+    float lo[3], hi[3];
+} PropBox;
+
+static const PropBox prop_boxes[] = {
+    { "armchair_pillows", { -0.9f, 0.0f, -0.75f }, { 0.9f, 1.22f, 0.85f } },
+    { "couch_pillows", { -1.5f, 0.0f, -0.75f }, { 1.5f, 1.22f, 0.85f } },
+    { "table_low", { -1.2f, 0.0f, -0.75f }, { 1.2f, 0.5f, 0.75f } },
+    { "table_medium_long", { -1.5f, 0.0f, -1.0f }, { 1.5f, 1.0f, 1.0f } },
+    { "chair_A_wood", { -0.375f, 0.0f, -0.47f }, { 0.375f, 1.26f, 0.375f } },
+    { "lamp_standing", { -0.2f, 0.0f, -0.2f }, { 0.2f, 2.52f, 0.2f } }, /* the stem, not the shade */
+    { "cabinet_medium_decorated", { -1.0f, 0.0f, -0.5f }, { 1.04f, 1.83f, 0.5f } },
+    { "cabinet_small_decorated", { -0.54f, 0.0f, -0.5f }, { 0.5f, 1.62f, 0.6f } },
+    { "barrel", { -0.1f, 0.0f, -0.1f }, { 0.1f, 0.21f, 0.1f } },
+    { "crate_A_big", { -0.105f, 0.0f, -0.105f }, { 0.105f, 0.21f, 0.105f } },
+    { "crate_B_small", { -0.07f, 0.0f, -0.07f }, { 0.07f, 0.14f, 0.07f } },
+    { "sack", { -0.053f, 0.0f, -0.086f }, { 0.053f, 0.062f, 0.074f } },
+    { "wheelbarrow", { -0.119f, 0.0f, -0.213f }, { 0.119f, 0.188f, 0.293f } },
+    { "resource_lumber", { -0.345f, 0.0f, -0.164f }, { 0.341f, 0.21f, 0.167f } },
+    { "bucket_water", { -0.07f, 0.0f, -0.07f }, { 0.07f, 0.105f, 0.07f } },
+    { "rock_single_C", { -0.185f, 0.0f, -0.182f }, { 0.159f, 0.195f, 0.162f } },
+    { "rock_single_E", { -0.255f, 0.0f, -0.185f }, { 0.233f, 0.195f, 0.163f } },
+    { "tree_single_A_cut", { -0.085f, 0.0f, -0.089f }, { 0.085f, 0.228f, 0.073f } },
+    /* kit pieces */
+    { "screen", { -1.065f, 0.0f, -0.1f }, { 1.065f, 3.6f, 0.1f } },
+    { "bench", { -1.0f, 0.0f, -0.22f }, { 1.0f, 0.5f, 0.22f } },
+    { "bookcase", { -1.03f, 0.0f, 0.0f }, { 1.03f, 2.34f, 0.43f } },
+    { "plinth", { -0.32f, 0.0f, -0.32f }, { 0.32f, 1.0f, 0.32f } },
+    { "crate", { -0.5f, -0.5f, -0.5f }, { 0.5f, 0.5f, 0.5f } },
+};
+
+/* A prop's collider entity is its GUID plus this (props of a group are
+ * fewer than 0x40, pictures start at +0x80). */
+#define PROP_COLLIDER_GUID 0x40u
+
+static const PropBox *prop_box(const char *model) {
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(prop_boxes); ++i)
+        if (strcmp(prop_boxes[i].model, model) == 0) return &prop_boxes[i];
+    return NULL;
+}
 
 static bool is_kit(const char *model) {
     for (size_t i = 0; i < KLY_ARRAY_COUNT(kit_pieces); ++i)
@@ -1766,6 +1815,28 @@ static void props(KlyStrBuf *sb, uint64_t first_guid, const Prop *p, uint32_t n)
                        "}\n",
                        (unsigned long long)(first_guid + i), p[i].model, (double)p[i].x, (double)p[i].y, (double)p[i].z,
                        half[r][0], half[r][1], (double)s, (double)sy, (double)s, (unsigned long long)model);
+        const PropBox *box = prop_box(p[i].model);
+        if (!box) continue;
+        /* the box's centre turned with the prop (eighths of a turn: the
+         * same literals as the rotation), its size scaled with it */
+        float c[3], h[3];
+        for (int a = 0; a < 3; ++a) {
+            float sc = a == 1 ? sy : s;
+            c[a] = (box->lo[a] + box->hi[a]) * 0.5f * sc;
+            h[a] = (box->hi[a] - box->lo[a]) * 0.5f * sc;
+        }
+        double cs = 1.0 - 2.0 * half[r][0] * half[r][0], sn = 2.0 * half[r][0] * half[r][1]; /* cos, sin of the yaw */
+        double wx = (double)p[i].x + cs * (double)c[0] + sn * (double)c[2];
+        double wz = (double)p[i].z - sn * (double)c[0] + cs * (double)c[2];
+        kly_sb_appendf(sb,
+                       "entity %llu {\n"
+                       "    KlyName name=\"%s collider\"\n"
+                       "    KlyTransform { pos %.3f %.3f %.3f; rot 0.0 %.8f 0.0 %.8f; scale 1.0 1.0 1.0; }\n"
+                       "    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true\n"
+                       "    KlyCollider type=1 { half_extents %.3f %.3f %.3f; }\n"
+                       "}\n",
+                       (unsigned long long)(first_guid + i + PROP_COLLIDER_GUID), p[i].model, wx, (double)(p[i].y + c[1]), wz,
+                       half[r][0], half[r][1], (double)h[0], (double)h[1], (double)h[2]);
     }
 }
 

@@ -744,6 +744,26 @@ KLY_TEST(runtime_asset_colliders_are_built_from_cooked_meshes_and_cached) {
     kly_runtime_destroy(rt);
 }
 
+/* The example's furniture has collision boxes (packs fetched or not): a
+ * ray down onto the couch stops on its seat box, one beside it on the
+ * floor. */
+KLY_TEST(runtime_example_furniture_has_colliders) {
+    char root[512];
+    rf_copy_example(rf_dir("furniture", root, sizeof root));
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "" });
+    KLY_REQUIRE(rt != NULL);
+    KLY_REQUIRE(walker(rt, "Main", kly_v3(17.0f, 0.2f, 17.0f)));
+    kly_runtime_run_ticks(rt, 2);
+    KlyPhysicsWorld *pw = kly_runtime_physics_world(rt, kly_runtime_world(rt, "Main"));
+    KLY_REQUIRE(pw);
+    KlyRayHit hit;
+    KLY_REQUIRE(kly_physics_raycast(pw, kly_v3(19.5f, 3.0f, 26.0f), kly_v3(0, -3.0f, 0), NULL, &hit));
+    KLY_EXPECT_NEAR(hit.point.y, 1.238, 0.02); /* the couch's box top */
+    KLY_REQUIRE(kly_physics_raycast(pw, kly_v3(12.0f, 3.0f, 16.0f), kly_v3(0, -3.0f, 0), NULL, &hit));
+    KLY_EXPECT(hit.point.y < 0.3f); /* the floor */
+    kly_runtime_destroy(rt);
+}
+
 /* Heightfield and compound asset colliders come from the cooked meshes too:
  * the crate's top as a heightfield, one hull per mesh node as a compound
  * (which moving bodies keep). A two-node copy of the crate makes a real
@@ -787,7 +807,8 @@ KLY_TEST(runtime_heightfield_and_compound_colliders_from_meshes) {
     KlyEntity e[4];
     for (int i = 0; i < 4; ++i) {
         e[i] = kly_entity_new(ecs);
-        kly_ensure(ecs, e[i], KlyTransform)->pos = kly_v3(4.0f + 4.0f * (float)i, i == 2 ? 3.0f : 0.7f, 6.0f);
+        /* a clear row of the hall (z = 16: no furniture) */
+        kly_ensure(ecs, e[i], KlyTransform)->pos = kly_v3(4.0f + 4.0f * (float)i, i == 2 ? 3.0f : 0.7f, 16.0f);
         KlyRigidBody rb = kly_rigid_body_default((KlyMotionType)motions[i]);
         kly_set_id(ecs, e[i], KLY_ID(KlyRigidBody), &rb);
         kly_set(ecs, e[i], KlyCollider, { .type = types[i], .asset = assets[i] });
