@@ -185,7 +185,7 @@ zone "x+0000.y+0000.z+0000" name="Entrance Hall" {
 | `zone ID name= { cell X Y Z; alias ID; overlap ...; generator ... }` | A zone: its anchor's location ID, display name, the cells it covers, old IDs it answers to, per-face overlap overrides, and `generator seed= version=` when the game generates it. |
 | `edge A B level="none"|"lod"|"full"` | An override of the neighbour graph inside the world. |
 | `tileset NAME` | The tileset the Build tools use here (`tilesets/NAME.ktiles`). |
-| `generator name= new-zones= ...` | The world's zone generator ([Write a zone generator](worlds/generators)): its registered name, whether the editor bakes new zones, and its parameters as the other properties. |
+| `generator name= new-zones= ...` | One of the world's zone generators, one node each ([Write a zone generator](worlds/generators)): its registered name, whether the editor bakes new zones, and its parameters as the other properties. |
 | `environment { ... }` | Sky, fog, exposure and grade ([below](#environment)). |
 | `terrain ... { layer ...; foliage ... }` | Terrain settings, paint layers and foliage types ([below](#terrain-settings)). |
 | `portal ...` | Portal links within the world, as in [links.klinks](#klinks). |

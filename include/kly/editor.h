@@ -798,6 +798,14 @@ int kly_editor_play_child_main(const char *shm_name);
  * creates are generated at once. One undo step; false when the
  * parameters don't parse. */
 bool kly_editor_world_set_generator(KlyEditor *ed, const char *world_key, const char *name, const char *params, bool new_zones);
+/* A world may use several generators (each registered for the whole world
+ * or a region of cells), one `generator` node each. kly_editor_world_set_
+ * generator sets the node with that name, adding it if the world has none
+ * ("" removes them all); _at edits the index-th (index == count adds one,
+ * "" removes it). Names are unique per world. One undo step each. */
+bool kly_editor_world_set_generator_at(KlyEditor *ed, const char *world_key, uint32_t index, const char *name,
+                                       const char *params, bool new_zones);
+uint32_t kly_editor_world_generator_count(KlyEditor *ed, const char *world_key);
 /* Marks a zone of the active world as generated in the game (its
  * `generator` entry in the world file), one undo step. */
 bool kly_editor_zone_set_generated(KlyEditor *ed, KlyZoneKey zone, bool generated);
@@ -810,6 +818,11 @@ bool kly_editor_generate_busy(const KlyEditor *ed);
 /* Waits for the running generator and bakes its result; false on timeout
  * or failure. */
 bool kly_editor_generate_wait(KlyEditor *ed, uint32_t timeout_ms);
+/* Zones waiting to be baked again: when a game module that registers zone
+ * generators reloads, the loaded zones of the active world holding a bake
+ * are baked again one by one in the background (the running one not
+ * counted), each one undo step. */
+uint32_t kly_editor_generate_queued(const KlyEditor *ed);
 /* The generator child (klyto-editor --generate-child REQUEST). */
 int kly_editor_gen_child_main(const char *request_path);
 /* Modules linked into the executable, for the generator child (tests). */

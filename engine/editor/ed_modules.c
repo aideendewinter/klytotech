@@ -290,7 +290,7 @@ static void finish_job(EdModules *m) {
     /* What happened, from the host's reports. */
     uint32_t n = 0;
     const KlyModuleReport *reps = kly_module_host_reports(m->host, &n);
-    bool loaded = false, relayout = false;
+    bool loaded = false, relayout = false, reloaded = false;
     for (uint32_t i = 0; i < n; i++) {
         const KlyModuleReport *r = &reps[i];
         EdModule *x = find_module(m, kly_sb_cstr(&r->module_name));
@@ -307,6 +307,7 @@ static void finish_job(EdModules *m) {
             x->generation = r->generation;
         }
         loaded = true;
+        reloaded |= r->event == KLY_MODULE_EVENT_RELOAD;
         if (r->components_migrated || r->components_orphaned) relayout = true;
         console(ed, KLY_LOG_INFO, "[modules] %s %s: %u component(s), %u system(s) (not run in the editor)%s",
                 kly_sb_cstr(&r->module_name), r->event == KLY_MODULE_EVENT_LOAD ? "loaded" : "reloaded",
@@ -325,6 +326,8 @@ static void finish_job(EdModules *m) {
     }
     attach_pending(m);
     m->revision++;
+    /* a reloaded generator: zones baked from it are baked again */
+    if (reloaded && kly_module_host_generator_count(m->host)) ed_gen_modules_reloaded(ed);
 }
 
 /* ---- lifetime ---- */
