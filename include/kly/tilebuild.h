@@ -202,6 +202,10 @@ typedef struct KlyTileBuildDesc {
     const char *tag_air;      /* "air" */
     const char *tag_outside;  /* "outside" */
     const char *tag_line;     /* "line": restricts Line cells to line pieces */
+    /* Rooms over one storey tall ask for the wall tag + "-lower", "-middle"
+     * or "-upper" by storey, the floor tag + "-open" (no ceiling of its
+     * own) and the doorway tag + "-lower", each where the tileset has it
+     * (else the plain tag); their top storey gets the ceiling tag. */
 } KlyTileBuildDesc;
 
 /* The grid may already hold content (a loaded zone): it is kept as stored. */

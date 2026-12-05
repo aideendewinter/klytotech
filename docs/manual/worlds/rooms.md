@@ -58,8 +58,10 @@ tools work on) and **Room height**. Below: the tile palette on the left,
 the solve status on the right.
 
 ### Set the room height
-Set **Room height** to `1`. The example's kit is made for one-storey
-rooms: one 4 m row of tiles is a whole storey, floor to ceiling.
+Set **Room height** to `1`: in the example's kit one 4 m row of tiles is
+a whole storey, floor to ceiling. A taller room (2 or more) gets an open
+floor, walls with the skirting on the lowest storey and the cornice on
+the top one, and its ceiling at the top.
 :::
 
 ## Build two rooms

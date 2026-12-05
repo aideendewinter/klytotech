@@ -368,7 +368,7 @@ tileset "interior" version=1 {
 | Node | Meaning |
 | --- | --- |
 | `grid X Y Z` | The cell size in metres. |
-| `tags ...` | Tags tiles may carry; the Room tool asks for `wall`, `floor`, `ceiling`, `doorway`, `air` and `outside`. |
+| `tags ...` | Tags tiles may carry; the Room tool asks for `wall`, `floor`, `ceiling`, `doorway`, `air` and `outside`. In rooms over one storey tall it asks for `wall-lower`, `wall-middle`, `wall-upper`, `floor-open` (a floor with no ceiling of its own) and `doorway-lower` instead, when the tileset has them. |
 | `socket NAME vertical= symmetry= self= any=` | An edge profile. Side sockets match themselves (unless `self=#false`) or their mirror image (`edge'`); vertical ones match by `symmetry` (`all`, `rot2`, `mirror`, `axis`, `none`); `any=#true` matches everything. |
 | `compat A B` | Two different sockets that may touch. |
 | `tile NAME layer= mesh= material= weight= rotations= mirror=` | A tile on the `structure`, `opening`, `trim` or `decor` layer. `mesh` and `material` (a `.kmat`) are paths under `assets/`; `weight` is how often the solver picks it; `rotations` 1, 2 or 4; `mirror=#true` adds mirrored variants. |
