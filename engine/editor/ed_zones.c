@@ -35,6 +35,8 @@ void ed_zones_fini(KlyEditor *ed) {
         }
     }
     kly_vec_free(&ed->zones.resident);
+    kly_vec_free(&ed->zones.marked);
+    kly_vec_free(&ed->zones.gone);
     memset(&ed->zones, 0, sizeof ed->zones);
 }
 
@@ -303,6 +305,7 @@ uint32_t ed_zones_adopt_raw(KlyEditor *ed) {
 
 bool ed_zones_save_all(KlyEditor *ed) {
     bool ok = true;
+    ed_zonecells_flush(ed); /* files of zones merged or split away */
     kly_vec_foreach(EdResident, r, &ed->zones.resident) {
         if (!r->loaded) continue;
         KlyWorld *w = NULL;

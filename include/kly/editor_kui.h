@@ -56,6 +56,7 @@ KLY_EXTERN_C_BEGIN
 #define KUI_ICON_EYEDROPPER "\xef\x87\xbb"    /* f1fb */
 #define KUI_ICON_PIN "\xef\x82\x8d"           /* f08d thumbtack */
 #define KUI_ICON_UNLOCK "\xef\x8f\x81"        /* f3c1 lock-open */
+#define KUI_ICON_SCISSORS "\xef\x83\x84"      /* f0c4 scissors */
 #define KUI_ICON_DICE "\xef\x94\xa2"          /* f522 */
 #define KUI_ICON_HAMMER "\xef\x9b\xa3"        /* f6e3 */
 #define KUI_ICON_GRID "\xef\xa1\x8c"          /* f84c border-all */

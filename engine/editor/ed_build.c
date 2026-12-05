@@ -392,6 +392,41 @@ static KlyCellBox zone_cells(EdBuild *b, KlyZoneKey zone, KlyVec3 u) {
     return box;
 }
 
+typedef struct CellCount {
+    KlyVec3 unit;
+    double lo[3], hi[3];   /* the world cell in metres */
+    uint32_t n;
+} CellCount;
+
+static void count_in_cell(void *user, int32_t x, int32_t y, int32_t z, uint32_t layer, KlyTileCell c) {
+    CellCount *k = user;
+    (void)layer;
+    if (c.tile == KLY_TILE_NONE) return;
+    double p[3] = { ((double)x + 0.5) * k->unit.x, ((double)y + 0.5) * k->unit.y, ((double)z + 0.5) * k->unit.z };
+    for (int a = 0; a < 3; a++)
+        if (p[a] < k->lo[a] || p[a] >= k->hi[a]) return;
+    k->n++;
+}
+
+uint32_t ed_build_tiles_in_cell(KlyEditor *ed, KlyWorld *w, KlyIVec3 cell) {
+    EdBuildWorld *s = ed->build ? world_state(ed->build, w) : NULL;
+    if (!s) return 0;
+    CellCount k = { .unit = unit_of(&s->ets->ts) };
+    double cs[3];
+    ed_world_cell_size_of(w, cs);
+    int32_t c[3] = { cell.x, cell.y, cell.z };
+    float u[3] = { k.unit.x, k.unit.y, k.unit.z };
+    KlyCellBox box;
+    for (int a = 0; a < 3; a++) {
+        k.lo[a] = (double)c[a] * cs[a];
+        k.hi[a] = ((double)c[a] + 1.0) * cs[a];
+        box.min[a] = (int32_t)floor(k.lo[a] / u[a]) - 1;
+        box.max[a] = (int32_t)ceil(k.hi[a] / u[a]) + 1;
+    }
+    kly_tile_grid_visit(s->grid, box, count_in_cell, &k);
+    return k.n;
+}
+
 /* Tiles and intent of a zone; the intent node only when the zone holds some. */
 static void section_write(void *user, KlyZoneKey zone, KlyKdlDoc *doc, KlyKdlNode *node) {
     EdBuild *b = user;

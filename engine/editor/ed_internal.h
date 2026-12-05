@@ -175,6 +175,20 @@ typedef struct EdResident {
     float hlod_error;
 } EdResident;
 
+/* A zone file to delete at the next save if its zone is still gone
+ * (merged away, or split off and undone). */
+typedef struct EdGoneZone {
+    char world[33];        /* KLY_WORLD_KEY_MAX + 1 */
+    KlyIVec3 anchor;
+} EdGoneZone;
+
+/* The Zone Map's cell tools (ed_zonecells.c). */
+typedef enum EdCellTool {
+    ED_CELL_TOOL_NONE,
+    ED_CELL_TOOL_EDIT,     /* click: add a free cell to the active zone, or take one out */
+    ED_CELL_TOOL_SPLIT,    /* click: mark the active zone's cells to split off */
+} EdCellTool;
+
 typedef struct EdZoneState {
     KlyWorld *world;
     KlyZoneKey active;     /* key (the implicit zone's key when implicit) */
@@ -184,6 +198,9 @@ typedef struct EdZoneState {
     uint32_t hlod_queue;           /* zones whose HLOD bake is pending */
     uint32_t hlod_baked;
     uint64_t undo_seen;            /* undo revision already folded into dirty flags */
+    int cell_tool;                 /* EdCellTool */
+    KlyVec(KlyIVec3) marked;       /* cells marked to split off */
+    KlyVec(EdGoneZone) gone;
 } EdZoneState;
 
 void ed_zones_init(KlyEditor *ed);
@@ -198,6 +215,13 @@ KlyZoneKey ed_zones_materialize_active(KlyEditor *ed);
  * until it is saved: so the editor can rewrite what its file stores. */
 bool ed_zones_hold(KlyEditor *ed, KlyZoneKey key);
 void ed_zones_mark_dirty(KlyEditor *ed, KlyZoneKey key);
+/* Zone cells, merges and splits (ed_zonecells.c): the Zone Map's tools,
+ * the zone files a save deletes, and the Zone Settings section. */
+void ed_zonecells_map_click(KlyEditor *ed, KlyIVec3 cell);
+void ed_zonecells_toolbar(KlyEditor *ed);
+void ed_zonecells_settings(KlyEditor *ed);
+bool ed_zonecells_marked(const KlyEditor *ed, KlyIVec3 cell);
+void ed_zonecells_flush(KlyEditor *ed);
 /* Hands kept (raw) components to the components that now read them; zones
  * that had nothing unsaved before stay saved (their serialization moves,
  * their content doesn't). Returns the number adopted. */
@@ -1181,6 +1205,8 @@ void ed_build_overlay(KlyEditor *ed, void *draw_list);
 bool ed_build_tool_active(const KlyEditor *ed);
 /* The project's tilesets (every tilesets/<name>.ktiles, compiled), for the
  * Tileset panel and World Settings. */
+/* Tiles of a world's build in one of its cells (any layer, by tile centre). */
+uint32_t ed_build_tiles_in_cell(KlyEditor *ed, KlyWorld *w, KlyIVec3 cell);
 uint32_t ed_build_tileset_count(KlyEditor *ed);
 const KlyTileset *ed_build_tileset_at(KlyEditor *ed, uint32_t i, const char **rel);
 const KlyTileset *ed_build_tileset_named(KlyEditor *ed, const char *name, const char **rel);

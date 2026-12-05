@@ -290,6 +290,20 @@ uint32_t kly_editor_resident_count(const KlyEditor *ed);
 /* "Project › World › Entrance Hall (x+0000.y+0000.z+0000)". */
 void kly_editor_breadcrumb(const KlyEditor *ed, KlyStrBuf *out);
 
+/* Zone cells (the Zone Map's cell tools, Zone Settings' Merge and Split),
+ * each one undoable step of the active world; a zone being changed is
+ * loaded first and saved with the next save, and the file of a zone that
+ * went away is deleted then. A cell taken out of a zone must be empty (no
+ * entities, no tiles) and leave the zone in one piece. A merge moves the
+ * absorbed zone's entities and foliage into the survivor (its ID lives on
+ * as an alias); a split moves the cells, with the entities standing in
+ * them and their foliage, into a new zone named after its lowest cell
+ * (the zone's own ID cell stays). False with a toast when refused. */
+bool kly_editor_zone_add_cell(KlyEditor *ed, KlyZoneKey zone, KlyIVec3 cell);
+bool kly_editor_zone_remove_cell(KlyEditor *ed, KlyZoneKey zone, KlyIVec3 cell);
+bool kly_editor_zone_merge(KlyEditor *ed, KlyZoneKey survivor, KlyZoneKey absorbed);
+KlyZoneKey kly_editor_zone_split(KlyEditor *ed, KlyZoneKey zone, const KlyIVec3 *cells, uint32_t count);
+
 /* ---- selection and editing ----------------------------------------------------- */
 
 void kly_editor_select(KlyEditor *ed, KlyEntity e);

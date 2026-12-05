@@ -285,6 +285,26 @@ void kly_project_set_merge_hook(KlyProject *p, KlyZoneMergeFn fn, void *user);
  * aliases of the survivor; its authored and portal edges move over, with
  * the survivor's own taking precedence. */
 bool kly_world_zone_merge(KlyWorld *w, KlyZoneKey survivor, KlyZoneKey absorbed);
+/* Moves `cells` out of the zone into a new zone (both parts non-empty and
+ * face-connected). The new zone's anchor is its lowest cell, so the cell
+ * that names the zone's own ID can't move; when that location ID is an
+ * alias of the zone (a zone merged into it), the alias is released and
+ * the new zone takes the ID back. Zone-local data (entities, foliage) is
+ * the caller's to move. */
+bool kly_world_zone_split(KlyWorld *w, KlyZoneKey zone, const KlyIVec3 *cells, uint32_t count, const char *display_name,
+                          KlyZoneKey *out_key);
+
+/* Copies of zone records (cells, aliases, name, overlaps, edges, generator
+ * state, kept sections, place in the creation order) to put back with
+ * kly_world_zones_restore: the undo of cell edits, merges and splits. */
+typedef struct KlyZoneSnapshot KlyZoneSnapshot;
+KlyZoneSnapshot *kly_world_zones_snapshot(KlyWorld *w, const KlyZoneKey *zones, uint32_t count);
+/* Destroys the zones in `drop` (made since the snapshot; move their
+ * entities out first: their zone entities are deleted), then puts every
+ * zone of the snapshot back as it was, making again the ones that no
+ * longer exist (with their zone entity when an ECS is bound). */
+void kly_world_zones_restore(KlyWorld *w, const KlyZoneSnapshot *s, const KlyZoneKey *drop, uint32_t drop_count);
+void kly_zone_snapshot_free(KlyZoneSnapshot *s);
 
 uint32_t kly_world_zone_count(const KlyWorld *w);
 KlyZoneKey kly_world_zone_at(const KlyWorld *w, uint32_t i); /* creation order */
