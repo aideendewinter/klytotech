@@ -131,11 +131,51 @@ void graph_item_copy(const KlyGraph *g, Item *dst, const Item *src) {
     }
 }
 
+/* A subgraph port's name is the instances' pin name: when a port of g is
+ * renamed (an edit, an undo or a redo), the links to and from the pin on
+ * g's instances, in the root and every subgraph, follow it (pins keep
+ * their wires by identity, not by name). Not recorded: it follows the
+ * port both ways. */
+static void port_renamed(const KlyGraph *g, const Node *port, const char *from, const char *to) {
+    if (!g->sub_id || !from || !to || !strcmp(from, to)) return;
+    bool input = port->type == g->type->node_input;
+    if (!input && port->type != g->type->node_output) return;
+    KlyGraph *root = g->root;
+    for (uint32_t k = 0; k <= root->subs.len; k++) {
+        KlyGraph *h = k == 0 ? root : root->subs.data[k - 1].graph;
+        if (!h) continue;
+        kly_vec_foreach(Link, l, &h->links) {
+            const Node *inst = graph_node_ptr(h, input ? l->to : l->from);
+            if (!inst || inst->type != g->type->node_subgraph || !inst->props) continue;
+            if (((const KlyGraphSubgraphRef *)inst->props)->subgraph != g->sub_id) continue;
+            char **pin = input ? &l->to_pin : &l->from_pin;
+            if (*pin && !strcmp(*pin, from)) {
+                kly_free(*pin);
+                *pin = kly_strdup(to);
+            }
+        }
+    }
+}
+
+static const char *port_name(const KlyGraph *g, const Node *n) {
+    if (n->type != g->type->node_input && n->type != g->type->node_output) return NULL;
+    return n->props ? ((const KlyGraphPort *)n->props)->name : NULL;
+}
+
 static void raw_set(const KlyGraph *g, ItemKind kind, KlyGraphId id, const Item *value) {
     size_t es;
     KlyVecRaw *v = kind_vec(g, kind, &es);
     uint32_t i = lower_bound(v, es, id);
     bool exists = i < v->len && *(KlyGraphId *)((char *)v->data + es * i) == id;
+    if (kind == ITEM_NODE && exists && value) {
+        const Node *was = (const Node *)((char *)v->data + es * i);
+        const char *from = port_name(g, was), *to = port_name(g, &value->node);
+        if (from && to && strcmp(from, to)) {
+            char *f = kly_strdup(from);
+            port_renamed(g, &value->node, f, to);
+            kly_free(f);
+        }
+    }
     if (exists) {
         Item old = { .kind = kind };
         memcpy(&old.node, (char *)v->data + es * i, es);

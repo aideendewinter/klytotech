@@ -1349,20 +1349,13 @@ static void ch9_glow(Tut *u) {
         if (!strcmp(name, "time")) node_props(u, pulse, n.id, "props name=\"t\"");
         else node_props(u, pulse, n.id, "props name=\"rate\"");
     }
-    /* back up: the renamed pins wired again */
-    for (uint32_t i = kly_graph_link_count(g); i-- > 0;) {
-        KlyGraphLink l = kly_graph_link_at(g, i);
-        if (strcmp(l.to_pin, "time") == 0 || strcmp(l.to_pin, "b") == 0) {
-            KlyGraphNode to;
-            if (kly_graph_node(g, l.to, &to) && strcmp(to.type, "graph.subgraph") == 0) kly_graph_remove(g, l.id);
-        }
-    }
+    /* back up: the pins read t and rate, still wired */
     KlyGraphId inst = 0;
     for (uint32_t i = 0; i < kly_graph_node_count(g); i++)
         if (!strcmp(kly_graph_node_at(g, i).type, "graph.subgraph")) inst = kly_graph_node_at(g, i).id;
     KLY_REQUIRE(inst);
-    wire(g, time, "time", inst, "t");
-    wire(g, rate, "out", inst, "rate");
+    KLY_EXPECT_EQ_U64(kly_graph_input_source(g, inst, "t", NULL), time);
+    KLY_EXPECT_EQ_U64(kly_graph_input_source(g, inst, "rate", NULL), rate);
     KLY_EXPECT(kly_editor_save(ed));
     /* New material, its glow, on both frames */
     uint64_t mat = kly_editor_material_new(ed, "materials/portal_glow.kmat");
