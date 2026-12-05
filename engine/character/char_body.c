@@ -748,7 +748,20 @@ void body_eval(const float *sp, CharBody *out) {
     /* (tapering a little faster than it did: a thumb as thick as the
      * index finger's root along its length reads blobby, and its side
      * folds where it leaves the palm) */
-    cone(b, J_THUMB1_L, G_THUMB_L, tj[0], tj[1], 0.0112f * hz, 0.0100f * hz, 0.008f);
+    /* (its root blended into the palm more softly than the segments into
+     * each other: a sharper crease there crumpled the fitted skin) */
+    cone(b, J_THUMB1_L, G_THUMB_L, tj[0], tj[1], 0.0112f * hz, 0.0100f * hz, 0.012f);
+    /* the web between the thumb and the index finger: a thin sheet from
+     * the thumb's first joint towards the index finger's knuckle, filling
+     * the crease there (its skin stretches across it as the thumb moves
+     * away, rather than folding in a groove) */
+    {
+        KlyVec3 wa = tj[1], wb = fj[0][0];
+        /* (the hand's: the thumb's own rings, cast from its bones, stay
+         * on the thumb) */
+        ellipsoid_along(b, J_THUMB1_L, G_HAND_L, kly_v3_add(kly_v3_lerp(wa, wb, 0.38f), kly_v3_scale(hax, -0.004f * hz)),
+                        kly_v3_sub(wb, wa), hpn, kly_v3(0.0062f * hz, 0.40f * kly_v3_dist(wa, wb), 0.0042f * hz), 0.008f);
+    }
     cone(b, J_THUMB2_L, G_THUMB_L, tj[1], tj[2], 0.0100f * hz, 0.0090f * hz, 0.0f);
     cone(b, J_THUMB3_L, G_THUMB_L, tj[2], tj[3], 0.0092f * hz, 0.0082f * hz, 0.0f);
     /* the thumb's pad, on its palm side */

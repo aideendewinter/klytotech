@@ -593,8 +593,9 @@ KLY_TEST(character_template_lies_on_the_field) {
     fprintf(stderr, "    note: %u of %u fitted vertices more than 1 mm off the field (worst %.1f mm)\n", off, fitted,
             worst * 1000.0f);
     /* (the thumbs' roots are smoothed off the field's crease on purpose,
-     * smooth_thumbs: most of the vertices off it) */
-    KLY_EXPECT(off * 1000 < fitted * 25);
+     * smooth_thumbs, then put back on it where that turns no face: what
+     * stays off is most of the vertices off it) */
+    KLY_EXPECT(off * 1000 < fitted * 10);
 }
 
 /* ---- bakes ---- */
@@ -1095,8 +1096,9 @@ KLY_TEST(character_hands_thumb_and_finger_gaps) {
  * and no triangle there is stretched across the hand (the fit projecting
  * the root through the palm onto its far side left edges of several
  * centimetres and sheets of folded skin, tens of square centimetres,
- * through the hand). A few square millimetres stay folded in the crease
- * on the palm's side of the web. Both hands, the gallery (a child among
+ * through the hand). At most a few square millimetres stay folded in
+ * the web's crease (the web is a sheet in the field now, its crease
+ * filled). Both hands, the gallery (a child among
  * them) and the extremes. */
 static double solid_angle(KlyVec3 a, KlyVec3 b, KlyVec3 c) {
     double la = kly_v3_len(a), lb = kly_v3_len(b), lc = kly_v3_len(c);
@@ -1165,8 +1167,8 @@ KLY_TEST(character_thumb_root_has_no_folds) {
                 }
                 if (fabs(w / (4.0 * KLY_PI)) > 0.5) folded += 0.5f * kly_v3_len(n);
             }
-            /* (12 square millimetres on a hand 97 mm long) */
-            float allow = 12e-6f * (hand / 0.097f) * (hand / 0.097f);
+            /* (4 square millimetres on a hand 97 mm long) */
+            float allow = 4e-6f * (hand / 0.097f) * (hand / 0.097f);
             if (folded > allow || edge > 0.25f * hand)
                 fprintf(stderr, "    body %d side %d: %.1f mm2 by the thumb's root folded over, longest edge %.1f mm (hand %.1f mm)\n", i, side,
                         (double)folded * 1e6, (double)edge * 1e3, (double)hand * 1e3);
