@@ -44,6 +44,7 @@ bool ed_anim_key_field(KlyEditor *ed, KlyEntity e, const char *comp, const char 
 #include "kly/editor_modules.h"
 #include "kly/module.h"
 #include "kly/physics.h"
+#include "kly/runtime.h"
 #include "kly/graph.h"
 #include "kly/world.h"
 

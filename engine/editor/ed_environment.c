@@ -12,7 +12,10 @@
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "kly/assets.h"
+#include "kly/ecs.h"
+#include "kly/editor_undo.h"
 #include "kly/render.h"
+#include "kly/runtime.h"
 #include "kly/world.h"
 
 #include <float.h>
