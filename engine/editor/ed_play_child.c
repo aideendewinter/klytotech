@@ -409,6 +409,41 @@ static void apply_settings(Child *c, const char *fields) {
     kly_kdl_free(&doc);
 }
 
+/* A component added to (or removed from) an entity in the editor while the
+ * game runs (between ticks): added with the editor's fields over its
+ * defaults, or set to them if the game's entity has it already. */
+static void apply_add(Child *c, const uint8_t *buf, bool add) {
+    uint64_t guid;
+    memcpy(&guid, buf, 8);
+    const char *comp = (const char *)buf + 8;
+    const char *fields = comp + strlen(comp) + 1;
+    KlyEntity e = kly_entity_by_guid(c->ecs, guid);
+    KlyId id = kly_component_lookup(c->ecs, comp);
+    if (!e || !id) {
+        kly_log_warn("play: cannot %s %s: %s", add ? "add" : "remove", comp, e ? "the game has no such component" : "no such entity in the game");
+        return;
+    }
+    if (!add) {
+        if (kly_has_id(c->ecs, e, id)) kly_remove_id(c->ecs, e, id);
+        kly_log_info("play: removed %s (edited in the editor)", comp);
+        return;
+    }
+    const KlyTypeDesc *t = kly_component_type(c->ecs, id);
+    void *v = t && t->size ? kly_ensure_id(c->ecs, e, id) : NULL;
+    if (t && !t->size && !kly_has_id(c->ecs, e, id)) kly_add_id(c->ecs, e, id);
+    if (v && fields[0]) {
+        KlyKdlDoc doc;
+        kly_kdl_init(&doc);
+        if (kly_kdl_parse(&doc, kly_str(fields)) && doc.root.first_child) {
+            KlySerialCtx sc = kly_serial_ctx(kly_ecs_types(c->ecs));
+            kly_serial_read_kdl(&sc, t->id, v, doc.root.first_child);
+        } else {
+            kly_log_warn("play: bad component: %s", doc.error);
+        }
+        kly_kdl_free(&doc);
+    }
+    kly_log_info("play: added %s (edited in the editor)", comp);
+}
 
 /* A world's environment edited in the editor (presentation only). */
 static void apply_environment(Child *c, const uint8_t *buf) {
@@ -459,6 +494,8 @@ static void commands(Child *c) {
         case ED_MSG_WRITE: apply_write(c, buf, false); break;
         case ED_MSG_WRITE_NODE: apply_write(c, buf, true); break;
         case ED_MSG_ENVIRONMENT: apply_environment(c, buf); break;
+        case ED_MSG_ADD_COMPONENT: apply_add(c, buf, true); break;
+        case ED_MSG_REMOVE_COMPONENT: apply_add(c, buf, false); break;
         case ED_MSG_CRASH: debug_crash(); break;
         default: break;
         }

@@ -317,10 +317,11 @@ the last recording again and checks every tick against it, then says
 replays](gameplay/replays)).
 
 While the game runs you can keep editing. Changes to the selected
-entity's components (in the Inspector, or with the gizmos) and to the
+entity (its components' fields in the Inspector or with the gizmos, a
+component added with **Add Component** or removed) and to the
 **Environment** reach the running game at once, without saving. They are
 ordinary edits: they stay in the editor when you stop, and **Undo** takes
-them back. Other changes, such as new entities or added components, take
+them back (in the game too). Other changes, such as new entities, take
 effect the next time you press Play.
 
 The game runs as a separate program, so stopping it never changes your

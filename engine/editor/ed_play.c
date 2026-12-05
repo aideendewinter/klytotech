@@ -742,7 +742,7 @@ static void pump(EdPlay *p) {
 static void live_comps_free(EdPlay *p) {
     const KlyTypeRegistry *reg = p->ed->ecs ? kly_ecs_types(p->ed->ecs) : NULL;
     kly_vec_foreach(LiveComp, c, &p->live) {
-        if (reg) kly_value_fini(reg, c->type, c->value, 1);
+        if (reg && c->value) kly_value_fini(reg, c->type, c->value, 1);
         kly_free(c->value);
     }
     kly_vec_clear(&p->live);
@@ -760,9 +760,40 @@ typedef struct LiveIds {
 } LiveIds;
 static void live_collect(KlyId id, void *user) { kly_vec_push(&((LiveIds *)user)->ids, id); }
 
+/* guid, the component's name, then text (if any): a live message to the child. */
+static void send_comp(EdPlay *p, uint32_t type, uint64_t guid, const char *name, const KlyStrBuf *text) {
+    size_t nl = strlen(name) + 1;
+    size_t tl = text ? text->len + 1 : 0;
+    if (8 + nl + tl > 8000) { /* the child's message buffer */
+        kly_log_warn("play: %s of the selected entity is too large to send to the game", name);
+        return;
+    }
+    KlyStrBuf msg = { 0 };
+    kly_sb_append(&msg, (KlyStr){ (const char *)&guid, 8 });
+    kly_sb_append(&msg, (KlyStr){ name, nl });
+    if (text) kly_sb_append(&msg, (KlyStr){ text->len ? kly_sb_cstr(text) : "", text->len + 1 });
+    ed_ring_send(&p->sh->to_child, type, msg.data, (uint32_t)msg.len);
+    kly_sb_free(&msg);
+}
+
+/* A component's fields as a KDL node: those that differ from base, or all
+ * of them (base NULL). */
+static bool comp_text(const KlyTypeRegistry *reg, KlyTypeId type, const void *v, const void *base, KlyStrBuf *out) {
+    KlySerialCtx sc = kly_serial_ctx(reg);
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    KlyKdlNode *n = kly_kdl_add(&doc, &doc.root, "c");
+    bool ok = kly_serial_write_kdl(&sc, type, v, base, &doc, n);
+    if (ok) kly_kdl_write(&doc.root, out);
+    kly_kdl_free(&doc);
+    return ok;
+}
+
 /* Sends the fields of the selected entity's components that differ from
- * the baseline, then makes them the baseline. A new selection only takes
- * its baseline. */
+ * the baseline, and the components added to it or removed from it since
+ * (Add Component, Remove, undo), then makes them the baseline. A new
+ * selection only takes its baseline. The child applies them between
+ * ticks. */
 static void live_components(EdPlay *p) {
     KlyEditor *ed = p->ed;
     KlyEcs *ecs = ed->ecs;
@@ -775,47 +806,52 @@ static void live_components(EdPlay *p) {
     uint64_t guid = kly_entity_guid(ecs, e);
     if (!guid) return;
     const KlyTypeRegistry *reg = kly_ecs_types(ecs);
-    KlySerialCtx sc = kly_serial_ctx(reg);
     LiveIds li = { 0 };
     kly_entity_each_id(ecs, e, live_collect, &li);
+    KlyStrBuf text = { 0 };
     kly_vec_foreach(KlyId, idp, &li.ids) {
         KlyId id = *idp;
         if (kly_id_is_pair(id) || id == KLY_ID(KlyGuid) || id == KLY_ID(KlyName)) continue;
         const KlyTypeDesc *t = kly_component_type(ecs, id);
-        const void *v = kly_get_id(ecs, e, id);
-        if (!t || !t->size || !v) continue;
+        const void *v = t && t->size ? kly_get_id(ecs, e, id) : NULL;
+        if (!t || (t->size && !v)) continue;
+        const char *name = t->name ? t->name : "";
         LiveComp *lc = NULL;
         kly_vec_foreach(LiveComp, c, &p->live) if (c->id == id) lc = c;
-        if (!lc) { /* new to the baseline (a component added during Play isn't in the game) */
-            void *copy = kly_alloc(t->size);
-            kly_value_init(reg, t->id, copy, 1);
-            kly_value_copy(reg, t->id, copy, v, 1);
+        if (!lc) {
+            void *copy = NULL;
+            if (t->size) {
+                copy = kly_alloc(t->size);
+                kly_value_init(reg, t->id, copy, 1);
+                kly_value_copy(reg, t->id, copy, v, 1);
+            }
             kly_vec_push(&p->live, ((LiveComp){ id, t->id, copy }));
+            if (fresh || !name[0]) continue; /* the selection's baseline */
+            /* added while the game runs: the whole component */
+            kly_sb_clear(&text);
+            if (!t->size || comp_text(reg, t->id, v, NULL, &text)) send_comp(p, ED_MSG_ADD_COMPONENT, guid, name, &text);
             continue;
         }
-        if (lc->type != t->id || kly_value_equal(reg, t->id, v, lc->value)) continue;
-        KlyKdlDoc doc;
-        kly_kdl_init(&doc);
-        KlyKdlNode *n = kly_kdl_add(&doc, &doc.root, "c");
-        if (kly_serial_write_kdl(&sc, t->id, v, lc->value, &doc, n)) {
-            KlyStrBuf text = { 0 };
-            kly_kdl_write(&doc.root, &text);
-            const char *name = t->name ? t->name : "";
-            size_t nl = strlen(name) + 1;
-            if (8 + nl + text.len + 1 <= 8000) { /* the child's message buffer */
-                KlyStrBuf msg = { 0 };
-                kly_sb_append(&msg, (KlyStr){ (const char *)&guid, 8 });
-                kly_sb_append(&msg, (KlyStr){ name, nl });
-                kly_sb_append(&msg, (KlyStr){ kly_sb_cstr(&text), text.len + 1 });
-                ed_ring_send(&p->sh->to_child, ED_MSG_WRITE_NODE, msg.data, (uint32_t)msg.len);
-                kly_sb_free(&msg);
-            } else {
-                kly_log_warn("play: %s of the selected entity is too large to send to the game", name);
-            }
-            kly_sb_free(&text);
-        }
-        kly_kdl_free(&doc);
+        if (!t->size || lc->type != t->id || kly_value_equal(reg, t->id, v, lc->value)) continue;
+        kly_sb_clear(&text);
+        if (comp_text(reg, t->id, v, lc->value, &text)) send_comp(p, ED_MSG_WRITE_NODE, guid, name, &text);
         kly_value_copy(reg, t->id, lc->value, v, 1);
+    }
+    kly_sb_free(&text);
+    /* removed while the game runs */
+    for (uint32_t i = p->live.len; i-- > 0;) {
+        LiveComp *c = &p->live.data[i];
+        bool still = false;
+        kly_vec_foreach(KlyId, idp, &li.ids) still |= *idp == c->id;
+        if (still) continue;
+        const KlyTypeDesc *t = kly_component_type(ecs, c->id);
+        if (t && t->name) send_comp(p, ED_MSG_REMOVE_COMPONENT, guid, t->name, NULL);
+        if (c->value) {
+            kly_value_fini(reg, c->type, c->value, 1);
+            kly_free(c->value);
+        }
+        p->live.data[i] = p->live.data[p->live.len - 1];
+        p->live.len--;
     }
     kly_vec_free(&li.ids);
 }
