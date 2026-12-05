@@ -242,6 +242,10 @@ In the game the same rules apply around the player:
 - Zones are loaded at fixed moments, the same in every run, so the game
   plays out the same however fast the disk is.
 
+How far ahead the game looks, how far LOD zones reach, how many zones
+load at once and how much memory each tier may use are in **Project
+Settings > Streaming**.
+
 Where a new game starts is the **Start zone** in **Project Settings**:
 pick a zone there, or go to a zone and press **Use active zone**. **Play
 from here** starts the game in the active zone, which is the quickest way

@@ -52,7 +52,7 @@ and `.klyto`; the first script you add creates `scripts/`.
 
 | File | Written by |
 | --- | --- |
-| `project.kproj` | **Project Settings** panel (title, version, start zone, worlds, pairs, player character, content) |
+| `project.kproj` | **Project Settings** panel (title, version, start zone, worlds, pairs, player character, content, streaming) |
 | `links.klinks` | **Edit > Link Portal To...**, the **Links** panel, the **Zone Map** (links between worlds) |
 | `input.kdl` | **Input Map** panel |
 | `.kworld` | **World Settings** (seed, cell size, tileset), **Environment** (sky, fog, grade), **Terrain** and **Foliage** panels, the **Zone Map** (zones, names, links) |
@@ -94,6 +94,7 @@ start "w:Main/x+0000.y+0000.z+0000"
 | `start "w:WORLD/ZONE-ID"` | The start zone. |
 | `player character=GUID` | The character asset (`.kchar`) the player is made from. |
 | `content nudity=#false young-ages=#false` | What the character creator may offer. |
+| `streaming prediction=1.5 max-loads=2 budget-full=256` | How the game streams zones (**Project Settings > Streaming**): `prediction` (look-ahead, s), `view-distance` (LOD distance, m), `hlod-error` (m), `screen-error` (px), `fade` (cross-fade, s), `max-loads` (loads at once) and `budget-full`, `budget-prefetch`, `budget-lod` (MiB). An absent or 0 value is the engine's default (2 s, 2048 m, 1 m, 2 px, 0.25 s, 4 loads, no budget); a negative `prediction` or `fade` turns look-ahead or the cross-fade off. |
 | `module NAME` | A hand-written game module in `src/NAME/` (see [Your scripts](reference/build#scripts-module)). Scripts in `scripts/` need no entry. |
 
 Unknown nodes are kept. Errors read like

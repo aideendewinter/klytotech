@@ -75,6 +75,17 @@ static void fqid_of(const KlyProject *p, KlyZoneKey key, char *buf, size_t cap) 
     else buf[0] = 0;
 }
 
+/* A float as the shortest decimal that reads back to it (0.1f is written
+ * 0.1, not its double expansion). */
+static KlyKdlValue f32_val(float f) {
+    char buf[32];
+    for (int prec = 1; prec <= 9; ++prec) {
+        snprintf(buf, sizeof buf, "%.*g", prec, (double)f);
+        if ((float)strtod(buf, NULL) == f) break;
+    }
+    return kly_kdl_float(strtod(buf, NULL));
+}
+
 void kly_project_write_kproj(const KlyProject *p, KlyStrBuf *out) {
     KlyKdlDoc d;
     kly_kdl_init(&d);
@@ -98,6 +109,20 @@ void kly_project_write_kproj(const KlyProject *p, KlyStrBuf *out) {
         if (p->content.young_ages) kly_kdl_prop(&d, cn, "young-ages", kly_kdl_bool(true));
     }
     if (p->player_character) kly_kdl_prop(&d, kly_kdl_add(&d, NULL, "player"), "character", kly_kdl_uint(p->player_character));
+    const KlyProjectStreaming *st = &p->streaming;
+    if (st->prediction_s != 0.0f || st->view_distance_m != 0.0f || st->hlod_error_m != 0.0f || st->sse_threshold_px != 0.0f ||
+        st->fade_s != 0.0f || st->max_inflight || st->budget_full_mb || st->budget_prefetch_mb || st->budget_lod_mb) {
+        KlyKdlNode *sn = kly_kdl_add(&d, NULL, "streaming");
+        if (st->prediction_s != 0.0f) kly_kdl_prop(&d, sn, "prediction", f32_val(st->prediction_s));
+        if (st->view_distance_m != 0.0f) kly_kdl_prop(&d, sn, "view-distance", f32_val(st->view_distance_m));
+        if (st->hlod_error_m != 0.0f) kly_kdl_prop(&d, sn, "hlod-error", f32_val(st->hlod_error_m));
+        if (st->sse_threshold_px != 0.0f) kly_kdl_prop(&d, sn, "screen-error", f32_val(st->sse_threshold_px));
+        if (st->fade_s != 0.0f) kly_kdl_prop(&d, sn, "fade", f32_val(st->fade_s));
+        if (st->max_inflight) kly_kdl_prop(&d, sn, "max-loads", kly_kdl_uint(st->max_inflight));
+        if (st->budget_full_mb) kly_kdl_prop(&d, sn, "budget-full", kly_kdl_uint(st->budget_full_mb));
+        if (st->budget_prefetch_mb) kly_kdl_prop(&d, sn, "budget-prefetch", kly_kdl_uint(st->budget_prefetch_mb));
+        if (st->budget_lod_mb) kly_kdl_prop(&d, sn, "budget-lod", kly_kdl_uint(st->budget_lod_mb));
+    }
     kly_kdl_foreach_child(&p->extras.root, x) kdl_copy_node(&d, NULL, x);
     finish_doc(&d, out);
 }
@@ -172,6 +197,22 @@ bool kly_project_read_kproj(KlyProject *p, KlyStr text, const char *file, KlyStr
             p->content.young_ages = kly_kdl_as_bool(kly_kdl_get_prop(n, "young-ages"), false);
         } else if (strcmp(n->name, "player") == 0) {
             p->player_character = kly_kdl_as_uint(kly_kdl_get_prop(n, "character"), 0);
+        } else if (strcmp(n->name, "streaming") == 0) {
+            KlyProjectStreaming st = {
+                .prediction_s = (float)kly_kdl_as_float(kly_kdl_get_prop(n, "prediction"), 0),
+                .view_distance_m = (float)kly_kdl_as_float(kly_kdl_get_prop(n, "view-distance"), 0),
+                .hlod_error_m = (float)kly_kdl_as_float(kly_kdl_get_prop(n, "hlod-error"), 0),
+                .sse_threshold_px = (float)kly_kdl_as_float(kly_kdl_get_prop(n, "screen-error"), 0),
+                .fade_s = (float)kly_kdl_as_float(kly_kdl_get_prop(n, "fade"), 0),
+                .max_inflight = (uint32_t)kly_kdl_as_uint(kly_kdl_get_prop(n, "max-loads"), 0),
+                .budget_full_mb = (uint32_t)kly_kdl_as_uint(kly_kdl_get_prop(n, "budget-full"), 0),
+                .budget_prefetch_mb = (uint32_t)kly_kdl_as_uint(kly_kdl_get_prop(n, "budget-prefetch"), 0),
+                .budget_lod_mb = (uint32_t)kly_kdl_as_uint(kly_kdl_get_prop(n, "budget-lod"), 0),
+            };
+            if (!kly_project_set_streaming(p, &st)) {
+                kdl_err(err, file, n->line, "streaming: a value is out of range");
+                ok = false;
+            }
         } else {
             /* Other nodes (platform settings) belong to other modules: kept. */
             kdl_copy_node(&p->extras, NULL, n);

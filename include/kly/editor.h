@@ -529,6 +529,10 @@ bool kly_editor_rename_module(KlyEditor *ed, const char *from, const char *to);
 bool kly_editor_set_player_character(KlyEditor *ed, uint64_t kchar_guid);
 /* Content the project allows (nudity, ages below adult). */
 bool kly_editor_set_project_content(KlyEditor *ed, bool nudity, bool young_ages);
+/* How the game streams its zones (kly_project_set_streaming): one undo
+ * step; false (with the settings error) when a value is out of range. */
+struct KlyProjectStreaming;
+bool kly_editor_set_project_streaming(KlyEditor *ed, const struct KlyProjectStreaming *s);
 
 typedef struct KlyEditorWorldDesc {
     const char *key;            /* New World: [A-Za-z][A-Za-z0-9_-]*, the folder and file name */

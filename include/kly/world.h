@@ -138,6 +138,28 @@ typedef struct KlyProjectContent {
 void kly_project_set_content(KlyProject *p, KlyProjectContent c);
 KlyProjectContent kly_project_content(const KlyProject *p);
 
+/* How the game streams its zones (`streaming prediction=1.5 ...` in
+ * project.kproj, written only with values that differ from the engine's
+ * defaults). Zero means the engine's default for each field
+ * (KlyStreamDesc): 2 s of look-ahead, 2048 m of LOD distance, 1 m of HLOD
+ * error at level 0, 2 px of screen error, a 0.25 s cross-fade, 4 loads in
+ * flight, no byte budgets. A negative prediction turns look-ahead off and a
+ * negative fade makes transitions instant. */
+typedef struct KlyProjectStreaming {
+    float prediction_s;
+    float view_distance_m;
+    float hlod_error_m;
+    float sse_threshold_px;
+    float fade_s;
+    uint32_t max_inflight;
+    uint32_t budget_full_mb, budget_prefetch_mb, budget_lod_mb; /* MiB per tier, 0 = unlimited */
+} KlyProjectStreaming;
+/* False (nothing changed) when a value is out of range: prediction up to
+ * 30 s, distances up to 1e6 m, error 0.01..1000 m, 0.1..100 px, fade up to
+ * 10 s, up to 64 loads, budgets up to 1 TiB. */
+bool kly_project_set_streaming(KlyProject *p, const KlyProjectStreaming *s);
+KlyProjectStreaming kly_project_streaming(const KlyProject *p);
+
 /* Start zone (the editor's initial active zone). 0 = none. */
 void kly_project_set_start_zone(KlyProject *p, KlyZoneKey zone);
 KlyZoneKey kly_project_start_zone(const KlyProject *p);

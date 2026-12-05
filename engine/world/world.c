@@ -245,6 +245,19 @@ const char *kly_project_module(const KlyProject *p, uint32_t i) {
 void kly_project_set_start_zone(KlyProject *p, KlyZoneKey zone) { p->start_zone = zone; }
 void kly_project_set_content(KlyProject *p, KlyProjectContent c) { p->content = c; }
 KlyProjectContent kly_project_content(const KlyProject *p) { return p->content; }
+
+bool kly_project_set_streaming(KlyProject *p, const KlyProjectStreaming *s) {
+    bool ok = s->prediction_s <= 30.0f && s->view_distance_m >= 0.0f && s->view_distance_m <= 1e6f &&
+              (s->hlod_error_m == 0.0f || (s->hlod_error_m >= 0.01f && s->hlod_error_m <= 1000.0f)) &&
+              (s->sse_threshold_px == 0.0f || (s->sse_threshold_px >= 0.1f && s->sse_threshold_px <= 100.0f)) &&
+              s->fade_s <= 10.0f && s->max_inflight <= 64 && s->budget_full_mb <= (1u << 20) &&
+              s->budget_prefetch_mb <= (1u << 20) && s->budget_lod_mb <= (1u << 20);
+    /* NaN fails every comparison above but the negative-allowed ones */
+    ok = ok && s->prediction_s == s->prediction_s && s->fade_s == s->fade_s;
+    if (ok) p->streaming = *s;
+    return ok;
+}
+KlyProjectStreaming kly_project_streaming(const KlyProject *p) { return p->streaming; }
 KlyZoneKey kly_project_start_zone(const KlyProject *p) { return p->start_zone; }
 void kly_project_set_player_character(KlyProject *p, uint64_t guid) { p->player_character = guid; }
 uint64_t kly_project_player_character(const KlyProject *p) { return p->player_character; }
