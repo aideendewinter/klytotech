@@ -83,6 +83,9 @@ The 3D view, like Unity's Scene view.
   **Grid snapping** and **Rotation snapping** (with their step), snapping
   to vertices, edges, faces or pivots of other objects, **Align to
   surface**, and **Sky preview** (the world's sky behind the scene).
+- **Lit like the game**: the viewport is lit by the world's environment
+  (sky, fog, exposure and colour grade) and by the lamps in the scene. The
+  **Environment** panel turns the lamps off for the viewport.
 - **Drag a model** from the Assets panel into the viewport to place it;
   drop a material onto a mesh to assign it.
 
@@ -183,8 +186,9 @@ caption: Project Settings on the example.
 ### Environment
 
 The active world's sky, sun, clouds, fog, exposure and colour grade. The
-viewport follows every change as you drag. See [Sky, time of day and
-grading](look/sky).
+viewport follows every change as you drag, and so does a running game.
+**Light the viewport with the scene's lights** turns the lamps' light in
+the viewport on and off. See [Sky, time of day and grading](look/sky).
 
 ### Links
 
@@ -311,6 +315,13 @@ game sees it. **Record** plays and records the session; **Replay** plays
 the last recording again and checks every tick against it, then says
 *Replay verified* or where the two first differ (see [Deterministic
 replays](gameplay/replays)).
+
+While the game runs you can keep editing. Changes to the selected
+entity's components (in the Inspector, or with the gizmos) and to the
+**Environment** reach the running game at once, without saving. They are
+ordinary edits: they stay in the editor when you stop, and **Undo** takes
+them back. Other changes, such as new entities or added components, take
+effect the next time you press Play.
 
 The game runs as a separate program, so stopping it never changes your
 scene, and a crash in your code only ends the game: the Play panel shows

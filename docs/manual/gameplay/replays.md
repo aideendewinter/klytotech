@@ -32,8 +32,9 @@ following a few rules.
 4. **No threads of your own.** Callbacks already run in a fixed order.
 5. **Don't depend on memory addresses.** Don't sort or pick by pointer
    values; sort by GUID or name.
-6. **Don't hot reload while recording.** When a reload happens depends on
-   when you saved.
+6. **Don't hot reload or edit while recording.** When a reload happens
+   depends on when you saved, and an Inspector edit made while the game
+   runs isn't part of the recording.
 
 Floating-point maths gives the same bits for the same build on the same
 platform; a replay recorded on Windows may not verify on Linux. The full
