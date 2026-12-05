@@ -445,6 +445,42 @@ KLY_TEST(editor_keeps_components_of_a_module_that_fails_to_build) {
  * it (on_update moves the entity). */
 #define MARKER_GUID 7000u
 
+/* The same from the Inspector's UI, as the manual teaches it: Add Component
+ * > New Script... keeps the popup open on a name field with the keyboard;
+ * typing a name and Enter creates the script and attaches it. */
+KLY_TEST(editor_new_script_from_the_add_component_menu) {
+    EdT t;
+    modules_editor(&t, "edmod_script_ui");
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Typed", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KlyEntity e = kly_editor_create_entity(t.ed, "Door", kly_v3(64, 1, 64));
+    KLY_REQUIRE(e != 0);
+    uint64_t guid = kly_entity_guid(kly_editor_ecs(t.ed), e);
+    kly_editor_select(t.ed, e);
+    kly_editor_show_panel(t.ed, "Inspector", true);
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "inspector.add_component", false));
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "New Script...", false));
+    edt_frames(&t, 3);
+    KLY_REQUIRE(kly_editor_ui_find(t.ed, "new_script_name", NULL)); /* the popup stayed open */
+    edt_key(&t, KLY_KEY_A, KLY_MOD_CTRL); /* the name field has the keyboard */
+    kly_editor_ui_type(t.ed, "SlidingDoor");
+    edt_frames(&t, 2);
+    edt_key(&t, KLY_KEY_RETURN, 0);
+    edt_frames(&t, 3);
+    char file[700];
+    snprintf(file, sizeof file, "%s/Typed/scripts/SlidingDoor.c", t.dir);
+    KLY_EXPECT(kly_fs_exists(file));
+    KLY_EXPECT(!kly_editor_ui_find(t.ed, "new_script_name", NULL)); /* done: the popup closed */
+    if (zig_runs()) {
+        KLY_REQUIRE(wait_loaded(&t, KLY_SCRIPTS_MODULE, 1));
+        edt_frames(&t, 2);
+        KlyId id = kly_component_lookup(kly_editor_ecs(t.ed), "SlidingDoor");
+        KLY_EXPECT(id != 0 && kly_has_id(kly_editor_ecs(t.ed), kly_entity_by_guid(kly_editor_ecs(t.ed), guid), id));
+    }
+    edt_fini(&t);
+}
+
 KLY_TEST(editor_new_script_is_built_attached_and_runs_in_play) {
     REQUIRE_ZIG();
     char root[512];

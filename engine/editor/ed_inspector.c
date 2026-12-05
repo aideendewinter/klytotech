@@ -746,17 +746,24 @@ static bool is_script_name(const KlyEditor *ed, const char *name) {
  * popup over. */
 static bool new_script_menu(KlyEditor *ed, KlyEntity e) {
     if (!ed->new_script_mode) {
+        /* a menu item closes its popup when clicked: this one turns the
+         * popup into the name field instead */
+        igPushItemFlag(ImGuiItemFlags_AutoClosePopups, false);
         if (igMenuItem_Bool(KUI_ICON_PLUS " New Script...", NULL, false, ed->root[0] != 0)) {
             ed->new_script_mode = true;
+            ed->new_script_focus = true;
             ed->new_script_error[0] = 0;
             snprintf(ed->new_script, sizeof ed->new_script, "NewScript");
         }
+        igPopItemFlag();
         ed_kui_anchor("New Script...");
         return false;
     }
     igTextUnformatted("New script", NULL);
     igSetNextItemWidth(220);
-    if (!igIsAnyItemActive()) igSetKeyboardFocusHere(0);
+    /* the name is typed straight away (its text selected); Enter creates */
+    if (ed->new_script_focus || !igIsAnyItemActive()) igSetKeyboardFocusHere(0);
+    ed->new_script_focus = false;
     bool enter = igInputText("##new_script", ed->new_script, sizeof ed->new_script, ImGuiInputTextFlags_EnterReturnsTrue,
                              NULL, NULL);
     ed_kui_anchor("new_script_name");
@@ -780,7 +787,9 @@ static bool new_script_menu(KlyEditor *ed, KlyEntity e) {
 }
 
 static void add_component_menu(KlyEditor *ed, KlyEntity e) {
-    if (!kui_button(KUI_ICON_PLUS " Add Component")) {
+    bool clicked = kui_button(KUI_ICON_PLUS " Add Component");
+    ed_kui_anchor("inspector.add_component");
+    if (!clicked) {
         if (!igIsPopupOpen_Str("add_component", 0)) return;
     } else {
         igOpenPopup_Str("add_component", 0);

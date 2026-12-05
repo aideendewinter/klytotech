@@ -978,6 +978,7 @@ struct KlyEditor {
     EdFiles *files;
     KlyEditorHost host;
     bool new_script_mode;           /* Add Component's New Script name field (ed_inspector.c) */
+    bool new_script_focus;          /* give the name field the keyboard on its first frame */
     char new_script[64];
     char new_script_error[160];
     KlyPathList script_names;       /* scripts/ names, read as Add Component opens */
