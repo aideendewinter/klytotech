@@ -1,5 +1,7 @@
 /* klyto-screenshots --set docs: the shots of docs/manual/worlds/ (framed as docs/manual/images/WANTED-worlds.md describes). */
 #include "shots.h"
+#include "kly/ecs.h"
+#include "kly/editor_links.h"
 #include "kly/fs.h"
 #include "kly/mem.h"
 #include "kly/platform.h"
@@ -360,10 +362,21 @@ static void shot_terrain_hole(Ctx *c) {
     editor_close(&e);
 }
 
+/* The viewport beside a tall Foliage panel. */
+static const Win foliage_wins[] = { { "Viewport", 1 }, { "Foliage", 2 }, { NULL, 0 } };
+
 static void shot_foliage_scatter(Ctx *c) {
     Ed e;
-    if (!open_meadow(c, &e, "worlds-foliage-scatter")) { fail(c, &e); return; }
-    need(c, click(&e, "terrain.scatter"), "Scatter foliage");
+    if (!open_at(c, &e, "worlds-foliage-scatter", "w:Outdoors/x+0000.y+0000.z+0000", TERRAIN_LAYOUT, foliage_wins)) {
+        fail(c, &e);
+        return;
+    }
+    kly_editor_set_active_zone(e.ed, "Outdoors", kly_iv3(0, 0, 0));
+    editor_frames(&e, 3);
+    load_terrain(&e, false);
+    editor_frames(&e, 4);
+    need(c, click(&e, "foliage.scatter"), "Scatter foliage");
+    need(c, click(&e, "foliage.type.1"), "a foliage type");
     mouse(&e, 1300, 880);
     editor_frames(&e, 4);
     fprintf(stderr, "worlds-foliage-scatter: %s\n", kly_editor_terrain_status(e.ed));
@@ -389,7 +402,91 @@ static void shot_spirit_hall(Ctx *c) {
     editor_close(&e);
 }
 
+/* ---- New World form ---- */
+
+/* The viewport beside a wide Project Settings panel. */
+#define SETTINGS_LAYOUT                                                                   \
+    "Split=X\n"                                                                           \
+    "  DockNode      ID=0x00000001 Parent=0xC4128935 SizeRef=1000,818 CentralNode=1\n"    \
+    "  DockNode      ID=0x00000002 Parent=0xC4128935 SizeRef=600,818\n"
+static const Win settings_wins[] = { { "Viewport", 1 }, { "Project Settings", 2 }, { NULL, 0 } };
+
+/* Clicks a text field (by its label's anchor) and types into it. */
+static bool type_into(Ed *e, const char *label, const char *text) {
+    if (!click(e, label)) return false;
+    editor_frames(e, 2);
+    kly_editor_ui_type(e->ed, text);
+    editor_frames(e, 2);
+    return true;
+}
+
+static void shot_new_world(Ctx *c) {
+    Ed e;
+    if (!open_with(c, &e, "worlds-new-world", SETTINGS_LAYOUT, settings_wins)) { fail(c, &e); return; }
+    need(c, kly_editor_run_command(e.ed, "file.new_world"), "file.new_world");
+    editor_frames(&e, 3);
+    need(c, type_into(&e, "World key", "Caves"), "World key");
+    need(c, type_into(&e, "World name", "Caves"), "World name");
+    mouse(&e, 500, 500);
+    cam(&e, kly_v3(12.0f, 2.0f, 26.0f), 0.3f, -0.08f);
+    settle(&e);
+    editor_capture(c, &e, "worlds-new-world");
+    editor_close(&e);
+}
+
+/* ---- portals ---- */
+
+#define PORTAL_GUID 5350631499571921664ull /* portal_to_meadow, in the Entrance Hall */
+
+/* The viewport with the Inspector on the right and the Links panel below. */
+#define PORTAL_LAYOUT                                                                        \
+    "Split=Y\n"                                                                              \
+    "  DockNode      ID=0x00000005 Parent=0xC4128935 SizeRef=1600,560 Split=X\n"             \
+    "    DockNode    ID=0x00000001 Parent=0x00000005 SizeRef=1120,560 CentralNode=1\n"       \
+    "    DockNode    ID=0x00000003 Parent=0x00000005 SizeRef=480,560\n"                      \
+    "  DockNode      ID=0x00000002 Parent=0xC4128935 SizeRef=1600,258\n"
+static const Win portal_wins[] = { { "Viewport", 1 }, { "Zone Map", 3 }, { "Links", 2 }, { NULL, 0 } };
+
+static void shot_portals_link(Ctx *c) {
+    Ed e;
+    if (!open_with(c, &e, "worlds-portals-link", PORTAL_LAYOUT, portal_wins)) { fail(c, &e); return; }
+    kly_editor_set_active_zone(e.ed, "Main", kly_iv3(0, 0, 0));
+    editor_frames(&e, 3);
+    settle(&e);
+    KlyEntity p = kly_entity_by_guid(kly_editor_ecs(e.ed), PORTAL_GUID);
+    need(c, p != 0, "portal_to_meadow");
+    if (p) kly_editor_select(e.ed, p);
+    editor_frames(&e, 3);
+    mouse(&e, 1500, 880);
+    cam_at(&e, kly_v3(13.5f, 2.2f, 25.5f), kly_v3(10, 1.4f, 20));
+    settle(&e);
+    editor_capture(c, &e, "worlds-portals-link");
+    editor_close(&e);
+}
+
+/* ---- shift effects ---- */
+
+static const Win fx_wins[] = { { "Viewport", 1 }, { "Effects", 2 }, { NULL, 0 } };
+
+static void shot_shifts_effect(Ctx *c) {
+    Ed e;
+    if (!open_with(c, &e, "worlds-shifts-effect", SETTINGS_LAYOUT, fx_wins)) { fail(c, &e); return; }
+    kly_editor_set_active_zone(e.ed, "Main", kly_iv3(0, 0, 0));
+    editor_frames(&e, 3);
+    need(c, kly_editor_open_effect(e.ed, 0, "fx/shift_death.kfx"), "open fx/shift_death.kfx");
+    kly_editor_effect_preview(e.ed, true, 0.5f);
+    mouse(&e, 500, 500);
+    cam(&e, kly_v3(12.0f, 2.0f, 26.0f), 0.3f, -0.08f);
+    settle(&e);
+    render_frames(&e, 4);
+    editor_capture(c, &e, "worlds-shifts-effect");
+    editor_close(&e);
+}
+
 const Shot docs_worlds_shots[] = {
+    { "worlds-new-world", shot_new_world },
+    { "worlds-portals-link", shot_portals_link },
+    { "worlds-shifts-effect", shot_shifts_effect },
     { "worlds-zones-map", shot_zones_map },
     { "worlds-zones-link", shot_zones_link },
     { "worlds-rooms-two-rooms", shot_rooms_two },

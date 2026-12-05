@@ -86,7 +86,7 @@ wall, and a door appears in it, so every room can be reached.
 ### Read the status
 On the right of the panel:
 - **Tiles**: how many, and how many are auto, pinned and manual.
-- **Rooms**: how many rooms you dragged.
+- **Rooms**: how many rooms the build holds.
 - **Last re-solve**: how many cells the last edit changed, and how long it
   took.
 - **Conflicts**: rules broken around the last edit, and how many of them

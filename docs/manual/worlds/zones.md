@@ -46,7 +46,7 @@ Choose **File > New World...**. The **Project Settings** panel opens with
 a New World form under **Worlds**.
 
 :::shot worlds-new-world
-The Project Settings panel: the Worlds section lists Main, Outdoors and Spirit with Settings and Open buttons, and below them the New World form filled in with World key Caves, cell size 32 16 32 and overlap 4 m
+The Project Settings panel: the Worlds section lists Main, Outdoors and Spirit with Settings and Open buttons, and below them the New World form filled in with World key and name Caves, still on the default cell size 128 64 128, overlap 16 m and 4 HLOD levels, above the Create World and Cancel buttons
 caption: File > New World... opens this form in Project Settings.
 :::
 

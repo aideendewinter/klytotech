@@ -57,8 +57,8 @@ breadcrumb to go back to the Entrance Hall.
 :::
 
 :::shot worlds-portals-link
-The editor in the Entrance Hall with the portal frame selected: its face outlined in green with an arrow showing its front, the Inspector's KlyPortal section showing Linked to portal_to_hall with Pick partner, Unlink and Look through, and the Links panel listing the link
-caption: A linked portal: its face and front in the viewport, its link in the Inspector and in the Links panel.
+The editor in the Entrance Hall with the portal frame selected under its label, linked to portal_to_hall in the Outdoors Meadow; the Zone Map on the right with the portal edge to the Meadow, and the Links panel below listing the two-way link with its Look through button
+caption: A linked portal: its label in the viewport, its edge on the Zone Map and its row in the Links panel.
 :::
 
 The editor's viewport draws the portal's outline, not the view through
