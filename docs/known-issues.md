@@ -263,9 +263,7 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   can't tell a tile which storey it is in).
 - The Meadow's pond is a transparent sheet over a basin in the terrain:
   no refraction, depth tint or foam at the shore; its reeds are the
-  built-in grass clump drawn tall. The hand-placed groves and stones are
-  written with the Meadow's scattered foliage, so rescattering the zone
-  in the editor drops them.
+  built-in grass clump drawn tall.
 
 **Platforms**
 - macOS (MoltenVK) builds but is untested. CI runs the macOS test jobs
