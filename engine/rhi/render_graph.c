@@ -236,6 +236,31 @@ static bool use_reads(const KlyRenderGraph *g, const RgUse *u) {
 
 /* ---- Compile: culling ------------------------------------------------------------- */
 
+/* The uses grouped by key (a pass, or a resource - 1): `first[k]` ..
+ * `first[k + 1]` index `idx`, each group in declaration order. */
+typedef struct UseIndex {
+    uint32_t *first, *idx;
+} UseIndex;
+
+static UseIndex use_index(const KlyRenderGraph *g, bool by_res) {
+    uint32_t nk = by_res ? g->resources.len : g->passes.len, nu = g->uses.len;
+    UseIndex x = { KLY_NEW_ARRAY(uint32_t, nk + 1), KLY_NEW_ARRAY(uint32_t, nu ? nu : 1) };
+    for (uint32_t i = 0; i < nu; i++) x.first[(by_res ? g->uses.data[i].res - 1 : g->uses.data[i].pass) + 1]++;
+    for (uint32_t k = 0; k < nk; k++) x.first[k + 1] += x.first[k];
+    uint32_t *fill = KLY_NEW_ARRAY(uint32_t, nk ? nk : 1);
+    for (uint32_t i = 0; i < nu; i++) {
+        uint32_t k = by_res ? g->uses.data[i].res - 1 : g->uses.data[i].pass;
+        x.idx[x.first[k] + fill[k]++] = i;
+    }
+    kly_free(fill);
+    return x;
+}
+
+static void use_index_free(UseIndex *x) {
+    kly_free(x->first);
+    kly_free(x->idx);
+}
+
 static void cull(KlyRenderGraph *g) {
     uint32_t np = g->passes.len;
     bool *needed = KLY_NEW_ARRAY(bool, np ? np : 1);
@@ -244,23 +269,25 @@ static void cull(KlyRenderGraph *g) {
         if (kly_rhi_access_writes(u->access) && g->resources.data[u->res - 1].imported) needed[u->pass] = true;
     }
     for (uint32_t i = 0; i < np; i++) needed[i] |= g->passes.data[i].side_effect;
+    UseIndex by_pass = use_index(g, false), by_res = use_index(g, true);
     /* Walk backwards: a needed pass makes the latest earlier writer of each
      * resource it reads needed too. */
     for (uint32_t pi = np; pi-- > 0;) {
         if (!needed[pi]) continue;
-        for (uint32_t i = 0; i < g->uses.len; i++) {
-            const RgUse *u = &g->uses.data[i];
-            if (u->pass != pi || !use_reads(g, u)) continue;
-            uint32_t writer = RG_NO_PASS;
-            for (uint32_t j = 0; j < g->uses.len; j++) {
-                const RgUse *w = &g->uses.data[j];
-                if (w->res == u->res && w->pass < pi && kly_rhi_access_writes(w->access) &&
-                    (writer == RG_NO_PASS || w->pass > writer))
+        for (uint32_t i = by_pass.first[pi]; i < by_pass.first[pi + 1]; i++) {
+            const RgUse *u = &g->uses.data[by_pass.idx[i]];
+            if (!use_reads(g, u)) continue;
+            uint32_t writer = RG_NO_PASS, r = u->res - 1;
+            for (uint32_t j = by_res.first[r]; j < by_res.first[r + 1]; j++) {
+                const RgUse *w = &g->uses.data[by_res.idx[j]];
+                if (w->pass < pi && kly_rhi_access_writes(w->access) && (writer == RG_NO_PASS || w->pass > writer))
                     writer = w->pass;
             }
             if (writer != RG_NO_PASS) needed[writer] = true;
         }
     }
+    use_index_free(&by_pass);
+    use_index_free(&by_res);
     for (uint32_t i = 0; i < np; i++) g->passes.data[i].culled = !needed[i];
     kly_free(needed);
 }
@@ -328,6 +355,13 @@ static bool lifetimes_overlap(const KlyRgPlacement *a, const KlyRgPlacement *b) 
     return a->first_pass <= b->last_pass && b->first_pass <= a->last_pass;
 }
 
+static int cmp_offset(const void *a, const void *b, void *ctx) {
+    const KlyRenderGraph *g = ctx;
+    const RgResource *x = &g->resources.data[*(const uint32_t *)a], *y = &g->resources.data[*(const uint32_t *)b];
+    if (x->placement.offset != y->placement.offset) return x->placement.offset < y->placement.offset ? -1 : 1;
+    return *(const uint32_t *)a < *(const uint32_t *)b ? -1 : *(const uint32_t *)a > *(const uint32_t *)b;
+}
+
 static void place(KlyRenderGraph *g, const KlyRgCompileDesc *cd) {
     uint32_t nres = g->resources.len;
     uint32_t *list = KLY_NEW_ARRAY(uint32_t, nres ? nres : 1);
@@ -348,7 +382,7 @@ static void place(KlyRenderGraph *g, const KlyRgCompileDesc *cd) {
         list[n++] = i;
     }
     sort_ctx(list, n, cmp_placement_order, g);
-    uint32_t *placed = KLY_NEW_ARRAY(uint32_t, n ? n : 1);
+    uint32_t *placed = KLY_NEW_ARRAY(uint32_t, n ? n : 1), *live = KLY_NEW_ARRAY(uint32_t, n ? n : 1);
     uint32_t nplaced = 0;
     for (uint32_t k = 0; k < n; k++) {
         RgResource *r = &g->resources.data[list[k]];
@@ -366,27 +400,22 @@ static void place(KlyRenderGraph *g, const KlyRgCompileDesc *cd) {
         hp->type_bits &= r->req.type_bits;
         hp->alignment = KLY_MAX(hp->alignment, r->req.alignment);
         /* First fit: lowest offset not overlapping a placed resource whose
-         * lifetime overlaps this one. Candidates are 0 and the end of each
-         * conflicting resource. */
-        uint64_t best = UINT64_MAX;
-        for (uint32_t c = 0; c <= nplaced; c++) {
-            uint64_t cand = 0;
-            if (c < nplaced) {
-                const RgResource *o = &g->resources.data[placed[c]];
-                if (o->placement.heap != heap) continue;
-                cand = o->placement.offset + o->placement.size;
-            }
-            cand = KLY_ALIGN_UP(cand, r->req.alignment);
-            if (cand >= best) continue;
-            bool ok = true;
-            for (uint32_t o = 0; o < nplaced && ok; o++) {
-                const RgResource *q = &g->resources.data[placed[o]];
-                if (q->placement.heap != heap) continue;
-                bool mem = cand < q->placement.offset + q->placement.size && q->placement.offset < cand + r->req.size;
-                bool life = cd->disable_aliasing || lifetimes_overlap(&q->placement, &r->placement);
-                if (mem && life) ok = false;
-            }
-            if (ok) best = cand;
+         * lifetime overlaps this one (a sweep over those, by offset: the
+         * lowest fit is 0 or the end of one of them). */
+        uint32_t nlive = 0;
+        for (uint32_t o = 0; o < nplaced; o++) {
+            const RgResource *q = &g->resources.data[placed[o]];
+            if (q->placement.heap != heap) continue;
+            if (cd->disable_aliasing || lifetimes_overlap(&q->placement, &r->placement)) live[nlive++] = placed[o];
+        }
+        sort_ctx(live, nlive, cmp_offset, g);
+        uint64_t best = 0;
+        for (uint32_t o = 0; o < nlive; o++) {
+            const RgResource *q = &g->resources.data[live[o]];
+            uint64_t end = q->placement.offset + q->placement.size;
+            if (end <= best) continue;
+            if (q->placement.offset >= best + r->req.size) break;
+            best = KLY_ALIGN_UP(end, r->req.alignment);
         }
         r->placement.heap = heap;
         r->placement.offset = best;
@@ -406,6 +435,7 @@ static void place(KlyRenderGraph *g, const KlyRgCompileDesc *cd) {
         placed[nplaced++] = list[k];
     }
     kly_free(placed);
+    kly_free(live);
     kly_free(list);
 }
 
@@ -598,18 +628,28 @@ bool kly_rg_compile(KlyRenderGraph *g, const KlyRgCompileDesc *desc) {
     RgState *st = KLY_NEW_ARRAY(RgState, nres ? nres : 1);
     for (uint32_t i = 0; i < nres; i++) state_init(&st[i], &g->resources.data[i]);
     uint32_t *merged = KLY_NEW_ARRAY(uint32_t, nres ? nres : 1);
+    uint32_t *touched = KLY_NEW_ARRAY(uint32_t, g->uses.len ? g->uses.len : 1);
+    UseIndex by_pass = use_index(g, false);
     for (uint32_t ci = 0; ci < g->order.len; ci++) {
         RgCompiledPass *cp = &g->order.data[ci];
         uint32_t pi = cp->pub.pass.id - 1;
         cp->barrier_first = g->barriers.len;
         cp->wait_first = g->waits.len;
-        memset(merged, 0, sizeof(uint32_t) * nres);
-        for (uint32_t i = 0; i < g->uses.len; i++) {
-            const RgUse *u = &g->uses.data[i];
-            if (u->pass == pi) merged[u->res - 1] |= u->access;
+        /* the pass's resources, in index order */
+        uint32_t nt = 0;
+        for (uint32_t i = by_pass.first[pi]; i < by_pass.first[pi + 1]; i++) {
+            const RgUse *u = &g->uses.data[by_pass.idx[i]];
+            if (!merged[u->res - 1]) touched[nt++] = u->res - 1;
+            merged[u->res - 1] |= u->access;
         }
-        for (uint32_t ri = 0; ri < nres; ri++) {
-            if (!merged[ri]) continue;
+        for (uint32_t a = 1; a < nt; a++) /* few per pass: insertion sort */
+            for (uint32_t b = a; b > 0 && touched[b - 1] > touched[b]; b--) {
+                uint32_t t = touched[b];
+                touched[b] = touched[b - 1];
+                touched[b - 1] = t;
+            }
+        for (uint32_t ti = 0; ti < nt; ti++) {
+            uint32_t ri = touched[ti];
             RgResource *r = &g->resources.data[ri];
             uint32_t alias_before = 0;
             if (!st[ri].touched) {
@@ -626,6 +666,7 @@ bool kly_rg_compile(KlyRenderGraph *g, const KlyRgCompileDesc *desc) {
             }
             access(g, &st[ri], r, ri + 1, merged[ri], ci, cp->pub.queue, cp->wait_first, alias_before);
         }
+        for (uint32_t ti = 0; ti < nt; ti++) merged[touched[ti]] = 0;
         cp->pub.barrier_count = g->barriers.len - cp->barrier_first;
         cp->pub.wait_count = g->waits.len - cp->wait_first;
     }
@@ -652,6 +693,8 @@ bool kly_rg_compile(KlyRenderGraph *g, const KlyRgCompileDesc *desc) {
         }));
     }
     kly_free(merged);
+    kly_free(touched);
+    use_index_free(&by_pass);
     kly_free(st);
     /* Publish pointers (vectors are final now). */
     for (uint32_t ci = 0; ci < g->order.len; ci++) {
