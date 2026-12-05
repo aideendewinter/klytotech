@@ -1,0 +1,267 @@
+name: release
+# A version tag (v1.0.0) builds, tests, packages, signs and drafts a GitHub
+# Release with:
+#
+#   Klytotech-<version>-windows-x64-setup.exe   per-user installer (Inno Setup)
+#   Klytotech-<version>-windows-x64.zip         portable
+#   Klytotech-<version>-x86_64.AppImage         Linux
+#   SHA256SUMS.txt                              checksums of the above
+#   klytotech-signing.crt                       the public signing certificate
+#
+# Every Windows .exe and .dll, the installer and its uninstaller are signed
+# with the self-signed certificate (secrets KLY_SIGN_PFX_BASE64,
+# KLY_SIGN_PFX_PASSWORD) and an RFC 3161 timestamp. The release stays a
+# draft until a maintainer reviews and publishes it (docs/install.md says
+# what users check). Tools for packaging (appimagetool) are downloaded per
+# run, never installed system-wide.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to build (a draft release is made for it)"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  ZIG_VERSION: 0.17.1
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  # The tag must name build.zig.zon's version (the one --version prints).
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - id: v
+        shell: bash
+        run: |
+          version="$(grep -oE '^    \.version = "[^"]+"' build.zig.zon | grep -oE '[0-9][^"]*')"
+          if [[ "v$version" != "$TAG" ]]; then
+            echo "::error::tag $TAG doesn't match build.zig.zon's version $version"; exit 1
+          fi
+          grep -q "^## $version" CHANGELOG.md || { echo "::error::CHANGELOG.md has no '## $version' section"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  # The fast CI tier, on the tagged commit.
+  test:
+    needs: version
+    name: test (${{ matrix.os }}, ${{ matrix.optimize }})
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { os: ubuntu-24.04, optimize: ReleaseSafe }
+          - { os: windows-2022, optimize: ReleaseFast }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+          use-cache: false
+      - name: Zig cache directories
+        shell: bash
+        run: |
+          echo "ZIG_GLOBAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
+          echo "ZIG_LOCAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
+      - name: Fetch dependencies (retried)
+        shell: bash
+        run: for i in 1 2 3; do zig build --fetch && exit 0; sleep 20; done; exit 1
+      - name: Install lavapipe (headless Vulkan)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan-dev
+      - name: Test
+        shell: bash
+        run: zig build test -Doptimize=${{ matrix.optimize }} --summary line
+
+  # Both install trees (cross-compiled on Linux), the Linux smoke test, the
+  # AppImage, the Windows files signed and zipped.
+  dist:
+    needs: [version, test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      KLY_TEST_MEMORY_MAX: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+          use-cache: false
+      - name: Zig cache directories
+        run: |
+          echo "ZIG_GLOBAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
+          echo "ZIG_LOCAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
+      - name: Tools (lavapipe, osslsigncode)
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan-dev osslsigncode desktop-file-utils
+      - name: Install trees
+        run: |
+          for t in x86_64-linux x86_64-windows; do
+            for i in 1 2 3; do zig build dist -Ddist -Dtarget=$t --prefix out --summary line && break; sleep 20; done
+            test -d "out/dist/Klytotech-$VERSION-$t"
+            python3 tools/dist/check-tree.py "out/dist/Klytotech-$VERSION-$t"
+          done
+          du -sh out/dist/*
+      - name: Smoke test (Linux tree)
+        run: tools/dist/smoke-test.sh "out/dist/Klytotech-$VERSION-x86_64-linux"
+      - name: AppImage
+        run: |
+          mkdir -p release
+          tools/dist/make-appimage.sh "out/dist/Klytotech-$VERSION-x86_64-linux" "release/Klytotech-$VERSION-x86_64.AppImage"
+      - name: Smoke test (AppImage)
+        run: tools/dist/smoke-test.sh "release/Klytotech-$VERSION-x86_64.AppImage"
+      - name: Sign the Windows programs
+        env:
+          KLY_SIGN_PFX_BASE64: ${{ secrets.KLY_SIGN_PFX_BASE64 }}
+          KLY_SIGN_PFX_PASSWORD: ${{ secrets.KLY_SIGN_PFX_PASSWORD }}
+        run: |
+          umask 077
+          pfx="$RUNNER_TEMP/kly-sign.pfx"
+          trap 'rm -f "$pfx"' EXIT
+          printf '%s' "$KLY_SIGN_PFX_BASE64" | base64 -d > "$pfx"
+          tree="out/dist/Klytotech-$VERSION-x86_64-windows"
+          KLY_SIGN_PFX="$pfx" tools/dist/sign.sh --tree "$tree"
+          # The public certificate of the key, for checking and publishing;
+          # it must be the one committed (unless that is still the placeholder).
+          openssl pkcs12 -in "$pfx" -passin env:KLY_SIGN_PFX_PASSWORD -nokeys -clcerts | openssl x509 -outform DER -out "$RUNNER_TEMP/signing.crt"
+          if ! grep -q PLACEHOLDER tools/dist/klytotech-signing.crt; then
+            cmp <(openssl x509 -inform DER -in tools/dist/klytotech-signing.crt -outform DER 2>/dev/null || openssl x509 -in tools/dist/klytotech-signing.crt -outform DER) "$RUNNER_TEMP/signing.crt" \
+              || { echo "::error::the signing key isn't tools/dist/klytotech-signing.crt's"; exit 1; }
+          else
+            echo "::warning::tools/dist/klytotech-signing.crt is a placeholder; publishing the key's certificate from the secret"
+          fi
+          tools/dist/check-signature.sh --cert "$RUNNER_TEMP/signing.crt" --tree "$tree"
+          cp "$RUNNER_TEMP/signing.crt" release/klytotech-signing.crt
+      - name: Portable zip
+        run: python3 tools/dist/make-zip.py "out/dist/Klytotech-$VERSION-x86_64-windows" "release/Klytotech-$VERSION-windows-x64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: |
+            release/*.AppImage
+            release/*.zip
+            release/klytotech-signing.crt
+          compression-level: 0
+          retention-days: 7
+
+  # The installer, built and signed on Windows (Inno Setup is on the
+  # runner image), then installed, checked and uninstalled as a normal
+  # user would.
+  installer:
+    needs: [version, dist]
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-linux
+          path: release
+      - name: Unpack the signed Windows tree
+        shell: bash
+        run: mkdir -p tree && unzip -q "release/Klytotech-$VERSION-windows-x64.zip" -d tree
+      # A pinned Inno Setup, whatever the runner image has.
+      - name: Inno Setup 6.5.4
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/jrsoftware/issrc/releases/download/is-6_5_4/innosetup-6.5.4.exe -OutFile "$env:RUNNER_TEMP\is.exe"
+          $p = Start-Process "$env:RUNNER_TEMP\is.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/CURRENTUSER", "/NOICONS", "/DIR=$env:RUNNER_TEMP\inno" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Inno Setup install failed" }
+          "ISCC=$env:RUNNER_TEMP\inno\ISCC.exe" >> $env:GITHUB_ENV
+      - name: Build and sign the installer
+        shell: bash
+        env:
+          KLY_SIGN_PFX_BASE64: ${{ secrets.KLY_SIGN_PFX_BASE64 }}
+          KLY_SIGN_PFX_PASSWORD: ${{ secrets.KLY_SIGN_PFX_PASSWORD }}
+        run: |
+          pfx="$RUNNER_TEMP/kly-sign.pfx"
+          trap 'rm -f "$pfx"' EXIT
+          printf '%s' "$KLY_SIGN_PFX_BASE64" | base64 -d > "$pfx"
+          signtool="$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin/"*/x64/signtool.exe | sort -V | tail -1)"
+          # ISCC runs this for the uninstaller and the installer ($f is the file).
+          export KLY_SIGN_CMD="\"$(cygpath -w "$signtool")\" sign /f \"$(cygpath -w "$pfx")\" /p \"$KLY_SIGN_PFX_PASSWORD\" /fd sha256 /tr http://timestamp.digicert.com /td sha256 /d Klytotech /du https://klytotech.dev"
+          tools/dist/make-installer.sh "tree/Klytotech-$VERSION-x86_64-windows" release
+      - name: Check the installer's signature
+        shell: pwsh
+        run: |
+          $f = "release/Klytotech-$env:VERSION-windows-x64-setup.exe"
+          $sig = Get-AuthenticodeSignature $f
+          $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 "release/klytotech-signing.crt"
+          "signer $($sig.SignerCertificate.Subject) $($sig.SignerCertificate.Thumbprint), status $($sig.Status), timestamp $($sig.TimeStamperCertificate.Subject)"
+          if ($sig.SignerCertificate.Thumbprint -ne $cert.Thumbprint) { throw "installer not signed with the release certificate" }
+          if (-not $sig.TimeStamperCertificate) { throw "installer signature has no timestamp" }
+      - name: Install, self-test and uninstall (per user, no admin)
+        shell: pwsh
+        run: |
+          $dir = "$env:LOCALAPPDATA\Programs\Klytotech"
+          $p = Start-Process "release/Klytotech-$env:VERSION-windows-x64-setup.exe" -ArgumentList "/VERYSILENT", "/CURRENTUSER", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG=install.log" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content install.log; throw "setup failed: $($p.ExitCode)" }
+          & "$dir\bin\klyto-build.exe" --version
+          $out = "$env:RUNNER_TEMP\editor.out"
+          $p = Start-Process "$dir\bin\klyto-editor.exe" -ArgumentList "--self-test", "$env:RUNNER_TEMP\selftest" -Wait -PassThru -NoNewWindow -RedirectStandardOutput $out
+          Get-Content $out
+          if ($p.ExitCode -ne 0) { throw "self-test failed" }
+          $p = Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "uninstall failed" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: release/*-setup.exe
+          compression-level: 0
+          retention-days: 7
+
+  # Checksums and the draft release.
+  publish:
+    needs: [version, dist, installer]
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+      - name: Checksums and release notes
+        run: |
+          cd release
+          sha256sum Klytotech-* klytotech-signing.crt > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          thumb="$(openssl x509 -inform DER -in klytotech-signing.crt -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')"
+          {
+            awk -v v="## $VERSION" '$0 == v {on = 1; next} /^## / {on = 0} on' ../CHANGELOG.md
+            echo
+            echo "### Checking the download"
+            echo
+            echo "SHA-256 checksums are in \`SHA256SUMS.txt\`. Windows files are signed with Klytotech's self-signed certificate (\`klytotech-signing.crt\`), SHA-1 thumbprint \`$thumb\`: Windows SmartScreen warns about it; choose **More info > Run anyway**. See the [install guide](https://github.com/${{ github.repository }}/blob/$TAG/docs/install.md)."
+          } > ../notes.md
+          cat ../notes.md
+      - name: Draft release
+        run: |
+          gh release create "$TAG" --draft --verify-tag --title "Klytotech $VERSION" --notes-file notes.md \
+            release/Klytotech-* release/SHA256SUMS.txt release/klytotech-signing.crt

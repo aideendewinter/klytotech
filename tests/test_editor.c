@@ -490,3 +490,96 @@ KLY_TEST(editor_zone_map_drag_links) {
     KLY_EXPECT(has_link(&t, home, far, &lvl) && lvl == KLY_EDGE_FULL);
     edt_fini(&t);
 }
+
+/* ---- what an installed editor ships: starter packs, the example, About ---- */
+
+static void set_env(const char *k, const char *v) {
+#if defined(_WIN32)
+    _putenv_s(k, v ? v : "");
+#else
+    if (v) setenv(k, v, 1);
+    else unsetenv(k);
+#endif
+}
+
+static void put_file(const char *dir, const char *rel, const char *text) {
+    KlyStrBuf p = { 0 };
+    kly_path_join(&p, dir, rel);
+    KlyStr d = kly_path_dirname(kly_sb_str(&p));
+    char *ds = kly_strndup(d.ptr, d.len);
+    kly_fs_mkdirs(ds);
+    kly_free(ds);
+    KLY_CHECK(kly_fs_write(kly_sb_cstr(&p), text, strlen(text)));
+    kly_sb_free(&p);
+}
+
+KLY_TEST(editor_starter_packs_copy_into_the_project_and_credit_it) {
+    char packs[600];
+    snprintf(packs, sizeof packs, "%s/packs-src", kly_test_tmpdir());
+    kly_fs_remove_tree(packs);
+    put_file(packs, "props/pack.kdl",
+             "pack \"props\" title=\"Test Props\" author=\"Someone\" license=\"CC0 1.0\" url=\"https://example.org\" {\n"
+             "    description \"Two props.\"\n    credit \"Test Props by Someone, CC0 1.0\"\n}\n");
+    put_file(packs, "props/assets/props/a.txt", "a");
+    put_file(packs, "props/assets/props/sub/b.txt", "b");
+    put_file(packs, "notapack/readme.txt", "no pack.kdl here");
+    set_env("KLY_PACKS_DIR", packs);
+    EdT t;
+    edt_init(&t, "packs", 1280, 720, false);
+    KLY_REQUIRE(kly_editor_pack_count(t.ed) == 1);
+    KlyEditorPack p;
+    KLY_REQUIRE(kly_editor_pack(t.ed, 0, &p));
+    KLY_EXPECT(strcmp(p.id, "props") == 0 && strcmp(p.title, "Test Props") == 0 && p.files == 2);
+    char why[256];
+    KLY_EXPECT_EQ_INT(kly_editor_add_pack(t.ed, "props", why, sizeof why), -1); /* no project yet */
+    edt_frames(&t, 1);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "Test Props##pack0", NULL)); /* ticked under New Project */
+    char loc[700];
+    snprintf(loc, sizeof loc, "%s/projects", t.dir);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Packed", loc, KLY_EDITOR_TEMPLATE_EMPTY));
+    KLY_EXPECT_EQ_INT(kly_editor_add_pack(t.ed, "props", why, sizeof why), 2);
+    KLY_EXPECT_EQ_INT(kly_editor_add_pack(t.ed, "props", why, sizeof why), 0); /* kept, not replaced */
+    KLY_EXPECT_EQ_INT(kly_editor_add_pack(t.ed, "nope", why, sizeof why), -1);
+    char path[800];
+    snprintf(path, sizeof path, "%s/assets/props/sub/b.txt", kly_editor_project_root(t.ed));
+    KLY_EXPECT(kly_fs_exists(path));
+    snprintf(path, sizeof path, "%s/pack.kdl", kly_editor_project_root(t.ed));
+    KLY_EXPECT(!kly_fs_exists(path));
+    snprintf(path, sizeof path, "%s/CREDITS.md", kly_editor_project_root(t.ed));
+    size_t n = 0;
+    char *credits = kly_fs_read(path, &n);
+    KLY_REQUIRE(credits != NULL);
+    const char *first = strstr(credits, "Test Props by Someone");
+    KLY_EXPECT(first && !strstr(first + 1, "Test Props by Someone")); /* credited once */
+    kly_free(credits);
+    KLY_EXPECT(kly_editor_run_command(t.ed, "file.add_starter_content"));
+    edt_frames(&t, 2);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "props", NULL)); /* the window's Add button */
+    edt_fini(&t);
+    set_env("KLY_PACKS_DIR", NULL);
+}
+
+KLY_TEST(editor_example_opens_as_a_copy_and_about_shows_the_version) {
+    char src[600];
+    snprintf(src, sizeof src, "%s/example-src", kly_test_tmpdir());
+    kly_fs_remove_tree(src);
+    put_file(src, "project.kproj", "project \"Tiny\" version=\"0.1.0\"\n");
+    set_env("KLY_EXAMPLE_DIR", src);
+    EdT t;
+    edt_init(&t, "example", 1280, 720, false);
+    KLY_REQUIRE(kly_editor_example_dir(t.ed) != NULL);
+    edt_frames(&t, 1);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "welcome.open_example", NULL));
+    kly_editor_open_example(t.ed); /* the minimal project may not load; the copy is what counts */
+    char copy[800];
+    snprintf(copy, sizeof copy, "%s/projects/Jacs-First-Session/project.kproj", t.dir);
+    KLY_EXPECT(kly_fs_exists(copy));
+    /* About: the version, from anywhere */
+    kly_editor_show_about(t.ed, true);
+    edt_frames(&t, 2);
+    KLY_EXPECT(kly_editor_about_shown(t.ed));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "about.version", NULL));
+    KLY_EXPECT(strcmp(kly_version(), "0.0.0") != 0 && strchr(kly_version(), '.') != NULL);
+    edt_fini(&t);
+    set_env("KLY_EXAMPLE_DIR", NULL);
+}

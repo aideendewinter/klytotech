@@ -347,6 +347,7 @@ void kly_editor_destroy(KlyEditor *ed) {
     ed->play = NULL;
     kly_editor_close_project(ed);
     ed_prompt_free(ed);
+    ed_dist_free(ed);
     ed_code_free(ed);
     kly_fs_list_free(&ed->script_names);
     ed_ext_destroy(ed->ext);
@@ -856,6 +857,7 @@ bool kly_editor_frame(KlyEditor *ed, float dt, uint32_t width, uint32_t height) 
     } else {
         project_shell(ed, io->DeltaTime, (float)width, (float)height);
     }
+    ed_dist_draw(ed);
     ed_title_update(ed);
     igRender();
     ed->draw_data = igGetDrawData();

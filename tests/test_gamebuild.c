@@ -234,7 +234,7 @@ static void source_session(const char *root, const char *rec, uint64_t *idle_dig
     KLY_REQUIRE(kly_runtime_new_game(rt));
     kly_runtime_run_ticks(rt, 120);
     KlyStateDigest d = { 0 };
-    kly_runtime_digest(rt, 0, &d);
+    kly_runtime_digest(rt, KLY_DIGEST_PORTABLE, &d);
     *idle_digest = d.hash;
     kly_digest_free(&d);
     kly_runtime_destroy(rt);

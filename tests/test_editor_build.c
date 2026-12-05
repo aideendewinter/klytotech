@@ -120,7 +120,7 @@ KLY_TEST_SLOW(editor_builds_the_example_and_the_game_matches_the_source) {
     KLY_REQUIRE(kly_runtime_new_game(rt));
     kly_runtime_run_ticks(rt, 60);
     KlyStateDigest d = { 0 };
-    kly_runtime_digest(rt, 0, &d);
+    kly_runtime_digest(rt, KLY_DIGEST_PORTABLE, &d);
     char want[64];
     snprintf(want, sizeof want, "digest 60 %016llx", (unsigned long long)d.hash);
     kly_digest_free(&d);

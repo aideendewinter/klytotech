@@ -5,8 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-/* <exe dir>/../<rel>, if it exists. */
-static bool beside_exe(const char *rel, bool dir, char *out, size_t cap) {
+bool kly_module_install_path(const char *rel, bool dir, char *out, size_t cap) {
     char exe[768];
     if (!kly_module_self_exe(exe, sizeof exe)) return false;
     KlyStr prefix = kly_path_dirname(kly_path_dirname(kly_str(exe)));
@@ -24,11 +23,26 @@ bool kly_module_find_zig(char *out, size_t cap) {
         return true;
     }
 #if defined(_WIN32)
-    if (beside_exe("toolchain/zig/zig.exe", false, out, cap)) return true;
+    if (kly_module_install_path("toolchain/zig/zig.exe", false, out, cap)) return true;
 #else
-    if (beside_exe("toolchain/zig/zig", false, out, cap)) return true;
+    if (kly_module_install_path("toolchain/zig/zig", false, out, cap)) return true;
 #endif
     snprintf(out, cap, "zig");
+    return false;
+}
+
+bool kly_module_find_slangc(char *out, size_t cap) {
+    const char *env = getenv("KLY_SLANGC");
+    if (env && *env) {
+        snprintf(out, cap, "%s", env);
+        return true;
+    }
+#if defined(_WIN32)
+    if (kly_module_install_path("toolchain/slang/bin/slangc.exe", false, out, cap)) return true;
+#else
+    if (kly_module_install_path("toolchain/slang/bin/slangc", false, out, cap)) return true;
+#endif
+    snprintf(out, cap, "slangc");
     return false;
 }
 
@@ -38,7 +52,7 @@ bool kly_module_find_include(char *out, size_t cap) {
         snprintf(out, cap, "%s", env);
         return true;
     }
-    if (beside_exe("include", true, out, cap)) return true;
+    if (kly_module_install_path("include", true, out, cap)) return true;
     if (cap) out[0] = 0;
     return false;
 }

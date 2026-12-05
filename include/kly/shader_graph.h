@@ -122,7 +122,8 @@ typedef struct KlyShaderCompileDesc {
     const char *cache_dir;  /* NULL = kly_shader_graph_cache_dir() */
 } KlyShaderCompileDesc;
 
-/* slangc to run: $KLY_SLANGC when set, else "slangc" (PATH). */
+/* slangc to run: $KLY_SLANGC when set, else the installed editor's
+ * toolchain/slang, else "slangc" (PATH); kly_module_find_slangc. */
 const char *kly_shader_graph_slangc(void);
 /* Whether that slangc runs (checked once per process and path). */
 bool kly_shader_graph_slangc_available(void);

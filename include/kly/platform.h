@@ -352,6 +352,9 @@ bool kly_platform_error_box(const char *title, const char *message);
 typedef enum KlyUserFolder {
     KLY_USER_FOLDER_HOME,
     KLY_USER_FOLDER_DOCUMENTS,
+    /* per-user settings: %APPDATA% on Windows, $XDG_CONFIG_HOME or
+     * ~/.config elsewhere (the editor's preferences, a game's settings.user) */
+    KLY_USER_FOLDER_CONFIG,
 } KlyUserFolder;
 bool kly_platform_user_folder(KlyUserFolder folder, char *buf, size_t cap);
 

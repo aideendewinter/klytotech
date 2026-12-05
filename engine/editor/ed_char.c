@@ -30,6 +30,7 @@
 #include "kly/char_anim.h"
 #include "kly/character.h"
 #include "kly/ecs.h"
+#include "kly/module.h"
 #include "kly/editor_undo.h"
 #include "kly/fs.h"
 #include "kly/job.h"
@@ -166,6 +167,9 @@ static KlyCharBase *load_base(KlyEditor *ed, EdChar *c) {
     snprintf(core, sizeof core, "%s/.klyto/cooked/character/humanoid.kcbase", ed->root);
     snprintf(anat, sizeof anat, "%s/.klyto/cooked/character/humanoid_anatomy.kcbase", ed->root);
     const char *env = getenv("KLY_CHAR_BASE_DIR");
+    char installed[700];
+    if ((!env || !env[0]) && kly_module_install_path("share/klytotech/character", true, installed, sizeof installed))
+        env = installed; /* the editor install's generated base */
     if (!kly_fs_exists(core) && env && env[0]) {
         snprintf(core, sizeof core, "%s/humanoid.kcbase", env);
         snprintf(anat, sizeof anat, "%s/humanoid_anatomy.kcbase", env);

@@ -1043,9 +1043,22 @@ bool kly_platform_error_box(const char *title, const char *message) {
 bool kly_platform_user_folder(KlyUserFolder folder, char *buf, size_t cap) {
     if (!buf || !cap) return false;
     buf[0] = 0;
-    const char *f = SDL_GetUserFolder(folder == KLY_USER_FOLDER_DOCUMENTS ? SDL_FOLDER_DOCUMENTS : SDL_FOLDER_HOME);
-    if (!f || !f[0]) return false;
-    snprintf(buf, cap, "%s", f);
+    if (folder == KLY_USER_FOLDER_CONFIG) {
+#if defined(_WIN32)
+        const char *base = getenv("APPDATA");
+        if (!base || !base[0]) return false;
+        snprintf(buf, cap, "%s", base);
+#else
+        const char *x = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
+        if (x && x[0] == '/') snprintf(buf, cap, "%s", x);
+        else if (home && home[0]) snprintf(buf, cap, "%s/.config", home);
+        else return false;
+#endif
+    } else {
+        const char *f = SDL_GetUserFolder(folder == KLY_USER_FOLDER_DOCUMENTS ? SDL_FOLDER_DOCUMENTS : SDL_FOLDER_HOME);
+        if (!f || !f[0]) return false;
+        snprintf(buf, cap, "%s", f);
+    }
     size_t n = strlen(buf);
     for (size_t i = 0; i < n; i++)
         if (buf[i] == '\\') buf[i] = '/';

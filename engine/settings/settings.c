@@ -566,6 +566,12 @@ bool kly_settings_read_kdl(KlySettings *s, KlyStr text, KlyStrBuf *warnings) {
 bool kly_settings_save_user(const KlySettings *s, const char *path) {
     KlyStrBuf sb = { 0 };
     kly_settings_write_kdl(s, &sb);
+    KlyStr dir = kly_path_dirname(kly_str(path)); /* a game's folder in the user's config dir */
+    if (dir.len) {
+        char *d = kly_strndup(dir.ptr, dir.len);
+        kly_fs_mkdirs(d);
+        kly_free(d);
+    }
     bool ok = kly_fs_write(path, sb.data ? sb.data : "", sb.len);
     if (!ok) kly_log_error("settings: cannot write '%s'", path);
     kly_sb_free(&sb);

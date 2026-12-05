@@ -201,4 +201,5 @@ void ed_builtin_commands(KlyEditor *ed) {
         reg(ed, panels[i][0], panels[i][1], NULL, NULL, cmd_panel, (void *)panels[i][1], 0, 0);
     ed_play_commands(ed);
     ed_anim_commands(ed);
+    ed_dist_commands(ed);
 }

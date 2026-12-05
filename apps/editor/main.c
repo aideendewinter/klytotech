@@ -1,5 +1,6 @@
 /* klyto-editor: the Klytotech editor executable.
  *
+ *   klyto-editor --version
  *   klyto-editor [--project DIR] [--safe-mode] [--light] [--theme FILE]
  *   klyto-editor --screenshot OUT.png [--project DIR] [--frames N]
  *                     renders offscreen (no window) and writes a PNG
@@ -24,20 +25,26 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../common/win_console.h"
+
+int self_test(const char *work); /* self_test.c: --self-test */
+
 typedef struct Args {
-    const char *project, *theme, *screenshot, *play_child;
+    const char *project, *theme, *screenshot, *play_child, *self_test;
     bool safe_mode, light;
     int frames;
 } Args;
 
+/* Preferences, recent projects, layouts, extension copies: %APPDATA%/Klytotech
+ * or $XDG_CONFIG_HOME/klytotech (~/.config/klytotech), never next to the
+ * executable (an install may be read-only). */
 static void config_dir(char *buf, size_t cap) {
+    char base[900];
+    if (!kly_platform_user_folder(KLY_USER_FOLDER_CONFIG, base, sizeof base)) snprintf(base, sizeof base, ".");
 #if defined(_WIN32)
-    const char *base = getenv("APPDATA");
-    snprintf(buf, cap, "%s/Klytotech", base ? base : ".");
+    snprintf(buf, cap, "%s/Klytotech", base);
 #else
-    const char *x = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
-    if (x && x[0]) snprintf(buf, cap, "%s/klytotech", x);
-    else snprintf(buf, cap, "%s/.config/klytotech", home ? home : ".");
+    snprintf(buf, cap, "%s/klytotech", base);
 #endif
 }
 
@@ -177,8 +184,13 @@ static int windowed(const Args *a, KlyEditorDesc *desc) {
 }
 
 int main(int argc, char **argv) {
+    kly_app_attach_console();
     Args a = { 0 };
     for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--version") == 0) {
+            printf("klyto-editor %s\n", kly_version());
+            return 0;
+        }
         /* the rest are klyto-build's arguments (argv[i] stands in for its name) */
         if (strcmp(argv[i], "--build-game") == 0) return kly_game_build_main(argc - i, argv + i);
         if (strcmp(argv[i], "--play-child") == 0 && i + 1 < argc) a.play_child = argv[++i];
@@ -188,13 +200,27 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) a.frames = atoi(argv[++i]);
         else if (strcmp(argv[i], "--safe-mode") == 0) a.safe_mode = true;
         else if (strcmp(argv[i], "--light") == 0) a.light = true;
+        else if (strcmp(argv[i], "--self-test") == 0 && i + 1 < argc) a.self_test = argv[++i];
+        else if (argv[i][0] != '-' && !a.project) a.project = argv[i]; /* a folder or its project.kproj (file association) */
         else {
-            fprintf(stderr, "usage: klyto-editor [--project DIR] [--safe-mode] [--light] [--theme FILE] "
-                            "[--screenshot OUT.png [--frames N]]\n");
+            fprintf(stderr, "usage: klyto-editor [PROJECT | --project DIR] [--safe-mode] [--light] [--theme FILE]\n"
+                            "       klyto-editor --screenshot OUT.png [--project DIR] [--frames N]\n"
+                            "       klyto-editor --self-test WORK_DIR\n"
+                            "       klyto-editor --version\n");
             return 2;
         }
     }
+    char project_dir[1024];
+    if (a.project) {
+        KlyStr p = kly_str(a.project);
+        if (kly_str_eq_c(kly_path_extension(p), "kproj")) { /* opened from a .kproj file */
+            KlyStr dir = kly_path_dirname(p);
+            snprintf(project_dir, sizeof project_dir, "%.*s", KLY_STR_ARG(dir));
+            a.project = project_dir[0] ? project_dir : ".";
+        }
+    }
     if (a.play_child) return kly_editor_play_child_main(a.play_child);
+    if (a.self_test) return self_test(a.self_test);
     char cfg[1024], exe[1024], ext[1100];
     config_dir(cfg, sizeof cfg);
     const char *dirs[1];

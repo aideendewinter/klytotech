@@ -34,9 +34,19 @@ static void lock(void) {
 }
 static void unlock(void) { atomic_flag_clear_explicit(&g_lock, memory_order_release); }
 
+/* Looked up once per value of $KLY_SLANGC (tests set it at run time). */
 const char *kly_shader_graph_slangc(void) {
+    static char found[1024], env_seen[1024];
+    static bool known;
     const char *e = getenv("KLY_SLANGC");
-    return e && *e ? e : "slangc";
+    lock();
+    if (!known || strcmp(env_seen, e ? e : "") != 0) {
+        kly_module_find_slangc(found, sizeof found);
+        snprintf(env_seen, sizeof env_seen, "%s", e ? e : "");
+        known = true;
+    }
+    unlock();
+    return found;
 }
 
 bool kly_shader_graph_slangc_available(void) {

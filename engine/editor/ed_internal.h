@@ -878,6 +878,7 @@ struct KlyEditor {
     char new_name[128], new_location[512], open_path[512];
     int new_template;
     char welcome_error[256];
+    struct EdDist *dist;        /* the install's example, starter packs, About (ed_dist.c) */
 
     /* project */
     KlyEcs *ecs;
@@ -989,6 +990,13 @@ void ed_layout_save(KlyEditor *ed);
 void ed_assets_scan(KlyEditor *ed);
 void ed_assets_free(KlyEditor *ed);
 void ed_welcome_draw(KlyEditor *ed);
+/* ed_dist.c: the installed editor's example, starter content and About. */
+void ed_dist_draw(KlyEditor *ed);           /* About and Add Starter Content windows */
+void ed_dist_welcome(KlyEditor *ed);        /* the Welcome screen's example and About links */
+void ed_dist_new_project_packs(KlyEditor *ed); /* starter content checkboxes under New Project */
+void ed_dist_after_new_project(KlyEditor *ed); /* adds the packs ticked there */
+void ed_dist_commands(KlyEditor *ed);
+void ed_dist_free(KlyEditor *ed);
 
 /* Per-panel entry points. */
 void ed_outliner_panel(KlyEditor *ed, void *user);

@@ -671,6 +671,35 @@ void kly_editor_swapchain_destroy(KlyRhi *rhi, KlySwapchain *sc);
 /* Path of the running executable (hosts pass it as play_child_exe). */
 bool kly_editor_self_exe(char *buf, size_t cap);
 
+/* ---- what an installed editor ships -------------------------------------------------------
+ * Found next to the executable (kly_module_install_path; docs/install.md):
+ *   the example:      $KLY_EXAMPLE_DIR, else <install>/examples/jac, else the
+ *                     source checkout's examples/jac (zig-out/bin/../../)
+ *   starter content:  $KLY_PACKS_DIR, else <install>/share/klytotech/packs:
+ *                     one folder per pack holding pack.kdl and files laid out
+ *                     like a project (assets/..., tilesets/...)
+ * The install is never written to: the example is opened as a copy in the
+ * projects folder, packs are copied into projects. */
+typedef struct KlyEditorPack {
+    const char *id, *title, *author, *license, *url, *description;
+    uint32_t files;            /* files the pack holds */
+} KlyEditorPack;
+
+uint32_t kly_editor_pack_count(KlyEditor *ed);
+bool kly_editor_pack(KlyEditor *ed, uint32_t i, KlyEditorPack *out);
+/* Copies pack `id` into the open project (files it already has are kept)
+ * and adds the pack's credit to its CREDITS.md. Returns the number of files
+ * copied, or -1 with the reason in `why`. */
+int kly_editor_add_pack(KlyEditor *ed, const char *id, char *why, size_t why_cap);
+/* The bundled example's folder, or NULL when there is none. */
+const char *kly_editor_example_dir(KlyEditor *ed);
+/* Opens the example: copied the first time into the projects folder as
+ * "Jacs-First-Session" (a later call opens that copy again). */
+bool kly_editor_open_example(KlyEditor *ed);
+/* The About window: version, licence, third-party notices and credits. */
+void kly_editor_show_about(KlyEditor *ed, bool show);
+bool kly_editor_about_shown(const KlyEditor *ed);
+
 /* ---- play-mode child entry point --------------------------------------------------------
  * `klyto-editor --play-child <shm-name>` (and test executables) call this:
  * attaches to the editor's shared memory, loads the snapshot and runs the
