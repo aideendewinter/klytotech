@@ -76,6 +76,52 @@ void ed_world_read_water(KlyWorld *w, bool *has_wind, KlyWindDesc *wind, bool *h
     kly_world_read_unlock(w);
 }
 
+/* ---- the public calls (kly/editor.h) ---- */
+
+static KlyWorld *named_world(KlyEditor *ed, const char *world) {
+    KlyWorld *w = ed->project && world ? kly_project_world(ed->project, world) : NULL;
+    if (!w) ed_settings_fail(ed, "No world \"%s\"", world ? world : "");
+    return w;
+}
+
+bool kly_editor_wind(KlyEditor *ed, const char *world, KlyWindDesc *out) {
+    KlyWorld *w = ed->project && world ? kly_project_world(ed->project, world) : NULL;
+    bool has_wind = false, has_ocean;
+    KlyOceanDesc ocean;
+    if (w) ed_world_read_water(w, &has_wind, out, &has_ocean, &ocean);
+    else kly_wind_read(NULL, out);
+    return has_wind;
+}
+
+bool kly_editor_ocean(KlyEditor *ed, const char *world, KlyOceanDesc *out) {
+    KlyWorld *w = ed->project && world ? kly_project_world(ed->project, world) : NULL;
+    bool has_wind, has_ocean = false;
+    KlyWindDesc wind;
+    if (w) ed_world_read_water(w, &has_wind, &wind, &has_ocean, out);
+    else kly_ocean_read(NULL, out);
+    return has_ocean;
+}
+
+bool kly_editor_set_wind(KlyEditor *ed, const char *world, const KlyWindDesc *wind) {
+    KlyWorld *w = named_world(ed, world);
+    if (!w) return false;
+    bool nested = ed_world_edit_active(ed);
+    if (!nested) ed_world_edit_begin(ed, w);
+    ed_world_put_wind(w, wind);
+    if (!nested) ed_world_edit_end(ed, wind ? "Wind" : "Remove wind");
+    return true;
+}
+
+bool kly_editor_set_ocean(KlyEditor *ed, const char *world, const KlyOceanDesc *ocean) {
+    KlyWorld *w = named_world(ed, world);
+    if (!w) return false;
+    bool nested = ed_world_edit_active(ed);
+    if (!nested) ed_world_edit_begin(ed, w);
+    ed_world_put_ocean(w, ocean);
+    if (!nested) ed_world_edit_end(ed, ocean ? "Ocean" : "Remove ocean");
+    return true;
+}
+
 /* The tide at the ocean's measuring point, `seconds` (celestial) after the
  * celestial system's start (0 without one, or with tides off). */
 double ed_water_tide(KlyWorld *w, const KlyOceanDesc *ocean, double seconds) {
