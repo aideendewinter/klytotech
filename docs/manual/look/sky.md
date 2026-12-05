@@ -27,7 +27,11 @@ breadcrumb at the top of the editor and choose **Environment**.
   another one.
 - **Show the sky in the viewport** draws the sky behind the scene (the
   globe button in the viewport toolbar does the same). The viewport is lit
-  by the world's environment either way.
+  by the world's environment either way, with its fog and its full colour
+  grade, LUT included.
+- **Light the viewport with the scene's lights** (on by default) lights
+  the viewport with the lamps in the scene, as the game does (see [Lights
+  and shadows](look/lights)). Untick it to see the scene by the sky alone.
 - **Sky**: **Time of day** (hours, 12 is noon; the sun rises at 6 and sets
   at 18), **Sun azimuth** (turns the sun's path around the horizon),
   **Sun elevation** (how high the noon sun climbs), **Haze (turbidity)**
@@ -54,6 +58,7 @@ soft contrast). Your first change gives the world its own environment;
 **Use defaults** at the bottom goes back.
 
 Every drag is one undo step, and the viewport follows it as you drag.
+While the game runs, the game follows it too.
 
 :::compare look-sky-preview-off look-sky-preview-on
 The Meadow in the editor viewport without and with the sky shown behind it
@@ -105,10 +110,14 @@ game itself.
 Press **Play > Play** (F5) and walk Jac through the portal into the
 Meadow.
 
-### Change and save
-In the Environment panel, change **Time of day**, then **File > Save
-All**. Within half a second the game takes the new environment: the
-**Console** shows `runtime: reloaded the environment of Outdoors`.
+### Change it
+In the Environment panel, drag **Time of day**. The game follows as you
+drag: the **Console** shows `play: took the edited environment of
+Outdoors`. You don't need to save first.
+
+### Keep it
+The change is an edit like any other: it stays in the editor when you
+stop the game. Save with **File > Save All** to keep it.
 :::
 
 Only the environment changes live this way. Other world settings take
@@ -133,7 +142,7 @@ Set **Saturation** to 0.55, **Temperature** to -0.35 and **Contrast** to
 0.85, and give **Lift** a little blue (0.02, 0.03, 0.05).
 
 ### See it
-Save All, press F5, go through the portal and walk into the pond in the
+Press F5, go through the portal and walk into the pond in the
 Meadow. Jac dies and is shifted to the Spirit world, now cold and grey.
 The shift blends one world's picture into the other, each with its own
 look.
@@ -180,9 +189,9 @@ Set **Cloud Coverage** to 0.9 and **Sun Intensity** to 0.5. Leave the other
 sky fields at 0 to keep the world's.
 
 ### Play
-Save (Ctrl+S) and press F5. The Meadow is overcast in the game. The
-editor's viewport shows the world's own environment, without the
-component.
+The viewport turns overcast as soon as you set the fields: it shows the
+environment with the component over it, like the game. Save (Ctrl+S) and
+press F5: the Meadow is overcast in the game too.
 :::
 
 ## A day-night cycle
@@ -230,8 +239,8 @@ Some of the look depends on the player's graphics settings, listed in
 
 - **Auto exposure** (on from the Medium preset up) adapts the exposure to
   the scene over time, like an eye; the world's **Exposure** is added on
-  top. The editor's viewport doesn't use auto exposure, so the game can
-  look brighter or darker than the viewport.
+  top. The editor's viewport uses the world's **Exposure** alone, so the
+  game can look brighter or darker than the viewport.
 - **Colour grading**: Off, Basic (no LUT) or Full.
 - **Volumetric fog**: with it off, the world's fog isn't drawn.
 - **Bloom** makes emissive surfaces and the sun glow.
@@ -240,12 +249,14 @@ Some of the look depends on the player's graphics settings, listed in
 
 ## Troubleshooting
 
-**The game didn't pick up my change.** Only the environment changes while
-the game runs, and only once the world is saved (**File > Save All**).
+**The game didn't pick up my change.** Of the world's settings, only the
+environment reaches a running game; the rest take effect the next time
+you press Play. An **Environment** component's fields reach the game while
+its entity is selected in the Inspector.
 
-**The viewport doesn't show the LUT.** The viewport shows the grade
-without its LUT; the game applies it. The LUT's thumbnail shows under
-**LUT preview**.
+**The viewport and the game look different.** Check the player's
+settings below: auto exposure, fog and grading quality change only the
+game.
 
 **`runtime: grading LUT GUID is not an RGBA8 strip of n*n x n`.** A LUT
 image is N slices of N x N side by side (N*N pixels wide, N high), saved

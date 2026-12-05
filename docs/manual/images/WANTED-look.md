@@ -16,6 +16,7 @@ Shots the look/ pages need that are not captured yet. Each is framed in `example
 - Panels: Viewport (others may be in the default layout).
 - World/zone: Outdoors, active zone x+0000.y+0000.z+0000; camera standing near the pond (~32, 2, 40) looking towards +Z/the horizon so plenty of sky is in frame.
 - UI state: viewport toolbar sky toggle (anchor `viewport.sky`) off. Nothing selected.
+- Recapture after UI changes: the viewport now draws the world's fog and full grade (LUT included), like the game.
 - Captured: docs_look.c shot_sky_preview
 
 ## look-sky-preview-on
@@ -28,7 +29,8 @@ Shots the look/ pages need that are not captured yet. Each is framed in `example
 - Panels: Viewport, Outliner, Inspector.
 - Selection: entity `hall_lamp_2` (world Main, zone x+0000.y+0000.z+0000, pos 19.5 2.9 23.6, GUID 5350631499571922690).
 - Camera: inside the hall at about eye height, a few metres back from the lamp, looking at it so the circles and the furniture under it are in view.
-- UI state: no play session.
+- UI state: no play session. The viewport is lit by the scene's lamps (Environment panel: **Light the viewport with the scene's lights**, on by default), so the sitting room shows the lamp's warm light and shadows.
+- Recapture after UI changes: the viewport now lights the scene with its KlyLights.
 - Captured: docs_look.c shot_lights_selected
 
 ## look-characters-panel
@@ -63,6 +65,7 @@ Shots the look/ pages need that are not captured yet. Each is framed in `example
 - Selection: entity `greeter` (Main world, zone x+0000.y+0000.z+0000, the Entrance Hall).
 - Camera: viewport framing the greeter (zone-local about (14, 1, 14)) from the front, 3-4 m away.
 - UI state: in Anim Graphs click `agraph.edit.anim/greeter.kgraph`, then `agraph.compile`, tick `agraph.preview`; set parameters with kly_editor_anim_graph_param(ed, "near", 1) and ("distance", 4); start the Animation transport (anim.play command) and advance about 1 s so the transition has finished and the greeter is mid-wave.
+- Recapture after UI changes: named nodes now show their name as the title with their kind dimmed beside it (`idle` State, `near` Parameter); the Anim Graphs list holds animation graphs only.
 - Captured: docs_look.c shot_anim_graphs_greeter
 
 ## look-cutscenes-cameras
@@ -83,6 +86,15 @@ Shots the look/ pages need that are not captured yet. Each is framed in `example
 - Selection: the director `intro` (world Main, zone x+0000.y+0000.z+0000, GUID 0x4a41430000000603), so the panel opens its timeline.
 - UI state: `kly_editor_anim_set_time(ed, 1.6f)`; `kly_editor_timeline_select(ed, 0, 0, -1)` (track 0 "Shots", clip 0); Preview cameras off. The guide's own "greeting" timeline isn't in the example, so the intro stands in.
 - Captured: docs_look.c shot_timeline_inspector
+
+## look-cutscenes-timeline-new
+
+- Page: look/cutscenes
+- Shows: the Timeline panel's **+ New** popup open: the name field reading `greeting`, **With a director entity playing it** ticked, **Play on start (else a script starts it with kly_play)** unticked, and the **Create** button.
+- Panels: as look-cutscenes-timeline-inspector (Timeline docked where the Viewport is).
+- Selection: the director `intro`, so the panel shows the intro behind the popup.
+- UI state: the panel's new-timeline fields set (name `greeting`, director on, Play on start off), then a click on `tl.new`.
+- Captured: docs_look.c shot_timeline_new
 
 ## look-hud-example
 

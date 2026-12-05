@@ -20,8 +20,17 @@ shifts), with a toggle, a slider or a list for each setting. Changes apply
 at once (**Texture quality** at the next start); the game's own controls
 are paused while the screen is open.
 
-The settings start at the **High** preset. These are the ones that cost
-the most, and what the presets do with them:
+The first row is **Quality preset**: **Low**, **Medium**, **High** or
+**Ultra** sets every setting below it at once. Changing one of those
+settings on its own turns the preset to **Custom**.
+
+The game saves the player's choices whenever they change and when it
+closes, and starts with them the next time. Each player has their own
+settings file, kept outside the game's folder.
+
+The settings start at the **High** preset, unless your game ships
+defaults of its own (below). These are the ones that cost the most, and
+what the presets do with them:
 
 | Setting | Low | Medium | High | Ultra | What it costs |
 | --- | --- | --- | --- | --- | --- |
@@ -44,15 +53,42 @@ and a player on Ultra play exactly the same game, and replays and saves
 work across them.
 
 :::note
-**Limitations.** The options screen lists the settings one by one; it has
-no preset row. Players' changes last until the game closes: they aren't
-saved yet, and there is no way to ship a different default than High.
-**Resolution width**, **Resolution height** and **HDR** are listed but
-have no effect. See [Known issues](reference/known-issues).
+**Limitations.** **Resolution width**, **Resolution height** and **HDR**
+are listed but have no effect.
 :::
 
 The setting names, their ranges and every preset value are in
 [Reference > File formats](reference/formats#settings-user).
+
+## Ship your own defaults
+
+To start players on another preset, or with some settings changed (a wider
+field of view, foliage thinned out), give your project a
+`settings.default` file at its root, next to `project.kproj`. **Build
+Game** ships it with the game, and the game starts from it until the
+player changes something. **Play** in the editor starts from it too.
+
+The editor has no panel for this file. The simplest way to make one
+is to let the game write it:
+
+:::steps
+### Build and run the game
+Build the game with **File > Build Game...** and start it.
+
+### Pick the options
+Open the options screen and choose the preset and the settings you want,
+then quit the game.
+
+### Copy the player's file
+The game wrote your choices to `settings.user` in its settings folder:
+`%APPDATA%\<Game>\settings.user` on Windows, `~/.config/<Game>/settings.user`
+on Linux, where `<Game>` is the game's file name (`Jacs-First-Session` for
+the example). Copy it to the root of your project and rename it
+`settings.default`.
+:::
+
+Options a player changes during **Play** in the editor aren't saved: each
+Play starts again from your project's defaults.
 
 ## Watch your game's cost
 

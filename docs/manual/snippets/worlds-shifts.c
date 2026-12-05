@@ -36,8 +36,8 @@ static void SpiritSight_on_update(KlyScript *s, SpiritSight *self, float dt) {
     }
 }
 
-/* The effect's cues arrive here at their time in the blend: play a sound,
- * start a particle burst, ... */
+/* The effect's cues arrive here at their time in the blend (a cue that
+ * names a sound has already played it): start a particle burst, ... */
 static void SpiritSight_on_shift(KlyScript *s, SpiritSight *self, const KlyShiftEvent *ev) {
     (void)self;
     if (ev->entity == kly_self(s) && ev->type == KLY_SHIFT_EVENT_CUE) kly_print(s, "cue %s", ev->cue);

@@ -1,5 +1,6 @@
 /* scripts/CutsceneTrigger.c: plays a cutscene once when the player walks
- * up to this entity. While it plays, Jump skips it. From
+ * up to this entity, and reacts to its signal. While it plays, Jump skips
+ * it. From
  * docs/manual/look/cutscenes.md. */
 // [script]
 #include "kly/script.h"
@@ -21,6 +22,9 @@ static void CutsceneTrigger_on_update(KlyScript *s, CutsceneTrigger *self, float
 
     /* Jump skips to the end; signals marked retroactive still fire */
     if (playing && self->skippable && kly_action_pressed(s, "jump")) kly_skip(s, director);
+
+    /* a signal on the timeline: seen on the tick it fires */
+    if (kly_signal_fired(s, "greeting_wave", director)) kly_print(s, "the greeter waves");
 
     /* the tick after it stops: react to the end of the scene */
     if (self->was_playing && !playing) kly_print(s, "cutscene finished");

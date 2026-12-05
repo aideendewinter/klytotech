@@ -43,8 +43,9 @@ where it was, and now also sways and turns. The Inspector shows the new
 fields with their defaults.
 
 ### Tune it
-Stop with **Shift+F5**, change **Sway** and **Spin** in the Inspector, and
-play again.
+Keep the crate selected and change **Sway** and **Spin** in the Inspector.
+The running game takes each change at once. The values stay when you
+stop with **Shift+F5**; save the zone (**Ctrl+S**) to keep them.
 :::
 
 ### What just happened
@@ -106,7 +107,8 @@ change code keep it.
 
 Hot reload is for working on the game: when a reload happens depends on
 when you save, so a session with a reload in it can't be
-[replayed](gameplay/replays).
+[replayed](gameplay/replays). The same goes for Inspector edits made while
+the game runs.
 
 ## Troubleshooting
 

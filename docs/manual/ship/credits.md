@@ -24,6 +24,9 @@ licenses/
   third-party/
     README.txt           what the folder is, and the list below
     sdl.txt, jolt.txt, ...   one licence per library inside the engine
+    freetype-FTL.txt     the FreeType Project License, under which the engine uses FreeType
+    msdfgen.txt          msdfgen's notice
+    mingw-w64.txt        the mingw-w64 runtime's notices
     font_inter.txt       Inter, the default UI font (SIL Open Font License)
   project/
     CREDITS.md           your files, from your project folder
@@ -41,24 +44,21 @@ The libraries inside every game, with their licences in `third-party/`:
 | cgltf | glTF models | MIT |
 | stb | images | MIT or public domain |
 | miniaudio | sound | MIT-0 or public domain |
-| FreeType | font outlines | FreeType License |
+| FreeType | font outlines | FreeType License (FTL) |
 | HarfBuzz | text shaping | MIT |
 | SheenBidi | right-to-left text | Apache-2.0 |
+| msdfgen (ported to C) | sharp text at any size | MIT |
+| mingw-w64 runtime | the C runtime of Windows builds | ZPL-2.1 and others |
 | Inter | the default UI font | SIL Open Font License 1.1 |
 
 You don't have to copy or write anything for these. Ship the `licenses/`
 folder as the build made it.
 
 :::note
-**Two notices to add yourself, for now.** The FreeType License asks you
-to credit FreeType in your documentation; add this line to your
+**One line to add yourself.** The FreeType License also asks you to
+credit FreeType in your game's documentation. Add this line to your
 `CREDITS.md`: "Portions of this software are copyright © 2026 The
-FreeType Project (https://freetype.org). All rights reserved." The
-engine's text renderer contains a port of msdfgen (MIT, Viktor
-Chlumsky), whose notice isn't in the folder yet: copy msdfgen's
-`LICENSE.txt` from its repository into your project as
-`LICENSE-msdfgen.txt` (see below). See
-[Known issues](reference/known-issues).
+FreeType Project (https://freetype.org). All rights reserved."
 :::
 
 ## Your credits

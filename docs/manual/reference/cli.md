@@ -135,7 +135,9 @@ In a window, **Esc** opens and closes the options screen (unless
 `--no-ui`); closing the window ends the run. A game build keeps the
 player's settings in the user's config folder
 (`%APPDATA%\<Game>\settings.user`, `~/.config/<Game>/settings.user`); a
-project run keeps them in the project's `settings.user`.
+project run keeps them in the project's `settings.user`. Either starts from
+the game's `settings.default` when there is one, and writes the player's
+settings whenever they change and when it exits.
 
 **Exit codes and messages.** A normal run ends by printing `N ticks`; a
 verified replay prints `replay verified: N ticks`.

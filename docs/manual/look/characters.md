@@ -127,8 +127,9 @@ There are two ways to give an entity a body.
 **Use a character asset** (the prefab way). Select the entity, click
 **Add Component** in the **Inspector**, add **Character Asset** and pick
 the `.kchar` in its **Asset** field (or drag it there from the **Assets**
-panel). Every entity that names the same asset gets the same look, and
-changing the asset changes all of them.
+panel). The viewport draws the character where the entity stands. Every
+entity that names the same asset gets the same look, and changing the
+asset changes all of them, in the viewport and in the game.
 
 **Give the entity a character of its own** (a one-off). Select the
 entity, and the Character panel says *The selected entity has no
@@ -159,12 +160,6 @@ assets/characters/NAME.kchar* and the new preset appears in the row.
 ### Save the zone
 Click in the viewport and choose **File > Save** (Ctrl+S), or **File >
 Save All**. The character's settings are saved with the entity.
-:::
-
-:::note
-**The viewport draws only characters of their own while you edit.** An
-entity with just a **Character Asset** shows its look when you press
-**Play** and in the game, not while editing.
 :::
 
 ## Give the player a look
