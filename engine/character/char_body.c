@@ -793,7 +793,10 @@ void body_eval(const float *sp, CharBody *out) {
     for (int ti = 0; ti < CHAR_TOES; ++ti) {
         KlyVec3 base = kly_v3(an.x + char_toe_x[ti] * fs, char_toe_y[ti] + 0.003f, an.z + 0.128f * fs);
         KlyVec3 ttip = kly_v3(an.x + char_toe_x[ti] * fs, char_toe_y[ti], an.z + (char_toe_tip[ti] - char_toe_r[ti]) * fs);
-        cone(b, J_TOE_L, G_FOOT_L, base, ttip, 1.1f * char_toe_r[ti] * fs, 0.95f * char_toe_r[ti] * fs, 0.006f);
+        /* (rounder, narrower tips and a tighter blend: with the tips as
+         * wide as the spacing and a 6 mm blend the clefts between them
+         * filled to a millimetre or two, and the front read as one edge) */
+        cone(b, J_TOE_L, G_FOOT_L, base, ttip, 1.1f * char_toe_r[ti] * fs, 0.80f * char_toe_r[ti] * fs, 0.002f);
     }
     mirror_prims(b, first); /* arm, hand and leg */
 

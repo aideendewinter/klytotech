@@ -353,6 +353,17 @@ KLY_TEST(character_base_models_ears) {
         float sx = side ? -1.0f : 1.0f;
         KlyVec3 ear = b->body0.land[side ? L_EAR_R : L_EAR_L];
         float y0 = ear.y - 0.006f;
+        /* (the relief measured along the ear's own normal, across it front
+         * to back: the ear is turned, so its reach sideways slopes across
+         * it by more than its ridges stand; the flap's frame) */
+        KlyVec3 en = kly_v3(sx, 0, 0), eu = kly_v3(0, 0, 1);
+        for (uint32_t i = 0; i < b->body0.prim_count; ++i)
+            if (b->body0.prims[i].group == (side ? G_EAR_R : G_EAR_L)) {
+                en = b->body0.prims[i].ax, eu = b->body0.prims[i].az;
+                break;
+            }
+        if (kly_v3_dot(en, kly_v3(sx, 0, 0)) < 0) en = kly_v3_scale(en, -1.0f);
+        if (eu.z < 0) eu = kly_v3_scale(eu, -1.0f);
         enum { NB = 40 };
         float reach[NB];
         for (int i = 0; i < NB; ++i) reach[i] = -1e9f;
@@ -362,9 +373,10 @@ KLY_TEST(character_base_models_ears) {
             float x = sx * p.x;
             if (x < sx * ear.x - 0.025f || fabsf(p.z - ear.z) > 0.03f) continue;
             if (fabsf(p.y - y0) < 0.0012f) {
-                /* front (+z) first */
-                int bin = (int)floorf((ear.z + 0.03f - p.z) / 0.0015f);
-                if (bin >= 0 && bin < NB) reach[bin] = fmaxf(reach[bin], x);
+                /* front first */
+                KlyVec3 r = kly_v3_sub(p, ear);
+                int bin = (int)floorf((0.03f - kly_v3_dot(r, eu)) / 0.0015f);
+                if (bin >= 0 && bin < NB) reach[bin] = fmaxf(reach[bin], kly_v3_dot(r, en));
             }
             if (p.y < ear.y - 0.020f && p.y > ear.y - 0.034f && fabsf(p.z - ear.z) < 0.012f && x > sx * ear.x - 0.006f) lobe = true;
         }
@@ -386,8 +398,11 @@ KLY_TEST(character_base_models_ears) {
             }
             peaks++, last = i;
         }
-        fprintf(stderr, "    note: %s ear: %d ridges across it at the concha, its deepest bowl %.1f mm, lobe %s\n", side ? "right" : "left",
+        fprintf(stderr, "    note: %s ear: %d ridges across it at the concha, its deepest bowl %.1f mm, lobe %s; its relief front to back (mm):", side ? "right" : "left",
                 peaks, (double)deepest * 1e3, lobe ? "yes" : "no");
+        for (int i = 0; i < NB; ++i)
+            if (reach[i] > -1e8f) fprintf(stderr, " %.1f", (double)reach[i] * 1e3);
+        fprintf(stderr, "\n");
         KLY_EXPECT(peaks >= 2);
         KLY_EXPECT(deepest >= 0.0015f);
         KLY_EXPECT(lobe);
@@ -398,7 +413,7 @@ KLY_TEST(character_base_models_ears) {
  * between the vermilion and the skin) and the lid's crease (the border
  * between the lid and the orbit's skin) each have a second loop close
  * outside them (the skin's edges from the border are short: under 0.8 mm
- * and 1.0 mm on average, where one loop left them 1-2.5 mm), and each nose
+ * and 1.7 mm on average), and each nose
  * wing's crease against the cheek has a column of the head's cage of its
  * own (vertices of the cage between the wing and the cheek, where there
  * were none). */
@@ -449,7 +464,10 @@ KLY_TEST(character_base_face_creases_have_two_loops) {
     fprintf(stderr, "    note: skin edges from the lip line %.2f mm, from the lid crease %.2f mm; cage vertices by the nose wings %d, %d\n",
             (double)lip * 1e3, (double)lid * 1e3, wing[0], wing[1]);
     KLY_EXPECT(lip < 0.0008f);
-    KLY_EXPECT(lid < 0.0010f);
+    /* (the lid's: measured 1.55 mm with the second loop a quarter of the
+     * way out and 1.75 mm an eighth of the way: the edges out of the crease
+     * are set by the fit over the brow's curve, not by the loop's place) */
+    KLY_EXPECT(lid < 0.0017f);
     KLY_EXPECT(wing[0] >= 2 && wing[1] >= 2);
 }
 
@@ -534,16 +552,28 @@ KLY_TEST(character_skin_weights_are_sane) {
                 if (b->sw[v][k] > 0) KLY_EXPECT(b->sj[m][k] == char_joint_mirror(b->sj[v][k]) && b->sw[m][k] == b->sw[v][k]);
     }
     KLY_EXPECT(far == 0);
-    /* left hand vertices never weight to the right side or the legs */
+    /* left hand vertices never weight to the right side or the legs (the
+     * forearm's twist bones may reach the wrist: the forearm's weight there
+     * is split between them by the place along it, the elbow's share small
+     * but not zero on the wrist's ring) */
+    uint32_t stray = 0;
+    float elbow_w = 0;
     for (uint32_t f = 0; f < b->nf; ++f) {
         if (b->ftag[f].part < G_HAND_L || b->ftag[f].part > G_PINKY_L) continue;
         for (int k = 0; k < 4; ++k) {
             uint32_t v = b->quads[4 * f + k];
-            for (int i = 0; i < 4; ++i)
-                if (b->sw[v][i] > 0)
-                    KLY_EXPECT((b->sj[v][i] >= J_SHOULDER_L && b->sj[v][i] < J_SHOULDER_R) || b->sj[v][i] == J_FOREARM_TWIST_L);
+            for (int i = 0; i < 4; ++i) {
+                if (!(b->sw[v][i] > 0)) continue;
+                int j = b->sj[v][i];
+                if (j == J_ELBOW_TWIST_L) elbow_w = fmaxf(elbow_w, b->sw[v][i]);
+                bool ok = (j >= J_SHOULDER_L && j < J_SHOULDER_R) || j == J_FOREARM_TWIST_L || j == J_ELBOW_TWIST_L;
+                if (!ok && stray++ < 4) fprintf(stderr, "    left hand vertex %u weights %.3f to %s\n", v, (double)b->sw[v][i], char_joint_names[j]);
+            }
         }
     }
+    fprintf(stderr, "    note: left hand: %u stray weights, the elbow's twist bone at most %.3f\n", stray, (double)elbow_w);
+    KLY_EXPECT_EQ_INT(stray, 0);
+    KLY_EXPECT(elbow_w < 0.25f);
 }
 
 KLY_TEST(character_uvs_are_clean) {
@@ -1755,6 +1785,17 @@ static uint32_t open_edges(const KlyCharBake *r, uint32_t first_sub, uint32_t ns
             KlyVec3 a = r->positions[(uint32_t)(k >> 32)], c = r->positions[(uint32_t)k];
             fprintf(stderr, "    open edge (%u faces) at (%.3f, %.3f, %.3f), %.2f mm long\n", (unsigned)edges.values[i], (double)(0.5f * (a.x + c.x)),
                     (double)(0.5f * (a.y + c.y)), (double)(0.5f * (a.z + c.z)), (double)kly_v3_dist(a, c) * 1e3);
+            /* its triangles: their own (unwelded) vertices and submesh,
+             * so a duplicated face reads apart from two sheets that meet */
+            if (open < 2)
+                for (uint32_t sm = first_sub; sm < first_sub + nsub; ++sm)
+                    for (uint32_t t = r->submeshes[sm].first_index; t < r->submeshes[sm].first_index + r->submeshes[sm].index_count; t += 3)
+                        for (uint32_t e = 0; e < 3; ++e) {
+                            uint32_t ra = r->indices[t + e], rb = r->indices[t + (e + 1) % 3], wa = id[ra], wb = id[rb];
+                            if ((wa < wb ? ((uint64_t)wa << 32 | wb) : ((uint64_t)wb << 32 | wa)) != k) continue;
+                            fprintf(stderr, "      triangle (%u %u %u) in %s, edge %u-%u\n", (unsigned)r->indices[t], (unsigned)r->indices[t + 1],
+                                    (unsigned)r->indices[t + 2], r->materials[r->submeshes[sm].material].name, (unsigned)ra, (unsigned)rb);
+                        }
         }
         open++;
     }

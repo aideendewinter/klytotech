@@ -463,10 +463,10 @@ static void build_eye(Cage *cg, int side, const uint32_t *outer) {
          * and the socket behind it are placed on the eye */
         KlyVec3 fp = kly_v3_add(e, kly_v3_scale(df, r * CHAR_LID_FOLD));
         fold[i] = vtx(cg, fp, false);
-        /* a second ring just outside the crease (an eighth of the way to
+        /* a second ring just outside the crease (a quarter of the way to
          * the orbit's ring), so the crease is two loops close together, a
          * fold rather than a soft valley */
-        fold2[i] = vtx(cg, kly_v3_lerp(fp, vp(cg, outer[i]), 0.12f), false);
+        fold2[i] = vtx(cg, kly_v3_lerp(fp, vp(cg, outer[i]), 0.25f), false);
         rim[i] = vtx(cg, kly_v3_add(e, kly_v3_scale(d0, r * CHAR_LID_RIM)), true);
         s1[i] = vtx(cg, kly_v3_add(e, kly_v3_scale(d1, r * 1.08f)), true);
     }
