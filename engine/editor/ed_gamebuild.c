@@ -381,9 +381,7 @@ void ed_gamebuild_problems(KlyEditor *ed, int *row) {
     kly_vec_foreach(KlyModuleDiagnostic, d, &g->diags) {
         if (d->severity == KLY_DIAG_NOTE) continue;
         const char *icon = d->severity == KLY_DIAG_ERROR ? KUI_ICON_ERROR : KUI_ICON_WARNING;
-        const char *file = d->file;
-        size_t rl = strlen(ed->root);
-        if (rl && strncmp(file, ed->root, rl) == 0 && (file[rl] == '/' || file[rl] == '\\')) file += rl + 1;
+        const char *file = ed_files_rel(ed, d->file);
         char label[1200];
         if (d->line) snprintf(label, sizeof label, "%s Build Game: %s:%u: %s##gb%d", icon, file, d->line, d->message, (*row)++);
         else snprintf(label, sizeof label, "%s Build Game: %s%s%s##gb%d", icon, file, file[0] ? ": " : "", d->message, (*row)++);

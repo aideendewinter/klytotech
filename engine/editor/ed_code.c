@@ -155,11 +155,7 @@ static int32_t find_tab(const KlyEditor *ed, const char *abs) {
     return -1;
 }
 
-static const char *rel_of(const KlyEditor *ed, const char *abs) {
-    size_t n = strlen(ed->root);
-    if (n && strncmp(abs, ed->root, n) == 0 && (abs[n] == '/' || abs[n] == '\\')) return abs + n + 1;
-    return abs;
-}
+static const char *rel_of(const KlyEditor *ed, const char *abs) { return ed_files_rel(ed, abs); }
 
 /* ---- tabs ---- */
 
@@ -405,7 +401,8 @@ char *ed_code_text_of(KlyEditor *ed, const char *abs) {
 static void mark_modules_due(KlyEditor *ed, const char *abs) {
     /* Sources of a game module or the scripts: rebuild now (the module
      * watcher would notice too, after its debounce). */
-    const char *rel = rel_of(ed, abs);
+    char key[ED_FILES_KEY];
+    const char *rel = ed_files_key(ed, abs, key, sizeof key);
     if (strncmp(rel, "scripts/", 8) == 0 || strncmp(rel, "src/", 4) == 0) ed_modules_source_saved(ed, abs);
 }
 
