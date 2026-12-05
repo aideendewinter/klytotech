@@ -16,6 +16,7 @@
 #include "kly/portal_types.h"
 #include "kly/settings.h"
 #include "kly/shift_fx.h"
+#include "kly/water_types.h"
 
 typedef struct KlyRhi KlyRhi;
 typedef struct KlyRenderer KlyRenderer;
@@ -179,6 +180,9 @@ typedef struct RtFrame {
     float time_s;                    /* seconds of presentation, animates film grain */
     KlyTerrain *terrain;             /* the camera world's terrain (may be NULL) */
     KlyDVec3 camera_world;           /* camera position in that world, metres */
+    const KlyWaterView *water;       /* the camera world's ocean and water volumes (NULL: none) */
+    bool has_wind;                   /* the world has a wind: foliage sways with `wind` */
+    KlyVec3 wind;                    /* the wind at the camera now (m/s) */
     /* The game UI, drawn by the GPU after post-processing (and after the
      * portal and world-shift composites): called while the frame is built,
      * it brings the UI's atlas pages up to date in `u` and fills `out` with

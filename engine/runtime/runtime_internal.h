@@ -54,6 +54,8 @@ typedef struct RtSkyCache {
     uint64_t used;            /* frame it was last used in */
 } RtSkyCache;
 
+typedef struct RtWaterWorld RtWaterWorld; /* runtime_water.h */
+
 typedef struct RtWorld {
     KlyWorld *world;
     KlyEntity entity;
@@ -76,6 +78,7 @@ typedef struct RtWorld {
      * changed (presentation only) */
     KlyKdlDoc *env_file;
     uint64_t env_hash; /* content of the world file at the last poll (0: not polled) */
+    RtWaterWorld *water;      /* wind, ocean, sea level, volumes (runtime_water.c) */
 } RtWorld;
 typedef KlyVec(RtWorld *) RtWorldVec;
 
@@ -308,6 +311,9 @@ struct KlyRuntime {
     KlyVec(KlyPortalGhostRecord) load_ghosts; /* made again in rt_physics_after_load */
     RtCharacterVec chars;     /* sorted by `sort` */
     KlyQuery *q_chars;
+    KlyQuery *q_water, *q_buoyancy; /* runtime_water.c */
+    KlyWaterView s_water;     /* the frame's water (runtime_water.c rt_water_frame) */
+    KlyVec(KlyWaterBodyView) s_water_bodies;
 
     /* game UI (NULL without desc.ui) */
     RtUi *ui;
@@ -360,6 +366,10 @@ RtWorld *rt_world(const KlyRuntime *rt, const KlyWorld *w);
 /* Hot reload: re-reads the environment node of every .kworld that changed
  * on disk (runtime_frame.c). */
 void rt_poll_world_environments(KlyRuntime *rt);
+/* The water entries of the game API (runtime_water.c). */
+void rt_water_api_init(KlyGameApi *g);
+/* The frame's water and wind seen from a camera (presentation). */
+void rt_water_frame(KlyRuntime *rt, KlyWorld *w, KlyDVec3 camera, float far_m, RtFrame *f);
 RtWorld *rt_world_of_entity(const KlyRuntime *rt, KlyEntity world_entity);
 /* World and zone ref of a zone entity (real or implicit). */
 bool rt_zone_of_entity(const KlyRuntime *rt, KlyEntity zone_entity, RtWorld **rw, KlyZoneRef *ref);

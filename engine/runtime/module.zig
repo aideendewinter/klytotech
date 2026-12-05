@@ -20,6 +20,7 @@ pub const files = [_][]const u8{
     "engine/runtime/runtime_char.c",
     "engine/runtime/runtime_cine.c",
     "engine/runtime/runtime_cli.c",
+    "engine/runtime/runtime_water.c",
 };
 pub const tests = [_][]const u8{ "runtime", "script", "runtime_world", "runtime_portal", "runtime_physics", "runtime_ui", "runtime_example", "runtime_char", "story" };
 // The UI suite shapes real text with an OFL font fetched at build time.

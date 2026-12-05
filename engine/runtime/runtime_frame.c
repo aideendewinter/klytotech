@@ -481,6 +481,7 @@ static void collect_zones(KlyRuntime *rt, const KlyRuntimeFrameView *cv, RtFrame
     RtWorld *rw = rt_world(rt, cv->world);
     f->terrain = rw ? rw->terrain : NULL;
     f->camera_world = kly_world_pos_to_d(cv->world, cv->camera);
+    rt_water_frame(rt, cv->world, f->camera_world, 0.0f, f);
 }
 
 static bool frame_for(KlyRuntime *rt, uint32_t width, uint32_t height, KlyRuntimeFrameView *cv, RtFrame *f,

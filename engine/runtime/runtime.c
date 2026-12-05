@@ -2,6 +2,7 @@
  * tracking, physics worlds and rebasing, entity membership and the built-in
  * player controller. */
 #include "runtime_internal.h"
+#include "runtime_water.h"
 #include "kly/agents.h"
 #include "kly/camera.h"
 #include "kly/char_anim.h"
@@ -1507,6 +1508,7 @@ static void add_world(KlyRuntime *rt, KlyWorld *w) {
         kly_log_error("world %s: tileset \"%s\" (.ktiles) does not fit its cells: %s; tiles are not loaded",
                       kly_world_key(w), gt->name, te.msg);
     rw->terrain = kly_terrain_create(&(KlyTerrainDesc){ .world = w, .root = rt->project_path });
+    rt_water_world_load(rt, rw);
     kly_vec_push(&rt->worlds, rw);
 }
 
@@ -1634,6 +1636,7 @@ void kly_runtime_register_components(KlyEcs *ecs) {
     kly_char_contacts_register(ecs);
     kly_agents_register_components(ecs);        /* KlyAgent (route tags are runtime-only) */
     register_start(ecs);                        /* after rt_char_create */
+    kly_water_register(ecs);                    /* rt_water_init */
 }
 
 KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
@@ -1836,6 +1839,8 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
      * every engine component, so earlier ids stay what they were). */
     rt->char_bakes = rt_char_create(rt);
     register_start(rt->ecs); /* the player start and camera rig the editor places */
+    /* water volumes and buoyancy (after the player start, for the same reason) */
+    rt_water_init(rt);
     if (rt->assets && rt->desc.cook_assets && has_character_assets(rt)) rt_char_cook_base(rt);
 
     /* Game modules register their components and systems before any zone
@@ -1877,6 +1882,7 @@ void kly_runtime_destroy(KlyRuntime *rt) {
     while (rt->implicit.len) rt_implicit_unload(rt, rt->implicit.len - 1);
     kly_vec_free(&rt->implicit);
     if (rt->ecs) rt_physics_content_fini(rt);
+    if (rt->ecs) rt_water_fini(rt);
     if (rt->portals) kly_portal_ghosts_clear(rt->portals); /* while the physics worlds live */
     kly_portal_system_destroy(rt->portals);
     rt_modules_fini(rt);
@@ -1893,6 +1899,7 @@ void kly_runtime_destroy(KlyRuntime *rt) {
         kly_tile_grid_destroy(rw->tiles);
         if (rw->env_file) kly_kdl_free(rw->env_file);
         kly_free(rw->env_file);
+        rt_water_world_free(rw);
         kly_free(rw);
     }
     kly_vec_free(&rt->worlds);

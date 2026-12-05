@@ -18,6 +18,7 @@
 #include "kly/render_view.h"
 #include "kly/shift_render.h"
 #include "kly/terrain_render.h"
+#include "kly/water_render.h"
 
 #include "runtime_render.h"
 
@@ -50,6 +51,7 @@ struct RtRender {
     KlyPortalRenderer *portals;
     KlySceneAssets *scene;
     KlyTerrainRenderer *terrain;
+    KlyWaterRenderer *water;
     KlyUiRenderer *ui;
     KlySkinGpu *skin;         /* skinned meshes (runtime_anim.c) */
     const RtFrame *frame;     /* while a frame is being built (portal scenes) */
@@ -281,6 +283,8 @@ static void portals_create(RtRender *r) {
                                    .scene = portal_scene, .user = r }) : NULL;
     kly_terrain_renderer_destroy(r->terrain);
     r->terrain = r->renderer ? kly_terrain_renderer_create(r->rhi, KLY_RENDER_HDR_FORMAT, 0) : NULL;
+    kly_water_renderer_destroy(r->water);
+    r->water = r->renderer ? kly_water_renderer_create(r->rhi, KLY_RENDER_HDR_FORMAT, 0) : NULL;
 }
 
 typedef struct TerrainDraw {
@@ -367,10 +371,17 @@ static uint32_t terrain_foliage_materials(RtRender *r, KlyRenderGraph *g, const 
  * the HDR image (before fog, TAA, bloom and tonemapping). */
 static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookContext *c) {
     const TerrainDraw *t = user;
+    if (!t->f->terrain || !t->r->terrain) {
+        /* water only: after the opaque pass */
+        if (c->stage == KLY_RENDER_HOOK_OPAQUE && t->f->water && t->r->water)
+            kly_water_render_add(g, t->r->water, t->f->water, c, "water");
+        return;
+    }
     KlyTerrainView tv = { .view = t->view->view, .proj = c->proj, .camera = t->f->camera_world,
                           .sun_direction = t->view->sun_direction, .sun_color = t->view->sun_color,
                           .ambient = t->view->ambient, .foliage_skip = 1.0f - KLY_CLAMP(t->f->foliage_density, 0.0f, 1.0f),
-                          .textures = kly_renderer_residency_table(t->r->renderer) };
+                          .textures = kly_renderer_residency_table(t->r->renderer),
+                          .wind = t->f->has_wind ? &t->f->wind : NULL };
     /* every stage lists the layer materials: vertex offsets move the terrain in all of them */
     KlyTerrainLayerMaterial lm[KLY_TERRAIN_MAX_LAYERS];
     tv.layer_material_count = terrain_layer_materials(t->r, g, t->f->terrain, lm);
@@ -406,6 +417,7 @@ static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookConte
                                  c->sun_shadows, c->local_shadows, c->ao };
         tv.lighting = c->view_constants.id ? &l : NULL;
         kly_terrain_render_add(g, t->r->terrain, t->f->terrain, &tv, c->color, c->depth, "terrain");
+        if (t->f->water && t->r->water) kly_water_render_add(g, t->r->water, t->f->water, c, "water");
         break;
     }
     }
@@ -659,6 +671,7 @@ void rt_render_destroy(RtRender *r) {
     kly_vec_foreach(RtFoliageMesh, m, &r->foliage_meshes) foliage_mesh_release(r, m);
     kly_vec_free(&r->foliage_meshes);
     kly_terrain_renderer_destroy(r->terrain);
+    kly_water_renderer_destroy(r->water);
     kly_ui_renderer_destroy(r->ui);
     kly_skin_gpu_destroy(r->skin);
     kly_renderer_destroy(r->renderer);
@@ -860,6 +873,9 @@ static bool build_frame(RtRender *r, const RtFrame *f, KlyTexture target) {
         view.hook = terrain_hook;
         view.hook_user = &td;
         view.hook_motion = terrain_animates(r, f->terrain);
+    } else if (f->water && r->water) {
+        view.hook = terrain_hook;
+        view.hook_user = &td;
     }
     KlyViewOutputs vo = kly_render_add_view(r->graph, r->renderer, &view, "main");
     r->main_shadows = vo.sun_shadows;

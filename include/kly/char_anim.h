@@ -207,6 +207,9 @@ void kly_char_secondary_destroy(KlyCharSecondary *s);
 /* The next step puts the hair at rest on the current pose. */
 void kly_char_secondary_reset(KlyCharSecondary *s);
 uint32_t kly_char_secondary_strands(const KlyCharSecondary *s);
+/* The wind the hair is blown by from the next step (m/s, the space the
+ * rig is in; 0 = still air, the default). Set every tick by the caller. */
+void kly_char_secondary_set_wind(KlyCharSecondary *s, KlyVec3 wind);
 /* Takes the hair's state from another secondary (the previous bake's):
  * strands that match (same strand count and joints per strand) keep their
  * points and velocities, re-seated on this bake's segment lengths (each

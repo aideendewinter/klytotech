@@ -69,6 +69,8 @@ typedef struct SecShape {
     KlyCharCollider *dc; /* per bake collider (NULL: none) */
 } SecShape;
 
+#define HAIR_WIND 0.4f /* m/s2 of pull per m/s of wind */
+
 struct KlyCharSecondary {
     KlyCharSecondaryDesc desc;
     uint32_t joint_count;
@@ -93,6 +95,7 @@ struct KlyCharSecondary {
      * low and slow), with whether they are known */
     KlyVec3 ankle_prev[2];
     bool ankle_known;
+    KlyVec3 wind;          /* kly_char_secondary_set_wind: m/s the hair is blown by */
     bool reseat;           /* the hair was taken from another bake: move it onto this one's roots */
     bool legs, feet, started;
     /* the bake's colliders and the live shapes that move them or the rig */
@@ -899,7 +902,9 @@ static uint32_t secondary_step(KlyCharSecondary *s, KlyCharContacts *contacts, K
         cc[c] = (KlyChainCollider){ xform(m, k->a), xform(m, k->b), k->ra * wscale, k->rb * wscale };
     }
     float g = s->desc.gravity > 0 ? s->desc.gravity : 9.81f;
-    KlyVec3 grav = kly_v3(0, -g * dt * dt, 0);
+    /* the wind pulls the hair along it (drag on thin strands, a fraction
+     * of gravity in a stiff breeze) */
+    KlyVec3 grav = kly_v3(s->wind.x * HAIR_WIND * dt * dt, -g * dt * dt, s->wind.z * HAIR_WIND * dt * dt);
     KlyChainParams prm = { .damping = s->desc.damping > 0 ? s->desc.damping : 0.12f,
                            .stiffness = s->desc.stiffness > 0 ? s->desc.stiffness : 0.06f, .iterations = 4 };
     KlyMat4 inv_world = kly_mat4_inverse(world);
@@ -998,4 +1003,8 @@ uint32_t kly_char_secondary_contacts(const KlyCharSecondary *s, KlyCharContacts 
         moved = KLY_CHAR_SECONDARY_CONTACTS;
     }
     return moved;
+}
+
+void kly_char_secondary_set_wind(KlyCharSecondary *s, KlyVec3 wind) {
+    if (s) s->wind = wind;
 }

@@ -407,6 +407,11 @@ KlyCharacter *kly_physics_character_create(KlyPhysicsWorld *world, const KlyChar
 void kly_physics_character_destroy(KlyCharacter *ch);
 /* Desired velocity for the following steps. */
 void kly_physics_character_move(KlyCharacter *ch, KlyVec3 velocity);
+/* Swimming: the velocity kly_physics_character_move gives is followed in
+ * all three axes, with no gravity and no sticking to the floor (set every
+ * step by the caller; not part of saved state). */
+void kly_physics_character_set_swimming(KlyCharacter *ch, bool swimming);
+bool kly_physics_character_swimming(const KlyCharacter *ch);
 void kly_physics_character_set_position(KlyCharacter *ch, KlyVec3 pos);
 void kly_physics_character_set_rotation(KlyCharacter *ch, KlyQuat rot);
 KlyVec3 kly_physics_character_position(const KlyCharacter *ch);

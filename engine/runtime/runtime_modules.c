@@ -108,6 +108,7 @@ void rt_game_api_init(KlyRuntime *rt) {
         .view_camera_rot = kly_runtime_view_camera_rot,
     };
     rt_scripts_api_init(&rt->game_api);
+    rt_water_api_init(&rt->game_api);
     rt_ui_api_init(&rt->game_api);
     rt->game_api.char_set_look = kly_runtime_char_set_look;
     rt->game_api.char_copy_look = kly_runtime_char_copy_look;
