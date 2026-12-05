@@ -12,8 +12,10 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   the spatial path, not more.
 - The procedural sky has no light probes: interiors take the sky's ambient
   through their walls (only screen-space AO and the lamps tell a room from
-  the outside), and reflections show the sky indoors too. Clouds cast no
-  shadows on the ground, and the night sky has no stars or moon.
+  the outside), and reflections show the sky indoors too. Clouds cast
+  shadows only where the world's **Cloud shadows** is set, and without a
+  celestial sky (**Suns, moons and stars**) the night sky has no stars or
+  moon.
 - Auto exposure meters the sky with the scene (the 40th to 95th
   percentile of the whole image), so a bright sky darkens the ground; the
   example's worlds compensate with their environment's exposure.

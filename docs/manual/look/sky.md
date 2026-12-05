@@ -1,6 +1,6 @@
 ---
 title: Sky, time of day and grading
-summary: Set a world's sky, sun, clouds, fog, exposure and colour grade in the Environment panel, change them while the game runs, override them from a component, and run a day-night cycle from a script.
+summary: Set a world's sky, sun, clouds, fog, exposure and colour grade in the Environment panel, give it real suns, moons, stars, a calendar and tides (Earth's or your own), change them while the game runs, override them from a component, and run a day-night cycle from a script.
 time: 30 minutes
 needs: The example project open in the editor (see Install and run the example)
 ---
@@ -36,7 +36,10 @@ breadcrumb at the top of the editor and choose **Environment**.
   and the **Ground** below it. Tick **Sun by direction** to aim the sun
   with **Sun direction** instead of a time of day.
 - **Clouds**: **Cloud coverage** (0 clear to 1 overcast), **Cloud
-  scale**, **Cloud speed** and **Cloud direction**.
+  scale**, **Cloud speed**, **Cloud direction**, and **Cloud shadows**
+  (how dark the clouds' shadows on the ground are; 0 for none).
+- **Suns, moons and stars**: a sky with real bodies in it, Earth's or
+  one you design ([below](#suns-moons-and-stars)).
 - **Fog and exposure**: **Exposure** brightens or darkens the whole
   picture. Tick **Fog** for volumetric fog: **Fog density** at **Fog base
   height**, thinning out by **Fog height falloff** above it, **Fog
@@ -217,11 +220,132 @@ Press F5. The sun crosses the sky, sets in the west, and night falls.
 
 See [Scripting](gameplay/first-module) for more on scripts.
 
-:::note
-**The night is dark, and only dark.** The sky has no stars or moon yet,
-and clouds cast no shadows on the ground. See [Known
-issues](reference/known-issues).
+For a sky that keeps its own time, with the sun, moon and stars where
+they belong on any date, use a celestial sky instead (next section).
+
+## Suns, moons and stars {#suns-moons-and-stars}
+
+Tick **Suns, moons and stars** in the Environment panel and the world's
+sky is made of real bodies: one or more suns, moons, a starry night, a
+calendar and tides. The game clock drives them, so dawn comes when the
+calendar says, the moon goes through its phases, and every replay sees
+the same sky. **Time of day** no longer places the sun; the haze,
+clouds, tints, fog and grade above still shape the look.
+
+:::shot look-sky-celestial-earth
+The Meadow at night under Earth's sky: the Moon at first quarter, stars over the trees
+caption: Earth's sky over the Meadow: the Moon lit from the west, the stars turning about the pole.
 :::
+
+### Earth's sky
+
+:::steps
+### Turn it on
+In the Environment panel (Outdoors world), open **Suns, moons and
+stars** and tick **Suns, moons and stars**. The sky becomes Earth's at
+the place and date under **Presets**.
+
+### Pick a place and a date
+Set **Earth latitude** and **Earth longitude** (degrees; north and east
+are positive) and **Earth year**, **Earth month** and **Earth day**, then
+click **Earth**. The sun, the Moon (with its real phase) and the 9,000
+brightest stars stand where they stood there on that date.
+
+### Scrub through the day
+Drag **Preview time of day**. The viewport shows the sky at that hour:
+the sun crosses, sets in the west, and the stars come out and turn about
+the pole star. **Preview day** moves through the year: the noon sun
+climbs in summer and sinks in winter, and the Moon waxes and wanes.
+
+### Start the game there
+Click **Start here** to make the previewed moment the start of the game's
+clock. **Time rate** speeds the sky up (60 runs a day in 24 minutes).
+Save and press F5.
+:::
+
+The preview is only for the editor; it isn't saved. **Back to the start**
+returns to the game's start.
+
+### A sky of your own
+
+The same section builds any sky. Click **Lattice plane, three moons** for
+an example to start from: a flat world under a moving grid of suns, with
+three very different moons.
+
+:::shot look-sky-celestial-plane
+A flat world at dusk: two suns low over the horizon, a large pale moon and a small dark one above
+caption: The example sky: a lattice of suns, a two-sun evening, three moons.
+:::
+
+- **World** is **Sphere (a planet)**, like Earth, or **Plane**: a flat
+  world without an edge. On a plane the suns and moons are real bodies
+  at a height over the ground, so where you stand changes what you see.
+  Travel far enough and the arcs shift; a ship that keeps pace with a sun
+  keeps it overhead. Far suns sink towards the horizon and fade in the
+  air, so nights are dark.
+- **Calendar**: Gregorian, or **Custom**: a day of any length divided
+  into your own units (watches, bells, anything), your own months, and
+  **intercalary** days outside the months, added by a rule (**Leap
+  every**, **Leap days**) or a seeded number between **Intercalary min**
+  and **Intercalary max**. Years you have written down (a chronicle, a
+  campaign's history) override the rule: put them in a JSON file and
+  click **Import years** (Reference > Formats shows the layout).
+- **Suns**: **Add sun** for each, with its **temperature** (its colour:
+  3,000 K is red, 5,778 K white like ours, 10,000 K blue), **diameter**,
+  **limb darkening**, **corona** and **spots**, and whether it **Casts
+  shadows**. Every sun that is up lights the world and, with shadows
+  ticked, casts its own shadow: two suns, two shadows.
+- **Sun lattice** (planes): a grid of suns moving across the sky,
+  **Spacing** apart along their track and **Row spacing** across it, at
+  **Height**. Each sun differs a little (**Size variation**, a
+  **Temperature** range); **Companion chance** gives a few of them a
+  companion, so some days have two suns.
+- **Seasons** (planes): how the year feels at **Home x**/**Home z**: at
+  each point of the year (**At**), how high the suns climb
+  (**Culmination**), how far their rising point moves (**Rise offset**)
+  and how long the day is. The sky is fitted to the table at home;
+  elsewhere it differs as it would.
+- **Moons**: **Add moon** for each. Its **Orbit** is a **Path** across
+  the sky, a circle **Through the plane** (it disappears below the world
+  for part of each cycle) or **Above the plane**. Periods can vary from
+  cycle to cycle (**Period max**), moons can run backwards
+  (**Retrograde chance**), skip a cycle (**Vanish chance**), change
+  **Colours through a cycle**, and spin. Pick a **Texture** for its
+  surface or let **Seas** paint one, and a **Mesh** for a moon that isn't
+  round (or **Shape** and **Lumps** for a seeded potato). Every moon is
+  lit by the suns where it is, so its phase is right whichever way the
+  light comes.
+- **Stars**: Earth's **Catalogue**, a **Procedural** field of your own
+  (**Star density**, **Star seed**) or **None**, turning about an axis
+  once per **Rotation period** and drifting through the year.
+- **Tide amplitude** and **Mean sea level**: the sea rises and falls with
+  the bodies' pull (each moon's and sun's **Tide**).
+
+### Ask the sky from a script
+
+Scripts read the date, the bodies and the sea level, and they are the
+same in every replay, so you can branch on them:
+
+```c
+KlyCalendarDate today;
+if (kly_sky_date(s, &today) && today.intercalary)
+    kly_print(s, "a day outside the months");
+
+KlyCelestialBody sun;
+bool day = kly_sky_sun(s, &sun);     /* the brightest sun that is up */
+
+KlyCelestialBody moon;
+if (kly_sky_moon(s, 0, &moon) && moon.visible && moon.phase > 0.45f && moon.phase < 0.55f)
+    kly_print(s, "full moon tonight");
+
+KlyTide tide;
+if (kly_tide(s, &tide))              /* the sea level under this entity */
+    kly_print(s, "sea at %.2f m, %s", tide.height, tide.rate > 0 ? "rising" : "falling");
+```
+
+`kly_sky_state(s, &state)` gives every body at once and
+`kly_sky_system(s, &desc)` the calendar's names. The full list is in
+[Scripting](gameplay/first-module).
 
 ## What the player's settings change
 
@@ -250,6 +374,13 @@ without its LUT; the game applies it. The LUT's thumbnail shows under
 **`runtime: grading LUT GUID is not an RGBA8 strip of n*n x n`.** A LUT
 image is N slices of N x N side by side (N*N pixels wide, N high), saved
 as PNG. The grade runs without it until it is fixed.
+
+**The sun doesn't follow Time of day.** With **Suns, moons and stars**
+ticked the bodies place the sun; untick it to go back to **Time of
+day**, or use **Preview time of day** to look at another hour.
+
+**A moon's mesh shows round.** The mesh is still cooking, or isn't a
+model. The Console says `moon mesh ... can't be loaded`.
 
 **Interiors are lit by the sky.** There are no light probes yet: rooms
 take the sky's ambient light through their walls. Lower the room world's

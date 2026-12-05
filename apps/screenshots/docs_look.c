@@ -78,6 +78,32 @@ static void shot_sky_preview(Ctx *c) {
     editor_close(&e);
 }
 
+/* Celestial skies over the Meadow: Earth's at night (a first-quarter
+ * Moon in the south-west, the stars), then the generic plane example at
+ * evening, with the Environment panel's sky section open. */
+static void shot_sky_celestial(Ctx *c) {
+    Ed e;
+    if (!wt_editor(c, &e, "look-sky-celestial", "Outdoors")) return;
+    KlyEnvironmentDesc env;
+    kly_editor_environment(e.ed, "Outdoors", &env);
+    kly_celestial_earth(&env.celestial, 51.48, 0.0, 2024, 3, 17, 21.0);
+    kly_editor_set_environment(e.ed, "Outdoors", &env);
+    kly_editor_show_panel(e.ed, "Environment", true);
+    e.ed->vp.show_sky = true;
+    e.ed->vp.sky_preview = 0;
+    wt_aim(&e, kly_v3(30.0f, 2.0f, 44.0f), kly_v3(20.0f, 16.0f, 54.0f)); /* up towards the south-west */
+    editor_frames(&e, 12);
+    if (wanted(c, "look-sky-celestial-earth")) editor_capture(c, &e, "look-sky-celestial-earth");
+    kly_celestial_lattice_example(&env.celestial);
+    kly_editor_set_environment(e.ed, "Outdoors", &env);
+    e.ed->vp.sky_preview = 0.3 * kly_calendar_day_seconds(&env.celestial.calendar); /* evening */
+    wt_aim(&e, kly_v3(30.0f, 2.0f, 44.0f), kly_v3(10.0f, 7.0f, 46.0f)); /* towards the sunset */
+    editor_frames(&e, 12);
+    if (wanted(c, "look-sky-celestial-plane")) editor_capture(c, &e, "look-sky-celestial-plane");
+    editor_close(&e);
+}
+static void shot_sky_celestial_plane(Ctx *c) { if (!wanted(c, "look-sky-celestial-earth")) shot_sky_celestial(c); }
+
 static void shot_characters(Ctx *c) {
     Ed e;
     if (!wt_editor(c, &e, "look-characters", "Main")) return;
@@ -271,6 +297,8 @@ const Shot docs_look_shots[] = {
     { "look-lights-selected", shot_lights_selected },
     { "look-sky-preview-off", shot_sky_preview },
     { "look-sky-preview-on", shot_sky_on },
+    { "look-sky-celestial-earth", shot_sky_celestial },
+    { "look-sky-celestial-plane", shot_sky_celestial_plane },
     { "look-characters-panel", shot_characters },
     { "look-characters-randomized", shot_characters_rand },
     { "look-blender-animated-entity", shot_blender_animated },
