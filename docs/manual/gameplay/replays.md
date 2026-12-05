@@ -97,11 +97,18 @@ panel says how many ticks it recorded.
 Click **Replay** (**Play > Replay Last Recording**). The game starts
 again from the beginning and plays your recorded input by itself, while
 the engine compares the game's state with the recording every tick. When
-it stops, the panel says:
+the recording ends, the game holds its last frame and the panel says:
 
 ```text
 Replay verified: 1342 ticks match the recording
 ```
+
+Press **Shift+F5** to stop.
+
+:::shot gameplay-replay-verified
+The Play panel after a replay: the Record and Replay buttons, and the status Replay verified with the number of ticks
+caption: A replay that matched its recording, tick for tick.
+:::
 :::
 
 The editor keeps one recording per project, the last one you made; each
@@ -134,7 +141,8 @@ Save.
 
 ### Record and replay
 **Record** a short session and **Replay** it. This time the Play panel
-says where the replay first differs from the recording:
+says, as soon as it happens, where the replay first differs from the
+recording:
 
 ```text
 Replay diverged at tick 1: Wander of entity 657256451c1b0014 (expected 3f0c..., got 91a2...)

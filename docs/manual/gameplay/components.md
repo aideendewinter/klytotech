@@ -70,8 +70,14 @@ Save. One field, **Speed**, in degrees per second, 90 to start with.
 ### A header for Score
 `Pickup` changes the player's `Score`, so `Score`'s fields go in a header
 that both scripts include. Choose **File > New Script...**, pick **Header
-(.h)**, name it `score` and click **Create**. Replace the new
-`scripts/score.h` with:
+(.h)**, name it `score` and click **Create**.
+
+:::shot gameplay-new-script-dialog
+The New Script dialog over the editor: Header (.h) picked, the name score typed, scripts/score.h under it, and the Create and Cancel buttons
+caption: File > New Script... makes a script or, here, a header.
+:::
+
+Replace the new `scripts/score.h` with:
 
 :::snippet snippets/gameplay-pickups.c#header
 :::

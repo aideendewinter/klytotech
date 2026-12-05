@@ -3,7 +3,7 @@
 Shots the look/ pages need that are not captured yet. Each is framed in `examples/jac`.
 
 ## look-shader-inspector-material
-- Shows: the Inspector with the Entrance Hall's portal frame selected; its KlyStaticMesh component expanded, the `material` field reading materials/portal_glow.kmat.
+- Shows: the Inspector with the Entrance Hall's portal frame selected; its Static Mesh component (KlyStaticMesh) expanded, the **Material** field reading materials/portal_glow.kmat.
 - Panels: Viewport, Outliner, Inspector (default layout).
 - Selection: entity `portal_to_meadow` (world Main, zone x+0000.y+0000.z+0000, GUID 5350631499571921664).
 - Camera: framed on the portal (Edit > Focus Selection / F), so the glowing frame is visible in the viewport.
@@ -24,7 +24,7 @@ Shots the look/ pages need that are not captured yet. Each is framed in `example
 
 ## look-lights-selected
 - Page: look/lights
-- Shows: the Entrance Hall in the editor with the sitting-room pendant lamp selected: its warm star marker and its 10 m range drawn as three dashed circles in the viewport; the Inspector showing KlyTransform, KlyLight (type **Point**, intensity 14, range 10, shadows ticked, colour 1.0 0.7 0.42) and KlyStaticMesh.
+- Shows: the Entrance Hall in the editor with the sitting-room pendant lamp selected: its warm star marker and its 10 m range drawn as three dashed circles in the viewport; the Inspector showing Transform, Light (Type **Point**, Intensity 14, Range 10, Shadows ticked, Color 1.0 0.7 0.42) and Static Mesh, by their readable names.
 - Panels: Viewport, Outliner, Inspector.
 - Selection: entity `hall_lamp_2` (world Main, zone x+0000.y+0000.z+0000, pos 19.5 2.9 23.6, GUID 5350631499571922690).
 - Camera: inside the hall at about eye height, a few metres back from the lamp, looking at it so the circles and the furniture under it are in view.
@@ -49,7 +49,7 @@ Shots the look/ pages need that are not captured yet. Each is framed in `example
 
 ## look-blender-animated-entity
 
-- Shows: the Inspector with the `swing_door` entity selected, its KlyName, KlyTransform, KlyAnimRig (skeleton picker), KlyAnimPlayer (clip, speed 0.5, playing, loop) and KlySkinnedMesh components visible; the viewport showing the swinging door in the Entrance Hall.
+- Shows: the Inspector with the `swing_door` entity selected, its Transform, Anim Rig (Skeleton picker), Anim Player (Clip, Speed 0.5, Playing, Loop) and Skinned Mesh components visible by their readable names; the viewport showing the swinging door in the Entrance Hall.
 - Panels: Viewport, Outliner, Inspector.
 - World/zone/camera: examples/jac, world Main, zone `x+0000.y+0000.z+0000`; select the entity named `swing_door` (zone position 6.0 0.2 14.0) and focus the camera on it (`edit.focus`, F) so the door is in view.
 - State: no play session; Inspector scrolled so the three animation components are on screen.

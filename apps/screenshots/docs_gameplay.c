@@ -241,6 +241,56 @@ static void shot_play_running(Ctx *c) {
     editor_close(&e);
 }
 
+/* Record a few seconds, then Replay: the Play panel's status says the
+ * replay verified (gameplay/replays). */
+static bool replay_reported(const KlyEditor *ed) {
+    const char *st = kly_editor_play_replay_status(ed);
+    KlyPlayState s = kly_editor_play_state(ed);
+    return strstr(st, "verified") || strstr(st, "diverged") || strstr(st, "could not") || s == KLY_PLAY_FAILED ||
+           s == KLY_PLAY_CRASHED || s == KLY_PLAY_STOPPED;
+}
+
+static void shot_replay_verified(Ctx *c) {
+    static const Win wins[] = { { "Viewport", 1 }, { "Play", 4 }, { "Console", 2 }, { NULL, 0 } };
+    write_layout(c, PLAY_LAYOUT, wins);
+    const char *child = getenv("KLY_DOCS_PLAY_CHILD");
+    Ed e;
+    if (!open_ext(c, &e, "gameplay-replay-verified", child)) { c->failed++; editor_close(&e); return; }
+    show_only(&e, wins);
+    kly_editor_set_active_zone(e.ed, "Main", kly_iv3(0, 0, 0));
+    /* Record: three seconds of play */
+    need(c, kly_editor_play_record(e.ed), "record");
+    for (int i = 0; i < 3000 && !play_running(e.ed); ++i) {
+        editor_frames(&e, 1);
+        kly_thread_sleep_ms(20);
+    }
+    need(c, kly_editor_play_state(e.ed) == KLY_PLAY_RUNNING, "recording running");
+    for (int i = 0; i < 1500 && kly_editor_play_state(e.ed) == KLY_PLAY_RUNNING && kly_editor_play_ticks(e.ed) < 180; ++i) {
+        editor_frames(&e, 1);
+        kly_thread_sleep_ms(20);
+    }
+    kly_editor_play_stop(e.ed);
+    for (int i = 0; i < 500 && kly_editor_play_state(e.ed) != KLY_PLAY_STOPPED; ++i) {
+        editor_frames(&e, 1);
+        kly_thread_sleep_ms(20);
+    }
+    need(c, kly_editor_play_has_recording(e.ed), "a recording");
+    /* Replay it to its end */
+    need(c, kly_editor_play_replay(e.ed), "replay");
+    for (int i = 0; i < 6000 && !replay_reported(e.ed); ++i) {
+        editor_frames(&e, 1);
+        kly_thread_sleep_ms(20);
+    }
+    const char *st = kly_editor_play_replay_status(e.ed);
+    fprintf(stderr, "gameplay-replay-verified: %s\n", st);
+    need(c, strstr(st, "Replay verified") != NULL, "replay verified");
+    editor_frames(&e, 6);
+    if (strstr(st, "Replay verified")) editor_capture(c, &e, "gameplay-replay-verified");
+    kly_editor_play_stop(e.ed);
+    editor_frames(&e, 4);
+    editor_close(&e);
+}
+
 /* ---- scripts: the bobbing crate of gameplay/first-module ---- */
 
 #define BOBBER_GUID 7310000000000000001ull
@@ -364,19 +414,44 @@ static void shot_new_script(Ctx *c) {
         scripts_restore(c, old);
         return;
     }
-    /* Add Component, then its New Script... form with a name typed in. The
-     * form is set up directly: clicking the menu item closes the popup
-     * (ImGui menu items do), so a click can't get there. */
+    /* Add Component, then New Script... (the popup stays open as the name
+     * field), and the name typed in */
     KlyEditorRect r;
     need(c, kly_editor_ui_find(e.ed, "Add Component", &r), "Add Component");
     kly_editor_ui_click(e.ed, r.x + r.w * 0.5f, r.y + r.h * 0.5f, false);
     editor_frames(&e, 4); /* open, past its first (appearing) frames */
-    e.ed->new_script_mode = true;
-    e.ed->new_script_error[0] = 0;
+    need(c, kly_editor_ui_find(e.ed, "New Script...", &r), "New Script...");
+    kly_editor_ui_click(e.ed, r.x + r.w * 0.5f, r.y + r.h * 0.5f, false);
+    editor_frames(&e, 4);
+    need(c, e.ed->new_script_mode, "New Script mode");
     snprintf(e.ed->new_script, sizeof e.ed->new_script, "Bobber");
     mouse(&e, 1500, 860);
     editor_frames(&e, 4);
     editor_capture(c, &e, "gameplay-new-script");
+    editor_close(&e);
+    scripts_restore(c, old);
+}
+
+/* File > New Script...: the dialog with Header (.h) picked and the name
+ * score typed (gameplay/components; walkthrough/gameplay makes jac.h the
+ * same way). Not created. */
+static void shot_new_script_dialog(Ctx *c) {
+    static const Win wins[] = { { "Viewport", 1 }, { "Outliner", 3 }, { "Inspector", 4 }, { "Code", 2 }, { NULL, 0 } };
+    char *old = scripts_setup(c, false, false);
+    Ed e;
+    if (!scripts_open(c, &e, "gameplay-new-script-dialog", wins, MAIN_LAYOUT)) {
+        c->failed++;
+        editor_close(&e);
+        scripts_restore(c, old);
+        return;
+    }
+    kly_editor_new_script_dialog(e.ed, true);
+    editor_frames(&e, 4);
+    snprintf(e.ed->new_source, sizeof e.ed->new_source, "score");
+    mouse(&e, 1500, 860);
+    editor_frames(&e, 4);
+    need(c, e.ed->new_source_open, "the New Script dialog");
+    editor_capture(c, &e, "gameplay-new-script-dialog");
     editor_close(&e);
     scripts_restore(c, old);
 }
@@ -427,5 +502,7 @@ const Shot docs_gameplay_shots[] = {
     { "gameplay-quest-graph-error", shot_quest_graph_entry }, /* writes -error and gameplay-quest-graph */
     { "gameplay-quest-graph", shot_quest_graph_alone_entry },
     { "gameplay-play-running", shot_play_running },
+    { "gameplay-new-script-dialog", shot_new_script_dialog },
+    { "gameplay-replay-verified", shot_replay_verified },
     { NULL, NULL },
 };

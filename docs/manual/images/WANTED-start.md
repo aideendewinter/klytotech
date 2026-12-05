@@ -49,11 +49,13 @@ Captured: docs_start.c shot_new_project
 - Page: start/new-project.
 - Shows: the editor right after `Create Project` on a First Person project
   named `Lantern`: the Outliner listing `Floor`, `Player` (with `Camera`
-  as its child, expanded), `Crate 1`, `Crate 2`, `Crate 3`; `Player`
-  selected; the Inspector showing `KlyTransform`, `KlyPlayerStart` and
-  `KlyRigidBody`; the viewport showing the proxy boxes (the 24 m floor,
-  the tall player box with its gizmo, three crates in a row) inside the
-  active zone's accent box. Breadcrumb `Lantern › Main ›
+  as its child, expanded), `Crate 1`, `Crate 2`, `Crate 3`, `Spinner`;
+  `Player` selected; the Inspector showing `Transform` and `Player Start`
+  (Move Speed 5, Jump Height 1.2, Camera, Model, Tint, Spawn Count) by
+  their readable names; the viewport showing the template's shapes (the
+  grey 24 m floor, the three brown crates in a row, the small Spinner box
+  ahead of the start) and the tall player start box with its gizmo inside
+  the active zone's accent box. Breadcrumb `Lantern › Main ›
   x+0000.y+0000.z+0000 (x+0000.y+0000.z+0000)`.
 - Not the example: call `kly_editor_new_project(ed, "Lantern", <temp dir>,
   KLY_EDITOR_TEMPLATE_FIRST_PERSON)` instead of `editor_open`.
@@ -107,8 +109,8 @@ Captured: docs_start.c shot_terrain
   `asset.kit/crate.gltf`), and the details below or beside the tiles:
   `GUID`, `Type` model, cook state (anchor `asset.cook_state`), path
   (anchor `asset.path`), and the `Rename / Move`, `Reimport`, `Open`
-  buttons; the summary line (anchor `assets.summary`) with *N assets, M
-  cooked*.
+  buttons; the toolbar's **New Script** button and the summary line
+  (anchor `assets.summary`) with *N assets, M cooked*.
 - Panels: Assets in front of the bottom dock, the dock tall enough for two
   rows of tiles; Viewport above it.
 - World/zone: Main, Entrance Hall (default).
