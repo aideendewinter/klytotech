@@ -124,7 +124,7 @@ the same; Klytotech has no variable-rate `Update`.
 | Read another component | `kly_get(s, e, Door)` (read only), `kly_get_mut(s, e, Door)` (to change it), `kly_has(s, e, Door)` |
 | Add or remove one | `kly_add(s, e, Door)`, `kly_ensure`, `kly_set(s, e, Door, { .radius = 5 })`, `kly_remove(s, e, Door)` |
 | Find entities | `kly_find(s, "name")`, `kly_find_with(s, Door)`, `kly_find_all_with(s, Door, out, max)`, `kly_player(s)`, `kly_name(s, e)`, `kly_alive(s, e)` |
-| Spawn and destroy | `kly_spawn(s, original, pos)` (a copy of an entity, like Instantiate), `kly_destroy(s, e)` |
+| Spawn and destroy | `kly_spawn(s, original, pos)` (a copy of an entity, like Instantiate, placed in this entity's zone; `original` 0 makes an empty one), `kly_destroy(s, e)` |
 | Measure | `kly_distance(s, a, b)` (works across zones), `kly_world_pos(s, e, &world, &pos)` |
 | Read input | `kly_action(s, "move_x")` (an axis, -1 to 1), `kly_action_down(s, "jump")` (held), `kly_action_pressed(s, "jump")` (pressed this tick). Actions are set up in the **Input Map** panel. |
 | Ask physics | `kly_raycast(s, origin, dir, max_distance, &hit)`, `kly_overlap_sphere(s, center, radius, out, max)` |

@@ -38,7 +38,7 @@ section "worlds" myth="Worldsmithing" plain="Worlds and zones" {
 
 section "gameplay" myth="The Bellows" plain="Gameplay code" {
     page "first-module" "Your first script"
-    page "components" "Components and systems"
+    page "components" "Scripts and components"
     page "hot-reload" "Hot reload"
     page "replays" "Deterministic replays"
     page "saves" "Saves"
