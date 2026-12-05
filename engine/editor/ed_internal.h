@@ -235,8 +235,13 @@ typedef struct EdFilesStats {
 
 void ed_files_open(KlyEditor *ed);
 void ed_files_close(KlyEditor *ed);
-/* Path relative to the project root (abs itself if outside). */
+/* Path relative to the project root (abs itself if outside), for display:
+ * either separator style matches the root's. */
 const char *ed_files_rel(const KlyEditor *ed, const char *abs);
+/* The same relative path as a key (the file ledger, asset lookups): forward
+ * slashes, no doubled ones. Written to out, which it returns. */
+#define ED_FILES_KEY 1024
+const char *ed_files_key(const KlyEditor *ed, const char *abs, char *out, size_t cap);
 /* The editor now holds this file's disk content (read or wrote it). */
 void ed_files_synced(KlyEditor *ed, const char *abs);
 /* Hash of the editor's serialization of a file when it last matched the
