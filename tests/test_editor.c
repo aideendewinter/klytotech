@@ -1,5 +1,7 @@
 /* Editor tests: the shell driven headlessly (events in, pixels out). */
 #include "test_editor_util.h"
+#include "editor/ed_internal.h"
+#include "kly/camera.h"
 
 #include "kly/ecs.h"
 #include "kly/physics.h"
@@ -185,6 +187,48 @@ KLY_TEST(editor_inspector_generated_and_undoable) {
     jump = (const float *)((const uint8_t *)kly_get_id(ecs, player, id) + sizeof(float));
     KLY_EXPECT_NEAR(*jump, 1.2, 1e-4);
     KLY_EXPECT(kly_editor_redo(t.ed));
+    edt_fini(&t);
+}
+
+/* Enum values and panel labels read as words: "TargetYaw" shows as
+ * "Target Yaw" (the raw name on hover, and found by either), "ease in
+ * curve" as "Ease In Curve". */
+KLY_TEST(editor_inspector_enum_values_humanised) {
+    char out[128];
+    ed_enum_display_name("TargetYaw", out, sizeof out);
+    KLY_EXPECT_STR(out, "Target Yaw");
+    ed_enum_display_name("first_frame", out, sizeof out);
+    KLY_EXPECT_STR(out, "First Frame");
+    ed_enum_display_name("THIRD_PERSON", out, sizeof out);
+    KLY_EXPECT_STR(out, "Third Person");
+    ed_enum_display_name("Horizontal+vertical", out, sizeof out);
+    KLY_EXPECT(out[0] == 'H');
+    ed_label_display_name("ease in curve", out, sizeof out);
+    KLY_EXPECT_STR(out, "Ease In Curve");
+    ed_label_display_name("font-size##x", out, sizeof out);
+    KLY_EXPECT_STR(out, "Font Size");
+    EdT t;
+    edt_init(&t, "inspector_enum_names", 1280, 1000, true);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Enums", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyEntity e = kly_editor_create_entity(t.ed, "Cam", kly_v3(4, 1, 4));
+    KLY_REQUIRE(e);
+    kly_set(ecs, e, KlyCamFollow, { 0 });
+    kly_editor_select(t.ed, e);
+    edt_frames(&t, 3);
+    if (!t.rhi) {
+        edt_fini(&t);
+        return;
+    }
+    KLY_REQUIRE(edt_click(&t, "binding", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "Target Yaw", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "TargetYaw", NULL)); /* the raw name too */
+    KLY_REQUIRE(edt_click(&t, "Target Yaw", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT_EQ_INT(kly_get(ecs, e, KlyCamFollow)->binding, 2);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_get(ecs, e, KlyCamFollow)->binding, 0);
     edt_fini(&t);
 }
 

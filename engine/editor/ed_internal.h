@@ -864,6 +864,21 @@ bool ed_kui_take_display(char *out, size_t cap);
  * "half_extents" -> "Half Extents"). */
 void ed_component_display_name(const char *raw, char *out, size_t cap);
 void ed_field_display_name(const KlyFieldDesc *f, const char *raw, char *out, size_t cap);
+/* An enum value's display name ("ThirdPerson" -> "Third Person",
+ * "first_frame" -> "First Frame", "EaseInOut" -> "Ease In Out") and a
+ * panel label's ("ease in curve" -> "Ease In Curve", "font-size" ->
+ * "Font Size"). */
+void ed_enum_display_name(const char *raw, char *out, size_t cap);
+void ed_label_display_name(const char *raw, char *out, size_t cap);
+/* kui_prop_enum / _flags over raw enum names: shown humanised, the raw
+ * name on hover; the combo's items are anchored by both names. */
+bool ed_prop_enum_raw(const char *label, int64_t *v, const char *const *raw, const int64_t *values, uint32_t count);
+bool ed_prop_flags_raw(const char *label, int64_t *v, const char *const *raw, const int64_t *values, uint32_t count);
+/* While on (nests), kui_prop_label shows its label humanised like the
+ * Inspector's field names (ed_label_display_name), the raw one on hover;
+ * the raw label stays the widget's id and anchor. Panels that draw their
+ * own property rows (Timeline, Splines, UI Layout) turn it on. */
+void ed_kui_humanise_labels(bool on);
 /* Opens a project file (project-relative: "assets/fx/glow.kfx",
  * "ui/hud.kui", "tilesets/interior.ktiles", "scripts/Door.c") in its
  * editor and shows that panel: the Assets panel's double-click. */

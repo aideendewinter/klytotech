@@ -197,7 +197,7 @@ static bool enum_field(DrawCtx *c, const char *label, const char *spec, KlyTypeI
         values[n] = v;
         count++;
     }
-    bool ch = kui_prop_enum(label, &v, names, values, count);
+    bool ch = ed_prop_enum_raw(label, &v, names, values, count);
     char an[200];
     snprintf(an, sizeof an, "inspector.field.%s.%s%s", c->comp_name, c->where, label);
     ed_kui_anchor(an);
@@ -235,7 +235,7 @@ static bool string_enum_field(DrawCtx *c, const char *label, const char *spec, c
         count++;
     }
     int64_t before = v;
-    bool ch = kui_prop_enum(label, &v, names, values, count) && v != before;
+    bool ch = ed_prop_enum_raw(label, &v, names, values, count) && v != before;
     char an[200];
     snprintf(an, sizeof an, "inspector.field.%s.%s%s", c->comp_name, c->where, label);
     ed_kui_anchor(an);
@@ -713,7 +713,7 @@ static bool draw_value(DrawCtx *c, const char *label, const KlyFieldDesc *f, Kly
                 names[i] = t->constants[i].name;
                 values[i] = t->constants[i].value;
             }
-            ch = t->kind == KLY_KIND_ENUM ? kui_prop_enum(label, &v, names, values, n) : kui_prop_flags(label, &v, names, values, n);
+            ch = t->kind == KLY_KIND_ENUM ? ed_prop_enum_raw(label, &v, names, values, n) : ed_prop_flags_raw(label, &v, names, values, n);
             if (ch) kly_prim_set_i64(ut, p, v);
         } else if (t->kind == KLY_KIND_STRUCT) {
             igTableNextRow(0, 0);
