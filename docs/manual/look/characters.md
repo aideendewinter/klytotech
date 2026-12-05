@@ -280,6 +280,12 @@ index finger smoothly instead of folding it. Long
 hair, ponytails, buns, afro puffs and bantu knots swing and bounce on
 their own, and a long beard moves with the throat and chest, not the jaw.
 
+Sculpted hair is modelled in locks that can lie over each other and
+curl under, and loose ends, hanging locks and a ponytail's tail grow out
+of the hair without a seam. Short and long cuts have a few locks of
+their own at the front that follow the parting. A full beard is shaped
+underneath as well, rising back to the throat.
+
 Far from the camera, sculpted hair switches to simpler versions of
 itself. The switch fades over a quarter of a second instead of popping,
 and the editor's viewport shows the same versions a game would.

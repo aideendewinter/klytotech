@@ -132,28 +132,32 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   about 4 mm: doubling it would quadruple the clothes' painting, most of
   a first bake), so fabrics are painted at the scale they read at (ribs
   at hems and cuffs, twill, slubs, grain), not thread by thread.
-- Hair (`char_sculpt.c`, `char_hair.c`, `char_locks.c`, `char_beard.c`):
-  the sculpted mass is a height field over the scalp (along rays from
-  inside the head), so it can't overhang: a lock can't curl under
-  another, and what leaves the scalp (tips, long hair's hanging locks,
-  curls, a ponytail's tail) is a separate swept lock overlapping it, its
-  seam a crease rather than a merge. A volumetric mass (an implicit field
-  meshed per style) would lift that, and the rest of this entry with it;
-  it is the hair's open work. The mass's vertices are about 5 mm apart,
-  so its grooves are soft and its painted strokes (vertex colours)
-  broad; its locks are placed by the growth field's streamlines, not
-  designed one by one: the cut's recipe (parting, fringe, volume on top,
-  length in front) makes a style a particular cut, but within it the
-  locks' layout is the field's (a short cut's top still reads a little
-  lumpy up close). The growth direction is baked into the tangents at
-  rest (live shapes don't turn it). A beard's mass is a height field
-  along horizontal rays round the lower face, so under the chin it is a
-  single surface hanging over the neck (its underside closes over a
-  short band, not modelled from below); what hangs below the chin is
-  skinned to the neck and upper chest rather than the jaw, but nothing
-  keeps it from passing into them when the head bows (no collision).
-  Coils are a texture on the cap and the mass's clumps (Curly-Cue's
-  helices painted, not modelled; curly hair's ringlets are modelled).
+- Hair (`char_sculpt.c`, `char_hairfield.c`, `char_hair.c`, `char_locks.c`,
+  `char_beard.c`): the sculpted mass is an implicit field (a base layer
+  over the scalp blended with lock strokes, swept sections between an
+  ellipse and a squircle) meshed by dual contouring on columns along the
+  scalp's rays, so a lock can pass over another and curl under itself.
+  What leaves the mass (tips, long hair's hanging locks, curls, a
+  ponytail's tail) shares its first rings with the field and its sweep
+  starts inside the mass, so the two surfaces meet in a fillet rather
+  than a crease; the cards and the strand rig still drive them as
+  before. Short and long cuts have designed locks (a short cut's three
+  front locks, a long cut's two face-framing ones) shaped by the
+  recipe's sliders and mirrored by the parting; the growth field's
+  streamlines fill the rest of the scalp around them, so within a cut
+  most locks are still the field's. The mesh's vertices sit where the
+  field's surface is (not on a fixed grid), so grooves are sharper than
+  the 5 mm columns, but the columns still limit how fine a groove can
+  be. Live shapes turn the growth direction with the surface
+  (`KlyCharMorph.tangents`, on the hair's vertices only). A beard's mass
+  is the same field over its own columns round the lower face: under
+  the chin its underside is modelled from below, rising back to the
+  throat, and the field keeps it 2 mm off the chest at rest. When the
+  head bows, nothing keeps what hangs below the chin out of the neck
+  (it is skinned to the neck and upper chest, with no collision).
+  Coils are a texture on the cap and the mass's clumps: modelled helices
+  for coily hair would cost several times the coily mass's triangles
+  (Curly-Cue's helices are painted; curly hair's ringlets are modelled).
   Changing the hair's colour repaints the cap's texture as well as the
   skin's (the sculpted hair takes its colour from its material).
 - Hands, feet and head (`char_cage.c`, `char_body.c`, `char_template.c`):
