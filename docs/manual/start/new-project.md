@@ -1,44 +1,41 @@
 ---
 title: Make a new project
-summary: Create a project from the editor's welcome screen, find your way around its files, place a model in the start zone, save, and run it in the player.
+summary: Create a project from a template, place a model, add the template's sample script to it, and play.
 time: 20 minutes
-needs: The engine built (Install and run the example)
+needs: The editor installed (Install and run the example)
 ---
 
-In this guide you create a project of your own from the editor's welcome
-screen, look at the files it made, place a model in the start zone, save,
-and play the result in the editor and in `klyto-player`. You'll end with a
-small project that runs, ready for the [walkthrough](walkthrough/index)
-or your own ideas.
+In this guide you start a game of your own: a small first-person scene
+with a floor, a player and a few crates. You'll place a model from the
+starter content, make it spin with the template's sample script, and walk
+around it in Play mode. At the end you have a project ready for the
+[walkthrough](walkthrough/index) or your own ideas.
 
 ## Create the project
 
 :::steps
-### Start the editor without a project
-```sh
-zig-out/bin/klyto-editor
-```
-
-You should see the welcome screen: *Klytotech*, the line *Zones,
-portals and worlds. Pick up where you left off, or start something new.*,
-your recent projects on the left and **Open Project** and **New Project**
-on the right. If a project opens instead, choose **File > Close
-Project**.
+### Go to the welcome screen
+Start the editor. If a project opens, choose **File > Close Project**.
 
 ### Fill in New Project
-- **Project name**: the folder name and the project's name, for example
+- **Project name**: the name of your game and of its folder, for example
   `Lantern`. It can't contain `/`, `\` or `:`.
-- **Location**: the folder the project folder goes in. It starts as the
-  editor's config directory (`~/.config/klytotech` on Linux,
-  `%APPDATA%\Klytotech` on Windows); a folder of your own, such as
-  `~/games`, is a better home. It is created if it doesn't exist.
-- **Template**: pick **First Person** for this guide.
+- **Location**: the folder your project goes in. It starts as your
+  projects folder (`Documents/Klytotech Projects`); **Browse...** picks
+  another.
+- **Template**: pick **First Person**.
+- **Starter content**: leave the packs ticked. They copy the example's
+  architecture kit and some free (CC0) art into your project, and credit
+  them in its `CREDITS.md`.
 
 | Template | What you get |
 | --- | --- |
-| Empty | *World Main with one empty zone.* No entities, no game code. |
-| First Person | *A floor, a player start with a first-person camera rig, and a few crates.* Plus a starter game module. |
-| Third Person | *A floor, a player start with a third-person camera boom, and a few crates.* Plus a starter game module. |
+| Empty | An empty world, *Main*, with one empty zone. |
+| First Person | A floor, a player start with a first-person camera, and three crates. |
+| Third Person | The same with a third-person camera that follows behind the player. |
+
+Every template also gets a sample script, `Spinner`, and a default input
+map (move with **W A S D**, jump with **Space**).
 
 :::shot start-new-project
 The welcome screen with New Project filled in: name Lantern, a location, First Person selected
@@ -46,208 +43,161 @@ caption: New Project on the welcome screen.
 :::
 
 ### Press Create Project
-The editor creates `<Location>/Lantern/`, opens it and shows the toast
-*Created project Lantern (First Person)*. The breadcrumb in the toolbar
-reads *Lantern › Main › x+0000.y+0000.z+0000*, and the project is added to
-your recent projects.
+The editor creates the project and opens it. You should see the toast
+*Created project Lantern (First Person)*, and the toolbar's breadcrumb
+reads *Lantern › Main › Unnamed zone (x+0000.y+0000.z+0000)*.
 :::
 
-If the button does nothing but show a red line, it says why:
+If a red line appears instead, it says what's wrong:
 
-| Message | Cause |
+| Message | What to do |
 | --- | --- |
-| *Name and location are required* | One of the two fields is empty. |
+| *Name and location are required* | Fill in both fields. |
 | *The name can't contain '/'* | Pick a name without `/`, `\` or `:`. |
-| *A project already exists at ...* | That folder already has a `project.kproj`. Open it with **Open Project** instead, or pick another name. |
-| *Could not create the project at ...* | The location isn't writable. |
+| *A project already exists at ...* | Open it with **Open Project**, or pick another name. |
+| *Could not create the project at ...* | Pick a location you can write to. |
 
-## What the project contains
+## Find your way around
 
-```text
-Lantern/
-  project.kproj                 project "Lantern", world "Main", module "game", the start zone
-  links.klinks                  no links yet
-  worlds/Main/Main.kworld       world Main: 128 x 64 x 128 m cells, 16 m overlap, 4 HLOD levels
-  worlds/Main/zones/x+0000.y+0000.z+0000.kzone   the template's entities (not with Empty)
-  src/game.c                    the starter game module (not with Empty)
-  assets/  tilesets/  ui/  shaders/  behaviors/  fx/
-  .klyto/                       generated; the editor layout goes here
-```
-
-The starter module does nothing yet:
-
-```c
-/* Game module (hot-reloaded): register components and systems here. */
-#include "kly/module.h"
-
-KLY_MODULE_DECLARE()
-
-KLY_EXPORT void kly_module_load(KlyModuleCtx *ctx) { (void)ctx; }
-KLY_EXPORT void kly_module_unload(KlyModuleCtx *ctx) { (void)ctx; }
-```
-
-Every file is described in [File formats](reference/formats). Put the
-project under version control now if you like; ignore `.klyto/` and
-`settings.user`, as the example's `.gitignore` does.
-
-## Look at the start zone
-
-The project has one world, *Main*, and one zone, the start zone at
-location `x+0000.y+0000.z+0000`. It is the **active zone**: the one your
-edits go into, drawn in the viewport as a box in the accent colour, with
-its placement limit (16 m further out) dashed.
+Your project has one world, *Main*, and one zone in it, the start zone.
+A zone is a piece of your game world that the engine loads and saves as
+one: a room, a building, a stretch of landscape. It's the one you're
+editing, so it's outlined in the viewport, with a dashed box showing how
+far its contents may reach. ([Key ideas](start/concepts) has more on
+zones and worlds.)
 
 :::steps
-### Find the template's entities
-The Outliner lists them: **Floor**, **Player** with **Camera** under it,
-and **Crate 1** to **Crate 3**. Click **Player**: the Inspector shows its
-`KlyPlayerStart` (move speed 5, jump height 1.2) and `KlyRigidBody`.
-Click **Camera**: a `KlyCameraRig` in first-person mode with a 75 degree
-field of view.
+### Look at the template's entities
+The **Outliner** lists **Floor**, **Player** (with **Camera** under it)
+and **Crate 1** to **Crate 3**. Click **Player**: the **Inspector** shows
+how fast it walks and how high it jumps. Click **Camera**: a first-person
+camera with a 75 degree field of view.
 
 ### Frame them
-With an entity selected, press **F** (or **Edit > Focus Selection**).
-The template's entities have no mesh, so the viewport draws them as
-proxy boxes: a flat 24 m floor in the middle of the zone, a tall box for
-the player and three crates in a row.
+With something selected, press **F**. The template's entities have no
+models yet, so the viewport draws them as plain boxes: a flat floor, a
+tall box for the player and three crates in a row.
 
 ### Look at the Zone Map
-The Zone Map shows the start cell outlined and empty cells around it.
-Double-clicking an empty cell makes it the active zone; it becomes a real
-zone (and a file) on the first edit there. See [Worlds, zones and
-determinism](start/concepts) for what zones are.
+The **Zone Map** shows your zone with empty cells around it. Double-click
+an empty cell to edit there; it becomes a zone the moment you put
+something in it.
 :::
 
 :::shot start-template
-The editor on a new First Person project: the floor, player and crates as proxy boxes, Player selected in the Outliner
+The editor on a new First Person project: the floor, player and crates as plain boxes, Player selected in the Outliner
 caption: A new First Person project, with Player selected.
 :::
 
 ## Place a model
 
-The new project's `assets/` is empty, so borrow a model from the example.
-
 :::steps
-### Copy the example's kit into the project
-```sh
-cp -r examples/jac/assets/kit ~/games/Lantern/assets/kit
-```
-
-The folder holds glTF models, their `.kmeta` sidecars and the textures
-they use. Copy whole folders: a model needs the textures its `.gltf`
-names.
-
-### Wait for the cook
-Within a second or two the Assets panel shows a `kit` folder. Open it:
-the tiles cook in the background (*N cooking* in the summary line) and get
-thumbnails when they are done.
+### Open the kit
+In the **Assets** panel, open the `kit` folder (from the starter
+content). Thumbnails appear as each model is prepared for the engine.
+If you unticked the starter content, add it now with **File > Add Starter
+Content...**.
 
 ### Drag the crate onto the floor
-Drag **crate** from the Assets panel onto the floor in the viewport.
-
-You should see a textured crate standing on the floor, selected, and a
-new entity *crate* in the Outliner with a `KlyStaticMesh` in the
-Inspector. The zone shows *Unsaved changes* in Zone Settings.
+Drag **crate** from the Assets panel onto the floor in the viewport. You
+should see a textured crate on the floor, selected, and a new *crate*
+entity in the Outliner.
 
 ### Move it
 Press **W** for the Move gizmo and drag an arrow. Turn on **Grid
-snapping** in the viewport's toolbar to move in whole units. If you drag
-it past the dashed box, it stops at the placement limit: everything in a
-zone has to stay within its core plus the overlap.
+snapping** in the viewport's top-left buttons to move in whole metres. If
+you drag it past the dashed box it stops: everything in a zone stays
+within that box.
 
 ### Undo and redo
 Press **Ctrl+Z**: the move is undone. **Ctrl+Y** redoes it.
 :::
 
-**Ctrl+N** (**Edit > Create Entity**) makes an empty entity 10 m in front
-of the camera, and **Add Component** in the Inspector gives it anything
-else (a light, a collider, a mesh you pick by asset).
+**Ctrl+N** (**Edit > Create Entity**) makes an empty entity in front of
+the camera, and **Add Component** in the Inspector gives it whatever it
+needs: a light, a collider, a model, or one of your scripts.
 
-## Save
+## Make it spin
 
-Press **Ctrl+S** (**File > Save**). You should see the toast *Saved
-Lantern*.
+The template wrote a sample script, `Spinner`, that turns its entity and
+bobs it up and down.
 
-Saving writes `project.kproj`, `links.klinks`, the world files, and the
-`.kzone` of every changed zone. Open
-`worlds/Main/zones/x+0000.y+0000.z+0000.kzone` in a text editor: your
-crate is an `entity` with its GUID, `KlyName name="crate"`, its
-`KlyTransform` and a `KlyStaticMesh` pointing at the crate's asset GUID.
+:::steps
+### Add the script
+With the crate selected, press **Add Component** in the Inspector. Your
+scripts come first, under *Scripts*: choose **Spinner**.
 
-The editor doesn't save on its own. Closing the window with unsaved
-changes doesn't ask either, so save before you quit.
+### Change its values
+The Inspector shows Spinner's fields: **degrees_per_second** (90) and
+**bob_height** (0.25 m). Set **degrees_per_second** to `180`.
 
-## Play it
-
-### In the editor
-
-Press **F5**. The Play panel goes through *Preparing* (saving, building
-`src/game.c` with `zig cc`) and *Starting*, then *Running*: the viewport
-shows the game. Move with **W A S D**, jump with **Space** (with the
-template as it is you fall: see the warning below for the floor). Press
-**Shift+F5** to stop; your scene is untouched, because the game ran in a
-separate process (see [Play mode](start/editor-tour#play-mode)).
-
-### In the player
-
-```sh
-KLY_INCLUDE_DIR=include zig-out/bin/klyto-player ~/games/Lantern --modules
-```
-
-A window opens in the start zone; the crate is there, and **Esc** opens
-the options screen. Without `--modules` the starter module isn't built;
-it does nothing yet, so the game looks the same.
-
-:::note
-**The player spawns its own player.** `KlyPlayerStart`, `KlyCameraRig`
-and the proxy boxes are the editor's: the player skips those components
-(`skipping unknown component "KlyPlayerStart"`) and draws only entities
-with a mesh, so the template's floor and crates are invisible there. A
-new game starts the player at the bottom centre of the start zone, or at
-the entity named `player_start` if there is one. To choose the spot,
-rename **Player** to `player_start` in the Inspector (or place any entity
-with that name) and save.
+### Look at the code
+Press **Edit Script** on Spinner's header. The **Code** panel opens
+`scripts/Spinner.c`. You don't need to change anything now; [Your first
+script](gameplay/first-module) explains every line.
 :::
 
-:::warn
-**The template's floor has no physics body.** Bodies are made only for
-entities with both `KlyRigidBody` and `KlyCollider`, and the template
-gives **Floor** a collider of type 0 (a sphere, radius 0) and no rigid
-body, so nothing stands on it. Until the template is fixed, select
-**Floor**, set its `KlyCollider` **type** to `1` (box) and **half
-extents** to `12 0.25 12` (collider sizes are in metres and ignore the
-entity's scale), then **Add Component** `KlyRigidBody` with **motion**
-`0` (static), and save. In `.kzone` terms, as the example's floors are
-written:
+## Give the player something to stand on
 
-```kdl
-KlyRigidBody motion=0 friction=0.6 gravity_factor=1.0
-KlyCollider type=1 { half_extents 12.0 0.25 12.0; }
-```
+The template's floor is only a box drawn by the editor: it has no
+physics, so the player would fall through it. Fix that once:
 
-A model placed from the Assets panel has no collider either: add one the
-same way if the player should bump into it.
+:::steps
+### Make the floor solid
+Select **Floor**. In its **KlyCollider**, set **type** to **Box** and
+**half_extents** to `12`, `0.25`, `12` (half the floor's size, in
+metres). Then **Add Component > KlyRigidBody** and set its **motion** to
+**Static**.
+
+### Choose where the player starts
+The game spawns its own player: at the entity named `player_start` if
+there is one, else at the bottom of the start zone. Select **Player** and
+rename it `player_start` in the Inspector's name field.
+:::
+
+## Save and play
+
+:::steps
+### Save
+Press **Ctrl+S**. You should see the toast *Saved Lantern*. The editor
+doesn't save on its own, but it asks before closing with unsaved work.
+
+### Play
+Press **F5**. The **Play** panel shows *Preparing* (saving and building
+your scripts), *Starting*, then *Running*, and the game appears in the
+viewport. Move the mouse over it, then walk with **W A S D** and jump with
+**Space**. The crate spins and bobs.
+
+### Change something while it runs
+In the Code panel, change `2.0f` in the `sinf` line to `6.0f` and press
+**Ctrl+S**. The script rebuilds and reloads while the game keeps running:
+the crate bobs faster, and keeps its place and its values.
+
+### Stop
+Press **Shift+F5**. Your scene is exactly as you left it.
+:::
+
+:::note
+**The template's Player and Camera are placeholders.** They show where
+the player starts and how its camera is set up, but the game spawns its
+own player and camera, so changes to their fields don't change the game
+yet. The [walkthrough](walkthrough/index) shows how the example sets up
+its player with a script.
 :::
 
 ## Troubleshooting
 
 | You see | What to do |
 | --- | --- |
-| The Assets panel doesn't show the copied folder | It checks every 30 frames; give it a moment, and make sure you copied into this project's `assets/`. |
-| The crate is grey or untextured | Its `textures/` folder wasn't copied, or is still cooking. |
-| *The importer rejected this file. The last good cook stays in use.* | The selected asset failed to cook; the Console has the importer's message. |
-| *Placement blocked at the ... face of ...'s placement limit* | Move it back inside, or make the neighbouring zone active. |
-| *Game module game did not build (see the Console)* | The Console shows the compiler's output for `src/game.c`. |
-| `runtime: no engine include directory for module builds (set KLY_INCLUDE_DIR)` | Set `KLY_INCLUDE_DIR` to the checkout's `include` (or `zig-out/include`). |
-| You fall through the world in the player | Nothing under the start point has a body: fix the floor as in the warning above, or move `player_start` over something solid. |
-
-There is no editor command to add a second world, link portals or edit a
-tileset yet: those are files you edit by hand, covered in
-[Worlds](worlds/zones) and [Known issues](reference/known-issues).
+| No `kit` folder in Assets | The starter content wasn't added: **File > Add Starter Content...**. |
+| The crate is grey | It's still being prepared; give it a moment. |
+| *Placement blocked at the ... face of ...* | Move it back inside the dashed box, or make the neighbouring zone active. |
+| Spinner isn't under *Scripts* in Add Component | The scripts are still building, or didn't build: the **Problems** panel says which. |
+| You fall through the floor in Play | The floor needs the collider and rigid body from [Give the player something to stand on](start/new-project#give-the-player-something-to-stand-on). |
 
 ## Next
 
-- [Worlds, zones and determinism](start/concepts): what you just made, in concepts.
-- [Your first game module](gameplay/first-module): make `src/game.c` do something.
-- [Make a world of zones](worlds/zones): add zones and shape the neighbour graph.
+- [Key ideas](start/concepts): zones, worlds and replays, in a few minutes.
+- [Your first script](gameplay/first-module): write a script of your own.
+- [Make a world of zones](worlds/zones): grow your world zone by zone.
 - [The full walkthrough](walkthrough/index): build the whole example, step by step.
