@@ -806,6 +806,13 @@ bool kly_editor_code_set_cursor(KlyEditor *ed, uint32_t line, uint32_t column) {
     return true;
 }
 
+bool kly_editor_code_select_all(KlyEditor *ed) {
+    CodeTab *t = cur_tab(ed);
+    if (!t) return false;
+    ed_code_select_all(&t->doc);
+    return true;
+}
+
 bool kly_editor_code_insert(KlyEditor *ed, const char *utf8) {
     CodeTab *t = cur_tab(ed);
     if (!t || t->readonly) return false;
