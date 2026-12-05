@@ -11,15 +11,21 @@
  *     data/                     the cooked project
  *       build.kdl               manifest: game, target, configuration, modules
  *       project.kproj, input.kdl, links.klinks, worlds/, tilesets/, ui/ ...
+ *                               and settings.default (the game's default
+ *                               settings; never the developer's settings.user)
  *       assets/                 assets without an importer, as they are
- *                               (.kanim, .kspline, .ktimeline, .kfx) with
- *                               their sidecars
+ *                               (.kanim, .kspline, .ktimeline, .kfx), each
+ *                               with its .kmeta (its GUID); imported assets
+ *                               ship only cooked, without their .kmeta
  *       assets.kidx             the asset index (kly_assets_write_index)
  *       cooked/                 cooked files, the character base
  *       shaders/shift/          compiled custom shift composites
  *     modules/<name>.so|.dll    the game modules, prebuilt
- *     licenses/                 the engine's GPL and linking exception,
- *                               third-party notices, the project's credits
+ *     licenses/                 the engine's licence folder (GPL, linking
+ *                               exception, third-party/ notices: each
+ *                               library's licence, FreeType's FTL, msdfgen,
+ *                               mingw-w64) and project/: the project's
+ *                               top-level CREDITS*, LICENSE* and NOTICE* files
  *   <output>/<Game>-<version>-<target>.zip    (optional) the folder, zipped
  *
  * No source file (.c, .h, .kgraph, .slang) is copied. The player started

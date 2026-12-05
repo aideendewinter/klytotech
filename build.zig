@@ -628,6 +628,22 @@ const player_licenses = .{
     .{ "font_inter", "LICENSE.txt", "Inter (the default UI font)", "OFL-1.1", "https://github.com/rsms/inter" },
 };
 
+/// More notices of what games include, beside player_licenses: a file of
+/// a dependency, or of this repository (the dependency ""), the name it
+/// ships under in third-party/, and its index line. FreeType is used under
+/// the FTL (its LICENSE.TXT offers it or the GPL-2.0), whose text is
+/// FTL.TXT; the glyph SDFs are a C port of msdfgen; Windows builds link
+/// the mingw-w64 runtime (through Zig).
+const player_notices = .{
+    .{ "freetype", "docs/FTL.TXT", "freetype-FTL.txt", "FreeType: used under the FreeType Project License (FTL)" },
+    .{ "", "third_party/notices/msdfgen.txt", "msdfgen.txt", "msdfgen (ported to C in the text renderer): MIT (https://github.com/Chlumsky/msdfgen)" },
+    .{ "", "third_party/notices/mingw-w64.txt", "mingw-w64.txt", "mingw-w64 runtime (Windows builds): ZPL-2.1 and others (https://www.mingw-w64.org)" },
+};
+
+fn noticePath(b: *std.Build, comptime dep: []const u8, comptime file: []const u8) std.Build.LazyPath {
+    return if (dep.len == 0) b.path(file) else b.dependency(dep, .{}).path(file);
+}
+
 /// share/klytotech/licenses: LICENSE (GPL-3.0), LINKING-EXCEPTION and
 /// third-party/<library>.txt with an index (README.txt).
 fn addLicenses(b: *std.Build) std.Build.LazyPath {
@@ -647,6 +663,10 @@ fn addLicenses(b: *std.Build) std.Build.LazyPath {
     inline for (player_licenses) |l| {
         _ = wf.addCopyFile(b.dependency(l[0], .{}).path(l[1]), "third-party/" ++ l[0] ++ ".txt");
         readme.appendSlice(b.allocator, b.fmt("  {s}: {s} ({s}), {s}.txt\n", .{ l[2], l[3], l[4], l[0] })) catch @panic("OOM");
+    }
+    inline for (player_notices) |n| {
+        _ = wf.addCopyFile(noticePath(b, n[0], n[1]), "third-party/" ++ n[2]);
+        readme.appendSlice(b.allocator, "  " ++ n[3] ++ ", " ++ n[2] ++ "\n") catch @panic("OOM");
     }
     readme.appendSlice(b.allocator,
         \\
@@ -853,6 +873,10 @@ fn addDist(b: *std.Build, cfg: DistConfig) void {
     inline for (player_licenses) |l| {
         _ = notices.addCopyFile(b.dependency(l[0], .{}).path(l[1]), "third-party/" ++ l[0] ++ ".txt");
         index.appendSlice(a, b.fmt("  {s}: {s} ({s}), third-party/{s}.txt\n", .{ l[2], l[3], l[4], l[0] })) catch @panic("OOM");
+    }
+    inline for (player_notices) |n| {
+        _ = notices.addCopyFile(noticePath(b, n[0], n[1]), "third-party/" ++ n[2]);
+        index.appendSlice(a, "  " ++ n[3] ++ ", third-party/" ++ n[2] ++ "\n") catch @panic("OOM");
     }
     index.appendSlice(a, "\nLinked into the editor:\n\n") catch @panic("OOM");
     inline for (editor_notices) |l| {

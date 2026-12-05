@@ -279,6 +279,11 @@ KLY_TEST_SLOW(gamebuild_example_runs_cooked_without_toolchain_and_replays_the_so
     KLY_EXPECT(game_file(&r, "licenses/third-party/README.txt"));
     KLY_EXPECT(game_file(&r, "licenses/third-party/sdl.txt"));
     KLY_EXPECT(game_file(&r, "licenses/project/CREDITS.md"));
+    /* notices of what the player includes beyond its dependencies' licence files */
+    KLY_EXPECT(game_file(&r, "licenses/third-party/freetype.txt"));
+    KLY_EXPECT(game_file(&r, "licenses/third-party/freetype-FTL.txt"));
+    KLY_EXPECT(game_file(&r, "licenses/third-party/msdfgen.txt"));
+    KLY_EXPECT(game_file(&r, "licenses/third-party/mingw-w64.txt"));
     KLY_EXPECT(game_file(&r, "data/" KLY_SETTINGS_DEFAULT_FILE));
     KLY_EXPECT(!game_file(&r, "data/settings.user"));
     KLY_EXPECT_EQ_INT(count_sources(kly_sb_cstr(&r.game_dir), ""), 0);
@@ -392,6 +397,8 @@ KLY_TEST_SLOW(gamebuild_example_cross_builds_for_the_other_target) {
         KLY_EXPECT(is_elf_x64(kly_sb_cstr(&mod)));
     }
     KLY_EXPECT_EQ_INT(count_sources(kly_sb_cstr(&r.game_dir), ""), 0);
+    KLY_EXPECT(game_file(&r, "licenses/third-party/mingw-w64.txt")); /* Windows builds link its runtime */
+    KLY_EXPECT(game_file(&r, "licenses/third-party/msdfgen.txt"));
     /* the manifest names the target; this system's player refuses it */
     kly_path_join(&data, kly_sb_cstr(&r.game_dir), "data");
     KlyKdlDoc d;
