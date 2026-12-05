@@ -1,460 +1,367 @@
 ---
 title: Animation graphs
-summary: State machines and blend trees in .kgraph files, previewed in the editor and driven by parameters from game code.
+summary: Build state machines and blend trees in the editor's Graph panel, preview them live, and drive them from a component script.
 time: 40 minutes
-needs: The example project (examples/jac) open in the editor; a game module you can build (see Your first game module)
+needs: The example project (examples/jac) open in the editor
 ---
 
-An animation graph decides which clips a rigged entity plays and how it
-blends between them. In this guide you open the greeter's graph from the
-example project, read every node in it, drive its preview by hand, then
-extend it with a trigger and write the few lines of game code that set
-its parameters, the same way the example's `JacGreeter` makes the
-greeter wave when Jac walks up.
+An animation graph decides which clips a rigged model plays and how it
+blends between them: idle until the player comes close, then wave; ring
+when the player presses a button. It is Klytotech's version of Unity's
+Animator Controller or Godot's AnimationTree. Scripts don't play clips
+themselves; they set the graph's **parameters** (`near`, `speed`,
+`ring`), and the graph does the rest.
 
-By the end you will know:
-
-- what the `.kgraph` file of an animation graph holds and how its nodes
-  connect (layers, states, transitions, clips, blend trees, parameters);
-- how the **Anim Graphs** and **Graph** panels edit, compile and preview a
-  graph;
-- how a `KlyAnimator` component plays a graph, and how gameplay code sets
-  its parameters with `animator_set`.
-
-## How the pieces fit
-
-Three things make an animated entity:
-
-| Piece | Where it lives | What it does |
-| --- | --- | --- |
-| `KlyAnimRig` | component on the entity | binds a skeleton (from an imported model) to the entity |
-| `KlyAnimator` | component on the entity | names a graph (`graph`, an asset reference), its playback `speed`, `playing`, and holds the parameter values and per-layer state |
-| `.kgraph` file | `assets/` | the graph: parameters, layers, states, transitions and motions |
-
-The greeter in the Entrance Hall (`worlds/Main/zones/x+0000.y+0000.z+0000.kzone`)
-has all three:
-
-```kdl
-entity 5350631499571922176 {
-    KlyName name="greeter"
-    KlyTransform { pos 14.0 0.2 14.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
-    KlyAnimRig skeleton=5156137469729568487 setup=0
-    KlyAnimator graph=13765087628987763161 speed=1.0 playing=#true
-    KlySkinnedMesh mesh=6527534042745938575 rig=0 dual_quaternion=#false
-    JacGreeter radius=4.0
-}
-```
-
-`graph=13765087628987763161` is the GUID in
-`assets/anim/greeter.kgraph.kmeta`. The asset database cooks the `.kgraph`
-into a compact binary form; the runtime loads it and reloads it whenever
-the graph is cooked again. Each tick, in the PreUpdate phase, `Anim.tick`
-evaluates every animator: the graph's state machines and blend trees
-write the rig's pose, then timeline overlays, drivers and constraints run
-on top, then root motion moves the entity. Parameters you set during the
-Update phase are read at the next tick.
-
-`JacGreeter` is a component of the example's game module
-(`src/jac_game/jac_game.c`). Without `--modules` the player warns
-`skipping unknown component "JacGreeter"` and the greeter only idles,
-because nothing sets its parameters.
-
-## Open and preview the greeter's graph
-
-:::steps
-### Open the example and find the greeter
-Start the editor on the example:
-
-```sh
-zig-out/bin/klyto-editor --project examples/jac
-```
-
-In the **Outliner**, select `greeter`. The **Inspector** lists its
-components, `KlyAnimator` among them, with `graph`, `speed` and `playing`.
-
-### Open the Anim Graphs panel
-Choose **View > Anim Graphs**. The panel lists every `.kgraph` under
-`assets/` (it rescans the folder every couple of seconds), each with an
-**Edit** button: `anim/greeter.kgraph`, `materials/pond_water.kgraph` and
-`materials/portal_glow.kgraph`. The two material graphs are shader
-graphs; see [Shader-graph materials](look/shader-graphs).
-
-### Edit the greeter's graph
-Click **Edit** next to `anim/greeter.kgraph`. The **Graph** panel opens
-with the graph on its canvas, and the Anim Graphs panel shows
-`Editing anim/greeter.kgraph` and a **Compile** button, with
-"(saved with File > Save)" beside it.
-
-On the canvas, middle-drag pans and the mouse wheel zooms. Click a node to
-select it; its properties show in the **Inspector**.
-
-### Compile it
-Click **Compile**. The status line reads `Compiled into graph
-...` followed by the graph's id in hexadecimal. The editor's animation
-library now holds this version of the graph, so the preview plays it.
-
-### Turn on the preview
-Under **Preview** in the Anim Graphs panel, tick **Drive the preview with
-the graph**. The panel adds a slider or checkbox for each parameter
-(`near`, `distance`), a line per layer naming its current state
-(`Base: idle  t=...`), and a button per state with a **fade** button
-beside it.
-
-The preview runs in a private world of its own (its own ECS holding a
-copy of the greeter's rig and animator), so nothing you do here changes the
-zone.
-
-### Play it
-Open **View > Animation** and press play on its transport (or
-**Tools > Play / Pause Animation**, **Alt+A**). The greeter in the
-viewport breathes: the `idle` state plays `greeter_idle`, a 2-second
-loop that sways the shoulder.
-
-In the Graph panel the active state, transition and motion nodes glow, and
-parameter values and blend weights show on their nodes.
-
-### Make the greeter wave
-Tick `near` in the parameter list. The layer line changes to
-`Base: idle -> wave (..%)` for 0.3 seconds, then `Base: wave`: the
-transition's conditions (`near`) hold, so it fires and cross-fades.
-
-Drag `distance` between 2 and 6. Below 2 the greeter plays the full wave
-(the model's own clip); above 6 the small wave (`greeter_wave_small`);
-in between, the 1D blend tree mixes the two.
-
-### Let it go back
-Untick `near`. The greeter finishes most of its wave before it returns to
-idle: the way back has an exit time of 0.9, so it fires only when the
-wave's normalised time crosses 0.9 of a loop.
-
-Click a state's name button to jump to it, or its **fade** button to
-cross-fade to it over 0.3 seconds; neither needs a transition.
-:::
+In this guide you'll open the greeter's graph from the example and drive
+its preview by hand, then build a graph of your own from scratch for a
+bell, and write the short script that rings it.
 
 :::shot look-anim-graphs-greeter
 The Graph panel showing the greeter's animation graph with the wave state, its transition and the blend tree glowing; the Anim Graphs panel beside it with the preview on, near ticked and distance at 4
-caption: The greeter's graph previewed live: the active state, transition and motions are highlighted.
+caption: The greeter's graph previewed live: the active state, transition and clips are highlighted.
 :::
 
-## What just happened
+## How the pieces fit
 
-The preview built an animator for the selected entity and evaluated the
-compiled graph on it every frame, exactly as `Anim.tick` does in the game.
-Ticking `near` set a **bool parameter**; the transition from `idle`
-checks its condition once per tick, and the first transition whose
-conditions hold (and whose exit time, if it has one, is reached) fires.
+An animated entity has three components:
 
-## The graph file
+| Component | What it does |
+| --- | --- |
+| `KlyAnimRig` | the skeleton |
+| `KlySkinnedMesh` | the mesh, bent by the skeleton |
+| `KlyAnimator` | plays an animation graph (**graph**), at a **speed**, while **playing** is ticked; it also holds the graph's parameter values |
 
-Here is `assets/anim/greeter.kgraph` as the example generator writes it:
+You rarely add them by hand: dragging a rigged model from the **Assets**
+panel onto the viewport adds all three (see
+[Import from Blender](look/blender)). The greeter in the Entrance Hall has
+them, plus the example's `JacGreeter` script, which sets the parameters.
 
-```kdl
-graph type="animation" version=1 next-id=22 {
-    node 1 "anim.parameter" x=-400 y=-200 {
-        props name="near" type="bool"
-    }
-    node 2 "anim.parameter" x=-400 y=-120 {
-        props name="distance" value=10.0
-    }
-    node 3 "anim.layer" x=-400 y=0 {
-        props name="Base"
-    }
-    node 4 "anim.state" x=0 y=-80 {
-        props name="idle" is_default=#true
-    }
-    node 5 "anim.state" x=0 y=120 {
-        props name="wave"
-    }
-    node 6 "anim.clip" x=-200 y=-80 {
-        props clip=15572367557287368251
-    }
-    node 7 "anim.blend1d" x=-200 y=120 {
-        props param="distance" {
-            thresholds 2.0 6.0
-        }
-    }
-    node 8 "anim.clip" x=-400 y=100 {
-        props clip=10762529022638561871
-    }
-    node 9 "anim.clip" x=-400 y=180 {
-        props clip=15586576082864695711
-    }
-    node 10 "anim.transition" x=200 y=0 {
-        props duration=0.3 fixed_duration=#true conditions="near"
-    }
-    node 11 "anim.transition" x=200 y=60 {
-        props duration=0.4 fixed_duration=#true has_exit_time=#true exit_time=0.9 conditions="!near"
-    }
-    link 12 from=3 out="states" to=4 in="parent"
-    link 13 from=3 out="states" to=5 in="parent"
-    link 14 from=6 out="motion" to=4 in="motion"
-    link 15 from=7 out="motion" to=5 in="motion"
-    link 16 from=8 out="motion" to=7 in="child0"
-    link 17 from=9 out="motion" to=7 in="child1"
-    link 18 from=4 out="exit" to=10 in="from"
-    link 19 from=10 out="to" to=5 in="enter"
-    link 20 from=5 out="exit" to=11 in="from"
-    link 21 from=11 out="to" to=4 in="enter"
-}
-```
+The graph is an asset of its own (`.kgraph`, under `assets/`). Many
+entities can share one graph; each animator keeps its own parameter
+values and current state.
 
-Read it as a picture:
+## Part 1: preview the greeter's graph
 
-- **Parameters** (nodes 1, 2): `near` (bool) and `distance` (float,
-  default 10). Gameplay sets them by name.
-- **Layer** (node 3): `Base`. Its `states` pin is linked to the `parent`
-  pin of each state in it.
-- **States** (nodes 4, 5): `idle` (the default) and `wave`. Each state's
-  `motion` pin takes one motion.
-- **Motions**: `idle` plays clip `greeter_idle` (node 6). `wave` plays a
-  1D blend tree (node 7) on `distance` with thresholds 2 and 6: `child0`
-  is the model's embedded wave (node 8), `child1` is `greeter_wave_small`
-  (node 9).
-- **Transitions** (nodes 10, 11): a transition node sits between the
-  `exit` pin of its source state and the `enter` pin of its destination.
+:::steps
+### Select the greeter
+In the **Outliner**, select `greeter`. The **Inspector** shows its
+components, `KlyAnimator` among them, with **graph** set to
+`anim/greeter.kgraph`.
 
-Clip GUIDs are those in the clips' `.kanim` files (and `.kmeta`
-sidecars); `10762529022638561871` is the first animation inside
-`kit/greeter.gltf`. See [Import from Blender](look/blender) for making
-your own clips.
+### Open the Anim Graphs panel
+Choose **View > Anim Graphs**. At the top are a name box and the **New
+Animation Graph** button; below, under *Animation graphs*, every
+`.kgraph` in the project with an **Edit** button. (The two under
+`materials/` are shader graphs; see
+[Shader-graph materials](look/shader-graphs).)
 
-### Node types
+### Open the graph
+Click **Edit** next to `anim/greeter.kgraph`. The **Graph** panel opens
+with the graph on its canvas, and the Anim Graphs panel shows a
+**Compile** button.
 
-Every node is added from the Graph panel's search (right-click on the
-canvas, or press Space, then type). The search shows the titles below.
+On the canvas, middle-drag pans and the mouse wheel zooms. Click a node
+to select it; its settings show in the **Inspector**.
 
-| Node (file name) | Title in the search | Properties | Pins |
-| --- | --- | --- | --- |
-| `anim.parameter` | Parameter | `name`, `type` (`float` default, `int`, `bool`, `trigger`), `value` (default) | none |
-| `anim.layer` | Layer | `name`, `blend` (`override` default, `additive`), `weight`, `mask` (comma-separated bone names), `mask_children`, `sync` (name of a source layer), `order`, `additive_reference` (`rest`, `first_frame`), `root_motion` (`auto`, `on`, `off`), `sync_timing` | out `states` |
-| `anim.machine` | Sub-State Machine | `name`, `default_state`, `exit_only` | in `parent`, out `states`, in `enter`, out `exit` |
-| `anim.state` | State | `name`, `speed`, `speed_param`, `cycle_offset`, `is_default` | in `parent`, in `motion`, in `enter`, out `exit` |
-| `anim.any_state` | Any State | none | in `parent`, out `exit` |
-| `anim.exit` | Exit | none | in `enter` |
-| `anim.transition` | Transition | `duration`, `fixed_duration`, `offset`, `has_exit_time`, `exit_time`, `interruption`, `ordered`, `can_self`, `priority`, `conditions` | in `from`, out `to` |
-| `anim.clip` | Clip | `clip` (asset), `loop`, `speed` | out `motion` |
-| `anim.blend1d` | Blend Tree 1D | `param`, `thresholds` (one per child) | out `motion`, in `child0`... |
-| `anim.blend2d` | Blend Tree 2D | `mode` (`simple`, `directional`, `cartesian`), `param_x`, `param_y`, `positions` (x y pairs, one per child) | out `motion`, in `child0`... |
-| `anim.direct` | Direct Blend | `params` (comma-separated weight parameters) | out `motion`, in `child0`... |
-| `anim.sync_motion` | Synced Motion | `state` | in `layer`, in `motion` |
+### Compile it
+Click **Compile**. The status line reads *Compiled into graph ...*: the
+editor now plays this version of the graph in its preview.
 
-A blend node has one `child` pin per threshold, position or parameter you
-give it. Drag from an output pin to an input pin to link them; select
-nodes and press Delete to remove them (Ctrl+Z undoes, while the Graph
-panel has focus).
+### Turn on the preview
+Under **Preview**, tick **Drive the preview with the graph**. The panel
+lists the graph's parameters (`near` as a checkbox, `distance` as a
+number), a line for the layer saying which state it's in
+(`Base: idle  t=...`), and a button per state with a **fade** button
+beside it.
+
+The preview runs on a private copy of the greeter, so nothing you do here
+changes the scene.
+
+### Play it
+Open **View > Animation** and press its play button (or choose **Tools >
+Play / Pause Animation**, Alt+A). The greeter breathes: the `idle` state
+loops a gentle sway. In the Graph panel the active state and clip glow,
+and parameter values and blend weights show on their nodes.
+
+### Make the greeter wave
+Tick `near`. The layer line reads `Base: idle -> wave (..%)` for 0.3
+seconds, then `Base: wave`: the transition from `idle` to `wave` checks
+`near`, so it fires and cross-fades.
+
+Now change `distance` between 2 and 6. Below 2 the greeter plays its full
+wave, above 6 a small one, and in between a blend of the two.
+
+### Let it go back
+Untick `near`. The greeter finishes most of its wave before it returns to
+idle: the way back waits until the wave is 90% through.
+
+Click a state's button to jump straight to it, or its **fade** button to
+cross-fade to it over 0.3 seconds.
+:::
+
+### Reading the graph
+
+The greeter's graph, node by node:
+
+- Two **Parameter** nodes: `near` (a bool) and `distance` (a float).
+  Scripts set them by name.
+- A **Layer** node, `Base`. Its **states** pin links to the **parent**
+  pin of every state in the layer.
+- Two **State** nodes, `idle` (the default state) and `wave`. Each
+  state's **motion** pin takes what it plays.
+- `idle` plays a **Clip**. `wave` plays a **Blend Tree 1D** on
+  `distance`, which mixes two clips (its **child0** and **child1** pins).
+- Two **Transition** nodes. A transition sits between the **exit** pin of
+  the state it leaves and the **enter** pin of the state it goes to.
+
+:::note
+**Node titles show the node type, not its name.** Every state reads
+*State* on the canvas. Click a node to see its **name** in the
+Inspector.
+:::
+
+## Part 2: build a graph for a bell
+
+Now make a graph from scratch: a bell that idles, sways while the player
+is near, and rings when the player presses Jump beside it. You need a
+rigged bell model with three actions, `bell_idle`, `bell_sway` and
+`bell_ring` (see [Import from Blender](look/blender)).
+
+:::steps
+### Place the bell
+Drag the bell model from the **Assets** panel onto the viewport. The new
+entity, `bell`, is selected, with a `KlyAnimator` that has no graph yet.
+
+### Create the graph
+With the bell selected, click **New Animation Graph** in the Anim Graphs
+panel (or choose **Tools > New Animation Graph**). The panel says
+*Created anim/bell.kgraph for bell*: the graph is named after the
+selection (type another name in the box first to choose one), opened in
+the Graph panel, and given to the bell's animator.
+
+If the animator already had a graph (a project with exactly one animation
+graph gives it to every model you place), set the animator's **graph** to
+`anim/bell.kgraph` in the Inspector instead.
+
+### Add the parameters
+Right-click an empty part of the canvas (or press Space), type
+`Parameter` and pick it. Select the new node; in the Inspector set
+**name** to `near` and **type** to `bool`. Add a second Parameter with
+**name** `ring` and **type** `trigger`.
+
+A trigger is a one-shot bool: it stays set until a transition that checks
+it fires, then clears itself.
+
+### Add the layer and the states
+Add a **Layer** node and name it `Base`. Add three **State** nodes named
+`idle`, `sway` and `ring`, and tick **is_default** on `idle`. Drag from
+the Layer's **states** pin to each state's **parent** pin.
+
+### Give each state a clip
+Add three **Clip** nodes. Set their **clip** to `bell_idle`, `bell_sway`
+and `bell_ring` (the list shows the project's clips by name). Tick
+**loop** on the first two and leave it off on `bell_ring`. Link each
+Clip's **motion** pin to its state's **motion** pin.
+
+### Sway while the player is near
+Add a **Transition**. Link `idle`'s **exit** pin to its **from** pin, and
+its **to** pin to `sway`'s **enter** pin. Set **conditions** to `near`,
+**duration** to 0.3 and tick **fixed_duration**.
+
+Add another Transition from `sway` back to `idle` with **conditions**
+`!near`.
+
+### Ring from any state
+Add an **Any State** node and link the Layer's **states** pin to its
+**parent** pin. Add a Transition from the Any State's **exit** to
+`ring`'s **enter**, with **conditions** `ring` and **duration** 0.1.
+
+Add one more Transition from `ring` back to `idle`, with no conditions:
+tick **has_exit_time** and set **exit_time** to 1. It fires when the ring
+clip has played once.
+
+### Compile
+Click **Compile** in the Anim Graphs panel. If something is wrong, each
+problem is listed as *node N: message* and the node carries a badge on
+the canvas. Fix them and compile again.
+
+### Preview the trigger
+Tick **Drive the preview with the graph** and press play in the
+Animation panel. Tick `near`: the bell sways. The `ring` parameter shows
+as a **Fire** button: click it and the layer line shows `sway -> ring`,
+then back to `idle` when the ring is done.
+
+### Save
+With the Graph panel focused, choose **File > Save** (Ctrl+S), or choose
+**File > Save All**. The game always plays the saved graph.
+:::
+
+## Part 3: ring it from a script
+
+The graph is ready; now the game has to set `near` and fire `ring`. This
+script does it every tick:
+
+:::snippet snippets/look-anim-bell.c#script
+:::
+
+:::steps
+### Create the script
+With the bell selected, click **Add Component** in the Inspector and
+choose **New Script...**. Type `Bell` and press Enter. The **Code** panel
+opens `scripts/Bell.c`. Replace its text with the script above and save
+(Ctrl+S). The editor builds it and adds a **Bell** component to the bell.
+
+### Set the radius
+In the Inspector, set the Bell's **radius** (3 m by default).
+
+### Play
+Press **Play** (F5). Walk up to the bell: it sways. Press Space (the
+`jump` action): it rings, and the Bell's **rings** count goes up in the
+Inspector.
+:::
+
+`kly_anim_set` sets a parameter by name; bools and triggers take 1 or 0.
+It returns false when the entity has no animator or its graph has no such
+parameter, so a typo shows up as a parameter that never changes. The
+animator reads parameters at the start of the next tick.
+
+The animator's whole state (parameter values, current states, a
+transition half-way through) is saved with the game and replays exactly.
+
+## Node reference
+
+Add nodes from the canvas search (right-click or Space, then type the
+title). Their settings are edited in the Inspector. Settings with a fixed
+set of values (**type**, **blend**, **mode**, ...) are typed as text.
+
+| Node | Settings | Pins |
+| --- | --- | --- |
+| **Parameter** | **name**, **type** (`float` if empty, `int`, `bool`, `trigger`), **value** (its starting value) | none |
+| **Layer** | **name**, **blend** (`override` if empty, `additive`), **weight**, **mask** (bone names, comma-separated), **mask_children**, **sync** (another layer's name), **order**, **additive_reference** (`rest`, `first_frame`), **root_motion** (`auto`, `on`, `off`), **sync_timing** | out **states** |
+| **Sub-State Machine** | **name**, **default_state**, **exit_only** | in **parent**, out **states**, in **enter**, out **exit** |
+| **State** | **name**, **speed**, **speed_param**, **cycle_offset**, **is_default** | in **parent**, in **motion**, in **enter**, out **exit** |
+| **Any State** | none | in **parent**, out **exit** |
+| **Exit** | none: leaves a sub-state machine | in **enter** |
+| **Transition** | **duration**, **fixed_duration**, **offset**, **has_exit_time**, **exit_time**, **interruption**, **ordered**, **can_self**, **priority**, **conditions** | in **from**, out **to** |
+| **Clip** | **clip**, **loop**, **speed** | out **motion** |
+| **Blend Tree 1D** | **param**, **thresholds** (one per child) | out **motion**, in **child0**, **child1**, ... |
+| **Blend Tree 2D** | **mode** (`simple`, `directional`, `cartesian`), **param_x**, **param_y**, **positions** (an x, y pair per child) | out **motion**, in **child0**, ... |
+| **Direct Blend** | **params** (one weight parameter per child, comma-separated) | out **motion**, in **child0**, ... |
+| **Synced Motion** | **state** | in **layer**, in **motion** |
+
+A blend node has one **child** pin per threshold, position or parameter
+you give it. Drag from an output pin to an input pin to link them; select
+nodes and press Delete to remove them. Ctrl+C and Ctrl+V copy and paste,
+and Ctrl+Z undoes while the Graph panel has focus.
 
 ### Transitions
 
-A transition fires when all of its conditions hold and, if
-`has_exit_time` is set, when the source state's normalised time crosses
-`exit_time` (with `exit_time` below 1 it can fire once per loop; 1.0 is
-one full length of the state). `duration` is seconds with
-`fixed_duration`, otherwise a fraction of the source state's length.
-`offset` is where the destination starts (normalised).
+A transition fires when all of its **conditions** hold and, with
+**has_exit_time**, once the state it leaves has played up to
+**exit_time** (1 is one full length of the state; 0.9 is 90% of it).
+**duration** is the cross-fade in seconds with **fixed_duration**,
+otherwise a fraction of the state's length. **offset** is where the next
+state starts (0 to 1).
 
-`conditions` is a small expression over parameters, joined with `&&`:
+**conditions** is a short expression over parameters:
 
 ```text
-near                    bool true, trigger set, or number not 0
+near                    a bool that is true, a trigger that is set, a number that isn't 0
 !near                   the opposite
 distance > 2.5          also <, ==, !=
-speed > 0.5 && !hurt    several conditions, all must hold
+speed > 0.5 && !hurt    several, all of which must hold
 ```
 
-Triggers are named like bools (`conditions="ring"`); the transition that
-reads a trigger consumes it when it fires.
+There is no "or": use two transitions.
 
-Per tick and per layer, the layer's **Any State** transitions are checked
-first, then the current state's, then those of every enclosing sub-state
-machine (innermost first); within a list, by `priority`, then node id.
-`interruption` says whose transitions may interrupt a running one: `none`,
-`source`, `destination`, `source_then_destination` or
-`destination_then_source`; `ordered` limits source interruptions to
-transitions of higher priority.
+Each tick, a layer checks its **Any State** transitions first, then the
+current state's, then those of the sub-state machines around it
+(innermost first); within one list, by **priority**, then by the order
+you added them. **interruption** says which transitions may cut in while
+one is running: `none`, `source`, `destination`,
+`source_then_destination` or `destination_then_source`.
 
-### Layers, masks and blend trees
+### Layers and blend trees
 
-Layer 0 is the base. Each later layer blends over the result with its
-`weight`, only on the bones in its `mask` (with `mask_children`, their
-descendants too). An `additive` layer adds its pose relative to the rest
-pose, or to its clips' first frames with `additive_reference="first_frame"`.
-A layer with `sync` runs no machine of its own: it follows another layer's
-states, with its own motion per state given by **Synced Motion** nodes.
+The first layer is the base. Each later layer blends over it with its
+**weight**, only on the bones in its **mask** (with **mask_children**,
+their children too): a waving arm layer over a walking body, for example.
+An `additive` layer adds its motion on top instead of replacing it. A
+layer with **sync** follows another layer's states, with its own clip per
+state given by **Synced Motion** nodes.
 
-Blend trees play their children in sync (every clip follows the state's
-normalised time). **Blend Tree 1D** interpolates the two neighbours of the
-parameter's value; **Blend Tree 2D** places children at 2D positions
-(`simple` directional, freeform `directional` or `cartesian`); **Direct
-Blend** weights each child by its own parameter.
-
-## Add a trigger and drive it from game code
-
-Now extend the idea: a bell that idles, sways while the player is near,
-and rings once each time the player presses Jump next to it. The graph
-needs a `ring` trigger and a state for it; the game code sets the
-parameters.
-
-:::steps
-### Make the graph file
-There is no "new animation graph" button in the editor yet: the Anim Graphs
-panel edits existing files. Copy `assets/anim/greeter.kgraph` (only the
-`.kgraph`, not its `.kmeta`) to `assets/anim/bell.kgraph` in your project.
-The asset database gives the copy a sidecar with a GUID of its own when
-it imports it.
-
-After a few seconds `anim/bell.kgraph` appears in the Anim Graphs panel.
-Click its **Edit**.
-
-### Add the trigger parameter
-Right-click on an empty part of the canvas, type `Parameter` and pick it.
-Select the new node and, in the Inspector, set `name` to `ring` and `type`
-to `trigger`.
-
-### Add the ring state
-Add a **State** node, name it `ring`, link the `Base` layer's `states` pin
-to its `parent` pin, and link a **Clip** node's `motion` to its `motion`
-pin. Set the clip's `clip` to the bell's ring animation.
-
-### Add the transitions
-Add a **Transition** from `idle`'s `exit` to `ring`'s `enter` with
-`conditions` set to `ring`, `duration` 0.1 and `fixed_duration` on. Add
-another from `ring`'s `exit` back to `idle`'s `enter` with
-`has_exit_time` on and `exit_time` 1.0, so the ring plays once and
-returns.
-
-### Compile and save
-Click **Compile** in the Anim Graphs panel. If it fails, each problem is
-listed as `node N: message` and the node carries a badge on the canvas.
-Fix them, compile again, then choose **File > Save** (Ctrl+S) to write the
-file.
-
-### Preview the trigger
-Select the bell entity (it needs a `KlyAnimRig` and a `KlyAnimator`
-whose `graph` is `bell.kgraph`), tick **Drive the preview with the
-graph** and press play. The `ring` parameter shows as a **Fire** button:
-click it and the state line shows `idle -> ring`.
-
-### Write the game code
-Add this component and system to your game module. The component goes on
-the bell entity; the system measures the player's distance and sets the
-parameters every tick:
-
-:::snippet snippets/look-anim-bell.c#component
-:::
-
-:::snippet snippets/look-anim-bell.c#system
-:::
-
-Register both in `kly_module_load`:
-
-:::snippet snippets/look-anim-bell.c#load
-:::
-
-### Put the component on the bell
-Add a `Bell radius=3.0` line to the bell entity in its `.kzone`, next to
-its `KlyAnimator`, the way the example's greeter carries
-`JacGreeter radius=4.0`. Components are covered in
-[Components and systems](gameplay/components).
-
-### Play it
-Press Play in the editor (it builds the game modules), or run the player
-with `--modules`:
-
-```sh
-KLY_INCLUDE_DIR=include zig-out/bin/klyto-player path/to/MyGame --modules
-```
-
-Walk up to the bell and press Space (the `jump` action): it rings.
-:::
-
-## What just happened
-
-Game modules link no engine symbols, so they reach the runtime through the
-`KlyGameApi` table in `ctx->host_user`. Its `animator_set(rt, entity,
-name, value)` sets a parameter by name (bools and triggers take 1 or 0),
-and `animator_get` reads one back. Both return false when the entity has
-no animator or the graph has no such parameter; an animator's parameter
-list fills in at its first tick, so a set in the very first tick of a new
-entity may be dropped.
-
-All of the animator's state (parameter values, each layer's state, time
-and transition, even a frozen interrupted transition) is reflected
-component data, so saves, replays and the state hash carry it and a game
-saved mid-transition resumes exactly.
-
-For engine-side C (tools, tests, your own host) `kly/anim_graph.h` also
-has a builder (`kly_anim_graph_add_param`, `kly_anim_graph_add_state`,
-`kly_anim_graph_add_transition`, ...) that produces the same structure as
-a `.kgraph`, and `kly_animator_set`, `kly_animator_trigger` and
-`kly_animator_cross_fade` for code that holds the ECS directly. Game
-modules use the `KlyGameApi` calls instead.
+Blend trees play their clips in step with each other. **Blend Tree 1D**
+mixes the two clips around a parameter's value (walk to run by speed);
+**Blend Tree 2D** places clips on a 2D grid (strafing by x and y
+speed); **Direct Blend** weights each clip by its own parameter.
 
 ## The other animation panels
 
-The graph plays clips; these panels make and inspect them. All of them
-share one time cursor and one selection, every edit is one undo step, and
-**File > Save** writes edited clips to `assets/anim/<name>.kanim` (edits
-of imported clips go to an override layer under `assets/anim/overrides/`).
+These make and inspect the clips a graph plays. They share one time
+cursor and selection, every edit is one undo step, and **File > Save All**
+writes edited clips. Editing a clip that came with an imported model
+keeps your changes in a separate layer, so re-importing the model doesn't
+lose them.
 
-- **Animation**: the transport (play, loop, step, preview range, project
-  fps), the clip picker for the selected entity, pose-mode tools (bone
-  display **Octahedral** / **Stick**, transform space **Local** /
-  **Parent** / **World**, **IK handle**, **Key Loc**, **Key Rot**,
-  **Key Scale**, **Key All**, **Reset Pose**) and **Onion skin**.
-  **Tools > New Animation Clip** and **Tools > Make Clip Editable** (bakes
-  an imported clip and its layer into an independent project clip).
-- **Dope Sheet**: keys as diamonds per channel, grouped by bone, object
-  or component; click, box and lasso (Ctrl+drag) selection; move and
-  scale in time with frame snapping; copy, paste and mirrored paste.
-- **Graph Editor**: the f-curves with their handles; interpolation,
-  easing, handle type and extrapolation of the **Active Keyframe**; the
-  modifier stack (generator, noise, cycles, stepped, limits).
-- **Shape Keys**: one slider per morph target of the selected entity,
-  showing the weights at the cursor; the key icon beside a slider records
-  a key (it turns yellow where one is keyed).
-- **Rig Setup**: the selected rig's constraints, drivers and follow-path
-  splines. **New rig setup** starts one, then **Add constraint**,
-  **Add driver** (an expression with live compile errors, and its
-  variables) and **Add spline**. It is saved into the `.kanim` the setup
-  came from, or a new one.
+- **Animation**: the clip picker for the selected entity, **New Clip**,
+  **Make Editable** (turns an imported clip and your changes into a clip
+  of your own), the transport (play, step, **Loop**, **Frame**, **Project
+  fps**, **Speed**, **Preview range**), pose mode (select and pose bones
+  in the viewport; **Octahedral** / **Stick** bones, **Local** /
+  **Parent** / **World** space, **IK handle**), **Key Loc**, **Key Rot**,
+  **Key Scale**, **Key All**, **Reset Pose**, and **Onion skin**. **Tools
+  > Insert Keyframes** (I) and **Tools > Auto-Key** work here too.
+- **Dope Sheet**: keys as diamonds, grouped by bone, object, component or
+  shape keys; click, box and lasso (Ctrl+drag) selection; drag to move
+  keys in time (Alt to scale them); copy, paste and flipped paste.
+- **Graph Editor**: the animation curves with their handles; the active
+  key's interpolation, easing and handle types, the curve's
+  extrapolation, and its modifiers (generator, noise, cycles, stepped,
+  limits).
+- **Shape Keys**: a slider per shape key of the selected entity; the key
+  button beside a slider records a key at the cursor.
+- **Rig Setup**: constraints (IK, copy, limit, track, follow path, ...),
+  drivers (a value driven by an expression) and the splines follow-path
+  constraints use, for the selected entity's rig. **New rig setup** starts
+  one; **Add constraint**, **Add driver** and **Add spline** add to it.
 
 ## Troubleshooting
 
-**The Anim Graphs panel says "No .kgraph files under assets/."** The
-panel only looks under the project's `assets/` folder. Move the file
-there.
+**The Anim Graphs panel says *No .kgraph files under assets/*.** The
+panel only lists graphs in the project's `assets/` folder. Use **New
+Animation Graph** to make one there.
 
-**"Select an entity with a KlyAnimator to preview its graph."** The
-preview needs a selected entity with an animator. Select the entity in the
-Outliner; give it a `KlyAnimator` with the **Add Component** button in the
-Inspector if it has none.
+**The preview says *Select an entity with a KlyAnimator to preview its
+graph*.** Select the entity in the Outliner; if it has no animator, add
+`KlyAnimator` with **Add Component**.
 
-**"Compile failed: N diagnostics"** followed by lines such as:
+**Compile lists problems** such as:
 
-- `node 10: unknown parameter 'nearby'`: a condition or blend tree names a
+- *unknown parameter 'nearby'*: a condition or blend tree names a
   parameter no Parameter node declares.
-- `node 5: state 'wave' is not inside a layer or sub-state machine`: link
-  the layer's (or machine's) `states` pin to the state's `parent` pin.
-- `node 7: child 1 is not connected`: a blend tree has more thresholds or
-  positions than linked children.
-- `node 12: transition needs a source and a destination`: link both its
-  `from` and `to` pins.
-- `node 10: condition: expected '&&' at ...`: conditions are joined with
-  `&&` only; there is no `||` (use two transitions).
-- `node 4: state 'idle': empty or duplicate name in its layer`.
+- *state 'wave' is not inside a layer or sub-state machine*: link the
+  layer's **states** pin to the state's **parent** pin.
+- *child 1 is not connected*: a blend tree has more thresholds or
+  positions than linked clips.
+- *transition needs a source and a destination*: link both its **from**
+  and **to** pins.
+- *condition: expected '&&' at ...*: conditions are joined with `&&`
+  only.
+- *state 'idle': empty or duplicate name in its layer*.
+- *unknown parameter type 'boolean'*: settings such as **type**,
+  **blend** and **mode** take only the words listed in the
+  [node reference](look/anim-graphs#node-reference).
 
-The game logs the same problems when it loads the graph, as
-`anim: PATH: node N: message`, and the entity then has no graph to play.
+The game reports the same problems in the **Console** when it loads the
+graph, and the entity then plays nothing.
 
-**The character never leaves its default state in the game.** Nothing is
-setting the parameters. Check that the game module is built (the player
-needs `--modules`; the editor's Play builds them) and that the log has no
-`skipping unknown component` for your component. `animator_set` returns
-false when the parameter's name doesn't match the graph's.
+**The model never leaves its default state in the game.** Nothing sets
+the parameters. Check that the script is on the entity, that the
+**Problems** panel shows no build errors, and that the parameter names in
+the script match the graph's exactly.
 
-**My edits don't show in the game.** The editor previews the graph it
-compiled; the game plays the cooked file. Save with **File > Save** so the
-asset database cooks the new version.
+**My changes don't show in the game.** The preview plays what you
+compiled; the game plays what you saved. Save the graph.
 
 Animation features that aren't finished are listed in
 [Known issues](reference/known-issues).
@@ -462,10 +369,9 @@ Animation features that aren't finished are listed in
 ## Next
 
 - [Cutscenes and cameras](look/cutscenes): timelines that play clips over
-  an animator, and state-driven cameras that follow an animator's states.
+  an animator, and cameras that follow an animator's states.
 - [Import from Blender](look/blender): make the clips a graph plays.
 - [7. A greeter that waves](walkthrough/greeter): the greeter, built step
   by step in the walkthrough.
-- [Components and systems](gameplay/components): the component and system
-  code used above.
-- [File formats](reference/formats): `.kgraph`, `.kanim` and the rest.
+- [Reference > File formats](reference/formats#kgraph): the `.kgraph`
+  file.
