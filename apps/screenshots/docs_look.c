@@ -177,6 +177,30 @@ static void shot_timeline_inspector(Ctx *c) {
     editor_close(&e);
 }
 
+/* Timeline > + New open over the panel: the name `greeting`, a director
+ * playing it, Play on start off (a script starts it). */
+static void shot_timeline_new(Ctx *c) {
+    Ed e;
+    if (!wt_editor(c, &e, "look-timeline-new", "Main")) return;
+    kly_editor_show_panel(e.ed, "Timeline", true);
+    editor_frames(&e, 3);
+    static const char *const moves[] = { "Timeline", "Viewport" };
+    if (!wt_redock(c, &e, "look-timeline-new", "Main", moves, 1)) return;
+    select_guid(&e, INTRO_DIRECTOR_GUID);
+    kly_editor_show_panel(e.ed, "Timeline", true);
+    editor_frames(&e, 4);
+    EdAnim *a = ed_anim(e.ed);
+    if (a) {
+        snprintf(a->tl.new_name, sizeof a->tl.new_name, "greeting");
+        a->tl.new_director = true;
+        a->tl.new_no_autoplay = true;
+    }
+    if (!click(&e, "tl.new")) fprintf(stderr, "klyto-screenshots: no Timeline + New\n");
+    editor_frames(&e, 6);
+    editor_capture(c, &e, "look-cutscenes-timeline-new");
+    editor_close(&e);
+}
+
 /* ---- the game's HUD ---- */
 
 static void key(KlyRuntime *rt, KlyKey k, bool down) {
@@ -277,6 +301,7 @@ const Shot docs_look_shots[] = {
     { "look-anim-graphs-greeter", shot_anim_graphs_greeter },
     { "look-cutscenes-cameras", shot_cutscenes_cameras },
     { "look-cutscenes-timeline-inspector", shot_timeline_inspector },
+    { "look-cutscenes-timeline-new", shot_timeline_new },
     { "look-hud-example", shot_hud },
     { "look-hud-before", shot_hud_before },
     { "look-hud-after", shot_hud_after },

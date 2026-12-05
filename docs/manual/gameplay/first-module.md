@@ -97,12 +97,14 @@ the crate floats half a metre up and down every two seconds. Walk Jac over
 with **W A S D** to look at it.
 
 ### Tune it
-Press **Shift+F5** to stop. Set **Height** to `1.5` and **Period** to `4` in
-the Inspector and play again: a slower, bigger bob. Values you set in the
-Inspector are saved with the zone when you press **Ctrl+S**.
+Select the crate and set **Height** to `1.5` and **Period** to `4` in the
+Inspector: the running game takes each value at once, and the crate bobs
+slower and bigger. Values you set in the Inspector are saved with the zone
+when you press **Ctrl+S**, whether or not the game is running.
 
 ### Change the code while it runs
-Play again, and in the Code panel change `0.5f * wave` to `wave`. Save. The
+With the game still running, change `0.5f * wave` to `wave` in the Code
+panel. Save. The
 game keeps running, and the crate moves twice as far from the next frame,
 without restarting. See [Hot reload](gameplay/hot-reload).
 :::
