@@ -131,7 +131,8 @@ KlyVec3 kly_sky_ambient(const KlySkyModel *m, KlyVec3 n) {
 
 /* ---- the model ---- */
 
-void kly_sky_model(const KlySkyDesc *d, KlySkyModel *m) {
+/* The model's sun, gradient, glow and ground (no clouds, no ambient). */
+static void sky_colours(const KlySkyDesc *d, KlySkyModel *m) {
     memset(m, 0, sizeof *m);
     KlyVec3 sun = kly_sky_sun_direction(d);
     float s = sun.y;
@@ -176,7 +177,12 @@ void kly_sky_model(const KlySkyDesc *d, KlySkyModel *m) {
     /* the ground below the horizon bounces sun and sky */
     KlyVec3 sky_avg = kly_v3_lerp(m->zenith, m->horizon, 0.55f);
     m->ground = kly_v3_mul(d->ground_albedo, madd(sky_avg, m->sun_radiance, fmaxf(s, 0.0f)));
+}
 
+/* Clouds, the ambient harmonics and the fog's colour of a model whose
+ * colours are set. */
+static void sky_finish(const KlySkyDesc *d, KlySkyModel *m) {
+    float cov = clampf(d->cloud_coverage, 0.0f, 1.0f);
     /* clouds: white on the sun side, sky-blue grey in their shadow */
     m->cloud_coverage = cov;
     m->cloud_scale = d->cloud_scale > 0 ? d->cloud_scale : 1.0f;
@@ -185,6 +191,7 @@ void kly_sky_model(const KlySkyDesc *d, KlySkyModel *m) {
     m->cloud_lit = madd(kly_v3_scale(kly_v3_lerp(m->zenith, m->horizon, 0.7f), 1.05f), m->sun_radiance, 0.5f);
     m->cloud_shade = madd(kly_v3_lerp(m->zenith, m->horizon, 0.65f), m->sun_radiance, 0.16f);
     m->cloud_mean = mean_cover(cov);
+    m->cloud_shadows = clampf(d->cloud_shadows, 0.0f, 1.0f);
 
     /* diffuse ambient: the sky projected on second-order harmonics over a
      * fixed equal-area grid, cosine-convolved (Ramamoorthi & Hanrahan) and
@@ -225,6 +232,176 @@ void kly_sky_model(const KlySkyDesc *d, KlySkyModel *m) {
     m->fog = fog;
 }
 
+void kly_sky_model(const KlySkyDesc *d, KlySkyModel *m) {
+    sky_colours(d, m);
+    sky_finish(d, m);
+}
+
+/* ---- celestial skies ---- */
+
+/* Light through the air mass of an elevation (sin s), as the model's sun:
+ * the transmittance and how far the body has sunk under the horizon. */
+static KlyVec3 air_transmittance(float s, float turb, float *up) {
+    float el_deg = asinf(clampf(s, -1.0f, 1.0f)) * (180.0f / KLY_PI);
+    float airmass = 1.0f / (fmaxf(s, 0.0f) + 0.50572f * powf(fmaxf(el_deg + 6.07995f, 0.5f), -1.6364f));
+    airmass = fminf(airmass, 40.0f);
+    KlyVec3 beta = kly_v3(0.040f + 0.010f * turb, 0.092f + 0.010f * turb, 0.215f + 0.011f * turb);
+    *up = smooth(-0.035f, 0.06f, s);
+    return v3exp(kly_v3_scale(beta, -airmass));
+}
+
+typedef struct CelLight {
+    KlyVec3 dir, color;
+    bool shadows;
+} CelLight;
+
+static void add_light(CelLight *v, uint32_t *n, uint32_t cap, KlyVec3 dir, KlyVec3 color, bool shadows) {
+    if (lum(color) < 1e-6f) return;
+    if (*n < cap) {
+        v[(*n)++] = (CelLight){ dir, color, shadows };
+        return;
+    }
+    /* full: replace the dimmest if brighter */
+    uint32_t k = 0;
+    for (uint32_t i = 1; i < cap; ++i)
+        if (lum(v[i].color) < lum(v[k].color)) k = i;
+    if (lum(color) > lum(v[k].color)) v[k] = (CelLight){ dir, color, shadows };
+}
+
+uint32_t kly_sky_celestial(const KlySkyDesc *base, const KlyCelestialDesc *cd, const KlyCelestialState *st, KlySkyModel *model,
+                           KlySkyCelestial *sky, KlyVec3 *sun_direction, KlyVec3 *sun_color, KlyRenderSun *suns) {
+    memset(sky, 0, sizeof *sky);
+    float turb = clampf(base->turbidity > 0 ? base->turbidity : 2.5f, 1.0f, 10.0f);
+    KlySkyDesc nd = *base;
+    nd.time_of_day = -1.0f;
+    nd.sun_direction = kly_v3(0, -1, 0);
+    KlySkyModel night;
+    sky_colours(&nd, &night);
+    KlyVec3 zenith = night.zenith, horizon = night.horizon, lit_ground = kly_v3(0, 0, 0);
+    KlySkyModel primary = night;
+    float primary_lum = 0;
+    CelLight lights[KLY_RENDER_MAX_SUNS + 1];
+    uint32_t nl = 0;
+    const float r_ref = 0.265f * KLY_DEG2RAD;
+    uint32_t used_suns = 0;
+    for (uint32_t i = 0; i < st->sun_count && i < st->body_count; ++i) {
+        const KlyCelestialBody *b = &st->bodies[i];
+        if (b->light <= 0 || used_suns >= 8) continue;
+        used_suns++;
+        KlySkyDesc sd = *base;
+        sd.time_of_day = -1.0f;
+        sd.sun_direction = b->direction;
+        sd.sun_tint = kly_v3_mul(base->sun_tint, b->color);
+        sd.sun_intensity = base->sun_intensity * b->light;
+        KlySkyModel mi;
+        sky_colours(&sd, &mi);
+        /* the sky this sun lights, by how much light it gives */
+        float w = sqrtf(fminf(b->light, 1.0f));
+        zenith = kly_v3_add(zenith, kly_v3_scale(kly_v3_mul(kly_v3_sub(mi.zenith, night.zenith), b->color), w));
+        horizon = kly_v3_add(horizon, kly_v3_scale(kly_v3_mul(kly_v3_sub(mi.horizon, night.horizon), b->color), w));
+        lit_ground = madd(lit_ground, mi.sun_radiance, fmaxf(b->direction.y, 0.0f));
+        if (lum(mi.sun_radiance) > primary_lum || i == 0) {
+            if (lum(mi.sun_radiance) >= primary_lum) {
+                primary = mi;
+                primary_lum = lum(mi.sun_radiance);
+            }
+        }
+        if (sky->body_count < KLY_SKY_MAX_BODIES && b->visible) {
+            KlySkyBody *o = &sky->bodies[sky->body_count++];
+            memset(o, 0, sizeof *o);
+            o->kind = KLY_SKY_BODY_SUN;
+            o->direction = b->direction;
+            o->angular_radius = fmaxf(b->angular_radius, 1e-5f);
+            float rr = r_ref / o->angular_radius;
+            o->color = kly_v3_scale(mi.sun_disc, rr * rr);
+            o->limb_darkening = b->limb_darkening;
+            o->corona = b->corona;
+            o->spots = b->spots;
+            o->seed = b->seed;
+            o->glow = mi.glow;
+            o->glow_g = mi.glow_g;
+            o->texture = o->shape = KLY_BINDLESS_NONE;
+        }
+        add_light(lights, &nl, KLY_RENDER_MAX_SUNS + 1, b->direction, mi.sun_radiance, b->shadows);
+    }
+    /* moons: lit by their lights, light the world by what they reflect */
+    float moon_sky = 0;
+    for (uint32_t i = st->sun_count; i < st->body_count; ++i) {
+        const KlyCelestialBody *b = &st->bodies[i];
+        if (!b->visible) continue;
+        float up;
+        KlyVec3 tr = air_transmittance(b->direction.y, turb, &up);
+        KlyVec3 att = kly_v3_scale(tr, up);
+        float cl = fmaxf(lum(b->color), 1e-4f);
+        KlyVec3 rad = kly_v3_scale(kly_v3_mul(kly_v3_scale(b->color, 1.0f / cl), att), 2.6f * b->light * base->sun_intensity);
+        add_light(lights, &nl, KLY_RENDER_MAX_SUNS + 1, b->direction, rad, true);
+        moon_sky += lum(rad);
+        if (sky->body_count >= KLY_SKY_MAX_BODIES) continue;
+        KlySkyBody *o = &sky->bodies[sky->body_count++];
+        memset(o, 0, sizeof *o);
+        o->kind = KLY_SKY_BODY_MOON;
+        o->direction = b->direction;
+        o->angular_radius = fmaxf(b->angular_radius, 1e-5f);
+        o->color = kly_v3_mul(b->color, att);
+        o->axis_x = b->axis_x;
+        o->axis_y = b->axis_y;
+        o->axis_z = b->axis_z;
+        o->light_direction = b->light_direction;
+        o->light_color = kly_v3_scale(b->light_color, 2.6f * base->sun_intensity);
+        o->light2_direction = b->light2_direction;
+        o->light2_color = kly_v3_scale(b->light2_color, 2.6f * base->sun_intensity);
+        o->texture = o->shape = KLY_BINDLESS_NONE;
+        o->maria = cd && b->index < KLY_CELESTIAL_MAX_MOONS ? cd->moons[b->index].maria : 0;
+        o->seed = b->seed;
+    }
+    /* moonlight brightens the night sky a little */
+    KlyVec3 moon_blue = kly_v3_scale(kly_v3(0.22f, 0.56f, 1.6f), 0.35f * fminf(moon_sky, 1.0f) * 0.6f);
+    zenith = kly_v3_add(zenith, kly_v3_mul(moon_blue, base->zenith_tint));
+    horizon = kly_v3_add(horizon, kly_v3_mul(kly_v3_scale(moon_blue, 0.8f), base->horizon_tint));
+
+    *model = primary;
+    model->zenith = zenith;
+    model->horizon = horizon;
+    model->sun_disc = kly_v3(0, 0, 0); /* the bodies draw the discs */
+    model->sun_cos = 1.0f;
+    KlyVec3 sky_avg = kly_v3_lerp(zenith, horizon, 0.55f);
+    model->ground = kly_v3_mul(base->ground_albedo, kly_v3_add(sky_avg, lit_ground));
+    KlySkyDesc fd = *base;
+    sky_finish(&fd, model);
+
+    /* the lights, brightest first */
+    for (uint32_t a = 1; a < nl; ++a) {
+        CelLight t = lights[a];
+        uint32_t b = a;
+        while (b > 0 && lum(lights[b - 1].color) < lum(t.color)) {
+            lights[b] = lights[b - 1];
+            --b;
+        }
+        lights[b] = t;
+    }
+    if (nl) {
+        *sun_direction = lights[0].dir;
+        *sun_color = lights[0].color;
+    } else {
+        *sun_direction = kly_v3(0, 1, 0);
+        *sun_color = kly_v3(0, 0, 0);
+    }
+    uint32_t ns = 0;
+    for (uint32_t i = 1; i < nl && ns < KLY_RENDER_MAX_SUNS; ++i) suns[ns++] = (KlyRenderSun){ lights[i].dir, lights[i].color, lights[i].shadows };
+
+    /* stars */
+    if (cd) {
+        sky->stars = cd->stars.kind;
+        sky->star_brightness = cd->stars.brightness;
+        sky->star_limit = cd->stars.magnitude_limit;
+        sky->star_density = cd->stars.density;
+        sky->twinkle = cd->stars.twinkle;
+        sky->star_seed = cd->stars.seed;
+    }
+    for (int k = 0; k < 3; ++k) sky->star_rotation[k] = st->star_rotation[k];
+    return ns;
+}
+
 /* ---- grading presets ---- */
 
 void kly_render_grade_identity(KlyRenderGrade *g) {
@@ -246,6 +423,7 @@ void kly_render_grade_default(KlyRenderGrade *g) {
 
 void kly_environment_default(KlyEnvironmentDesc *e) {
     memset(e, 0, sizeof *e);
+    kly_celestial_default(&e->celestial);
     kly_sky_desc_default(&e->sky);
     e->grading = true;
     kly_render_grade_default(&e->grade);
@@ -297,8 +475,11 @@ void kly_environment_read(const KlyKdlNode *env, KlyEnvironmentDesc *e) {
             s->cloud_scale = prop_f(cl, "scale", s->cloud_scale);
             s->cloud_speed = prop_f(cl, "speed", s->cloud_speed);
             s->cloud_direction = prop_f(cl, "direction", s->cloud_direction);
+            s->cloud_shadows = prop_f(cl, "shadows", s->cloud_shadows);
         }
     }
+    const KlyKdlNode *cel = kly_kdl_child(env, "celestial");
+    if (cel) kly_celestial_read(cel, &e->celestial);
     const KlyKdlNode *gr = kly_kdl_child(env, "grade");
     if (gr) {
         KlyRenderGrade *g = &e->grade;
@@ -368,6 +549,7 @@ KlyKdlNode *kly_environment_write(const KlyEnvironmentDesc *e, KlyKdlDoc *d, Kly
     put_f(d, cl, "scale", s->cloud_scale);
     put_f(d, cl, "speed", s->cloud_speed);
     put_f(d, cl, "direction", s->cloud_direction);
+    if (s->cloud_shadows > 0) put_f(d, cl, "shadows", s->cloud_shadows);
     const KlyRenderGrade *g = &e->grade;
     KlyKdlNode *gr = kly_kdl_add(d, env, "grade");
     kly_kdl_prop(d, gr, "preset", kly_kdl_str(d, "neutral")); /* every value follows */
@@ -381,5 +563,8 @@ KlyKdlNode *kly_environment_write(const KlyEnvironmentDesc *e, KlyKdlDoc *d, Kly
     put_v3(d, gr, "lift", g->lift);
     put_v3(d, gr, "gamma", g->gamma);
     put_v3(d, gr, "gain", g->gain);
+    KlyCelestialDesc dflt;
+    kly_celestial_default(&dflt);
+    if (e->celestial.enabled || memcmp(&dflt, &e->celestial, sizeof dflt) != 0) kly_celestial_write(&e->celestial, d, env);
     return env;
 }

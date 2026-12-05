@@ -3,6 +3,7 @@
 // inputs through the kly_shift module (kly_render_shift_shader_module) and
 // use vs_fullscreen below.
 import bindless;
+import render_common;
 
 struct ShiftPush {
     uint from_color, to_color, from_depth, to_depth;
@@ -85,4 +86,51 @@ float4 fs_composite(VsOut i) : SV_Target {
         return lerp(from_view(q), to_view(q), t);
     }
     return lerp(a, b, t);
+}
+
+// ---- motion of the composite (temporal upscaling) ----
+// Each pixel's motion vector (NDC, previous - current, as the views'
+// velocity) from the view it shows most: the destination's own motion
+// vectors where it drew them, else either view's depth reprojected with
+// the camera's last frame (the views share the camera, so the destination's
+// constants serve both). The effect's mask picks the view; a cross-fade
+// switches at the half-way point.
+
+struct ShiftVelocityPush {
+    uint from_depth, to_depth, to_velocity, view;
+    uint effect;
+    float t;
+    float2 center;
+    uint width, height, pad0, pad1;
+};
+[[vk::push_constant]] ConstantBuffer<ShiftVelocityPush> vp;
+
+float2 reproject(uint depth_tex, int2 px) {
+    float d = depth_tex == 0xffffffffu ? 1.0 : tex(depth_tex).Load(int3(px, 0)).r;
+    float2 ndc = (float2(px) + 0.5) / float2(vp.width, vp.height) * 2.0 - 1.0;
+    float4 w = mat_point(load_mat(vp.view, VIEW_INV_UNJIT_VP), float3(ndc, d));
+    float4 prev = mat_point(load_mat(vp.view, VIEW_PREV_VP), w.xyz / w.w);
+    if (prev.w <= 1e-6) return float2(0, 0);
+    return prev.xy / prev.w - ndc;
+}
+
+[shader("fragment")]
+float4 fs_velocity(VsOut i) : SV_Target {
+    int2 px = int2(i.pos.xy);
+    float t = saturate(vp.t);
+    bool to;
+    if (vp.effect == 1) {
+        to = hash12(uint2(px)) < t;
+    } else if (vp.effect == 2) {
+        float2 uv = (float2(px) + 0.5) / float2(vp.width, vp.height);
+        float2 d = max(abs(float2(0, 0) - vp.center), abs(float2(1, 1) - vp.center));
+        to = distance(uv, vp.center) < t * length(d);
+    } else {
+        to = t >= 0.5;
+    }
+    if (to && vp.to_velocity != 0xffffffffu) {
+        float2 mv = tex(vp.to_velocity).Load(int3(px, 0)).rg;
+        if (mv.x < 30000.0) return float4(mv, 0, 0);
+    }
+    return float4(reproject(to ? vp.to_depth : vp.from_depth, px), 0, 0);
 }

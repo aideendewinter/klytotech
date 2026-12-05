@@ -53,13 +53,15 @@ Choose **View > Build**. Along its top: the **Tileset** combo (the
 world's tileset, `interior`) with a pen button that opens it in the
 **Tileset** panel; **Auto** and **Manual**; the tools (hover for names:
 **Select (no tool)**, **Paint**, **Erase**, **Room**, **Line**, **Place**,
-**Remove**, **Eyedrop**, **Pin**, **Reroll**); **Level** (the tile row the
+**Remove**, **Eyedrop**, **Pin**, **Unpin**, **Reroll**); **Level** (the tile row the
 tools work on) and **Room height**. Below: the tile palette on the left,
 the solve status on the right.
 
 ### Set the room height
-Set **Room height** to `1`. The example's kit is made for one-storey
-rooms: one 4 m row of tiles is a whole storey, floor to ceiling.
+Set **Room height** to `1`: in the example's kit one 4 m row of tiles is
+a whole storey, floor to ceiling. A taller room (2 or more) gets an open
+floor, walls with the skirting on the lowest storey and the cornice on
+the top one, and its ceiling at the top.
 :::
 
 ## Build two rooms
@@ -150,15 +152,16 @@ caption: A tile placed against the rules is kept, and the conflict reported.
 Switch to **Manual** (*Manual mode never runs the solver*) to place tiles
 exactly with no automatic changes at all. Room, Line and Paint still
 record what you want, waiting as **Dirty cells** (outlined in the
-viewport). Press **Solve queued changes** to fill them in once, or switch
-back to **Auto**.
+viewport). Press **Solve queued changes** to fill them in once (one undo
+step, which puts the queue back), or switch back to **Auto**.
 
 ## Pin and reroll
 
 :::steps
 ### Pin a tile you like
 Click **Pin**, then a window wall the editor chose. Its outline turns
-blue: it is locked, and later changes leave it alone.
+blue: it is locked, and later changes leave it alone. **Unpin** unlocks
+a tile the same way.
 
 ### Reroll part of a room
 Click **Reroll** and drag a box over part of the first room. Its auto
@@ -211,12 +214,6 @@ The tileset file format and how tiles are chosen are in
 | *Tiles can't be edited in the cell (...)* | That cell can't hold tiles (outside the world's range). |
 | **Failed cells** above 0 | The tileset has no tile that fits there. Reroll the area, place a tile by hand, or add a tile that fits to the tileset. |
 | The tileset panel refuses a change with a message | The change would make the tileset invalid; the message says why. |
-
-:::note
-**There is no unpin tool.** To unlock a pinned tile, undo the pin, or
-place a tile over it by hand. **Solve queued changes** in Manual mode
-isn't an undo step: undoing afterwards undoes the edits before it.
-:::
 
 ## Next
 

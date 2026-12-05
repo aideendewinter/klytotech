@@ -119,6 +119,11 @@ typedef struct KlySceneMeshPart {
     const uint32_t *indices;
     uint32_t index_count;
     KlyVec4 color;
+    /* a base colour image (times `color`) the part maps with its uvs
+     * (width 0 = none), cut out where its alpha is below one half with
+     * `cutout` (foliage cards) */
+    KlyAtlasImage base;
+    bool cutout;
 } KlySceneMeshPart;
 
 /* Level 0 from instances (node space) and optional raw parts, or a parent
@@ -155,6 +160,11 @@ KlyRenderZone *kly_scene_upload(KlySceneAssets *a, KlyRenderer *r, const KlyScen
  * the renderer key to release or hand to kly_renderer_zone_adopt_textures
  * (0 when none was taken). Main thread. */
 uint32_t kly_scene_assets_texture(KlySceneAssets *a, KlyRenderer *r, uint64_t image, bool linear, uint64_t *key);
+/* A moon's shape for the sky (KlySkyBody.shape): its mesh asset's (a
+ * cooked model of db) or its seeded lumps (kly_celestial_shape_*), baked
+ * once and kept by the renderer; NONE for a plain sphere or a mesh that
+ * can't be loaded. Main thread. */
+uint32_t kly_sky_moon_shape(KlyRenderer *r, const KlyAssetDb *db, const KlyCelestialMoon *m);
 
 /* Rebuilds the shader-graph materials of an uploaded zone from the
  * library's current data (after kly_scene_assets_refresh_materials or an

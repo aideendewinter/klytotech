@@ -92,6 +92,8 @@ double stream_zone_distance(KlyWorld *w, KlyZoneKey zone, KlyDVec3 p) {
 
 /* ---- lifecycle ---- */
 
+const KlyStreamDesc *kly_stream_desc(const KlyStreamer *s) { return &s->desc; }
+
 KlyStreamer *kly_stream_create(const KlyStreamDesc *desc) {
     KLY_CHECK(desc && desc->project && desc->loader.read_zone);
     KlyStreamer *s = KLY_NEW(KlyStreamer);

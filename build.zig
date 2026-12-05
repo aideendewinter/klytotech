@@ -32,6 +32,7 @@ const version: []const u8 = zon.version;
 const modules = .{
     @import("engine/core/module.zig"),
     @import("engine/procgen/module.zig"),
+    @import("engine/celestial/module.zig"),
     @import("engine/ecs/module.zig"),
     @import("engine/world/module.zig"),
     @import("engine/stream/module.zig"),
@@ -638,6 +639,7 @@ const player_notices = .{
     .{ "freetype", "docs/FTL.TXT", "freetype-FTL.txt", "FreeType: used under the FreeType Project License (FTL)" },
     .{ "", "third_party/notices/msdfgen.txt", "msdfgen.txt", "msdfgen (ported to C in the text renderer): MIT (https://github.com/Chlumsky/msdfgen)" },
     .{ "", "third_party/notices/mingw-w64.txt", "mingw-w64.txt", "mingw-w64 runtime (Windows builds): ZPL-2.1 and others (https://www.mingw-w64.org)" },
+    .{ "", "third_party/notices/bsc5.txt", "bsc5.txt", "Yale Bright Star Catalogue, 5th revised edition (the sky's stars): public domain (http://tdc-www.harvard.edu/catalogs/bsc5.html)" },
 };
 
 fn noticePath(b: *std.Build, comptime dep: []const u8, comptime file: []const u8) std.Build.LazyPath {

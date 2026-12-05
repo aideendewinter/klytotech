@@ -67,7 +67,7 @@ typedef struct FxPass {
     KlyRgBuffer view_buf;
     uint32_t buf_slot;      /* 0: bufs[0] goes to src, 1: to aux */
     uint32_t groups[3];     /* compute dispatch; 0 = fullscreen triangle */
-    bool clear_first;       /* compute: zero bufs[0] before dispatching */
+    bool clear_first;       /* compute: zero bufs[0] (bufs[1] when there is no bufs[0]) before dispatching */
 } FxPass;
 
 static uint32_t tex_index(KlyRhi *rhi, const KlyRgContext *ctx, KlyRgTexture t) {
@@ -92,7 +92,7 @@ static void exec_fx(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
     pc.out_buf = buf_index(rhi, ctx, d->bufs[1]);
     pc.view = buf_index(rhi, ctx, d->view_buf);
     if (d->clear_first) {
-        kly_cmd_fill_buffer(cmd, kly_rg_get_buffer(ctx, d->bufs[0]), 0, UINT64_MAX, 0);
+        kly_cmd_fill_buffer(cmd, kly_rg_get_buffer(ctx, d->bufs[0].id ? d->bufs[0] : d->bufs[1]), 0, UINT64_MAX, 0);
         KlyBarrier b = { .before = KLY_RHI_ACCESS_TRANSFER_WRITE, .after = KLY_RHI_ACCESS_COMPUTE_READ | KLY_RHI_ACCESS_COMPUTE_WRITE };
         kly_cmd_barriers(cmd, &b, 1);
     }
@@ -191,15 +191,17 @@ void render_add_fog_apply(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture hdr, K
 
 /* ---- Auto exposure ---------------------------------------------------------------------------------- */
 
-void render_add_exposure(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture hdr, uint32_t width, uint32_t height,
-                         KlyRgBuffer state, float dt) {
+void render_add_exposure(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture hdr, KlyRgTexture depth, uint32_t width,
+                         uint32_t height, KlyRgBuffer state, float dt) {
     KlyRgBuffer hist = kly_rg_buffer(g, "exposure histogram", &(KlyRgBufferDesc){ RENDER_EXPOSURE_BINS * 4 });
-    /* every second pixel each way: 16x16 threads cover 32x32 pixels */
-    FxPass h = { .pipeline = r->exposure_histogram, .tex = { hdr }, .bufs = { hist }, .buf_slot = 1,
+    /* every second pixel each way: 16x16 threads cover 32x32 pixels; the
+     * depth weights them (the sky barely counts, the centre most) */
+    FxPass h = { .pipeline = r->exposure_histogram, .tex = { hdr, depth }, .bufs = { { 0 }, hist },
                  .groups = { (width + 31) / 32, (height + 31) / 32, 1 }, .clear_first = true };
     texel(h.push.src_texel, width, height);
     KlyRgPass p = kly_rg_add_pass(g, "exposure histogram", KLY_QUEUE_COMPUTE, exec_fx, &h, sizeof h);
     kly_rg_use_texture(g, p, hdr, KLY_RHI_ACCESS_COMPUTE_READ);
+    if (depth.id) kly_rg_use_texture(g, p, depth, KLY_RHI_ACCESS_COMPUTE_READ);
     kly_rg_use_buffer(g, p, hist, KLY_RHI_ACCESS_TRANSFER_WRITE | KLY_RHI_ACCESS_COMPUTE_READ | KLY_RHI_ACCESS_COMPUTE_WRITE);
     /* p0 = seconds to adapt over (< 0: snap), p1 / p2 = adaptation rates
      * towards a brighter / darker exposure (eyes open up slower) */

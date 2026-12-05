@@ -12,9 +12,12 @@
 
 typedef struct Slot {
     KlyTexture tex;
+    KlyTexture depth;        /* linear views with motion: the view's depth (R32F) */
+    KlyFormat format;        /* of tex: the colour format, or linear HDR */
     uint32_t width, height;
     bool written;            /* holds a rendered image */
-    KlyRgTexture rg;         /* imported this frame (0 = not yet) */
+    bool depth_written;      /* depth holds the image's depth */
+    KlyRgTexture rg, rg_depth; /* imported this frame (0 = not yet) */
     int32_t origin[2];       /* mapping of the image it holds */
     float scale;
 } Slot;
@@ -26,6 +29,11 @@ typedef struct Candidate {
     bool extruded;
     KlyVec4 clip[8];
 } Candidate;
+
+/* Per planned view in the surfaces buffer: its 8 clip-space corners, then
+ * (portals into the main view, with motion) the columns of the matrix
+ * from its view's NDC and depth to the main camera's last-frame clip space. */
+#define PLAN_STRIDE 12u
 
 /* A camera planning happens from: the real one or a virtual one. */
 typedef struct Ctx {
@@ -46,6 +54,9 @@ struct KlyPortalRenderer {
     KlyPortalRendererDesc desc;
     KlyFormat color_format, depth_format;
     KlyPipeline composite, blit;
+    /* linear views (temporal upscaling): composite and blit in HDR, the
+     * blit with the view's depth, and the portals' motion vectors */
+    KlyPipeline composite_hdr, blit_hdr, blit_motion, velocity;
     KlySampler sampler;
     KlyBuffer surfaces[KLY_MAX_FRAMES_IN_FLIGHT]; /* persistently mapped, one per frame slot */
     KlyPortalBudget budget;
@@ -91,9 +102,24 @@ KlyPortalRenderer *kly_portal_renderer_create(KlyRhi *rhi, KlyRenderer *r, const
     pr->sampler = kly_rhi_sampler_create(rhi, &(KlySamplerDesc){ .address_u = KLY_ADDRESS_CLAMP,
                                                                   .address_v = KLY_ADDRESS_CLAMP,
                                                                   .address_w = KLY_ADDRESS_CLAMP, .name = "portal" });
-    bool ok = pr->composite.id && pr->blit.id && pr->sampler.id;
+    pr->composite_hdr = kly_rhi_graphics_pipeline_create(rhi, &(KlyGraphicsPipelineDesc){
+        .vs = kly_shader_embedded("portal.vs_composite"), .fs = kly_shader_embedded("portal.fs_composite"),
+        .cull = KLY_CULL_NONE, .depth_compare = KLY_COMPARE_LESS_EQUAL, .depth_format = pr->depth_format,
+        .color_count = 1, .color_formats = { KLY_RENDER_HDR_FORMAT }, .name = "portal composite (linear)" });
+    pr->blit_hdr = kly_rhi_graphics_pipeline_create(rhi, &(KlyGraphicsPipelineDesc){
+        .vs = kly_shader_embedded("portal.vs_blit"), .fs = kly_shader_embedded("portal.fs_blit"),
+        .color_count = 1, .color_formats = { KLY_RENDER_HDR_FORMAT }, .name = "portal blit (linear)" });
+    pr->blit_motion = kly_rhi_graphics_pipeline_create(rhi, &(KlyGraphicsPipelineDesc){
+        .vs = kly_shader_embedded("portal.vs_blit"), .fs = kly_shader_embedded("portal.fs_blit_depth"),
+        .color_count = 2, .color_formats = { KLY_RENDER_HDR_FORMAT, KLY_FORMAT_R32_FLOAT }, .name = "portal blit (motion)" });
+    pr->velocity = kly_rhi_graphics_pipeline_create(rhi, &(KlyGraphicsPipelineDesc){
+        .vs = kly_shader_embedded("portal.vs_composite"), .fs = kly_shader_embedded("portal.fs_velocity"),
+        .cull = KLY_CULL_NONE, .depth_compare = KLY_COMPARE_LESS_EQUAL, .depth_format = pr->depth_format,
+        .color_count = 1, .color_formats = { KLY_FORMAT_RG16_FLOAT }, .name = "portal velocity" });
+    bool ok = pr->composite.id && pr->blit.id && pr->sampler.id && pr->composite_hdr.id && pr->blit_hdr.id && pr->blit_motion.id &&
+              pr->velocity.id;
     for (uint32_t i = 0; i < KLY_MAX_FRAMES_IN_FLIGHT; ++i) {
-        pr->surfaces[i] = kly_rhi_buffer_create(rhi, &(KlyBufferDesc){ .size = KLY_PORTAL_MAX_PLAN * 8 * sizeof(KlyVec4),
+        pr->surfaces[i] = kly_rhi_buffer_create(rhi, &(KlyBufferDesc){ .size = KLY_PORTAL_MAX_PLAN * PLAN_STRIDE * sizeof(KlyVec4),
                                                                        .usage = KLY_BUFFER_STORAGE, .memory = KLY_MEMORY_UPLOAD,
                                                                        .name = "portal surfaces" });
         ok = ok && pr->surfaces[i].id;
@@ -109,9 +135,16 @@ KlyPortalRenderer *kly_portal_renderer_create(KlyRhi *rhi, KlyRenderer *r, const
 void kly_portal_renderer_destroy(KlyPortalRenderer *pr) {
     if (!pr) return;
     if (pr->rhi) {
-        kly_vec_foreach(Slot, s, &pr->slots) if (s->tex.id) kly_rhi_texture_destroy(pr->rhi, s->tex);
+        kly_vec_foreach(Slot, s, &pr->slots) {
+            if (s->tex.id) kly_rhi_texture_destroy(pr->rhi, s->tex);
+            if (s->depth.id) kly_rhi_texture_destroy(pr->rhi, s->depth);
+        }
         kly_rhi_pipeline_destroy(pr->rhi, pr->composite);
         kly_rhi_pipeline_destroy(pr->rhi, pr->blit);
+        kly_rhi_pipeline_destroy(pr->rhi, pr->composite_hdr);
+        kly_rhi_pipeline_destroy(pr->rhi, pr->blit_hdr);
+        kly_rhi_pipeline_destroy(pr->rhi, pr->blit_motion);
+        kly_rhi_pipeline_destroy(pr->rhi, pr->velocity);
         kly_rhi_sampler_destroy(pr->rhi, pr->sampler);
         for (uint32_t i = 0; i < KLY_MAX_FRAMES_IN_FLIGHT; ++i) kly_rhi_buffer_destroy(pr->rhi, pr->surfaces[i]);
     }
@@ -330,23 +363,26 @@ uint32_t kly_portal_plan(KlyPortalRenderer *pr, const KlyPortalSurface *surfaces
 /* ---- graph ----------------------------------------------------------------------------- */
 
 typedef struct CompositePush {
-    uint32_t verts, first, box, texture, sampler, pad0;
+    uint32_t verts, first, box, texture, sampler;
+    uint32_t depth; /* the velocity pass: the slot's depth */
     float origin[2], uv_scale[2];
-    uint32_t pad1, pad2;
+    float screen[2]; /* the velocity pass: the target's size */
     float color[4];
 } CompositePush;
 _Static_assert(sizeof(CompositePush) == 64, "layout shared with shaders/portal.slang");
 
 typedef struct CompositeData {
     KlyPortalRenderer *pr;
+    KlyPipeline pipeline;
     KlyRgBuffer surfaces;
-    KlyRgTexture target;
+    KlyRgTexture target, depth;
     CompositePush push;
 } CompositeData;
 
 typedef struct BlitData {
     KlyPortalRenderer *pr;
-    KlyRgTexture src;
+    KlyPipeline pipeline;
+    KlyRgTexture src, depth;
 } BlitData;
 
 static void exec_composite(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
@@ -355,50 +391,82 @@ static void exec_composite(KlyCmd *cmd, const KlyRgContext *ctx, const void *dat
     CompositePush pc = d->push;
     pc.verts = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->surfaces));
     pc.texture = d->target.id ? kly_rhi_texture_bindless(rhi, kly_rg_get_texture(ctx, d->target)) : KLY_BINDLESS_NONE;
+    pc.depth = d->depth.id ? kly_rhi_texture_bindless(rhi, kly_rg_get_texture(ctx, d->depth)) : KLY_BINDLESS_NONE;
     pc.sampler = kly_rhi_sampler_bindless(rhi, d->pr->sampler);
-    kly_cmd_bind_pipeline(cmd, d->pr->composite);
+    kly_cmd_bind_pipeline(cmd, d->pipeline);
     kly_cmd_push_constants(cmd, &pc, sizeof pc, 0);
     kly_cmd_draw(cmd, pc.box ? 30 : 6, 1, 0, 0);
 }
 
 static void exec_blit(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
     const BlitData *d = data;
-    uint32_t src = kly_rhi_texture_bindless(kly_rg_rhi(ctx), kly_rg_get_texture(ctx, d->src));
-    kly_cmd_bind_pipeline(cmd, d->pr->blit);
-    kly_cmd_push_constants(cmd, &src, sizeof src, 0);
+    KlyRhi *rhi = kly_rg_rhi(ctx);
+    uint32_t src[2] = { kly_rhi_texture_bindless(rhi, kly_rg_get_texture(ctx, d->src)),
+                        d->depth.id ? kly_rhi_texture_bindless(rhi, kly_rg_get_texture(ctx, d->depth)) : KLY_BINDLESS_NONE };
+    kly_cmd_bind_pipeline(cmd, d->pipeline);
+    kly_cmd_push_constants(cmd, src, sizeof src, 0);
     kly_cmd_draw(cmd, 3, 1, 0, 0);
 }
 
 static KlyRgTexture slot_import(KlyRenderGraph *g, KlyPortalRenderer *pr, uint32_t s) {
     Slot *sl = &pr->slots.data[s];
     if (!sl->rg.id) {
-        KlyRgTextureDesc d = { .format = pr->color_format, .width = sl->width, .height = sl->height };
+        KlyRgTextureDesc d = { .format = sl->format, .width = sl->width, .height = sl->height };
         sl->rg = kly_rg_import_texture(g, "portal target", sl->tex, &d, sl->written ? KLY_RHI_ACCESS_SHADER_READ : KLY_RHI_ACCESS_NONE,
                                        KLY_RHI_ACCESS_SHADER_READ);
     }
     return sl->rg;
 }
 
-/* (Re)creates a slot's texture when the pool sized it anew. */
-static void slot_prepare(KlyPortalRenderer *pr, uint32_t s) {
+static KlyRgTexture slot_import_depth(KlyRenderGraph *g, KlyPortalRenderer *pr, uint32_t s) {
+    (void)pr;
+    Slot *sl = &pr->slots.data[s];
+    if (!sl->rg_depth.id && sl->depth.id) {
+        KlyRgTextureDesc d = { .format = KLY_FORMAT_R32_FLOAT, .width = sl->width, .height = sl->height };
+        sl->rg_depth = kly_rg_import_texture(g, "portal depth", sl->depth, &d,
+                                             sl->depth_written ? KLY_RHI_ACCESS_SHADER_READ : KLY_RHI_ACCESS_NONE,
+                                             KLY_RHI_ACCESS_SHADER_READ);
+    }
+    return sl->rg_depth;
+}
+
+/* (Re)creates a slot's textures when the pool sized it anew or the views
+ * turned linear (or back); `motion`: with a depth copy. */
+static void slot_prepare(KlyPortalRenderer *pr, uint32_t s, bool linear, bool motion) {
     while (pr->slots.len <= s) kly_vec_push(&pr->slots, (Slot){ 0 });
     const KlyPortalSlot *ps = &pr->pool.slots.data[s];
     Slot *sl = &pr->slots.data[s];
-    if (sl->tex.id && sl->width == ps->width && sl->height == ps->height) return;
-    if (sl->tex.id) kly_rhi_texture_destroy(pr->rhi, sl->tex);
-    sl->tex = kly_rhi_texture_create(pr->rhi, &(KlyTextureDesc){ .format = pr->color_format, .width = ps->width,
-                                                                 .height = ps->height,
-                                                                 .usage = KLY_TEXTURE_SAMPLED | KLY_TEXTURE_COLOR_TARGET,
-                                                                 .name = "portal target" });
+    KlyFormat format = linear ? KLY_RENDER_HDR_FORMAT : pr->color_format;
+    bool sized = sl->width == ps->width && sl->height == ps->height;
+    if (!sized || sl->format != format || !sl->tex.id) {
+        if (sl->tex.id) kly_rhi_texture_destroy(pr->rhi, sl->tex);
+        sl->tex = kly_rhi_texture_create(pr->rhi, &(KlyTextureDesc){ .format = format, .width = ps->width, .height = ps->height,
+                                                                     .usage = KLY_TEXTURE_SAMPLED | KLY_TEXTURE_COLOR_TARGET,
+                                                                     .name = "portal target" });
+        sl->format = format;
+        sl->written = false;
+    }
+    if (sl->depth.id && (!sized || !motion)) {
+        kly_rhi_texture_destroy(pr->rhi, sl->depth);
+        sl->depth = (KlyTexture){ 0 };
+    }
+    if (motion && !sl->depth.id) {
+        sl->depth = kly_rhi_texture_create(pr->rhi, &(KlyTextureDesc){ .format = KLY_FORMAT_R32_FLOAT, .width = ps->width,
+                                                                       .height = ps->height,
+                                                                       .usage = KLY_TEXTURE_SAMPLED | KLY_TEXTURE_COLOR_TARGET,
+                                                                       .name = "portal depth" });
+        sl->depth_written = false;
+    }
     sl->width = ps->width;
     sl->height = ps->height;
-    sl->written = false;
 }
 
 typedef struct Emit {
     KlyRenderGraph *g;
     KlyPortalRenderer *pr;
     KlyRgBuffer surfaces;
+    bool linear;            /* the main colour is linear HDR: so are the portal views */
+    KlyRgTexture velocity;  /* the main view's motion vectors (portals write theirs), 0 = none */
 } Emit;
 
 static void emit_children(Emit *e, uint32_t parent, KlyRgTexture color, KlyRgTexture depth);
@@ -406,8 +474,8 @@ static void emit_children(Emit *e, uint32_t parent, KlyRgTexture color, KlyRgTex
 static void emit_composite(Emit *e, uint32_t i, KlyRgTexture color, KlyRgTexture depth) {
     KlyPortalRenderer *pr = e->pr;
     KlyPortalView *v = &pr->plan[i];
-    CompositeData d = { .pr = pr, .surfaces = e->surfaces };
-    d.push.first = i * 8;
+    CompositeData d = { .pr = pr, .pipeline = e->linear ? pr->composite_hdr : pr->composite, .surfaces = e->surfaces };
+    d.push.first = i * PLAN_STRIDE;
     d.push.box = v->extruded;
     memcpy(d.push.color, &pr->desc.fallback_color, sizeof d.push.color);
     uint32_t s = pr->plan_slot[i];
@@ -424,6 +492,24 @@ static void emit_composite(Emit *e, uint32_t i, KlyRgTexture color, KlyRgTexture
     if (d.target.id) kly_rg_use_texture(e->g, p, d.target, KLY_RHI_ACCESS_SHADER_READ);
     kly_rg_color(e->g, p, 0, color, KLY_LOAD_LOAD, NULL);
     if (depth.id) kly_rg_depth(e->g, p, depth, KLY_LOAD_LOAD, 0, false);
+    /* into the main view: the motion seen through the portal (rendered this
+     * frame; a previous frame's image keeps the surface's own) */
+    if (e->velocity.id && v->parent == UINT32_MAX && v->decision == KLY_PORTAL_RENDER && d.target.id && depth.id &&
+        pr->slots.data[s].depth_written) {
+        const KlyRgTextureDesc *vd = kly_rg_texture_desc(e->g, e->velocity);
+        CompositeData m = d;
+        m.pipeline = pr->velocity;
+        m.target = (KlyRgTexture){ 0 };
+        m.depth = slot_import_depth(e->g, pr, s);
+        m.push.screen[0] = (float)vd->width;
+        m.push.screen[1] = (float)vd->height;
+        vd = NULL;
+        KlyRgPass mp = kly_rg_add_pass(e->g, "portal velocity", KLY_QUEUE_GRAPHICS, exec_composite, &m, sizeof m);
+        kly_rg_use_buffer(e->g, mp, e->surfaces, KLY_RHI_ACCESS_SHADER_READ);
+        kly_rg_use_texture(e->g, mp, m.depth, KLY_RHI_ACCESS_SHADER_READ);
+        kly_rg_color(e->g, mp, 0, e->velocity, KLY_LOAD_LOAD, NULL);
+        kly_rg_depth(e->g, mp, depth, KLY_LOAD_LOAD, 0, false);
+    }
 }
 
 static void emit_view(Emit *e, uint32_t i) {
@@ -439,19 +525,26 @@ static void emit_view(Emit *e, uint32_t i) {
     rv.proj = v->proj;
     rv.width = v->width;
     rv.height = v->height;
+    if (e->linear) rv.flags |= KLY_VIEW_LINEAR;
     char scope[32];
     snprintf(scope, sizeof scope, "portal%u", i);
     KlyViewOutputs vo = kly_render_add_view(e->g, pr->r, &rv, scope);
     emit_children(e, i, vo.color, vo.depth);
     uint32_t s = pr->plan_slot[i];
-    slot_prepare(pr, s);
+    bool motion = e->velocity.id && v->parent == UINT32_MAX && vo.linear;
+    slot_prepare(pr, s, vo.linear, motion);
     Slot *sl = &pr->slots.data[s];
     KlyRgTexture dst = slot_import(e->g, pr, s);
-    BlitData bd = { pr, vo.color };
+    KlyRgTexture dst_depth = motion ? slot_import_depth(e->g, pr, s) : (KlyRgTexture){ 0 };
+    BlitData bd = { pr, dst_depth.id ? pr->blit_motion : vo.linear ? pr->blit_hdr : pr->blit, vo.color,
+                    dst_depth.id ? vo.depth : (KlyRgTexture){ 0 } };
     KlyRgPass p = kly_rg_add_pass(e->g, "portal blit", KLY_QUEUE_GRAPHICS, exec_blit, &bd, sizeof bd);
     kly_rg_use_texture(e->g, p, vo.color, KLY_RHI_ACCESS_SHADER_READ);
+    if (bd.depth.id) kly_rg_use_texture(e->g, p, vo.depth, KLY_RHI_ACCESS_SHADER_READ);
     kly_rg_color(e->g, p, 0, dst, KLY_LOAD_DONT_CARE, NULL);
+    if (dst_depth.id) kly_rg_color(e->g, p, 1, dst_depth, KLY_LOAD_DONT_CARE, NULL);
     sl->written = true;
+    sl->depth_written = dst_depth.id != 0;
     sl->origin[0] = v->origin[0];
     sl->origin[1] = v->origin[1];
     sl->scale = v->scale;
@@ -469,19 +562,37 @@ KlyRgTexture kly_portal_render(KlyRenderGraph *g, KlyPortalRenderer *pr, const K
                                uint32_t count, const KlyPortalCamera *cam, KlyRgTexture color, KlyRgTexture depth) {
     KLY_CHECK(pr->rhi);
     uint32_t n = kly_portal_plan(pr, surfaces, count, cam);
-    kly_vec_foreach(Slot, s, &pr->slots) s->rg = (KlyRgTexture){ 0 };
+    kly_vec_foreach(Slot, s, &pr->slots) s->rg = s->rg_depth = (KlyRgTexture){ 0 };
     if (!n) return color;
+    /* linear HDR main colour (temporal upscaling): the portal views too */
+    const KlyRgTextureDesc *cd = kly_rg_texture_desc(g, color);
+    bool linear = cd && cd->format == KLY_RENDER_HDR_FORMAT;
+    cd = NULL;
+    KlyRgTexture velocity = linear ? cam->velocity : (KlyRgTexture){ 0 };
     /* Render slots need textures before any view samples them. */
     for (uint32_t i = 0; i < n; ++i)
-        if (pr->plan[i].decision == KLY_PORTAL_RENDER) slot_prepare(pr, pr->plan_slot[i]);
+        if (pr->plan[i].decision == KLY_PORTAL_RENDER)
+            slot_prepare(pr, pr->plan_slot[i], linear, velocity.id && pr->plan[i].parent == UINT32_MAX);
     /* Surface corners go through this frame slot's mapped buffer: the slot's
      * previous GPU use finished at kly_rhi_frame_begin. */
     KlyBuffer sb = pr->surfaces[kly_rhi_frame_slot(pr->rhi)];
     KlyVec4 *dst = kly_rhi_buffer_map(pr->rhi, sb);
-    for (uint32_t i = 0; i < n; ++i) memcpy(&dst[i * 8], pr->plan[i].clip_corners, sizeof pr->plan[i].clip_corners);
-    KlyRgBuffer surf = kly_rg_import_buffer(g, "portal surfaces", sb, KLY_PORTAL_MAX_PLAN * 8 * sizeof(KlyVec4),
+    /* the main camera's view (rotation only, camera-relative) */
+    KlyMat4 inv_main = kly_mat4_inverse(view_of(cam->rot));
+    for (uint32_t i = 0; i < n; ++i) {
+        const KlyPortalView *v = &pr->plan[i];
+        memcpy(&dst[i * PLAN_STRIDE], v->clip_corners, sizeof v->clip_corners);
+        if (!velocity.id || v->parent != UINT32_MAX || v->decision != KLY_PORTAL_RENDER) continue;
+        /* the portal view's NDC and depth -> its camera-relative space ->
+         * the main camera's (the virtual camera sees what the main one
+         * sees through the portal) -> the main camera's last frame */
+        KlyMat4 m = kly_mat4_mul(kly_mat4_mul(cam->prev_view_proj, kly_mat4_mul(inv_main, v->view)),
+                                 kly_mat4_inverse(kly_mat4_mul(v->proj, v->view)));
+        memcpy(&dst[i * PLAN_STRIDE + 8], m.m, sizeof m.m);
+    }
+    KlyRgBuffer surf = kly_rg_import_buffer(g, "portal surfaces", sb, KLY_PORTAL_MAX_PLAN * PLAN_STRIDE * sizeof(KlyVec4),
                                             KLY_RHI_ACCESS_HOST_WRITE, KLY_RHI_ACCESS_NONE);
-    Emit e = { g, pr, surf };
+    Emit e = { g, pr, surf, linear, velocity };
     emit_children(&e, UINT32_MAX, color, depth);
     uint32_t targets = 0;
     kly_vec_foreach(Slot, s, &pr->slots) targets += s->tex.id != 0;

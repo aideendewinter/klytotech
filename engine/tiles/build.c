@@ -205,6 +205,10 @@ struct KlyTileBuild {
     KlyVec(KlyTileConflict) conflicts;
     KlyTileSolveStats stats;
     uint32_t tag_wall, tag_doorway, tag_floor, tag_ceiling, tag_air, tag_outside, tag_line;
+    /* rooms over one storey tall: the walls' storeys, the floor under an
+     * open storey and the bottom storey's doorway (each the plain tag when
+     * the tileset doesn't name it) */
+    uint32_t tag_wall_lower, tag_wall_middle, tag_wall_upper, tag_floor_open, tag_doorway_lower;
 };
 
 static inline uint64_t pack_intent(KlyTileIntent i) {
@@ -223,6 +227,14 @@ static uint32_t tag_bit(const KlyTileset *ts, const char *name, const char *dflt
     return kly_tileset_tag_bit(ts, name ? name : dflt);
 }
 
+/* "<tag><suffix>" when the tileset has it, else the plain tag. */
+static uint32_t storey_bit(const KlyTileset *ts, const char *name, const char *dflt, const char *suffix, uint32_t plain) {
+    char n[96];
+    snprintf(n, sizeof n, "%s%s", name ? name : dflt, suffix);
+    uint32_t bit = kly_tileset_tag_bit(ts, n);
+    return bit ? bit : plain;
+}
+
 KlyTileBuild *kly_tile_build_create(const KlyTileBuildDesc *desc) {
     KLY_CHECK(desc->ts && desc->ts->compiled && desc->grid);
     KlyTileBuild *b = KLY_NEW(KlyTileBuild);
@@ -239,6 +251,11 @@ KlyTileBuild *kly_tile_build_create(const KlyTileBuildDesc *desc) {
     b->tag_air = tag_bit(b->ts, desc->tag_air, "air");
     b->tag_outside = tag_bit(b->ts, desc->tag_outside, "outside");
     b->tag_line = tag_bit(b->ts, desc->tag_line, "line");
+    b->tag_wall_lower = storey_bit(b->ts, desc->tag_wall, "wall", "-lower", b->tag_wall);
+    b->tag_wall_middle = storey_bit(b->ts, desc->tag_wall, "wall", "-middle", b->tag_wall);
+    b->tag_wall_upper = storey_bit(b->ts, desc->tag_wall, "wall", "-upper", b->tag_wall);
+    b->tag_floor_open = storey_bit(b->ts, desc->tag_floor, "floor", "-open", b->tag_floor);
+    b->tag_doorway_lower = storey_bit(b->ts, desc->tag_doorway, "doorway", "-lower", b->tag_doorway);
     return b;
 }
 
@@ -421,6 +438,25 @@ static int cand_cmp(const void *pa, const void *pb) {
     return 0;
 }
 
+/* A wall cell's tag: the plain wall in one-storey rooms; in taller rooms
+ * the storey it is in (lower, middle, upper) of the rooms its ring belongs
+ * to (bands where any of them has its floor or ceiling). */
+static uint32_t wall_storey(const KlyTileBuild *b, const Room *rooms, uint32_t nr, int32_t x, int32_t y, int32_t z) {
+    bool any = false, foot = false, head = false;
+    for (uint32_t r = 0; r < nr; ++r) {
+        KlyCellBox rb = rooms[r].box;
+        if (!kly_cell_box_contains(rb, x, y, z)) continue;
+        bool edge = x == rb.min[0] || x == rb.max[0] - 1 || z == rb.min[2] || z == rb.max[2] - 1;
+        if (!edge) continue;
+        any = true;
+        if (rb.max[1] - rb.min[1] <= 1) return b->tag_wall;
+        foot = foot || y == rb.min[1];
+        head = head || y == rb.max[1] - 1;
+    }
+    if (!any || (foot && head)) return b->tag_wall;
+    return foot ? b->tag_wall_lower : head ? b->tag_wall_upper : b->tag_wall_middle;
+}
+
 /* Recomputes the room-derived intents from the room list. With mark, every
  * cell whose intent changed becomes dirty. */
 static void rooms_rebuild(KlyTileBuild *b, bool mark) {
@@ -557,9 +593,11 @@ static void rooms_rebuild(KlyTileBuild *b, bool mark) {
                     KlyTileIntent in = { 0 };
                     if (g.role[i] == ROLE_INTERIOR) {
                         KlyCellBox rb = b->rooms.data[g.room[i]].box;
-                        in.tags = y == rb.min[1] ? b->tag_floor : (y == rb.max[1] - 1 ? b->tag_ceiling : b->tag_air);
+                        bool tall = rb.max[1] - rb.min[1] > 1;
+                        in.tags = y == rb.min[1] ? (tall ? b->tag_floor_open : b->tag_floor)
+                                                 : (y == rb.max[1] - 1 ? b->tag_ceiling : b->tag_air);
                     } else if (g.role[i] == ROLE_SHELL) {
-                        in.tags = b->tag_wall;
+                        in.tags = wall_storey(b, b->rooms.data, nr, x, y, z);
                         in.connects = g.conn[i];
                         in.flags |= KLY_INTENT_HAS_CONNECTS;
                         for (int32_t dz = -1; dz <= 1; ++dz)
@@ -582,7 +620,15 @@ static void rooms_rebuild(KlyTileBuild *b, bool mark) {
             KlyIVec3 p = cands.data[c].cell;
             uint64_t *v = kly_cell_map_get_ptr(&nw, kly_iv3(p.x, p.y, p.z));
             KlyTileIntent in = unpack_intent(*v);
-            in.tags = b->tag_doorway;
+            bool tall = false;
+            for (uint32_t r = 0; r < nr; ++r) {
+                KlyCellBox rb = b->rooms.data[r].box;
+                if (kly_cell_box_contains(rb, p.x, p.y, p.z) && rb.max[1] - rb.min[1] > 1) tall = true;
+            }
+            /* a doorway joins two rooms' floors: in a wall of a taller room
+             * it is that wall's lower storey */
+            tall = tall || wall_storey(b, b->rooms.data, nr, p.x, p.y, p.z) != b->tag_wall;
+            in.tags = tall ? b->tag_doorway_lower : b->tag_doorway;
             *v = pack_intent(in);
             kly_vec_push(&b->doors, p);
         }
@@ -1286,6 +1332,39 @@ static void apply_changes(KlyTileBuild *b, const KlyTileChanges *c, bool undo) {
 
 void kly_tile_changes_undo(KlyTileBuild *b, const KlyTileChanges *c) { apply_changes(b, c, true); }
 void kly_tile_changes_redo(KlyTileBuild *b, const KlyTileChanges *c) { apply_changes(b, c, false); }
+
+void kly_tile_build_queue_get(KlyTileBuild *b, KlyTileQueue *out) {
+    finish_pending(b, NULL);
+    memset(out, 0, sizeof *out);
+    for (uint32_t i = 0; i < b->dirty.cells.count; ++i) {
+        KlyIVec3 c = b->dirty.cells.keys[i];
+        kly_tile_dirty_add_flags(&out->dirty, c.x, c.y, c.z, (uint32_t)b->dirty.cells.values[i]);
+    }
+    kly_vec_foreach(Reroll, r, &b->rerolls) {
+        kly_vec_push(&out->reroll_boxes, r->box);
+        kly_vec_push(&out->reroll_seeds, r->seed);
+    }
+}
+
+void kly_tile_build_queue_set(KlyTileBuild *b, const KlyTileQueue *q, bool replace) {
+    finish_pending(b, NULL);
+    if (replace) {
+        kly_tile_dirty_clear(&b->dirty);
+        kly_vec_clear(&b->rerolls);
+    }
+    for (uint32_t i = 0; i < q->dirty.cells.count; ++i) {
+        KlyIVec3 c = q->dirty.cells.keys[i];
+        kly_tile_dirty_add_flags(&b->dirty, c.x, c.y, c.z, (uint32_t)q->dirty.cells.values[i]);
+    }
+    for (uint32_t i = 0; i < q->reroll_boxes.len; ++i)
+        kly_vec_push(&b->rerolls, (Reroll){ q->reroll_boxes.data[i], q->reroll_seeds.data[i] });
+}
+
+void kly_tile_queue_free(KlyTileQueue *q) {
+    kly_tile_dirty_free(&q->dirty);
+    kly_vec_free(&q->reroll_boxes);
+    kly_vec_free(&q->reroll_seeds);
+}
 
 /* ---- zone sections with intent ---- */
 

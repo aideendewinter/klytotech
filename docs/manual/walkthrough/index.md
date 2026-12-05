@@ -104,7 +104,8 @@ assets and scripts as the example. A few things differ on purpose:
 - **The example has more furniture.** You place a handful of pieces; the
   example's rooms are furnished throughout, partly with props from the
   free KayKit packs, which you can add with **File > Add Starter Content**
-  and place the same way.
+  and place the same way. Its furniture also has collision boxes (each a
+  separate "collider" entity), so Jac bumps into the couch.
 - **The example has a swinging door** by the hall's west wall, and its pond
   water also ripples. Neither is needed for the game.
 - **Everything you create gets its own ID**, so your files never match the

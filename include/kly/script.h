@@ -549,6 +549,63 @@ static inline KlyWorld *kly_zone_world(KlyScript *s, uint64_t zone) {
     return s->game->zone_point(s->game->rt, zone, kly_v3(0, 0, 0), &w, &at) ? w : NULL;
 }
 
+/* ---- sky, calendar and sea (kly/celestial.h) ----
+ * Of the world the entity is in, from where it stands, at the current
+ * tick; false when the world has no celestial system (or e is gone). The
+ * same functions of the tick everywhere, so a script may branch on them. */
+
+/* Today's date: year, day of year, month and day of month (indices into
+ * kly_sky_system's calendar names), intercalary days, the time of day as
+ * the calendar's units. */
+static inline bool kly_sky_date(KlyScript *s, KlyCalendarDate *out) {
+    KlyWorld *w;
+    return s->game->entity_world_pos(s->game->rt, s->entity, &w, NULL) && s->game->celestial_date(s->game->rt, w, out);
+}
+/* The world's celestial system (calendar names, suns, moons). */
+static inline bool kly_sky_system(KlyScript *s, KlyCelestialDesc *out) {
+    KlyWorld *w;
+    return s->game->entity_world_pos(s->game->rt, s->entity, &w, NULL) && s->game->celestial(s->game->rt, w, out);
+}
+/* Every sun and moon seen from entity e: directions, elevations, moon
+ * phases, which are up. */
+static inline bool kly_sky_state_of(KlyScript *s, KlyEntity e, KlyCelestialState *out) {
+    KlyWorld *w;
+    KlyDVec3 at;
+    return s->game->entity_world_pos(s->game->rt, e, &w, &at) && s->game->celestial_state(s->game->rt, w, at, out);
+}
+static inline bool kly_sky_state(KlyScript *s, KlyCelestialState *out) { return kly_sky_state_of(s, s->entity, out); }
+/* The brightest sun up (or false: night, or no system). */
+static inline bool kly_sky_sun(KlyScript *s, KlyCelestialBody *out) {
+    KlyCelestialState st;
+    if (!kly_sky_state(s, &st)) return false;
+    for (uint32_t i = 0; i < st.sun_count; ++i)
+        if (st.bodies[i].visible && st.bodies[i].elevation > 0) {
+            *out = st.bodies[i];
+            return true;
+        }
+    return false;
+}
+/* Moon i of the system (desc order) as seen from here: phase (0 new, 0.5
+ * full), illuminated fraction, whether it is up. */
+static inline bool kly_sky_moon(KlyScript *s, uint32_t i, KlyCelestialBody *out) {
+    KlyCelestialState st;
+    if (!kly_sky_state(s, &st)) return false;
+    for (uint32_t k = st.sun_count; k < st.body_count; ++k)
+        if (st.bodies[k].index == i) {
+            *out = st.bodies[k];
+            return true;
+        }
+    return false;
+}
+/* The sea level under entity e (height above the datum, metres; rate in
+ * metres per second). */
+static inline bool kly_tide_of(KlyScript *s, KlyEntity e, KlyTide *out) {
+    KlyWorld *w;
+    KlyDVec3 at;
+    return s->game->entity_world_pos(s->game->rt, e, &w, &at) && s->game->tide(s->game->rt, w, at, out);
+}
+static inline bool kly_tide(KlyScript *s, KlyTide *out) { return kly_tide_of(s, s->entity, out); }
+
 /* ---- timelines, animation, cameras, assets ---- */
 
 /* Plays / skips a director (a KlyDirector entity, by handle or name). */

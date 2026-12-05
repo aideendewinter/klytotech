@@ -44,6 +44,7 @@ bool ed_anim_key_field(KlyEditor *ed, KlyEntity e, const char *comp, const char 
 #include "kly/editor_modules.h"
 #include "kly/module.h"
 #include "kly/physics.h"
+#include "kly/runtime.h"
 #include "kly/graph.h"
 #include "kly/world.h"
 
@@ -1000,6 +1001,7 @@ static void draw_component(KlyEditor *ed, KlyEntity e, KlyId id, bool locked) {
         kly_value_fini(reg, t->id, before, 1);
         kly_free(before);
         if (id == KLY_ID(KlyPortal)) ed_portal_inspector(ed, e, locked); /* its link (ed_portals.c) */
+        if (id == KLY_ID(KlyLightProbe)) ed_probe_inspector(ed, e, locked); /* fit, bake (ed_environment.c) */
     }
     igPopID();
 }

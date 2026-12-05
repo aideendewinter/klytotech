@@ -299,6 +299,8 @@ void ed_zonemap_panel(KlyEditor *ed, void *user) {
     }
     link_picker(ed);
     igSameLine(0, 12);
+    ed_zonecells_toolbar(ed);
+    igSameLine(0, 12);
     if (kui_button(KUI_ICON_HOUSE " Active")) {
         ed->zone_map_layer = ed->zones.anchor.y;
         ed->zone_map_pan = kly_v2(0, 0);
@@ -348,8 +350,13 @@ void ed_zonemap_panel(KlyEditor *ed, void *user) {
             if (inside && hovered) under = zk;
             if (linking && zk && zk == ed->zone_link_from && !(link_src.x || link_src.y))
                 link_src = ed_v2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
+            if (ed_zonecells_marked(ed, kly_iv3(x, ay, z)))
+                ImDrawList_AddRect(dl, ed_v2(a.x + 3, a.y + 3), ed_v2(b.x - 3, b.y - 3), tc(ed, ED_COL_EDGE_OVERRIDE), 2, 0, 2.0f);
             if (clicked && inside && zk && ed_ref_picking_zone(ed)) {
                 ed_ref_pick_zone(ed, zk); /* an Inspector reference pick */
+                consumed = true;
+            } else if (clicked && inside && !linking && ed->zones.cell_tool != ED_CELL_TOOL_NONE) {
+                ed_zonecells_map_click(ed, kly_iv3(x, ay, z));
                 consumed = true;
             } else if (dbl && inside && !linking) {
                 kly_editor_set_active_zone(ed, kly_world_key(w), kly_iv3(x, ay, z));
@@ -656,6 +663,8 @@ void ed_zone_settings_panel(KlyEditor *ed, void *user) {
         ed_kui_anchor("Notes");
         kui_props_end();
     }
+    ed_zonecells_settings(ed);
+    ed_gen_zone_settings(ed);
     EdResident *r = ed_zones_find(ed, z);
     if (kui_button(KUI_ICON_CUBES " Rebake HLOD")) ed_zones_rebake(ed, z);
     igSameLine(0, -1);

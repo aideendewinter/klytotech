@@ -975,15 +975,19 @@ static void wall_band(KitMesh *m, int mat, float x0, float z0, float x1, float z
     m->detail = false;
 }
 
+/* Which bands a wall piece's runs carry: a one-storey room's walls both,
+ * a taller room's the skirting on its lowest storey and the cornice on its
+ * top one (the Room tool's "wall-lower", "wall-middle", "wall-upper"). */
+enum { BAND_FOOT = 1, BAND_HEAD = 2, BAND_BOTH = 3 };
+static int g_bands = BAND_BOTH;
+
 /* A straight run of wall (plaster, collides) from lo to hi, its thin axis X
  * or Z: skirting along its foot when it stands on the floor, a stepped
- * cornice under the ceiling when it reaches it. Every storey of the kit is
- * a room's (the floor tile carries its ceiling), so the bands are where a
- * room's floor and ceiling are. */
+ * cornice under the ceiling when it reaches it (g_bands permitting). */
 static void wall_run(KitMesh *m, float x0, float y0, float z0, float x1, float y1, float z1, int ext) {
     kbox(m, MAT_WALL, x0, y0, z0, x1, y1, z1, 0, 0, 0);
-    if (y0 <= 0.0f) wall_band(m, MAT_TRIM, x0, z0, x1, z1, 0.0f, SKIRT_H, SKIRT_P, ext);
-    if (y1 >= CEIL_Y) {
+    if (y0 <= 0.0f && (g_bands & BAND_FOOT)) wall_band(m, MAT_TRIM, x0, z0, x1, z1, 0.0f, SKIRT_H, SKIRT_P, ext);
+    if (y1 >= CEIL_Y && (g_bands & BAND_HEAD)) {
         wall_band(m, MAT_TRIM, x0, z0, x1, z1, CEIL_Y - 0.2f, CEIL_Y - 0.11f, 0.03f, ext);
         wall_band(m, MAT_TRIM, x0, z0, x1, z1, CEIL_Y - 0.11f, CEIL_Y, 0.065f, ext);
     }
@@ -1042,8 +1046,8 @@ static void kit_wall_end(KitMesh *m) { wall_run(m, -WALL_T, 0, -WALL_T, 1, 4, WA
 static void kit_pillar(KitMesh *m) {
     kbox(m, MAT_STONE, -0.3f, 0, -0.3f, 0.3f, 4, 0.3f, 0.03f, 0, 0.03f);
     m->detail = true;
-    kbox(m, MAT_STONE, -0.37f, 0, -0.37f, 0.37f, 0.4f, 0.37f, 0.025f, 0.02f, 0.025f);
-    kbox(m, MAT_STONE, -0.36f, 3.62f, -0.36f, 0.36f, 3.8f, 0.36f, 0.025f, 0.02f, 0.025f);
+    if (g_bands & BAND_FOOT) kbox(m, MAT_STONE, -0.37f, 0, -0.37f, 0.37f, 0.4f, 0.37f, 0.025f, 0.02f, 0.025f);
+    if (g_bands & BAND_HEAD) kbox(m, MAT_STONE, -0.36f, 3.62f, -0.36f, 0.36f, 3.8f, 0.36f, 0.025f, 0.02f, 0.025f);
     m->detail = false;
 }
 
@@ -1064,12 +1068,13 @@ static void kit_ceiling(KitMesh *m) {
     m->detail = false;
 }
 
-/* A room's floor with its ceiling over it, 3.6 m clear: the example's
- * rooms are one storey tall, and the Room tool tags a one-storey room's
- * cells "floor" only. (A taller room gets a ceiling tile at its top too,
- * over a closed storey.) */
+/* A room's floor with its ceiling over it, 3.6 m clear: the Room tool
+ * tags a one-storey room's cells "floor" only. A taller room's floor is
+ * floor_open ("floor-open"), with the ceiling tile at its top. */
+static void kit_floor_open(KitMesh *m) { kbox(m, MAT_FLOOR, -1.85f, 0, -1.85f, 1.85f, 0.2f, 1.85f, 0, 0, 0); }
+
 static void kit_floor(KitMesh *m) {
-    kbox(m, MAT_FLOOR, -1.85f, 0, -1.85f, 1.85f, 0.2f, 1.85f, 0, 0, 0);
+    kit_floor_open(m);
     kit_ceiling(m);
 }
 
@@ -1215,7 +1220,12 @@ static void kit_bookcase(KitMesh *m) {
 typedef struct KitPiece {
     const char *name;
     void (*build)(KitMesh *m);
+    int bands;  /* 0: BAND_BOTH */
 } KitPiece;
+
+/* The storeys of a taller room's walls: the pieces again, with the bands
+ * of that storey only (and their tiles, storey_tiles). */
+#define STOREYS(n, f) { n "_lower", f, BAND_FOOT }, { n "_middle", f, -1 }, { n "_upper", f, BAND_HEAD }
 
 static const KitPiece kit_pieces[] = {
     { "wall", kit_wall },     { "wall_window", kit_wall_window }, { "wall_corner", kit_wall_corner }, { "wall_t", kit_wall_t },
@@ -1223,13 +1233,18 @@ static const KitPiece kit_pieces[] = {
     { "floor", kit_floor },   { "ceiling", kit_ceiling },         { "door", kit_door },               { "crate", kit_crate },
     { "lamp", kit_lamp },     { "painting_hills", kit_painting_hills }, { "painting_sea", kit_painting_sea },
     { "plinth", kit_plinth }, { "bench", kit_bench }, { "screen", kit_screen }, { "bookcase", kit_bookcase },
+    STOREYS("wall", kit_wall), STOREYS("wall_window", kit_wall_window), STOREYS("wall_corner", kit_wall_corner),
+    STOREYS("wall_t", kit_wall_t), STOREYS("wall_x", kit_wall_x), STOREYS("wall_end", kit_wall_end),
+    STOREYS("pillar", kit_pillar), { "wall_door_lower", kit_wall_door, BAND_FOOT }, { "floor_open", kit_floor_open },
 };
 
 /* The glTF of a kit piece: one primitive per material and detail, its
  * textures (assets/kit/textures/) referenced by relative URI. */
 static void kit_piece_gltf(const KitPiece *piece, KlyStrBuf *out) {
     KitMesh m = { 0 };
+    g_bands = piece->bands < 0 ? 0 : piece->bands ? piece->bands : BAND_BOTH;
     piece->build(&m);
+    g_bands = BAND_BOTH;
     Gltf g = { 0 };
     KlyStrBuf prims = { 0 }, mats = { 0 }, texs = { 0 }, imgs = { 0 };
     int mat_index[MAT_COUNT], tex_index[KLY_ARRAY_COUNT(textures)];
@@ -1698,8 +1713,11 @@ static void credits_md(KlyStrBuf *sb) {
 
 /* ---- dressing: lamps, paintings, furniture, props ----
  *
- * Everything here is drawn only: static meshes without colliders (the
- * pack models may be missing), placed by hand in zone-local metres. */
+ * Static meshes placed by hand in zone-local metres. The pieces you could
+ * bump into (furniture, screens, crates, rocks) also get a static box
+ * collider of their own: a second entity whose box comes from the table
+ * below, not from the mesh, so the game collides the same whether the art
+ * packs are fetched or not. */
 
 #define DRESS_HALL_GUID 0x4a41430000000800ull
 #define DRESS_GALLERY_GUID 0x4a41430000000900ull
@@ -1715,6 +1733,52 @@ typedef struct Prop {
     float scale;
     float sy;                  /* height scale when not `scale` (rugs) */
 } Prop;
+
+/* Collision boxes of the props that have one, in the model's own units
+ * (its bounds, measured from the meshes and kept here so they are there
+ * without the packs). Rugs, books, things on tables and on walls have
+ * none. */
+typedef struct PropBox {
+    const char *model;
+    float lo[3], hi[3];
+} PropBox;
+
+static const PropBox prop_boxes[] = {
+    { "armchair_pillows", { -0.9f, 0.0f, -0.75f }, { 0.9f, 1.22f, 0.85f } },
+    { "couch_pillows", { -1.5f, 0.0f, -0.75f }, { 1.5f, 1.22f, 0.85f } },
+    { "table_low", { -1.2f, 0.0f, -0.75f }, { 1.2f, 0.5f, 0.75f } },
+    { "table_medium_long", { -1.5f, 0.0f, -1.0f }, { 1.5f, 1.0f, 1.0f } },
+    { "chair_A_wood", { -0.375f, 0.0f, -0.47f }, { 0.375f, 1.26f, 0.375f } },
+    { "lamp_standing", { -0.2f, 0.0f, -0.2f }, { 0.2f, 2.52f, 0.2f } }, /* the stem, not the shade */
+    { "cabinet_medium_decorated", { -1.0f, 0.0f, -0.5f }, { 1.04f, 1.83f, 0.5f } },
+    { "cabinet_small_decorated", { -0.54f, 0.0f, -0.5f }, { 0.5f, 1.62f, 0.6f } },
+    { "barrel", { -0.1f, 0.0f, -0.1f }, { 0.1f, 0.21f, 0.1f } },
+    { "crate_A_big", { -0.105f, 0.0f, -0.105f }, { 0.105f, 0.21f, 0.105f } },
+    { "crate_B_small", { -0.07f, 0.0f, -0.07f }, { 0.07f, 0.14f, 0.07f } },
+    { "sack", { -0.053f, 0.0f, -0.086f }, { 0.053f, 0.062f, 0.074f } },
+    { "wheelbarrow", { -0.119f, 0.0f, -0.213f }, { 0.119f, 0.188f, 0.293f } },
+    { "resource_lumber", { -0.345f, 0.0f, -0.164f }, { 0.341f, 0.21f, 0.167f } },
+    { "bucket_water", { -0.07f, 0.0f, -0.07f }, { 0.07f, 0.105f, 0.07f } },
+    { "rock_single_C", { -0.185f, 0.0f, -0.182f }, { 0.159f, 0.195f, 0.162f } },
+    { "rock_single_E", { -0.255f, 0.0f, -0.185f }, { 0.233f, 0.195f, 0.163f } },
+    { "tree_single_A_cut", { -0.085f, 0.0f, -0.089f }, { 0.085f, 0.228f, 0.073f } },
+    /* kit pieces */
+    { "screen", { -1.065f, 0.0f, -0.1f }, { 1.065f, 3.6f, 0.1f } },
+    { "bench", { -1.0f, 0.0f, -0.22f }, { 1.0f, 0.5f, 0.22f } },
+    { "bookcase", { -1.03f, 0.0f, 0.0f }, { 1.03f, 2.34f, 0.43f } },
+    { "plinth", { -0.32f, 0.0f, -0.32f }, { 0.32f, 1.0f, 0.32f } },
+    { "crate", { -0.5f, -0.5f, -0.5f }, { 0.5f, 0.5f, 0.5f } },
+};
+
+/* A prop's collider entity is its GUID plus this (props of a group are
+ * fewer than 0x40, pictures start at +0x80). */
+#define PROP_COLLIDER_GUID 0x40u
+
+static const PropBox *prop_box(const char *model) {
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(prop_boxes); ++i)
+        if (strcmp(prop_boxes[i].model, model) == 0) return &prop_boxes[i];
+    return NULL;
+}
 
 static bool is_kit(const char *model) {
     for (size_t i = 0; i < KLY_ARRAY_COUNT(kit_pieces); ++i)
@@ -1751,6 +1815,28 @@ static void props(KlyStrBuf *sb, uint64_t first_guid, const Prop *p, uint32_t n)
                        "}\n",
                        (unsigned long long)(first_guid + i), p[i].model, (double)p[i].x, (double)p[i].y, (double)p[i].z,
                        half[r][0], half[r][1], (double)s, (double)sy, (double)s, (unsigned long long)model);
+        const PropBox *box = prop_box(p[i].model);
+        if (!box) continue;
+        /* the box's centre turned with the prop (eighths of a turn: the
+         * same literals as the rotation), its size scaled with it */
+        float c[3], h[3];
+        for (int a = 0; a < 3; ++a) {
+            float sc = a == 1 ? sy : s;
+            c[a] = (box->lo[a] + box->hi[a]) * 0.5f * sc;
+            h[a] = (box->hi[a] - box->lo[a]) * 0.5f * sc;
+        }
+        double cs = 1.0 - 2.0 * half[r][0] * half[r][0], sn = 2.0 * half[r][0] * half[r][1]; /* cos, sin of the yaw */
+        double wx = (double)p[i].x + cs * (double)c[0] + sn * (double)c[2];
+        double wz = (double)p[i].z - sn * (double)c[0] + cs * (double)c[2];
+        kly_sb_appendf(sb,
+                       "entity %llu {\n"
+                       "    KlyName name=\"%s collider\"\n"
+                       "    KlyTransform { pos %.3f %.3f %.3f; rot 0.0 %.8f 0.0 %.8f; scale 1.0 1.0 1.0; }\n"
+                       "    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true\n"
+                       "    KlyCollider type=1 { half_extents %.3f %.3f %.3f; }\n"
+                       "}\n",
+                       (unsigned long long)(first_guid + i + PROP_COLLIDER_GUID), p[i].model, wx, (double)(p[i].y + c[1]), wz,
+                       half[r][0], half[r][1], (double)h[0], (double)h[1], (double)h[2]);
     }
 }
 
@@ -2028,6 +2114,65 @@ static void meadow_dressing(KlyStrBuf *sb, const KlyTerrain *t) {
 
 /* ---- tilesets ---- */
 
+/* Rooms over one storey tall (the Room tool's storey tags): every wall
+ * piece once per storey with that storey's bands, a doorway for the
+ * lowest one, and a floor under an open storey. Appended after the
+ * built-in kit's tiles (and its tags after its tags), so one-storey rooms
+ * solve exactly as before. */
+static void storey_tiles(KlyStrBuf *src) {
+    static const char tags[] = "\"outside\"\n";
+    const char *at = strstr(kly_sb_cstr(src), tags);
+    KLY_CHECK(at);
+    size_t pos = (size_t)(at - kly_sb_cstr(src)) + strlen(tags) - 1;
+    KlyStrBuf out = { 0 };
+    kly_sb_append(&out, (KlyStr){ kly_sb_cstr(src), pos });
+    kly_sb_append_c(&out, " \"wall-lower\" \"wall-middle\" \"wall-upper\" \"doorway-lower\" \"floor-open\"");
+    const char *rest = kly_sb_cstr(src) + pos;
+    size_t end = strlen(rest);
+    while (end && rest[end - 1] != '}') end--; /* the tileset's closing brace */
+    kly_sb_append(&out, (KlyStr){ rest, end - 1 });
+    static const struct { const char *name, *faces, *connects; int rot; bool ext; } walls[] = {
+        { "wall", "px=\"W\" nx=\"W\" pz=\"S\" nz=\"S\"", "\"px\" \"nx\"", 2, false },
+        { "wall_window", "px=\"W\" nx=\"W\" pz=\"S\" nz=\"S\"", "\"px\" \"nx\"", 2, true },
+        { "wall_corner", "px=\"W\" nx=\"S\" pz=\"W\" nz=\"S\"", "\"px\" \"pz\"", 4, false },
+        { "wall_t", "px=\"W\" nx=\"W\" pz=\"W\" nz=\"S\"", "\"px\" \"nx\" \"pz\"", 4, false },
+        { "wall_x", "sides=\"W\"", "\"px\" \"nx\" \"pz\" \"nz\"", 1, false },
+        { "wall_end", "px=\"W\" nx=\"S\" pz=\"S\" nz=\"S\"", "\"px\"", 4, false },
+        { "pillar", "sides=\"S\"", "", 1, false },
+    };
+    static const char *const storeys[] = { "lower", "middle", "upper" };
+    for (size_t s = 0; s < KLY_ARRAY_COUNT(storeys); ++s)
+        for (size_t i = 0; i < KLY_ARRAY_COUNT(walls); ++i) {
+            char rot[24] = "";
+            if (walls[i].rot > 1) snprintf(rot, sizeof rot, " rotations=%d", walls[i].rot);
+            kly_sb_appendf(&out,
+                           "    tile \"%s_%s\" mesh=\"kit/%s_%s.gltf\" weight=%d%s {\n"
+                           "        faces %s top=\"v\" bottom=\"v\"\n"
+                           "        tags \"wall-%s\"\n"
+                           "        connects%s%s\n%s"
+                           "    }\n",
+                           walls[i].name, storeys[s], walls[i].name, storeys[s], walls[i].ext ? 3 : 10, rot, walls[i].faces,
+                           storeys[s], walls[i].connects[0] ? " " : "", walls[i].connects,
+                           walls[i].ext ? "        exterior-only\n" : "");
+        }
+    kly_sb_append_c(&out, "    tile \"wall_door_lower\" mesh=\"kit/wall_door_lower.gltf\" weight=10 rotations=2 {\n"
+                          "        faces px=\"W\" nx=\"W\" pz=\"S\" nz=\"S\" top=\"v\" bottom=\"v\"\n"
+                          "        tags \"doorway-lower\"\n"
+                          "        connects \"px\" \"nx\"\n"
+                          "    }\n"
+                          "    tile \"floor_open\" mesh=\"kit/floor_open.gltf\" weight=10 {\n"
+                          "        faces sides=\"F\" top=\"v\" bottom=\"v\"\n"
+                          "        tags \"floor-open\"\n"
+                          "    }\n"
+                          "    tile \"door_lower\" layer=\"opening\" mesh=\"kit/door.gltf\" weight=10 rotations=2 {\n"
+                          "        faces sides=\"open\" top=\"v\" bottom=\"v\"\n"
+                          "        on \"structure\" \"wall_door_lower\" align=#true\n"
+                          "    }\n"
+                          "}\n");
+    kly_sb_free(src);
+    *src = out;
+}
+
 static bool interior_tileset(KlyTileset *ts) {
     /* The built-in kit with 4 m storeys (cell sizes are powers of two) and
      * the glTF meshes above. */
@@ -2044,6 +2189,7 @@ static bool interior_tileset(KlyTileset *ts) {
             kly_sb_append_char(&src, *p++);
         }
     }
+    storey_tiles(&src);
     KlyTilesetError err;
     bool ok = kly_tileset_parse(ts, kly_sb_str(&src), &err);
     if (!ok) kly_log_error("example: interior tileset line %u: %s", err.line, err.msg);
@@ -2052,8 +2198,9 @@ static bool interior_tileset(KlyTileset *ts) {
      * doorway (the kit's door is 1 x 2.6 x 0.1 m, standing on the floor
      * tile's top at 0.2 m) that the module's door system lifts. Door tiles
      * are on the Opening layer, which gets no static collider. */
-    int32_t door = ok ? kly_tileset_find_tile(ts, "door") : -1;
-    if (door >= 0)
+    for (int k = 0; k < 2 && ok; ++k) {
+        int32_t door = kly_tileset_find_tile(ts, k ? "door_lower" : "door");
+        if (door < 0) continue;
         ts->tiles.data[door].spawn = kly_strdup("spawn name=\"door\" {\n"
                                                 "    offset 0.0 1.5 0.0\n"
                                                 "    KlyRigidBody motion=1 friction=0.5 gravity_factor=1.0\n"
@@ -2063,6 +2210,7 @@ static bool interior_tileset(KlyTileset *ts) {
                                                 "    JacDoor radius=3.0 open_height=2.7 speed=2.0\n"
                                                 "    SaveProfile kind=\"ZoneLocal\"\n"
                                                 "}\n");
+    }
     return ok;
 }
 
@@ -2671,7 +2819,7 @@ static void world_sky(KlyWorld *w, bool outside) {
     e.sky.cloud_scale = 0.75f;
     e.sky.cloud_speed = 6.0f;
     e.sky.ground_albedo = outside ? kly_v3(0.16f, 0.21f, 0.1f) : kly_v3(0.22f, 0.2f, 0.17f);
-    e.exposure = outside ? 1.45f : 1.25f; /* a high key: the bright sky would meter the scene down */
+    e.exposure = 1.0f; /* auto exposure meters the scene, not the sky */
     if (outside) { /* a light haze over the hills */
         e.fog = (KlyRenderFog){ .density = 0.002f, .height_falloff = 0.05f, .base_height = 0.0f, .anisotropy = 0.6f,
                                 .distance = 160.0f };

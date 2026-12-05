@@ -8,6 +8,7 @@
 #include "kly/material.h"
 #include "kly/platform.h"
 #include "kly/settings.h"
+#include "kly/kdl.h"
 #include "kly/terrain.h"
 #include "kly/thread.h"
 
@@ -252,6 +253,50 @@ KLY_TEST(terrain_runtime_jac_outdoors_has_terrain_under_every_zone) {
         }
         kly_free(px);
     }
+    kly_runtime_destroy(rt);
+}
+
+/* The Meadow's groves and shore stones are pinned (planted by hand), so
+ * rescattering the zone keeps them and gives the shipped Meadow back. */
+KLY_TEST(terrain_runtime_jac_meadow_rescatter_keeps_its_plantings) {
+    char root[512];
+    jac_copy("terrain-jac-rescatter", root, sizeof root);
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "" });
+    KLY_REQUIRE(rt != NULL);
+    KlyWorld *w = kly_runtime_world(rt, "Outdoors");
+    KlyTerrain *t = kly_runtime_terrain(rt, w);
+    KLY_REQUIRE(t != NULL);
+    KlyZoneKey meadow = kly_world_zone_at_cell(w, kly_iv3(0, 0, 0));
+    KLY_REQUIRE(kly_runtime_spawn_player(rt, &(KlyPlayerDesc){ .world = "Outdoors", .zone = meadow, .pos = { 32, 1.6f, 60 }, .no_body = true }));
+    KLY_REQUIRE(kly_runtime_settle(rt, 0));
+    uint32_t n;
+    const KlyFoliageInstance *inst = kly_terrain_foliage(t, meadow, &n);
+    KlyFoliageVec shipped = { 0 };
+    uint32_t pinned = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        kly_vec_push(&shipped, inst[i]);
+        pinned += inst[i].pinned;
+    }
+    KLY_EXPECT_EQ_INT(pinned, 38); /* the groves and the stones round the pond */
+    kly_terrain_scatter_zone(t, meadow);
+    inst = kly_terrain_foliage(t, meadow, &n);
+    KLY_REQUIRE(n == shipped.len);
+    /* as saved: the same section text (instances by type, quantised) */
+    KlyKdlDoc a, b;
+    kly_kdl_init(&a);
+    kly_kdl_init(&b);
+    kly_terrain_foliage_write(shipped.data, shipped.len, kly_terrain_settings(t), &a, NULL);
+    kly_terrain_foliage_write(inst, n, kly_terrain_settings(t), &b, NULL);
+    KlyStrBuf ta = { 0 }, tb = { 0 };
+    kly_kdl_write(&a.root, &ta);
+    kly_kdl_write(&b.root, &tb);
+    KLY_EXPECT(ta.len > 1000);
+    KLY_EXPECT_STR(kly_sb_cstr(&tb), kly_sb_cstr(&ta));
+    kly_sb_free(&ta);
+    kly_sb_free(&tb);
+    kly_kdl_free(&a);
+    kly_kdl_free(&b);
+    kly_vec_free(&shipped);
     kly_runtime_destroy(rt);
 }
 

@@ -45,6 +45,7 @@
 #include "kly/kdl.h"
 #include "kly/math.h"
 #include "kly/mem.h"
+#include "kly/portal_types.h"
 #include "kly/render.h"
 #include "kly/shift_fx.h"
 
@@ -60,6 +61,7 @@ typedef struct ImDrawData ImDrawData;
 typedef struct EdGpu EdGpu;
 typedef struct EdPlay EdPlay;
 typedef struct EdModules EdModules;
+typedef struct EdGen EdGen;
 typedef struct EdExtHost EdExtHost;
 typedef struct EdBuild EdBuild;
 typedef struct EdTerrain EdTerrain;
@@ -175,6 +177,20 @@ typedef struct EdResident {
     float hlod_error;
 } EdResident;
 
+/* A zone file to delete at the next save if its zone is still gone
+ * (merged away, or split off and undone). */
+typedef struct EdGoneZone {
+    char world[33];        /* KLY_WORLD_KEY_MAX + 1 */
+    KlyIVec3 anchor;
+} EdGoneZone;
+
+/* The Zone Map's cell tools (ed_zonecells.c). */
+typedef enum EdCellTool {
+    ED_CELL_TOOL_NONE,
+    ED_CELL_TOOL_EDIT,     /* click: add a free cell to the active zone, or take one out */
+    ED_CELL_TOOL_SPLIT,    /* click: mark the active zone's cells to split off */
+} EdCellTool;
+
 typedef struct EdZoneState {
     KlyWorld *world;
     KlyZoneKey active;     /* key (the implicit zone's key when implicit) */
@@ -184,6 +200,9 @@ typedef struct EdZoneState {
     uint32_t hlod_queue;           /* zones whose HLOD bake is pending */
     uint32_t hlod_baked;
     uint64_t undo_seen;            /* undo revision already folded into dirty flags */
+    int cell_tool;                 /* EdCellTool */
+    KlyVec(KlyIVec3) marked;       /* cells marked to split off */
+    KlyVec(EdGoneZone) gone;
 } EdZoneState;
 
 void ed_zones_init(KlyEditor *ed);
@@ -198,6 +217,13 @@ KlyZoneKey ed_zones_materialize_active(KlyEditor *ed);
  * until it is saved: so the editor can rewrite what its file stores. */
 bool ed_zones_hold(KlyEditor *ed, KlyZoneKey key);
 void ed_zones_mark_dirty(KlyEditor *ed, KlyZoneKey key);
+/* Zone cells, merges and splits (ed_zonecells.c): the Zone Map's tools,
+ * the zone files a save deletes, and the Zone Settings section. */
+void ed_zonecells_map_click(KlyEditor *ed, KlyIVec3 cell);
+void ed_zonecells_toolbar(KlyEditor *ed);
+void ed_zonecells_settings(KlyEditor *ed);
+bool ed_zonecells_marked(const KlyEditor *ed, KlyIVec3 cell);
+void ed_zonecells_flush(KlyEditor *ed);
 /* Hands kept (raw) components to the components that now read them; zones
  * that had nothing unsaved before stay saved (their serialization moves,
  * their content doesn't). Returns the number adopted. */
@@ -342,6 +368,11 @@ typedef KlyVec(EdPortalLink) EdPortalLinkVec;
 void ed_portals_free(KlyEditor *ed);
 /* Every portal link of the project (the worlds' and links.klinks' nodes). */
 void ed_portal_links(KlyEditor *ed, EdPortalLinkVec *out);
+/* The portal surfaces the viewport shows this frame: every linked portal
+ * of a loaded zone of the active world whose partner has a face, like the
+ * runtime's kly_portal_surfaces (GUID order). */
+typedef KlyVec(KlyPortalSurface) EdPortalSurfaceVec;
+void ed_portal_surfaces(KlyEditor *ed, EdPortalSurfaceVec *out);
 /* "name (World / Zone)" of a portal of the project. */
 const char *ed_portal_label(KlyEditor *ed, uint64_t guid, char *buf, size_t cap);
 /* The link tool: armed, the next portal clicked is linked. */
@@ -350,6 +381,7 @@ void ed_portal_link_pick(KlyEditor *ed, KlyEntity e);
 void ed_portal_overlay(KlyEditor *ed, void *draw_list);
 /* The Inspector's KlyPortal section: link picker, one-way, Look through. */
 void ed_portal_inspector(KlyEditor *ed, KlyEntity e, bool locked);
+void ed_probe_inspector(KlyEditor *ed, KlyEntity e, bool locked); /* ed_environment.c */
 void ed_portal_add_request(KlyEditor *ed);
 void ed_portals_frame(KlyEditor *ed);   /* the Add Portal dialog */
 void ed_links_panel(KlyEditor *ed, void *user);
@@ -490,6 +522,10 @@ typedef struct EdViewport {
     bool show_grid;
     bool show_sky;             /* the world's sky behind the scene instead of the theme's background */
     bool show_lights;          /* the scene's KlyLights light the viewport (on by default) */
+    uint32_t bake_probes;      /* frames left that capture every light probe (kly_editor_bake_probes) */
+    /* the Environment panel's sky preview: seconds after the celestial
+     * system's start the viewport shows (not saved; 0 = the start) */
+    double sky_preview;
 } EdViewport;
 
 void ed_viewport_init(KlyEditor *ed);
@@ -588,6 +624,10 @@ typedef struct EdSceneLight {
     uint64_t guid;
     KlyRenderLight light;  /* position relative to the active zone */
 } EdSceneLight;
+typedef struct EdSceneProbe {
+    uint64_t guid;
+    KlyProbeDesc desc;     /* center relative to the active zone */
+} EdSceneProbe;
 typedef struct EdScene {
     KlyVec(EdSceneZone) zones;
     KlyVec(EdSceneBox) boxes;
@@ -597,6 +637,13 @@ typedef struct EdScene {
     KlyVec(float) skin_weights;
     KlyMat4 view, proj;    /* active-zone relative camera */
     KlyVec3 cam_pos;
+    KlyWorld *world;       /* the active world, and its active zone's anchor */
+    KlyIVec3 anchor;
+    KlyQuat cam_rot;       /* looking down its -Z */
+    float near_m;
+    /* linked portals of the active world's loaded zones, GUID order
+     * (ed_portal_surfaces): drawn through the runtime's portal renderer */
+    EdPortalSurfaceVec portals;
     uint32_t width, height;
     uint32_t clear;        /* 0xRRGGBBAA */
     uint32_t accent;       /* selection outline, 0xRRGGBBAA */
@@ -614,10 +661,15 @@ typedef struct EdScene {
      * zones over it, like the game's: kly_environment_override) */
     bool env_set;
     KlyEnvironmentDesc env;
+    double sky_time;       /* celestial seconds the sky shows (the start, or the Environment panel's preview) */
     /* KlyLights of the active world's resident zones (positions relative to
      * the active zone, GUID order), drawn like the game's; none when the
      * viewport's lights are off (EdViewport.show_lights) */
     KlyVec(EdSceneLight) lights;
+    /* KlyLightProbes of the same zones (GUID order; none with the lights
+     * off), and whether the next frame captures them all (Bake probes) */
+    KlyVec(EdSceneProbe) probes;
+    bool bake_probes;
     /* a panel's view of one of the viewport's skins (ed_scene_gpu_add_panel):
      * that skin's key, and the camera in the skin's object space (eye,
      * target, up); view/proj/cam_pos and skins are the panel's own scene,
@@ -726,6 +778,8 @@ typedef struct EdSceneGpuStats {
     uint32_t textures;        /* resident GPU textures */
     uint32_t models;          /* cooked models known */
     uint32_t lights;          /* KlyLights the viewport drew */
+    KlyProbeStats probes;     /* its light probes */
+    uint32_t portal_views;    /* portal views rendered (kly_portal_render_stats) */
     bool lut;                 /* the grade's LUT applied */
 } EdSceneGpuStats;
 EdSceneGpuStats ed_scene_gpu_stats(const EdSceneGpu *s);
@@ -962,6 +1016,7 @@ struct KlyEditor {
     EdTerrain *terrain;
     EdPlay *play;
     EdModules *modules;             /* game modules hosted for their types (ed_modules.c) */
+    EdGen *gen;                     /* zone generators run in a child (ed_gen.c) */
     EdExtHost *ext;
     EdAssets *assets;
     EdAnim *anim;                   /* animation tools (ed_anim.h) */
@@ -1122,6 +1177,8 @@ void *ed_register_zone_section(KlyEditor *ed, const char *name, EdSectionWriteFn
 void ed_settings_panel(KlyEditor *ed, void *user);        /* "Project Settings" */
 void ed_world_settings_panel(KlyEditor *ed, void *user);  /* "World Settings" */
 void ed_environment_panel(KlyEditor *ed, void *user);     /* "Environment" */
+/* The panel's sky section (ed_celestial.c): edits c, true when it changed. */
+bool ed_celestial_props(KlyEditor *ed, KlyCelestialDesc *c);
 void ed_settings_free(KlyEditor *ed);
 EdSettings *ed_settings_state(KlyEditor *ed);
 /* A refusal's message (the panels show it; kly_editor_settings_error). */
@@ -1206,6 +1263,13 @@ void ed_build_overlay(KlyEditor *ed, void *draw_list);
 bool ed_build_tool_active(const KlyEditor *ed);
 /* The project's tilesets (every tilesets/<name>.ktiles, compiled), for the
  * Tileset panel and World Settings. */
+/* Tiles of a world's build in one of its cells (any layer, by tile centre). */
+uint32_t ed_build_tiles_in_cell(KlyEditor *ed, KlyWorld *w, KlyIVec3 cell);
+/* The world's compiled tileset (NULL without one); places every tile of a
+ * grid as a manual tile, one undo step (ed_gen.c's bakes). */
+struct KlyTileset;
+const struct KlyTileset *ed_build_tileset(KlyEditor *ed, KlyWorld *w);
+bool ed_build_place_grid(KlyEditor *ed, KlyWorld *w, const KlyTileGrid *grid);
 uint32_t ed_build_tileset_count(KlyEditor *ed);
 const KlyTileset *ed_build_tileset_at(KlyEditor *ed, uint32_t i, const char **rel);
 const KlyTileset *ed_build_tileset_named(KlyEditor *ed, const char *name, const char **rel);
@@ -1251,6 +1315,15 @@ void ed_terrain_heightmap_picked(KlyEditor *ed, const char *path);
 
 /* Game modules in the editor (ed_modules.c; kly/editor_modules.h). */
 EdModules *ed_modules_create(KlyEditor *ed);
+struct KlyModuleHost;
+const struct KlyModuleHost *ed_modules_host(const KlyEditor *ed);
+/* Zone generators (ed_gen.c): the child's result applied when it ends,
+ * World Settings' and Zone Settings' sections, a zone the editor created. */
+void ed_gen_update(KlyEditor *ed);
+void ed_gen_free(KlyEditor *ed);
+void ed_gen_world_settings(KlyEditor *ed, KlyWorld *w);
+void ed_gen_zone_settings(KlyEditor *ed);
+void ed_gen_zone_created(KlyEditor *ed, KlyZoneKey zone);
 void ed_modules_destroy(EdModules *m);
 void ed_modules_update(KlyEditor *ed);
 

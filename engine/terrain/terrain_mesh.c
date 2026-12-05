@@ -317,6 +317,8 @@ static uint64_t instance_bits(const KlyFoliageInstance *in) {
     return kly_hash_bytes(q, sizeof q, 0x466f6c69u);
 }
 
+uint32_t kly_foliage_instance_pick(const KlyFoliageInstance *in) { return (uint32_t)(instance_bits(in) >> 17); }
+
 uint32_t kly_foliage_instance_variant(const KlyFoliageType *f, const KlyFoliageInstance *in) {
     if (f->mesh) return 0;
     uint32_t n = kly_foliage_shape_variants((KlyFoliageShape)f->shape);
@@ -410,6 +412,24 @@ void kly_foliage_shape_variant_mesh(KlyFoliageShape shape, uint32_t variant, Kly
 
 /* ---- HLOD ---- */
 
+/* A shape variant at the level HLOD bakes use: the last one with cards
+ * (one before the solid last level), with its slots. */
+static void foliage_card_mesh(KlyFoliageShape shape, uint32_t variant, KlyProcMesh *out) {
+    KlyProcPlant plant = terrain_shape_plant(shape);
+    uint32_t seed;
+    float age;
+    terrain_variant_plant(shape, variant % kly_foliage_shape_variants(shape), &seed, &age);
+    uint32_t lods = kly_procgen_plant_lods(plant);
+    kly_procgen_plant_aged(plant, seed, age, lods >= 2 ? lods - 2 : 0, out);
+}
+
+/* The painterly texture of each slot in HLOD bakes (terrain_render.c's
+ * slot textures; -1: drawn projected or flat, a colour). */
+static const int32_t hlod_slot_texture[KLY_PROC_SLOT_COUNT] = {
+    KLY_PROC_TEX_BLADE, KLY_PROC_TEX_BLADE, KLY_PROC_TEX_FLOWER, KLY_PROC_TEX_FLOWER, KLY_PROC_TEX_LEAVES, -1,
+    KLY_PROC_TEX_NEEDLES, -1, KLY_PROC_TEX_BARK, -1, KLY_PROC_TEX_BIRCH_BARK,
+};
+
 KlyZoneKey kly_terrain_column_hlod_zone(KlyWorld *w, KlyTerrainColumn c, double median) {
     KlyIVec3 cs = kly_world_cell_size(w);
     int32_t cy = (int32_t)floor(median / cs.y);
@@ -450,6 +470,7 @@ void kly_terrain_hlod_free(KlyTerrainHlod *h) {
     kly_terrain_mesh_free(&h->terrain);
     kly_terrain_mesh_free(&h->foliage);
     kly_vec_free(&h->models);
+    kly_vec_free(&h->foliage_parts);
     memset(h, 0, sizeof *h);
 }
 
@@ -504,9 +525,10 @@ bool kly_terrain_hlod_zone(KlyWorld *w, const KlyTerrainSettings *s, const char 
     /* foliage marked for HLOD, as low meshes, grouped by type */
     KlyFoliageVec inst = { 0 };
     if (text && F) kly_terrain_foliage_from_zone_text(text, len, s, &inst);
-    /* each (shape, variant) low mesh made once, when an instance needs it */
-    KlyTerrainMesh shapes[KLY_FOLIAGE_SHAPE_COUNT][KLY_FOLIAGE_VARIANTS];
+    /* each (shape, variant) card-level mesh made once, when an instance needs it */
+    KlyProcMesh shapes[KLY_FOLIAGE_SHAPE_COUNT][KLY_FOLIAGE_VARIANTS];
     bool made[KLY_FOLIAGE_SHAPE_COUNT][KLY_FOLIAGE_VARIANTS] = { { false } };
+    KlyVec(uint32_t) by_slot[KLY_PROC_SLOT_COUNT] = { { 0 } };
     for (uint32_t f = 0; f < F; ++f) {
         out->foliage_ranges[f] = out->foliage.indices.len;
         if (!s->foliage[f].hlod) continue;
@@ -515,35 +537,157 @@ bool kly_terrain_hlod_zone(KlyWorld *w, const KlyTerrainSettings *s, const char 
                 if (fi->type != f) continue;
                 float sc = fi->scale * s->foliage[f].size;
                 KlyQuat q = { 0, sinf(fi->yaw * 0.5f), 0, cosf(fi->yaw * 0.5f) };
-                kly_vec_push(&out->models, (KlyTerrainHlodModel){ s->foliage[f].mesh, kly_mat4_trs(fi->pos, q, kly_v3(sc, sc, sc)) });
+                kly_vec_push(&out->models, (KlyTerrainHlodModel){ s->foliage[f].mesh, kly_mat4_trs(fi->pos, q, kly_v3(sc, sc, sc)),
+                                                                  kly_foliage_instance_pick(fi) });
             }
             continue;
         }
         uint32_t sh = s->foliage[f].shape < KLY_FOLIAGE_SHAPE_COUNT ? s->foliage[f].shape : 0;
+        for (uint32_t k = 0; k < KLY_PROC_SLOT_COUNT; ++k) kly_vec_clear(&by_slot[k]);
         kly_vec_foreach(KlyFoliageInstance, fi, &inst) {
             if (fi->type != f) continue;
             uint32_t var = kly_foliage_instance_variant(&s->foliage[f], fi);
             if (!made[sh][var]) {
-                kly_foliage_shape_variant_mesh((KlyFoliageShape)sh, var, &shapes[sh][var]);
+                foliage_card_mesh((KlyFoliageShape)sh, var, &shapes[sh][var]);
                 made[sh][var] = true;
             }
-            const KlyTerrainMesh *sm = &shapes[sh][var];
+            const KlyProcMesh *sm = &shapes[sh][var];
             float sc = fi->scale * s->foliage[f].size, c = cosf(fi->yaw), sn = sinf(fi->yaw);
             uint32_t base = out->foliage.positions.len;
-            for (uint32_t v = 0; v < sm->positions.len; ++v) {
-                KlyVec3 p = sm->positions.data[v], n = sm->normals.data[v];
+            kly_vec_foreach(const KlyProcVertex, pv, &sm->verts) {
+                KlyVec3 p = pv->pos, n = pv->normal;
                 KlyVec3 rp = kly_v3(p.x * c + p.z * sn, p.y, -p.x * sn + p.z * c);
                 kly_vec_push(&out->foliage.positions, kly_v3_add(fi->pos, kly_v3_scale(rp, sc)));
                 kly_vec_push(&out->foliage.normals, kly_v3(n.x * c + n.z * sn, n.y, -n.x * sn + n.z * c));
-                kly_vec_push(&out->foliage.uvs, sm->uvs.data[v]);
+                kly_vec_push(&out->foliage.uvs, pv->uv);
             }
-            for (uint32_t k = 0; k < sm->indices.len; ++k) kly_vec_push(&out->foliage.indices, base + sm->indices.data[k]);
+            for (uint32_t k = 0; k + 2 < sm->indices.len; k += 3) {
+                uint32_t slot = KLY_MIN((uint32_t)sm->verts.data[sm->indices.data[k]].slot, KLY_PROC_SLOT_COUNT - 1u);
+                for (int j = 0; j < 3; ++j) kly_vec_push(&by_slot[slot], base + sm->indices.data[k + j]);
+            }
+        }
+        /* a part per slot, in slot order */
+        KlyVec4 tint = s->foliage[f].color, stem = kly_foliage_type_stem_color(&s->foliage[f]);
+        for (uint32_t k = 0; k < KLY_PROC_SLOT_COUNT; ++k) {
+            if (!by_slot[k].len) continue;
+            KlyTerrainHlodPart part = { .type = f, .first = out->foliage.indices.len, .count = by_slot[k].len,
+                                        .texture = hlod_slot_texture[k], .cutout = hlod_slot_texture[k] >= 0 && k <= KLY_PROC_SLOT_NEEDLE_CARD,
+                                        .color = (k == KLY_PROC_SLOT_STEM || k == KLY_PROC_SLOT_BARK || k == KLY_PROC_SLOT_PALE_BARK) ? stem : tint };
+            if (k == KLY_PROC_SLOT_FLOWER_CENTRE) part.color = kly_v4(0.95f, 0.6f, 0.12f, 1);
+            if (k == KLY_PROC_SLOT_CANOPY || k == KLY_PROC_SLOT_NEEDLE_FILL) /* the masses: darker, untextured */
+                part.color = kly_v4(tint.x * 0.72f, tint.y * 0.72f, tint.z * 0.72f, 1);
+            part.color.w = 1;
+            kly_vec_foreach(uint32_t, i, &by_slot[k]) kly_vec_push(&out->foliage.indices, *i);
+            kly_vec_push(&out->foliage_parts, part);
         }
     }
+    for (uint32_t k = 0; k < KLY_PROC_SLOT_COUNT; ++k) kly_vec_free(&by_slot[k]);
     for (uint32_t f = F; f <= KLY_TERRAIN_MAX_FOLIAGE; ++f) out->foliage_ranges[f] = out->foliage.indices.len;
     for (uint32_t k = 0; k < KLY_FOLIAGE_SHAPE_COUNT; ++k)
         for (uint32_t v = 0; v < KLY_FOLIAGE_VARIANTS; ++v)
-            if (made[k][v]) kly_terrain_mesh_free(&shapes[k][v]);
+            if (made[k][v]) kly_procgen_mesh_free(&shapes[k][v]);
     kly_vec_free(&inst);
     return out->terrain.indices.len || out->foliage.indices.len || out->models.len;
+}
+
+bool kly_foliage_type_is_tree(const KlyFoliageType *f) {
+    if (f->mesh) return f->size * KLY_MAX(f->max_scale, f->min_scale) >= 3.0f;
+    return f->shape < KLY_FOLIAGE_SHAPE_COUNT && kly_foliage_shape_variants((KlyFoliageShape)f->shape) == KLY_FOLIAGE_VARIANTS;
+}
+
+#define CROWD_CELL 12.0f /* metres: crowns of up to 6 m radius meet within a cell's neighbours */
+
+typedef struct CrowdKey {
+    int64_t cell;
+    uint32_t i;
+} CrowdKey;
+
+static int crowd_key_cmp(const void *a, const void *b) {
+    const CrowdKey *x = a, *y = b;
+    if (x->cell != y->cell) return x->cell < y->cell ? -1 : 1;
+    return x->i < y->i ? -1 : x->i > y->i;
+}
+
+static int64_t crowd_cell(int64_t cx, int64_t cz) { return (cx + (1ll << 30)) << 32 | (uint32_t)(cz + (1ll << 30)); }
+
+/* A tree's crown: radius and height, metres. */
+static void crown_of(const KlyFoliageType *f, const KlyFoliageInstance *in, float *radius, float *height) {
+    float h = f->size * in->scale;
+    *height = h;
+    *radius = KLY_MIN(0.3f * h, 6.0f);
+}
+
+void kly_foliage_crowding(const KlyTerrainSettings *s, const KlyFoliageInstance *in, uint32_t n, float *crowd, float *age) {
+    CrowdKey *keys = KLY_NEW_ARRAY(CrowdKey, n ? n : 1);
+    uint32_t nk = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        crowd[i] = 0;
+        age[i] = 0.5f;
+        if (in[i].type >= s->foliage_count) continue;
+        const KlyFoliageType *f = &s->foliage[in[i].type];
+        if (!kly_foliage_type_is_tree(f)) continue;
+        float range = f->max_scale - f->min_scale;
+        if (range > 1e-4f) age[i] = KLY_CLAMP((in[i].scale - f->min_scale) / range, 0.0f, 1.0f);
+        keys[nk++] = (CrowdKey){ crowd_cell((int64_t)floorf(in[i].pos.x / CROWD_CELL), (int64_t)floorf(in[i].pos.z / CROWD_CELL)), i };
+    }
+    if (nk > 1) qsort(keys, nk, sizeof *keys, crowd_key_cmp);
+    for (uint32_t k = 0; k < nk; ++k) {
+        uint32_t i = keys[k].i;
+        const KlyFoliageInstance *a = &in[i];
+        float ra, ha;
+        crown_of(&s->foliage[a->type], a, &ra, &ha);
+        int64_t cx = (int64_t)floorf(a->pos.x / CROWD_CELL), cz = (int64_t)floorf(a->pos.z / CROWD_CELL);
+        float sum = 0;
+        for (int64_t dx = -1; dx <= 1; ++dx)
+            for (int64_t dz = -1; dz <= 1; ++dz) {
+                CrowdKey probe = { crowd_cell(cx + dx, cz + dz), 0 };
+                /* the first key of that cell */
+                uint32_t lo = 0, hi = nk;
+                while (lo < hi) {
+                    uint32_t mid = (lo + hi) / 2;
+                    if (crowd_key_cmp(&keys[mid], &probe) < 0) lo = mid + 1;
+                    else hi = mid;
+                }
+                for (uint32_t m = lo; m < nk && keys[m].cell == probe.cell; ++m) {
+                    uint32_t j = keys[m].i;
+                    if (j == i) continue;
+                    const KlyFoliageInstance *b = &in[j];
+                    float rb, hb;
+                    crown_of(&s->foliage[b->type], b, &rb, &hb);
+                    float ddx = a->pos.x - b->pos.x, ddz = a->pos.z - b->pos.z;
+                    float d = sqrtf(ddx * ddx + ddz * ddz), reach = ra + rb;
+                    if (d >= reach) continue;
+                    float overlap = 1.0f - d / reach;
+                    /* a taller neighbour shades and squeezes; a shorter one less */
+                    float w = hb >= ha ? 1.0f : KLY_CLAMP(hb / KLY_MAX(ha, 1e-3f), 0.0f, 1.0f) * 0.6f;
+                    sum += overlap * w;
+                }
+            }
+        crowd[i] = KLY_CLAMP(sum, 0.0f, 1.0f);
+    }
+    kly_free(keys);
+}
+
+static float srgb_dec(float c) { return c <= 0.04045f ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f); }
+static float srgb_enc(float c) { return c <= 0.0031308f ? c * 12.92f : 1.055f * powf(c, 1.0f / 2.4f) - 0.055f; }
+
+bool kly_terrain_hlod_part_image(const KlyTerrainHlodPart *p, uint8_t **rgba, uint32_t *width, uint32_t *height) {
+    if (p->texture < 0 || p->texture >= KLY_PROC_TEX_COUNT) return false;
+    KlyProcImage im;
+    if (!kly_procgen_texture((KlyProcTexture)p->texture, TERRAIN_FOLIAGE_TEX_SIZE, TERRAIN_TEX_SEED + (uint32_t)p->texture, false,
+                             NULL, &im))
+        return false;
+    uint32_t n = im.width * im.height;
+    uint8_t lut[256];
+    for (int i = 0; i < 256; ++i) lut[i] = (uint8_t)lrintf(KLY_CLAMP(srgb_enc(KLY_MIN(2.0f * srgb_dec((float)i / 255.0f), 1.0f)), 0.0f, 1.0f) * 255.0f);
+    *rgba = kly_alloc((size_t)n * 4);
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint8_t *s = im.pixels + (size_t)i * 4;
+        uint8_t *d = *rgba + (size_t)i * 4;
+        d[0] = lut[s[0]], d[1] = lut[s[1]], d[2] = lut[s[2]], d[3] = s[3];
+    }
+    *width = im.width;
+    *height = im.height;
+    kly_procgen_image_free(&im);
+    return true;
 }

@@ -55,7 +55,7 @@ and `.klyto`; the first script you add creates `scripts/`.
 
 | File | Written by |
 | --- | --- |
-| `project.kproj` | **Project Settings** panel (title, version, start zone, worlds, pairs, player character, content) |
+| `project.kproj` | **Project Settings** panel (title, version, start zone, worlds, pairs, player character, content, streaming) |
 | `links.klinks` | **Edit > Link Portal To...**, the **Links** panel, the **Zone Map** (links between worlds) |
 | `input.kdl` | **Input Map** panel |
 | `.kworld` | **World Settings** (seed, cell size, tileset), **Environment** (sky, fog, grade), **Terrain** and **Foliage** panels, the **Zone Map** (zones, names, links) |
@@ -98,6 +98,7 @@ start "w:Main/x+0000.y+0000.z+0000"
 | `start "w:WORLD/ZONE-ID"` | The start zone. |
 | `player character=GUID` | The character asset (`.kchar`) the player is made from. |
 | `content nudity=#false young-ages=#false` | What the character creator may offer. |
+| `streaming prediction=1.5 max-loads=2 budget-full=256` | How the game streams zones (**Project Settings > Streaming**): `prediction` (look-ahead, s), `view-distance` (LOD distance, m), `hlod-error` (m), `screen-error` (px), `fade` (cross-fade, s), `max-loads` (loads at once) and `budget-full`, `budget-prefetch`, `budget-lod` (MiB). An absent or 0 value is the engine's default (2 s, 2048 m, 1 m, 2 px, 0.25 s, 4 loads, no budget); a negative `prediction` or `fade` turns look-ahead or the cross-fade off. |
 | `module NAME` | A hand-written game module in `src/NAME/` (see [Your scripts](reference/build#scripts-module)). Scripts in `scripts/` need no entry. |
 
 Unknown nodes are kept. Errors read like
@@ -161,7 +162,7 @@ overlap 4.0
 hlod-levels 4
 tileset "interior"
 environment {
-    exposure 1.25
+    exposure 1.0
     sky time_of_day=16.0 sun_azimuth=20.0 sun_elevation=55.0 turbidity=2.8 sun_intensity=1.0 ambient=0.7 {
         sun_direction 0.35 1.0 0.55
         clouds coverage=0.32 scale=0.75 speed=6.0 direction=30.0
@@ -181,9 +182,10 @@ zone "x+0000.y+0000.z+0000" name="Entrance Hall" {
 | `cell-size X Y Z` | The grid cell in metres (default 128 x 64 x 128). |
 | `overlap M` | How far (metres) zones load into their neighbours (default 16). |
 | `hlod-levels N` | Levels of the distant-scenery hierarchy. |
-| `zone ID name= { cell X Y Z; alias ID; overlap ... }` | A zone: its anchor's location ID, display name, the cells it covers, old IDs it answers to, per-face overlap overrides. |
+| `zone ID name= { cell X Y Z; alias ID; overlap ...; generator ... }` | A zone: its anchor's location ID, display name, the cells it covers, old IDs it answers to, per-face overlap overrides, and `generator seed= version=` when the game generates it. |
 | `edge A B level="none"|"lod"|"full"` | An override of the neighbour graph inside the world. |
 | `tileset NAME` | The tileset the Build tools use here (`tilesets/NAME.ktiles`). |
+| `generator name= new-zones= ...` | The world's zone generator ([Write a zone generator](worlds/generators)): its registered name, whether the editor bakes new zones, and its parameters as the other properties. |
 | `environment { ... }` | Sky, fog, exposure and grade ([below](#environment)). |
 | `terrain ... { layer ...; foliage ... }` | Terrain settings, paint layers and foliage types ([below](#terrain-settings)). |
 | `portal ...` | Portal links within the world, as in [links.klinks](#klinks). |
@@ -200,8 +202,58 @@ defaults; **Use defaults** in the panel removes it.
 | --- | --- |
 | `exposure E` | Exposure (a multiplier). |
 | `fog` | `density`, `height_falloff`, `base_height`, `anisotropy` (default 0.6), `distance`; children `albedo R G B`, `color R G B`. |
-| `sky` | `time_of_day` (hours), `sun_azimuth`, `sun_elevation` (degrees), `turbidity`, `sun_intensity`, `ambient`; children `sun_direction`, `sun_tint`, `zenith`, `horizon`, `ground` (each `R G B` or `X Y Z`), `clouds coverage= scale= speed= direction=`. |
+| `sky` | `time_of_day` (hours), `sun_azimuth`, `sun_elevation` (degrees), `turbidity`, `sun_intensity`, `ambient`; children `sun_direction`, `sun_tint`, `zenith`, `horizon`, `ground` (each `R G B` or `X Y Z`), `clouds coverage= scale= speed= direction= shadows=` (`shadows`: how dark the clouds' shadows on the ground are, 0 none). |
 | `grade` | `preset` (`neutral`, or the default `painterly`, which the values then adjust), `off=#true` (no grading), `saturation`, `contrast`, `temperature`, `tint`, `lut=GUID` (an image), `lut_strength`; children `lift`, `gamma`, `gain` (`R G B`). |
+| `celestial` | The world's suns, moons, stars, calendar and tides ([below](#celestial)); without it the sky follows `time_of_day`. |
+
+### The celestial node {#celestial}
+
+What the **Suns, moons and stars** section of the Environment panel
+edits, inside `environment`. A `.ksky` file holds the same node on its
+own (the engine's test skies are `tests/fixtures/sky/*.ksky`). Values
+left out keep their defaults; `off=#true` keeps the settings but uses the
+plain sky. A plane world with a lattice of suns, one moon above the plane:
+
+```kdl
+celestial world="plane" seed=7 noon=0.5 {
+    clock rate=1 year=1 day=100 at=0.5
+    calendar kind="custom" day_seconds=88573.5 first_year=1 intercalary_min=4 intercalary_max=32 intercalary="Intercalary day" {
+        unit "watch" 3
+        unit "bell" 9
+        month "First" 33
+        month "Second" 33
+        year 12 days=329 intercalary=32
+    }
+    lattice spacing=3.9e7 row_spacing=3.9e7 height=4e5 size_variation=0.12 temperature_min=3200 temperature_max=9500 companion_chance=0.002 companion_offset=3 {
+        look temperature=5778 diameter=0.6 corona=0.4 spots=0.2
+        companion intensity=0.6 diameter=0.35 { tint 0.75 0.55 1.0; }
+    }
+    season at=0 elevation=81 yaw=10 day_length=1.0005
+    season at=0.5 elevation=40 yaw=-10 day_length=0.9995
+    moon "Great moon" orbit="above" radius=2e6 period=28 diameter=1.6 albedo=0.2 tide=4.5 seed=11 {
+        center 0 900000 0
+    }
+    stars kind="procedural" density=0.15 seed=7 rotation_period=-1 axis_elevation=10 drift=1
+    tides amplitude=0.4
+}
+```
+
+| Node | Properties |
+| --- | --- |
+| `celestial` | `world` (`sphere`, a planet, or `plane`), `seed` (every seeded choice), `heading` (degrees the compass turns), `noon` (the fraction of the day the suns culminate at), `moonlight` (a full moon's light, as a fraction of the sun's), `home_x`, `home_z` (plane: where the season table holds), `off`. |
+| `sphere` | `earth` (Earth's Sun, Moon and stars), `latitude`, `longitude` (degrees, north and east positive), `axial_tilt`, `year_days` (0: the calendar's mean year). |
+| `clock` | Where time starts and how fast it runs (`rate`: sky seconds per game second). Gregorian: `year`, `month`, `day`, `hour` (UTC); custom: `year`, `day` (of the year, from 1), `at` (fraction of the day). |
+| `calendar` | `kind` (`gregorian` or `custom`), `utc_offset` (hours, Gregorian), `day_seconds`, `first_year`, `leap_every`, `leap_days`, `intercalary_min`, `intercalary_max` (a seeded number of extra days a year), `intercalary` (their name); children `unit NAME COUNT` (the day's subdivisions, largest first), `month NAME DAYS`, `year N days= intercalary=` (an authored year: it overrides the rule). |
+| `sun NAME` | A sun: `temperature` (kelvin; the colour), `intensity`, `diameter` (degrees), `limb` (limb darkening), `corona`, `spots`, `shadows`, `tide`, `along`, `across` (degrees from the first sun's path), `orbit` (days to circle it); child `tint`. |
+| `lattice` | Plane worlds: `spacing`, `row_spacing`, `height` (metres), `speed` (metres a second; 0: one spacing a day), `size_variation`, `temperature_min`, `temperature_max`, `companion_chance`, `companion_offset` (degrees), `visible` (most suns lit at once), `tide`, `off`; children `look` and `companion` with the sun's properties. |
+| `season` | Plane worlds, as seen from home: `at` (fraction of the year), `elevation` (degrees the suns culminate at), `yaw` (degrees their rising point moves), `day_length` (times the calendar's day). |
+| `moon NAME` | `earth` (Earth's Moon), `orbit` (`path`, `through` the plane or `above` it), `period`, `period_max` (days; a range draws each cycle's length), `phase`, `inclination`, `node_period`, `retrograde`, `vanish` (chances per cycle), `hide_from`, `hide_to` (part of the cycle it isn't seen), `radius`, `heading` (plane orbits), `diameter` (degrees), `albedo`, `tide`, `tide_max`, `texture=GUID` (an image), `mesh=GUID` (a model: its shape), `lumps`, `maria` (seeded dark seas), `seed`, `spin` (days a turn; 0 keeps one face to the world); children `tint`, `shape X Y Z` (ellipsoid radii), `center X Y Z` (plane orbits), `color R G B` (repeated: its colours through a cycle). |
+| `stars` | `kind` (`none`, `catalogue` or `procedural`), `brightness`, `limit` (faintest magnitude), `density` (stars per square degree), `twinkle`, `seed`, `axis_azimuth`, `axis_elevation`, `rotation_period` (days; 0 never, -1 once a day), `drift` (turns a year). |
+| `tides` | `amplitude` (metres per unit of the bodies' summed pull), `mean` (sea level without tides). |
+
+Authored years can be imported in the panel from a JSON list:
+`[{"year": 12, "days": 329, "intercalary": 32}, ...]` (`intercalary`
+may be left out: the days beyond the months).
 
 ### The terrain node {#terrain-settings}
 
@@ -371,7 +423,7 @@ tileset "interior" version=1 {
 | Node | Meaning |
 | --- | --- |
 | `grid X Y Z` | The cell size in metres. |
-| `tags ...` | Tags tiles may carry; the Room tool asks for `wall`, `floor`, `ceiling`, `doorway`, `air` and `outside`. |
+| `tags ...` | Tags tiles may carry; the Room tool asks for `wall`, `floor`, `ceiling`, `doorway`, `air` and `outside`. In rooms over one storey tall it asks for `wall-lower`, `wall-middle`, `wall-upper`, `floor-open` (a floor with no ceiling of its own) and `doorway-lower` instead, when the tileset has them. |
 | `socket NAME vertical= symmetry= self= any=` | An edge profile. Side sockets match themselves (unless `self=#false`) or their mirror image (`edge'`); vertical ones match by `symmetry` (`all`, `rot2`, `mirror`, `axis`, `none`); `any=#true` matches everything. |
 | `compat A B` | Two different sockets that may touch. |
 | `tile NAME layer= mesh= material= weight= rotations= mirror=` | A tile on the `structure`, `opening`, `trim` or `decor` layer. `mesh` and `material` (a `.kmat`) are paths under `assets/`; `weight` is how often the solver picks it; `rotations` 1, 2 or 4; `mirror=#true` adds mirrored variants. |

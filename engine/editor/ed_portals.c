@@ -29,6 +29,7 @@
 #include <float.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 /* Zone Map's undoable edge edits (ed_zonemap.c). */
 void ed_set_edge(KlyEditor *ed, KlyZoneKey a, KlyZoneKey b, KlyEdgeLevel level, bool symmetric);
@@ -656,6 +657,50 @@ bool kly_editor_portal_look_through(KlyEditor *ed, uint64_t portal) {
 }
 
 /* ---- viewport ---- */
+
+static int surface_cmp(const void *a, const void *b) {
+    uint64_t x = ((const KlyPortalSurface *)a)->guid, y = ((const KlyPortalSurface *)b)->guid;
+    return x < y ? -1 : x > y;
+}
+
+static bool entry_surface(KlyEditor *ed, const EdPortalEntry *e, KlyWorld **w, KlyIVec3 *anchor, KlyPortalFrame *f) {
+    *w = ed->project ? kly_project_world(ed->project, e->world) : NULL;
+    KlyZoneKey z = *w ? kly_world_zone_resolve(*w, e->zone) : 0;
+    if (!z || !entry_frame(ed, e, f)) return false;
+    *anchor = kly_world_zone_anchor(*w, z);
+    return true;
+}
+
+void ed_portal_surfaces(KlyEditor *ed, EdPortalSurfaceVec *out) {
+    kly_vec_clear(out);
+    if (!ed->project || !ed->zones.world) return;
+    index_rebuild(ed);
+    EdPortalLinkVec links = { 0 };
+    ed_portal_links(ed, &links);
+    kly_vec_foreach(EdPortalLink, l, &links) {
+        for (int end = 0; end < 2; end++) {
+            uint64_t me = end ? l->b : l->a, other = end ? l->a : l->b;
+            const EdPortalEntry *src = entry_find(ed, me);
+            if (!src || !src->loaded) continue;
+            EdPortalEntry s_copy = *src; /* entry_find may rebuild the index */
+            const EdPortalEntry *dst = entry_find(ed, other);
+            if (!dst) continue;
+            EdPortalEntry d_copy = *dst;
+            KlyWorld *sw, *dw;
+            KlyIVec3 sa, da;
+            KlyPortalFrame fs, fd;
+            if (!entry_surface(ed, &s_copy, &sw, &sa, &fs) || sw != ed->zones.world) continue;
+            if (!entry_surface(ed, &d_copy, &dw, &da, &fd)) continue;
+            if (!ed_zones_find(ed, kly_world_zone_resolve(sw, s_copy.zone))) continue;
+            uint32_t flags = KLY_PORTAL_LINKED | (l->one_way ? KLY_PORTAL_ONE_WAY : 0u);
+            if (!l->one_way || end == 0) flags |= KLY_PORTAL_SOURCE;
+            kly_vec_push(out, ((KlyPortalSurface){ me, other, sw, sa, kly_world_cell_size(sw), fs,
+                                                   kly_portal_link_xf(fs.pose, fd.pose), flags, KLY_PORTAL_QUALITY_DEFAULT }));
+        }
+    }
+    kly_vec_free(&links);
+    if (out->len > 1) qsort(out->data, out->len, sizeof out->data[0], surface_cmp);
+}
 
 void ed_portal_overlay(KlyEditor *ed, void *draw_list) {
     ImDrawList *dl = draw_list;

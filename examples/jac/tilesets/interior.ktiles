@@ -1,6 +1,6 @@
 tileset "interior" version=1 {
     grid 2.0 4.0 2.0
-    tags "wall" "doorway" "floor" "ceiling" "air" "outside"
+    tags "wall" "doorway" "floor" "ceiling" "air" "outside" "wall-lower" "wall-middle" "wall-upper" "doorway-lower" "floor-open"
     socket "W"
     socket "S"
     socket "F"
@@ -75,6 +75,136 @@ tileset "interior" version=1 {
     tile "door" layer="opening" mesh="kit/door.gltf" weight=10 rotations=2 {
         faces px="open" nx="open" py="v" ny="v" pz="open" nz="open"
         on "structure" "wall_door" align=#true
+        spawn name="door" {
+            offset 0.0 1.5 0.0
+            KlyRigidBody motion=1 friction=0.5 gravity_factor=1.0
+            KlyCollider type=1 {
+                half_extents 0.5 1.3 0.1
+            }
+            JacDoor radius=3.0 open_height=2.7 speed=2.0
+            SaveProfile kind="ZoneLocal"
+        }
+    }
+    tile "wall_lower" layer="structure" mesh="kit/wall_lower.gltf" weight=10 rotations=2 {
+        faces px="W" nx="W" py="v" ny="v" pz="S" nz="S"
+        tags "wall-lower"
+        connects "px" "nx"
+    }
+    tile "wall_window_lower" layer="structure" mesh="kit/wall_window_lower.gltf" weight=3 rotations=2 {
+        faces px="W" nx="W" py="v" ny="v" pz="S" nz="S"
+        tags "wall-lower"
+        connects "px" "nx"
+        exterior-only
+    }
+    tile "wall_corner_lower" layer="structure" mesh="kit/wall_corner_lower.gltf" weight=10 rotations=4 {
+        faces px="W" nx="S" py="v" ny="v" pz="W" nz="S"
+        tags "wall-lower"
+        connects "px" "pz"
+    }
+    tile "wall_t_lower" layer="structure" mesh="kit/wall_t_lower.gltf" weight=10 rotations=4 {
+        faces px="W" nx="W" py="v" ny="v" pz="W" nz="S"
+        tags "wall-lower"
+        connects "px" "nx" "pz"
+    }
+    tile "wall_x_lower" layer="structure" mesh="kit/wall_x_lower.gltf" weight=10 {
+        faces px="W" nx="W" py="v" ny="v" pz="W" nz="W"
+        tags "wall-lower"
+        connects "px" "nz" "nx" "pz"
+    }
+    tile "wall_end_lower" layer="structure" mesh="kit/wall_end_lower.gltf" weight=10 rotations=4 {
+        faces px="W" nx="S" py="v" ny="v" pz="S" nz="S"
+        tags "wall-lower"
+        connects "px"
+    }
+    tile "pillar_lower" layer="structure" mesh="kit/pillar_lower.gltf" weight=10 {
+        faces px="S" nx="S" py="v" ny="v" pz="S" nz="S"
+        tags "wall-lower"
+        connects
+    }
+    tile "wall_middle" layer="structure" mesh="kit/wall_middle.gltf" weight=10 rotations=2 {
+        faces px="W" nx="W" py="v" ny="v" pz="S" nz="S"
+        tags "wall-middle"
+        connects "px" "nx"
+    }
+    tile "wall_window_middle" layer="structure" mesh="kit/wall_window_middle.gltf" weight=3 rotations=2 {
+        faces px="W" nx="W" py="v" ny="v" pz="S" nz="S"
+        tags "wall-middle"
+        connects "px" "nx"
+        exterior-only
+    }
+    tile "wall_corner_middle" layer="structure" mesh="kit/wall_corner_middle.gltf" weight=10 rotations=4 {
+        faces px="W" nx="S" py="v" ny="v" pz="W" nz="S"
+        tags "wall-middle"
+        connects "px" "pz"
+    }
+    tile "wall_t_middle" layer="structure" mesh="kit/wall_t_middle.gltf" weight=10 rotations=4 {
+        faces px="W" nx="W" py="v" ny="v" pz="W" nz="S"
+        tags "wall-middle"
+        connects "px" "nx" "pz"
+    }
+    tile "wall_x_middle" layer="structure" mesh="kit/wall_x_middle.gltf" weight=10 {
+        faces px="W" nx="W" py="v" ny="v" pz="W" nz="W"
+        tags "wall-middle"
+        connects "px" "nz" "nx" "pz"
+    }
+    tile "wall_end_middle" layer="structure" mesh="kit/wall_end_middle.gltf" weight=10 rotations=4 {
+        faces px="W" nx="S" py="v" ny="v" pz="S" nz="S"
+        tags "wall-middle"
+        connects "px"
+    }
+    tile "pillar_middle" layer="structure" mesh="kit/pillar_middle.gltf" weight=10 {
+        faces px="S" nx="S" py="v" ny="v" pz="S" nz="S"
+        tags "wall-middle"
+        connects
+    }
+    tile "wall_upper" layer="structure" mesh="kit/wall_upper.gltf" weight=10 rotations=2 {
+        faces px="W" nx="W" py="v" ny="v" pz="S" nz="S"
+        tags "wall-upper"
+        connects "px" "nx"
+    }
+    tile "wall_window_upper" layer="structure" mesh="kit/wall_window_upper.gltf" weight=3 rotations=2 {
+        faces px="W" nx="W" py="v" ny="v" pz="S" nz="S"
+        tags "wall-upper"
+        connects "px" "nx"
+        exterior-only
+    }
+    tile "wall_corner_upper" layer="structure" mesh="kit/wall_corner_upper.gltf" weight=10 rotations=4 {
+        faces px="W" nx="S" py="v" ny="v" pz="W" nz="S"
+        tags "wall-upper"
+        connects "px" "pz"
+    }
+    tile "wall_t_upper" layer="structure" mesh="kit/wall_t_upper.gltf" weight=10 rotations=4 {
+        faces px="W" nx="W" py="v" ny="v" pz="W" nz="S"
+        tags "wall-upper"
+        connects "px" "nx" "pz"
+    }
+    tile "wall_x_upper" layer="structure" mesh="kit/wall_x_upper.gltf" weight=10 {
+        faces px="W" nx="W" py="v" ny="v" pz="W" nz="W"
+        tags "wall-upper"
+        connects "px" "nz" "nx" "pz"
+    }
+    tile "wall_end_upper" layer="structure" mesh="kit/wall_end_upper.gltf" weight=10 rotations=4 {
+        faces px="W" nx="S" py="v" ny="v" pz="S" nz="S"
+        tags "wall-upper"
+        connects "px"
+    }
+    tile "pillar_upper" layer="structure" mesh="kit/pillar_upper.gltf" weight=10 {
+        faces px="S" nx="S" py="v" ny="v" pz="S" nz="S"
+        tags "wall-upper"
+        connects
+    }
+    tile "wall_door_lower" layer="structure" mesh="kit/wall_door_lower.gltf" weight=10 rotations=2 {
+        faces px="W" nx="W" py="v" ny="v" pz="S" nz="S"
+        tags "doorway-lower"
+        connects "px" "nx"
+    }
+    tile "floor_open" layer="structure" mesh="kit/floor_open.gltf" weight=10 {
+        faces px="F" nx="F" py="v" ny="v" pz="F" nz="F"
+        tags "floor-open"
+    }
+    tile "door_lower" layer="opening" mesh="kit/door.gltf" weight=10 rotations=2 {
+        faces px="open" nx="open" py="v" ny="v" pz="open" nz="open"
+        on "structure" "wall_door_lower" align=#true
         spawn name="door" {
             offset 0.0 1.5 0.0
             KlyRigidBody motion=1 friction=0.5 gravity_factor=1.0
