@@ -113,7 +113,7 @@ static void add_resident(KlyVec(EdResident) *v, KlyZoneKey key, KlyIVec3 anchor,
     kly_vec_push(v, (EdResident){ .key = key, .anchor = anchor, .tier = tier });
 }
 
-void ed_zones_refresh(KlyEditor *ed) {
+static void refresh_once(KlyEditor *ed) {
     EdZoneState *zs = &ed->zones;
     KlyWorld *w = zs->world;
     if (!w) return;
@@ -195,6 +195,18 @@ void ed_zones_refresh(KlyEditor *ed) {
             r->revision++;
         }
     }
+}
+
+/* The foreign zones follow the portals of the zones just loaded: a second
+ * pass when loading the active world's zones opened new ones. */
+void ed_zones_refresh(KlyEditor *ed) {
+    refresh_once(ed);
+    if (!ed->zones.world) return;
+    EdZoneKeyVec foreign = { 0 };
+    ed_portal_foreign_zones(ed, &foreign);
+    uint64_t h = kly_hash_bytes(foreign.data, foreign.len * sizeof(KlyZoneKey), 0x666f72u);
+    kly_vec_free(&foreign);
+    if (h != ed->zones.foreign_seen) refresh_once(ed);
 }
 
 bool kly_editor_set_active_zone(KlyEditor *ed, const char *world_key, KlyIVec3 cell) {
