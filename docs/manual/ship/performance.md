@@ -52,7 +52,7 @@ have no effect. See [Known issues](reference/known-issues).
 :::
 
 The setting names, their ranges and every preset value are in
-[Reference > File formats](reference/formats).
+[Reference > File formats](reference/formats#settings-user).
 
 ## Watch your game's cost
 
@@ -88,7 +88,7 @@ caption: The Play panel's profiler line and plot.
 they are built for editing. Before you ship, build the game with **File >
 Build Game...** in the **Release** configuration and play it on the
 slowest machine you want to support. For timing runs without a window,
-see `--bench` in [Reference > Command line](reference/cli).
+see `--bench` in [Reference > Command line](reference/cli#klyto-player).
 :::
 
 ## What costs the most in your content
@@ -124,7 +124,7 @@ The game spreads its work over the processor's cores: by default one
 worker thread per core, less one. The game plays exactly the same with any
 number of threads, so this is about speed only. To try other counts from
 the command line, see `--workers` in
-[Reference > Command line](reference/cli).
+[Reference > Command line](reference/cli#klyto-player).
 
 ## Next
 

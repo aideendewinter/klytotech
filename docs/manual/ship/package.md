@@ -134,8 +134,8 @@ the game says so in a message box instead of starting:
 For automated builds (CI), the same build runs without the editor:
 `klyto-build`, which comes with the editor, takes the project folder and
 the same settings as options. Its options are in
-[Reference > Command line](reference/cli), and the layout of the game
-folder in [Reference > File formats](reference/formats).
+[Reference > Command line](reference/cli#klyto-build), and the layout of
+the game folder in [Reference > Build steps](reference/build#game-builds).
 
 ## Next
 

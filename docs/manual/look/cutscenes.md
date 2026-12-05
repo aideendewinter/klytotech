@@ -369,5 +369,6 @@ start.
 - [8. The intro cutscene](walkthrough/cutscene): the intro, built step by
   step.
 - [Saves](gameplay/saves): what a save keeps.
-- The `.ktimeline` and `.kspline` file formats are in
-  [Reference > File formats](reference/formats).
+- The [`.ktimeline`](reference/formats#ktimeline) and
+  [`.kspline`](reference/formats#kspline) file formats are in Reference >
+  File formats.
