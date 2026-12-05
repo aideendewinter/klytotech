@@ -29,7 +29,7 @@ An animated entity has three components:
 | --- | --- |
 | **Anim Rig** | the skeleton |
 | **Skinned Mesh** | the mesh, bent by the skeleton |
-| **Animator** | plays an animation graph (**Graph**), at a **Speed**, while **Playing** is ticked; it also holds the graph's parameter values |
+| **Animator** | plays an animation graph (**Graph**), at a **Speed**, while **Playing** is ticked; it also holds the graph's parameter values. **Root Motion** picks which of the clips' root movement moves the entity: **None**, **Horizontal**, **Vertical**, **Turn**, combinations of them, or **All** |
 
 You rarely add them by hand. Dragging a rigged model from the **Assets**
 panel onto the viewport adds the rig and the skinned mesh, and something
@@ -54,17 +54,19 @@ components, **Animator** among them, with **Graph** set to
 ### Open the Anim Graphs panel
 Choose **View > Anim Graphs**. At the top are a name box and the **New
 Animation Graph** button; below, under *Animation graphs*, every
-`.kgraph` in the project with an **Edit** button. (The two under
-`materials/` are shader graphs; see
-[Shader-graph materials](look/shader-graphs).)
+animation graph in the project with an **Edit** button. Shader graphs,
+which are `.kgraph` files too, aren't listed (see
+[Shader-graph materials](look/shader-graphs)).
 
 ### Open the graph
 Click **Edit** next to `anim/greeter.kgraph`. The **Graph** panel opens
 with the graph on its canvas, and the Anim Graphs panel shows a
 **Compile** button.
 
-On the canvas, middle-drag pans and the mouse wheel zooms. Click a node
-to select it; its settings show in the **Inspector**.
+On the canvas, middle-drag pans and the mouse wheel zooms. A node with a
+name shows it as its title, with its kind dimmed beside it: `idle`
+*State*, `near` *Parameter*. Click a node to select it; its settings show
+in the **Inspector**.
 
 ### Compile it
 Click **Compile**. The status line reads *Compiled into graph ...*: the
@@ -117,12 +119,6 @@ The greeter's graph, node by node:
 - Two **Transition** nodes. A transition sits between the **exit** pin of
   the state it leaves and the **enter** pin of the state it goes to.
 
-:::note
-**Node titles show the node type, not its name.** Every state reads
-*State* on the canvas. Click a node to see its **Name** in the
-Inspector.
-:::
-
 ## Part 2: build a graph for a bell
 
 Now make a graph from scratch: a bell that idles, sways while the player
@@ -148,8 +144,9 @@ that already has an animator gets the new graph in place of its old one.
 ### Add the parameters
 Right-click an empty part of the canvas (or press Space), type
 `Parameter` and pick it. Select the new node; in the Inspector set
-**Name** to `near` and **Type** to `bool`. Add a second Parameter with
-**Name** `ring` and **Type** `trigger`.
+**Name** to `near` and pick `bool` in the **Type** list. The node's title
+on the canvas turns to `near`. Add a second Parameter with **Name** `ring`
+and **Type** `trigger`.
 
 A trigger is a one-shot bool: it stays set until a transition that checks
 it fires, then clears itself.
@@ -234,12 +231,14 @@ transition half-way through) is saved with the game and replays exactly.
 
 Add nodes from the canvas search (right-click or Space, then type the
 title). Their settings are edited in the Inspector. Settings with a fixed
-set of values (**Type**, **Blend**, **Mode**, ...) are typed as text.
+set of values (**Type**, **Blend**, **Mode**, ...) are lists to pick from;
+**(default)** leaves the setting at the value the table names as the
+default.
 
 | Node | Settings | Pins |
 | --- | --- | --- |
-| **Parameter** | **Name**, **Type** (`float` if empty, `int`, `bool`, `trigger`), **Value** (its starting value) | none |
-| **Layer** | **Name**, **Blend** (`override` if empty, `additive`), **Weight**, **Mask** (bone names, comma-separated), **Mask Children**, **Sync** (another layer's name), **Order**, **Additive Reference** (`rest`, `first_frame`), **Root Motion** (`auto`, `on`, `off`), **Sync Timing** | out **states** |
+| **Parameter** | **Name**, **Type** (`float` by default, `int`, `bool`, `trigger`), **Value** (its starting value) | none |
+| **Layer** | **Name**, **Blend** (`override` by default, `additive`), **Weight**, **Mask** (bone names, comma-separated), **Mask Children**, **Sync** (another layer's name), **Order**, **Additive Reference** (`rest` by default, `first_frame`), **Root Motion** (`auto` by default, `on`, `off`), **Sync Timing** | out **states** |
 | **Sub-State Machine** | **Name**, **Default State**, **Exit Only** | in **parent**, out **states**, in **enter**, out **exit** |
 | **State** | **Name**, **Speed**, **Speed Param**, **Cycle Offset**, **Is Default** | in **parent**, in **motion**, in **enter**, out **exit** |
 | **Any State** | none | in **parent**, out **exit** |
@@ -247,7 +246,7 @@ set of values (**Type**, **Blend**, **Mode**, ...) are typed as text.
 | **Transition** | **Duration**, **Fixed Duration**, **Offset**, **Has Exit Time**, **Exit Time**, **Interruption**, **Ordered**, **Can Self**, **Priority**, **Conditions** | in **from**, out **to** |
 | **Clip** | **Clip**, **Loop**, **Speed** | out **motion** |
 | **Blend Tree 1D** | **Param**, **Thresholds** (one per child) | out **motion**, in **child0**, **child1**, ... |
-| **Blend Tree 2D** | **Mode** (`simple`, `directional`, `cartesian`), **Param X**, **Param Y**, **Positions** (an x, y pair per child) | out **motion**, in **child0**, ... |
+| **Blend Tree 2D** | **Mode** (`simple`, `directional` by default, `cartesian`), **Param X**, **Param Y**, **Positions** (an x, y pair per child) | out **motion**, in **child0**, ... |
 | **Direct Blend** | **Params** (one weight parameter per child, comma-separated) | out **motion**, in **child0**, ... |
 | **Synced Motion** | **State** | in **layer**, in **motion** |
 
@@ -329,9 +328,9 @@ lose them.
 
 ## Troubleshooting
 
-**The Anim Graphs panel says *No .kgraph files under assets/*.** The
-panel only lists graphs in the project's `assets/` folder. Use **New
-Animation Graph** to make one there.
+**The Anim Graphs panel says *No animation graphs (.kgraph) under
+assets/*.** The panel only lists animation graphs in the project's
+`assets/` folder. Use **New Animation Graph** to make one there.
 
 **The preview says *Select an entity with a KlyAnimator to preview its
 graph*.** Select the entity in the Outliner. If it has no **Animator**,
@@ -353,7 +352,8 @@ select it and click **New Animation Graph**, or add **Animator** with
 - *state 'idle': empty or duplicate name in its layer*.
 - *unknown parameter type 'boolean'*: settings such as **Type**,
   **Blend** and **Mode** take only the words listed in the
-  [node reference](look/anim-graphs#node-reference).
+  [node reference](look/anim-graphs#node-reference). The Inspector offers
+  only those; a different word comes from a file edited by hand.
 
 The game reports the same problems in the **Console** when it loads the
 graph, and the entity then plays nothing.

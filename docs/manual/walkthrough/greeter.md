@@ -64,7 +64,9 @@ rotations in clips are in radians.
    on it, and the greeter plays it from now on: in the Inspector, its clip
    player has made way for an **Animator** using the new graph.
 2. Right-click the canvas (or press `Space` over it) to add nodes. Select
-   a node to set its fields in the **Inspector**. Add:
+   a node to set its fields in the **Inspector**; fields such as **Type**
+   are lists to pick from. Once you name a node, the canvas shows the name
+   with the node's kind dimmed beside it (`idle` *State*). Add:
 
    | Node | Fields |
    |---|---|
