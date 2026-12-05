@@ -64,6 +64,13 @@ typedef struct KlyPortalCamera {
     KlyMat4 proj;
     float near_m;                 /* near plane distance, for extrusion; 0 = 0.1 */
     uint32_t width, height;
+    /* Temporal upscaling: the main view's motion vectors, which the portals'
+     * composites overwrite with the motion seen through them (their views'
+     * own depth, last frame's camera = prev_view_proj, the main view's
+     * KlyViewOutputs.prev_view_proj); 0 = none. Portal views are drawn
+     * linear (KLY_VIEW_LINEAR) when the main colour is linear HDR. */
+    KlyRgTexture velocity;
+    KlyMat4 prev_view_proj;
 } KlyPortalCamera;
 
 /* What the scene callback is asked to describe: a world seen from a camera

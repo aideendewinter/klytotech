@@ -6,10 +6,6 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 ## Not implemented yet
 
 **Rendering**
-- The temporal upscaler accumulates display values (after tonemapping)
-  and reprojects portal and world-shift composites with the main view's
-  depth and motion; in the test scenes it resolves about as much detail as
-  the spatial path, not more.
 - The procedural sky has no light probes: interiors take the sky's ambient
   through their walls (only screen-space AO and the lamps tell a room from
   the outside), and reflections show the sky indoors too. Clouds cast no

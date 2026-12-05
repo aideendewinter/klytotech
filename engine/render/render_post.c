@@ -56,7 +56,6 @@ static KlyRgPass post_pass(KlyRenderGraph *g, KlyRenderer *r, const char *name, 
 #define BLOOM_LEVELS 5u
 
 KlyRgTexture render_add_post(KlyRenderGraph *g, KlyRenderer *r, const RenderPostInput *in) {
-    const KlyRenderSettings *rs = &r->settings;
     KlyRgTexture color = in->hdr, none = { 0 };
     KlyRgBuffer no_buf = { 0 };
     uint32_t w = in->width, h = in->height;
@@ -106,6 +105,28 @@ KlyRgTexture render_add_post(KlyRenderGraph *g, KlyRenderer *r, const RenderPost
     bool auto_exposure = in->exposure_buf.id != 0;
     if (auto_exposure) render_add_exposure(g, r, color, w, h, in->exposure_buf, in->adapt_dt);
 
+    if (in->linear) { /* the view's exposure only: bloom and tonemapping follow the composites */
+        KlyRgTexture ex = kly_rg_texture(g, "exposed", &(KlyRgTextureDesc){ .format = RENDER_HDR_FORMAT, .width = w, .height = h });
+        PostPush ep = { .flags = auto_exposure ? 64u /* TM_AUTO */ : 0u, .p0 = in->exposure };
+        KlyRgPass xp = post_pass(g, r, "expose", r->expose, color, none, none, in->view_buf, ex, KLY_LOAD_DONT_CARE, ep);
+        if (auto_exposure) kly_rg_use_buffer(g, xp, in->exposure_buf, KLY_RHI_ACCESS_SHADER_READ);
+        return ex;
+    }
+    RenderFinish fin = { .view_buf = in->view_buf, .bloom = in->bloom, .fxaa = in->fxaa, .sharpen = in->taa,
+                         .clear_depth = in->clear_background ? in->depth : none, .exposure = in->exposure,
+                         .exposure_buf = auto_exposure ? in->exposure_buf : no_buf, .frame = in->frame };
+    return render_add_finish(g, r, color, &fin);
+}
+
+KlyRgTexture render_add_finish(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture color, const RenderFinish *in) {
+    const KlyRenderSettings *rs = &r->settings;
+    KlyRgTexture none = { 0 };
+    KlyRgBuffer no_buf = { 0 };
+    const KlyRgTextureDesc *cd = kly_rg_texture_desc(g, color);
+    uint32_t w = cd->width, h = cd->height;
+    cd = NULL;
+    bool auto_exposure = in->exposure_buf.id != 0;
+
     KlyRgTexture bloom = none;
     if (in->bloom) {
         KlyRgTexture lv[BLOOM_LEVELS];
@@ -136,12 +157,11 @@ KlyRgTexture render_add_post(KlyRenderGraph *g, KlyRenderer *r, const RenderPost
     if (bloom.id) flags |= TM_BLOOM;
     if (rs->chromatic_aberration) flags |= TM_CHROMATIC;
     if (rs->film_grain) flags |= TM_GRAIN;
-    if (in->taa && rs->sharpening > 0) flags |= TM_SHARPEN;
-    if (in->clear_background) flags |= TM_CLEAR;
+    if (in->sharpen && rs->sharpening > 0) flags |= TM_SHARPEN;
+    if (in->clear_depth.id) flags |= TM_CLEAR;
     if (auto_exposure) flags |= TM_AUTO;
     PostPush tp = { .flags = flags, .p0 = in->exposure, .p1 = 0.05f, .p2 = rs->sharpening, .frame = in->frame };
-    KlyRgPass tpass = post_pass(g, r, "tonemap", r->tonemap, color, bloom, in->clear_background ? in->depth : none,
-                                in->view_buf, ldr, KLY_LOAD_DONT_CARE, tp);
+    KlyRgPass tpass = post_pass(g, r, "tonemap", r->tonemap, color, bloom, in->clear_depth, in->view_buf, ldr, KLY_LOAD_DONT_CARE, tp);
     if (auto_exposure) kly_rg_use_buffer(g, tpass, in->exposure_buf, KLY_RHI_ACCESS_SHADER_READ);
 
     if (in->fxaa) {
@@ -155,9 +175,10 @@ KlyRgTexture render_add_post(KlyRenderGraph *g, KlyRenderer *r, const RenderPost
 /* ---- Upscaling ---------------------------------------------------------------------------- */
 
 /* The built-in temporal upscaler (shaders/upscale.slang fs_temporal):
- * accumulation into the history at the output size, then RCAS into the
- * colour format. */
-static KlyRgTexture temporal_upscale(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture src, KlyFormat fmt, const KlyViewOutputs *vo,
+ * the view's exposed linear HDR frames accumulated into the history at the
+ * output size, reprojected by vo's motion (the composites' where they
+ * wrote it) and depth. Returns the accumulated HDR image. */
+static KlyRgTexture temporal_upscale(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture src, const KlyViewOutputs *vo,
                                      KlyViewHistory *h, uint32_t width, uint32_t height) {
     if (h->up_w != width || h->up_h != height || !h->up[0].id) {
         for (int i = 0; i < 2; i++) {
@@ -178,15 +199,29 @@ static KlyRgTexture temporal_upscale(KlyRenderGraph *g, KlyRenderer *r, KlyRgTex
                                                       KLY_RHI_ACCESS_SHADER_READ)
                               : (KlyRgTexture){ 0 };
     KlyRgTexture next = kly_rg_import_texture(g, "upscale history", h->up[wi], &td, KLY_RHI_ACCESS_NONE, KLY_RHI_ACCESS_SHADER_READ);
-    PostPush pc = { .flags = prev.id ? 1u : 0u, .p0 = 16.0f };
+    PostPush pc = { .flags = prev.id ? 1u : 0u, .p0 = 32.0f };
     post_pass4(g, r, "temporal upscale", r->temporal, src, prev, vo->depth, vo->velocity, vo->view_constants, next,
                KLY_LOAD_DONT_CARE, pc);
     h->up_valid = true;
     h->up_cur = ri;
+    return next;
+}
+
+/* Bloom and tonemapping of a linear view's image (its exposure is applied
+ * already; the grade is the view's). */
+static KlyRgTexture finish_linear(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture hdr, const KlyViewOutputs *vo) {
+    RenderFinish fin = { .view_buf = vo->view_constants, .bloom = vo->bloom, .exposure = 1.0f, .frame = vo->frame };
+    return render_add_finish(g, r, hdr, &fin);
+}
+
+static KlyRgTexture rcas(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture src) {
+    const KlyRgTextureDesc *sd = kly_rg_texture_desc(g, src);
+    KlyRgTextureDesc od = { .format = sd->format, .width = sd->width, .height = sd->height };
+    sd = NULL;
     /* sharpening 1 = 0 stops (strongest), 0 = 2 stops */
     float stops = 2.0f * (1.0f - KLY_CLAMP(r->settings.sharpening, 0.0f, 1.0f));
-    KlyRgTexture out = kly_rg_texture(g, "upscaled", &(KlyRgTextureDesc){ .format = fmt, .width = width, .height = height });
-    post_pass(g, r, "rcas", r->rcas, next, (KlyRgTexture){ 0 }, (KlyRgTexture){ 0 }, (KlyRgBuffer){ 0 }, out, KLY_LOAD_DONT_CARE,
+    KlyRgTexture out = kly_rg_texture(g, "rcas", &od);
+    post_pass(g, r, "rcas", r->rcas, src, (KlyRgTexture){ 0 }, (KlyRgTexture){ 0 }, (KlyRgBuffer){ 0 }, out, KLY_LOAD_DONT_CARE,
               (PostPush){ .p0 = stops });
     return out;
 }
@@ -194,22 +229,27 @@ static KlyRgTexture temporal_upscale(KlyRenderGraph *g, KlyRenderer *r, KlyRgTex
 KlyRgTexture kly_render_add_view_upscale(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture src, const KlyViewOutputs *vo,
                                          KlyViewHistory *history, uint32_t width, uint32_t height) {
     const KlyRgTextureDesc *sd = kly_rg_texture_desc(g, src);
-    if (!sd || !width || !height || (sd->width == width && sd->height == height)) return src;
+    if (!sd) return src;
     uint32_t in_w = sd->width, in_h = sd->height;
-    KlyFormat fmt = sd->format;
     sd = NULL;
-    if (!vo || !history || !vo->temporal || !vo->depth.id || !vo->view_constants.id)
-        return kly_render_add_upscale(g, r, src, width, height);
-    if (r->settings.upscaler == KLY_UPSCALER_PLUGIN && r->plugin.upscale) {
-        KlyUpscalerInputs in = { .color = src, .depth = vo->depth, .velocity = vo->velocity, .view_constants = vo->view_constants,
+    bool linear = vo && vo->linear;
+    bool same = !width || !height || (in_w == width && in_h == height);
+    if (same) return linear ? finish_linear(g, r, src, vo) : src;
+    bool temporal = vo && history && vo->temporal && vo->depth.id && vo->view_constants.id;
+    if (temporal && r->settings.upscaler == KLY_UPSCALER_PLUGIN && r->plugin.upscale) {
+        KlyRgTexture shown = linear ? finish_linear(g, r, src, vo) : src; /* plugins take display values */
+        KlyUpscalerInputs in = { .color = shown, .depth = vo->depth, .velocity = vo->velocity, .view_constants = vo->view_constants,
                                  .in_width = in_w, .in_height = in_h, .out_width = width, .out_height = height,
                                  .jitter_px = vo->jitter_px, .view = vo->view, .proj = vo->proj, .reset = history->frames <= 1,
                                  .sharpness = r->settings.sharpening };
         KlyRgTexture t = r->plugin.upscale(r->plugin.user, g, r, &in);
-        if (t.id) return t;
+        if (t.id) return t; /* else the built-in path */
     }
-    KlyRgTexture t = temporal_upscale(g, r, src, fmt, vo, history, width, height);
-    return t.id ? t : kly_render_add_upscale(g, r, src, width, height);
+    if (temporal && linear) {
+        KlyRgTexture u = temporal_upscale(g, r, src, vo, history, width, height);
+        if (u.id) return rcas(g, r, finish_linear(g, r, u, vo));
+    }
+    return kly_render_add_upscale(g, r, linear ? finish_linear(g, r, src, vo) : src, width, height);
 }
 
 KlyRgTexture kly_render_add_upscale(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture src, uint32_t width, uint32_t height) {

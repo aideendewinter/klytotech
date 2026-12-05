@@ -1277,6 +1277,167 @@ KLY_TEST(render_effects_temporal_upscaler) {
     gpu_done(rhi);
 }
 
+/* The temporal upscaler resolves detail the spatial one can't: a fine
+ * checker floor at half resolution, after the jitter sequence, is closer
+ * to the native image (TAA at the output size) than FSR's upscale of the
+ * same frames, and its fine detail is closer too. The view hands over linear
+ * HDR (bloom and tonemapping run at the output size). */
+KLY_TEST(render_effects_temporal_upscaler_resolves_detail) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { OW = 160, OH = 96, FRAMES = 24 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KLY_REQUIRE(r != NULL);
+    KlySettings *set = settings_plain();
+    apply(r, set);
+    Stage st = stage_make(r);
+    Rgba8 *out[3];
+    double ms[3] = { 0, 0, 0 };
+    for (int mode = 0; mode < 3; mode++) { /* native (TAA), temporal, spatial */
+        out[mode] = kly_alloc(OW * OH * 4);
+        KlyRenderSettings rs = *kly_renderer_settings(r);
+        rs.aa = mode == 0 ? KLY_AA_TAA : KLY_AA_OFF;
+        rs.render_scale = mode == 0 ? 1.0f : 0.5f;
+        rs.upscaler = mode == 1 ? KLY_UPSCALER_TEMPORAL : KLY_UPSCALER_FSR;
+        rs.sharpening = 0;
+        kly_renderer_set_settings(r, &rs);
+        uint32_t iw, ih;
+        kly_render_internal_size(r, OW, OH, &iw, &ih);
+        Cam cam = cam_make(kly_v3(0.4f, 2.0f, 4.5f), kly_v3(0, 0.3f, -3), iw, ih, 55);
+        KlyViewHistory *h = kly_view_history_create(r);
+        KlyRenderGraph *g = kly_rg_create(rhi);
+        KlyBuffer px = cached_host(rhi, 0, OW * OH * 4);
+        for (int f = 0; f < FRAMES; f++) {
+            KlyViewZone vz;
+            KlyRenderView v = cam_view(&cam, &vz, st.scene);
+            v.history = h;
+            kly_rhi_frame_begin(rhi);
+            kly_rg_reset(g);
+            KlyViewOutputs vo = kly_render_add_view(g, r, &v, "main");
+            KLY_EXPECT(vo.linear == (mode == 1));
+            KlyRgTexture up = kly_render_add_view_upscale(g, r, vo.color, &vo, h, OW, OH);
+            readback_tex(g, up, px);
+            run_graph(rhi, g);
+            if (f == FRAMES - 1) {
+                KlyGpuScope sc[128];
+                uint32_t ns = kly_rhi_gpu_scopes(rhi, sc, 128);
+                for (uint32_t i = 0; i < ns; i++)
+                    if (!strcmp(sc[i].name, "temporal upscale") || !strcmp(sc[i].name, "easu") || !strcmp(sc[i].name, "rcas"))
+                        ms[mode] += sc[i].ms;
+            }
+        }
+        memcpy(out[mode], kly_rhi_buffer_map(rhi, px), OW * OH * 4);
+        kly_rg_destroy(g);
+        kly_view_history_destroy(r, h);
+    }
+    shot("temporal_detail_native", out[0], OW, OH);
+    shot("temporal_detail_temporal", out[1], OW, OH);
+    shot("temporal_detail_spatial", out[2], OW, OH);
+    float err[3] = { 0, 0, 0 };
+    for (int mode = 1; mode < 3; mode++)
+        for (int i = 0; i < OW * OH; i++) err[mode] += fabsf(lum(out[mode][i]) - lum(out[0][i]));
+    float det[3];
+    for (int mode = 0; mode < 3; mode++) det[mode] = detail(out[mode], OW, 2, 2, OW - 2, OH - 2);
+    /* the fine detail itself (each pixel against its 3x3 mean): the native
+     * image's, not edges sharpened or aliasing that only adds contrast */
+    float hf[3] = { 0, 0, 0 };
+    for (int mode = 1; mode < 3; mode++)
+        for (int y = 1; y < OH - 1; y++)
+            for (int x = 1; x < OW - 1; x++) {
+                float m0 = 0, m1 = 0;
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dx = -1; dx <= 1; dx++) {
+                        m0 += lum(out[0][(y + dy) * OW + x + dx]) / 9.0f;
+                        m1 += lum(out[mode][(y + dy) * OW + x + dx]) / 9.0f;
+                    }
+                hf[mode] += fabsf((lum(out[mode][y * OW + x]) - m1) - (lum(out[0][y * OW + x]) - m0));
+            }
+    fprintf(stderr, "    temporal detail: error vs native temporal %.2f spatial %.2f; fine detail error temporal %.2f spatial %.2f;"
+                    " contrast native %.0f temporal %.0f spatial %.0f; upscale GPU ms temporal %.3f spatial %.3f\n",
+            (double)err[1] / (OW * OH), (double)err[2] / (OW * OH), (double)hf[1] / (OW * OH), (double)hf[2] / (OW * OH),
+            (double)det[0], (double)det[1], (double)det[2], ms[1], ms[2]);
+    KLY_EXPECT(err[1] < err[2] * 0.85f); /* closer to the native image */
+    KLY_EXPECT(hf[1] < hf[2] * 0.85f);   /* its fine detail too */
+    KLY_EXPECT(det[1] > det[0] * 0.6f);  /* with most of its contrast */
+    for (int mode = 0; mode < 3; mode++) kly_free(out[mode]);
+    scene_destroy(r, st.scene);
+    kly_renderer_destroy(r);
+    kly_settings_destroy(set);
+    gpu_done(rhi);
+}
+
+/* A world shift's composite moves with each view's own depth: where the
+ * source world shows a box in front of the destination's far floor, the
+ * composite's motion vectors follow the box (its depth, the camera's
+ * motion), not the floor behind it. */
+KLY_TEST(render_effects_shift_velocity_follows_each_view) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 96, H = 64 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KLY_REQUIRE(r != NULL);
+    KlySettings *set = settings_plain();
+    apply(r, set);
+    KlyRenderSettings rs = *kly_renderer_settings(r);
+    rs.render_scale = 0.5f;
+    rs.upscaler = KLY_UPSCALER_TEMPORAL;
+    kly_renderer_set_settings(r, &rs);
+    KlyMaterialDesc mats[1] = { mat(0.6f, 0.6f, 0.6f, 0.8f) };
+    BoxDesc near_box[1] = { { { 0, 1, 0 }, { 1, 1, 1 }, 0, 0 } };
+    BoxDesc far_floor[1] = { { { 0, -0.5f, -30 }, { 60, 0.5f, 40 }, 0, 0 } };
+    Scene *from_sc = scene_create(r, near_box, 1, mats, 1), *to_sc = scene_create(r, far_floor, 1, mats, 1);
+    KlyViewHistory *h = kly_view_history_create(r);
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    KlyBuffer vel = cached_host(rhi, 1, W * H * 4);
+    Cam cam = { 0 };
+    for (int f = 0; f < 2; f++) {
+        KlyVec3 eye = kly_v3(f == 0 ? -0.2f : 0.0f, 1.2f, 5);
+        cam = cam_make(eye, kly_v3_add(eye, kly_v3(0, -0.1f, -5)), W, H, 60);
+        KlyViewZone fz, tz;
+        KlyRenderView to = cam_view(&cam, &tz, to_sc), from = cam_view(&cam, &fz, from_sc);
+        to.history = h;
+        to.camera_motion = f == 1 ? kly_v3(0.2f, 0, 0) : kly_v3(0, 0, 0);
+        kly_rhi_frame_begin(rhi);
+        kly_rg_reset(g);
+        KlyViewOutputs tv = kly_render_add_view(g, r, &to, "to");
+        from.flags = KLY_VIEW_LINEAR;
+        KlyViewOutputs fv = kly_render_add_view(g, r, &from, "from");
+        KLY_EXPECT(tv.temporal && tv.linear && fv.linear);
+        KlyShiftComposite c = { .from_color = fv.color, .from_depth = fv.depth, .to_color = tv.color, .to_depth = tv.depth,
+                                .t = 0.25f, .effect = KLY_SHIFT_CROSSFADE, .center = { 0.5f, 0.5f },
+                                .to_velocity = tv.velocity, .view_constants = tv.view_constants };
+        KlyRgTexture comp = kly_render_add_shift_composite(g, r, &c);
+        KlyRgTexture mv = kly_render_add_shift_velocity(g, r, &c);
+        KLY_EXPECT(comp.id && mv.id && kly_rg_texture_desc(g, comp)->format == KLY_RENDER_HDR_FORMAT);
+        if (mv.id) readback_tex(g, mv, vel);
+        run_graph(rhi, g);
+    }
+    /* the box's centre this frame and where it was on screen last frame */
+    int bx, by;
+    cam_pixel(&cam, kly_v3(0, 1, 1), &bx, &by);
+    Cam last = cam_make(kly_v3(-0.2f, 1.2f, 5), kly_v3(-0.2f, 1.1f, 0), W, H, 60);
+    KlyVec4 q0 = kly_mat4_mul_v4(kly_mat4_mul(cam.proj, cam.view), kly_v4(0 - cam.eye.x, 1 - cam.eye.y, 1 - cam.eye.z, 1));
+    KlyVec4 q1 = kly_mat4_mul_v4(kly_mat4_mul(last.proj, last.view), kly_v4(0 - last.eye.x, 1 - last.eye.y, 1 - last.eye.z, 1));
+    float want = q1.x / q1.w - q0.x / q0.w;
+    const uint16_t *m = kly_rhi_buffer_map(rhi, vel);
+    float got = half_to_float(m[(by * W + bx) * 2]);
+    /* the floor far behind barely moves on screen for the same camera step */
+    KlyVec4 f0 = kly_mat4_mul_v4(kly_mat4_mul(cam.proj, cam.view), kly_v4(0 - cam.eye.x, 0 - cam.eye.y, -40 - cam.eye.z, 1));
+    KlyVec4 f1 = kly_mat4_mul_v4(kly_mat4_mul(last.proj, last.view), kly_v4(0 - last.eye.x, 0 - last.eye.y, -40 - last.eye.z, 1));
+    float floor_motion = f1.x / f1.w - f0.x / f0.w;
+    fprintf(stderr, "    shift velocity: box %.4f (expected %.4f), the floor's would be %.4f\n", (double)got, (double)want,
+            (double)floor_motion);
+    KLY_EXPECT(fabsf(got - want) < 0.15f * fabsf(want) + 0.002f);
+    KLY_EXPECT(fabsf(want - floor_motion) > 0.02f);
+    kly_rg_destroy(g);
+    kly_view_history_destroy(r, h);
+    scene_destroy(r, from_sc);
+    scene_destroy(r, to_sc);
+    kly_renderer_destroy(r);
+    kly_settings_destroy(set);
+    gpu_done(rhi);
+}
+
 /* Vertex colours (glTF COLOR_0) multiply the built-in material's base
  * colour; with async uploads a zone draws nothing until its transfer
  * finished, then exactly what a blocking upload draws. */

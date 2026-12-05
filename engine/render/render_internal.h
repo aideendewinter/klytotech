@@ -274,7 +274,7 @@ typedef struct RenderTexture {
 
 typedef struct RenderShiftShader {
     uint64_t name_hash;
-    KlyPipeline pipeline;
+    KlyPipeline pipeline, hdr; /* the colour format's, linear views' */
 } RenderShiftShader;
 
 /* A shader-graph material shader (render_renderer.c); handle = index + 1. */
@@ -306,7 +306,9 @@ struct KlyRenderer {
     KlyPipeline exposure_histogram, exposure_adapt;
     KlyPipeline dof_prepare, dof_blur, dof_composite, motion_blur;
     KlyPipeline easu, rcas, bilinear; /* upscaling (render_post.c) */
-    KlyPipeline temporal;             /* temporal upscaling: accumulation into the RGBA16F history (fs_rcas outputs it) */
+    KlyPipeline temporal;             /* temporal upscaling: accumulation into the RGBA16F history (linear HDR) */
+    KlyPipeline expose;               /* KLY_VIEW_LINEAR: the view's exposure on its HDR image */
+    KlyPipeline shift_hdr, shift_velocity; /* world-shift composite of linear views, its motion vectors */
     KlyUpscalerPlugin plugin;
     KlyVec(struct RenderShiftShader) shift_shaders; /* custom composites by name */
     KlyVec(RenderMatShader) mat_shaders; /* shader-graph materials by handle - 1 */
@@ -564,9 +566,22 @@ typedef struct RenderPostInput {
     KlyRgTexture velocity; /* moving zones' motion vectors (0 = camera motion only) */
     KlyRgBuffer exposure_buf; /* auto exposure state (0 = fixed exposure) */
     float adapt_dt;        /* seconds to adapt over; < 0 = snap to the target */
+    bool linear;           /* KLY_VIEW_LINEAR: stop after the exposure (exposed linear HDR out) */
 } RenderPostInput;
 
 KlyRgTexture render_add_post(KlyRenderGraph *g, KlyRenderer *r, const RenderPostInput *in);
+
+/* Bloom, exposure, tonemapping and grading (the view's constants) and
+ * FXAA: an HDR image to the colour format at its own size. */
+typedef struct RenderFinish {
+    KlyRgBuffer view_buf;
+    bool bloom, fxaa, sharpen;
+    KlyRgTexture clear_depth; /* the background shows the clear colour (0 = no) */
+    float exposure;
+    KlyRgBuffer exposure_buf; /* auto exposure (0 = none) */
+    uint32_t frame;
+} RenderFinish;
+KlyRgTexture render_add_finish(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture hdr, const RenderFinish *in);
 
 /* ---- Effects (render_effects.c) ---- */
 

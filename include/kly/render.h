@@ -660,7 +660,13 @@ KlyRgTexture kly_render_add_upscale(KlyRenderGraph *g, KlyRenderer *r, KlyRgText
  * jitter) and history the view's (TEMPORAL keeps its full-resolution
  * accumulation there). TEMPORAL and PLUGIN need the view to have been
  * added with that history (the renderer then jitters it and skips TAA);
- * without one they upscale like FSR. Returns src when the sizes match. */
+ * without one they upscale like FSR. Returns src when the sizes match.
+ * A linear view (vo->linear: temporal upscaling) hands over its exposed
+ * linear HDR image: TEMPORAL accumulates it at the output size before
+ * bloom and tonemapping, which follow here (FSR, PLUGIN and matching sizes
+ * finish it first); vo->velocity may be the composites' motion
+ * (kly_portal_render, kly_render_add_shift_velocity) rather than the
+ * view's own. */
 typedef struct KlyViewOutputs KlyViewOutputs;
 KlyRgTexture kly_render_add_view_upscale(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture src, const KlyViewOutputs *vo,
                                          KlyViewHistory *history, uint32_t width, uint32_t height);
@@ -1396,6 +1402,12 @@ enum {
     /* Exposure adapts to the scene's luminance (histogram on compute) over
      * presentation time (time_s); KlyRenderView.exposure compensates. */
     KLY_VIEW_AUTO_EXPOSURE = 1u << 5,
+    /* The view's colour stops before bloom and tonemapping: the exposed
+     * linear HDR image (KLY_RENDER_HDR_FORMAT), finished by
+     * kly_render_add_view_upscale. Views drawn for temporal upscaling get
+     * this by themselves; set it on the views composited into one (portal
+     * views, a world shift's source view) so the composite stays linear. */
+    KLY_VIEW_LINEAR = 1u << 6,
 };
 
 typedef struct KlyRenderView {
@@ -1466,7 +1478,14 @@ typedef struct KlyViewOutputs {
     KlyRgBuffer view_constants; /* the view's constants (VIEW_*), for passes after it (temporal upscaling) */
     KlyVec2 jitter_px;          /* the sub-pixel jitter it was drawn with */
     bool temporal;              /* drawn for temporal upscaling (jittered, no TAA) */
+    bool linear;                /* color is exposed linear HDR (KLY_VIEW_LINEAR; temporal upscaling) */
+    bool bloom;                 /* linear views: bloom when finished (the view's settings) */
+    uint32_t frame;             /* the view's frame (film grain when finished) */
     KlyMat4 view, proj;         /* unjittered */
+    /* Last frame's unjittered view-projection in this frame's camera-relative
+     * space (camera motion folded in; = proj * view without a history):
+     * motion of composited views (portals). */
+    KlyMat4 prev_view_proj;
     KlyRenderSharedShadows sun_shadows; /* for kly_render_add_view of reduced views */
 } KlyViewOutputs;
 
@@ -1549,10 +1568,22 @@ typedef struct KlyShiftComposite {
      * get it through the module's colour reads); none unless post is set. */
     bool post;
     KlyShiftPost from_post, to_post;
+    /* Motion (kly_render_add_shift_velocity): the destination view's motion
+     * vectors (0 = none) and constants (its current and last frame's
+     * matrices, which the source view shares: the same camera). */
+    KlyRgTexture to_velocity;
+    KlyRgBuffer view_constants;
 } KlyShiftComposite;
 
-/* World-shift blend of two views of the same camera into a new texture. */
+/* World-shift blend of two views of the same camera into a new texture
+ * (in the views' format: display values, or linear HDR for KLY_VIEW_LINEAR
+ * views). */
 KlyRgTexture kly_render_add_shift_composite(KlyRenderGraph *g, KlyRenderer *r, const KlyShiftComposite *c);
+/* The composite's motion vectors (RG16F, the view's velocity format): each
+ * pixel reprojected with the depth and motion of the view it shows most
+ * (the effect's mask; custom composites the cross-fade's), for temporal
+ * upscaling. 0 without view_constants. */
+KlyRgTexture kly_render_add_shift_velocity(KlyRenderGraph *g, KlyRenderer *r, const KlyShiftComposite *c);
 
 /* ---- Custom shift composites ----------------------------------------------------------
  * A .kfx effect can name its own composite shader (`composite "<name>"`):
@@ -1566,7 +1597,8 @@ KlyRgTexture kly_render_add_shift_composite(KlyRenderGraph *g, KlyRenderer *r, c
  * compiled to SPIR-V for the fragment stage (slangc -target spirv -entry
  * fs_composite -stage fragment -matrix-layout-column-major). It runs once
  * per output pixel (pos.xy = pixel centre) and returns the blended colour
- * in the renderer's colour format (display values, after post-processing).
+ * in the views' format (display values, after post-processing; under
+ * temporal upscaling exposed linear HDR, before bloom and tonemapping).
  * The module gives it both views of the camera and the blend state:
  * from_color / to_color (texel loads, or bilinear by uv; each world's
  * post-process already applied), from_depth /

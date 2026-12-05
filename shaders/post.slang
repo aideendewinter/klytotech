@@ -265,6 +265,18 @@ float4 fs_tonemap(FullscreenOut i) : SV_Target {
     return float4(saturate(c), 1.0);
 }
 
+// ---- exposure only (linear views) ----
+// KLY_VIEW_LINEAR: the view's exposure (p0, times the adapted one with
+// flags & TM_AUTO) on the linear image; bloom and tonemapping come after
+// the composites and the temporal upscaler.
+
+[shader("fragment")]
+float4 fs_expose(FullscreenOut i) : SV_Target {
+    float3 c = tex(pc.src).Load(int3(int2(i.pos.xy), 0)).rgb * pc.p0;
+    if ((pc.flags & TM_AUTO) != 0) c *= auto_exposure(pc.view);
+    return float4(max(c, 0.0), 1.0);
+}
+
 // ---- selection outline ----
 // Edge pixels of the selection mask (R covered, G visible) get the outline
 // colour (p0..p3, alpha dimmed where the selection is hidden); covered

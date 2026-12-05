@@ -864,9 +864,13 @@ static bool build_frame(RtRender *r, const RtFrame *f, KlyTexture target) {
     KlyViewOutputs vo = kly_render_add_view(r->graph, r->renderer, &view, "main");
     r->main_shadows = vo.sun_shadows;
     KlyRgTexture color = vo.color;
+    /* temporal upscaling: the composites' own motion (portals write theirs
+     * into the view's, a shift makes its own) */
+    KlyViewOutputs up = vo;
     if (r->portals && f->portal_count) {
         if (f->settings) kly_portal_renderer_apply_settings(r->portals, f->settings);
-        KlyPortalCamera cam = { f->world, f->camera_cell, f->camera_local, f->rot, f->proj, f->near_m, iw, ih };
+        KlyPortalCamera cam = { f->world, f->camera_cell, f->camera_local, f->rot, f->proj, f->near_m, iw, ih,
+                                vo.temporal ? vo.velocity : (KlyRgTexture){ 0 }, vo.prev_view_proj };
         color = kly_portal_render(r->graph, r->portals, f->portals, f->portal_count, &cam, vo.color, vo.depth);
     }
     if (f->shifting) {
@@ -877,14 +881,16 @@ static bool build_frame(RtRender *r, const RtFrame *f, KlyTexture target) {
         from_view.cull_flags &= ~(uint32_t)KLY_CULL_HIZ;
         from_view.zone_count = scene_zones(r, f, f->blend.from, f->camera_cell, f->camera_local, morph_t, false);
         from_view.zones = r->scene_zones.data;
-        from_view.flags = 0;
+        from_view.flags = vo.linear ? (uint32_t)KLY_VIEW_LINEAR : 0u; /* composited with the main view's image */
         environment(r, &from_view, f, f->blend.from, view.camera_position);
         KlyViewOutputs from = kly_render_add_view(r->graph, r->renderer, &from_view, "shift_from");
         KlyViewOutputs to = vo;
         to.color = color;
-        color = kly_shift_render(r->graph, r->renderer, &f->blend, from, to, kly_v2(0.5f, 0.5f), f->shift_simplified);
+        KlyShiftComposite sc = kly_shift_composite_desc(&f->blend, from, to, kly_v2(0.5f, 0.5f), f->shift_simplified);
+        color = kly_render_add_shift_composite(r->graph, r->renderer, &sc);
+        if (vo.temporal) up.velocity = kly_render_add_shift_velocity(r->graph, r->renderer, &sc);
     }
-    color = kly_render_add_view_upscale(r->graph, r->renderer, color, &vo, r->history, f->width, f->height);
+    color = kly_render_add_view_upscale(r->graph, r->renderer, color, &up, r->history, f->width, f->height);
     KlyUiDraw ui = { 0 };
     if (f->ui && r->ui && f->ui(f->ui_user, r->ui, &ui)) kly_render_add_ui(r->graph, r->ui, &ui, 0, color, false);
     r->main_shadows = (KlyRenderSharedShadows){ 0 };

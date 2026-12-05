@@ -689,6 +689,10 @@ static bool history_exposure(KlyRenderer *r, KlyViewHistory *h) {
     return true;
 }
 
+static void exec_nothing(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
+    (void)cmd, (void)ctx, (void)data; /* the attachment's clear is the work */
+}
+
 /* Calls the view's hook (and declares nothing itself: the hook's passes do). */
 static void call_hook(const KlyRenderView *v, KlyRenderGraph *g, const KlyRenderHookContext *ctx) {
     if (v->hook) v->hook(v->hook_user, g, ctx);
@@ -1076,7 +1080,7 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
         }
         /* the hook's geometry (terrain) draws its own animated offsets' */
         bool hook_motion = v->hook && v->hook_motion;
-        if (nm || hook_motion) {
+        if (nm || hook_motion || temporal_up) { /* temporal upscaling: composites write theirs into it */
             out.velocity = kly_rg_texture(g, "velocity", &(KlyRgTextureDesc){ .format = RENDER_VELOCITY_FORMAT, .width = w,
                                                                               .height = hh });
             MeshDesc vd = { .kind = RP_VELOCITY, .which = MP_OPAQUE, .view_buf = view_buf, .frame = frame, .depth = out.depth };
@@ -1099,6 +1103,12 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
             }
         }
         kly_free(moving);
+    } else if (full && temporal_up) { /* no last frame: nothing moved yet, but composites write their motion */
+        out.velocity = kly_rg_texture(g, "velocity", &(KlyRgTextureDesc){ .format = RENDER_VELOCITY_FORMAT, .width = w, .height = hh });
+        uint8_t unused = 0;
+        KlyRgPass vp_pass = kly_rg_add_pass(g, "velocity clear", KLY_QUEUE_GRAPHICS, exec_nothing, &unused, sizeof unused);
+        float none[4] = { RENDER_VELOCITY_NONE, RENDER_VELOCITY_NONE, 0, 0 };
+        kly_rg_color(g, vp_pass, 0, out.velocity, KLY_LOAD_CLEAR, none);
     }
 
     SortedGroup *sorted = NULL;
@@ -1248,10 +1258,13 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
             .exposure = exposure, .frame = frame, .time_s = v->time_s,
             .clear_background = (v->flags & KLY_VIEW_NO_SKY) != 0,
             .exposure_buf = setup->exposure, .adapt_dt = adapt_dt,
+            .linear = temporal_up || (v->flags & KLY_VIEW_LINEAR) != 0,
         };
         if (rs->depth_of_field && !reduced) pin.focus = v->focus;
         out.color = render_add_post(g, r, &pin);
         out.exposure = setup->exposure;
+        out.linear = pin.linear;
+        out.bloom = pin.bloom;
     }
 
     /* ---- history for the next frame ---- */
@@ -1270,8 +1283,10 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
     out.view_constants = view_buf;
     out.jitter_px = jit_px;
     out.temporal = temporal_up;
+    out.frame = frame;
     out.view = v->view;
     out.proj = v->proj;
+    out.prev_view_proj = prev_unjit;
     kly_free(sorted);
     kly_free(tile_masks);
     kly_free(setup);

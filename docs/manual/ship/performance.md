@@ -46,7 +46,11 @@ what the presets do with them:
 | **World shift effects** | simplified | simplified | full | full | the transition effect of a world shift |
 
 Below a render scale of 1, the **Upscaler** setting brings the image back
-up: **Spatial (FSR 1 style)** is the one to try first.
+up. **Temporal (FSR 2 style)** builds the full-resolution image over a
+few frames and gets back fine detail (grass, fences, distant edges) that
+**Spatial (FSR 1 style)** can only smooth; it also works through portals
+and world shifts. **Spatial** costs a little less and has nothing to
+settle after a fast camera turn.
 
 Settings change only what is drawn, never the game itself: a player on Low
 and a player on Ultra play exactly the same game, and replays and saves
