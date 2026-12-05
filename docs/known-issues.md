@@ -5,8 +5,6 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 
 ## Not implemented yet
 
-**Rendering**
-
 **Character creator** (`engine/character/`, `engine/charui/`, `runtime_char.c`, `ed_char.c`)
 - Skeletal slider re-bakes with long hair meet the 8 ms goal only with
   workers (`kly_char_baker_set_jobs`: the editor's bakers have a job
