@@ -286,6 +286,168 @@ KLY_TEST(character_skin_tone_is_perceptually_even) {
 
 /* ---- base generation ---- */
 
+/* The toes are modelled: across the front of each foot the template's
+ * outline (its farthest reach forward, in 2 mm bands across) has five
+ * peaks, one per toe, with clefts between them; and each nostril is an
+ * opening, the analytic pocket's faces under the nose. */
+KLY_TEST(character_base_models_toes_and_nostrils) {
+    const CharBase *b = (const CharBase *)shared_base();
+    KLY_REQUIRE(b != NULL);
+    for (int side = 0; side < 2; ++side) {
+        int part = side ? G_FOOT_R : G_FOOT_L;
+        KlyVec3 toe = b->body0.joint[side ? J_TOE_R : J_TOE_L];
+        enum { NB = 60 };
+        float reach[NB];
+        for (int i = 0; i < NB; ++i) reach[i] = -1e9f;
+        for (uint32_t f = 0; f < b->nf; ++f) {
+            if (b->ftag[f].part != part) continue;
+            for (int k = 0; k < 4; ++k) {
+                KlyVec3 p = b->v0[b->quads[4 * f + k]];
+                if (p.y > toe.y + 0.03f) continue;
+                int bin = (int)floorf((p.x - toe.x) / 0.002f) + NB / 2;
+                if (bin >= 0 && bin < NB) reach[bin] = fmaxf(reach[bin], p.z);
+            }
+        }
+        /* peaks: a band ahead of every band within 5 mm either side, and
+         * 3 mm ahead of the lowest band between it and the next peak */
+        int peaks = 0, last = -1;
+        for (int i = 0; i < NB; ++i) {
+            if (reach[i] < -1e8f) continue;
+            bool top = true;
+            for (int d = -2; d <= 2 && top; ++d)
+                if (d && i + d >= 0 && i + d < NB && reach[i + d] > reach[i]) top = false;
+            if (!top) continue;
+            if (last >= 0) {
+                float cleft = 1e9f;
+                for (int j = last; j <= i; ++j)
+                    if (reach[j] > -1e8f) cleft = fminf(cleft, reach[j]);
+                if (fminf(reach[i], reach[last]) - cleft < 0.003f) continue;
+            }
+            peaks++, last = i;
+        }
+        fprintf(stderr, "    note: %s foot: %d toes across its front\n", side ? "right" : "left", peaks);
+        KLY_EXPECT_EQ_INT(peaks, 5);
+    }
+    uint32_t nostril = 0;
+    for (uint32_t f = 0; f < b->nf; ++f) nostril += (b->ftag[f].flags & FL_NOSTRIL) != 0;
+    fprintf(stderr, "    note: nostrils: %u faces of pocket\n", nostril);
+    KLY_EXPECT(nostril >= 2u * 5u);
+}
+
+/* The ears are modelled: across each ear at the concha's height the
+ * template's outline (its farthest reach outwards, in 1.5 mm bands from
+ * front to back) rises over the tragus, drops into the concha's bowl and
+ * rises again over the antihelix and the helix's rim (at least two ridges
+ * with a bowl 1.5 mm deep or more between them; one ellipsoid's shell
+ * has a single rounded crest), and the lobe hangs below, standing out
+ * from the jaw. */
+KLY_TEST(character_base_models_ears) {
+    const CharBase *b = (const CharBase *)shared_base();
+    KLY_REQUIRE(b != NULL);
+    for (int side = 0; side < 2; ++side) {
+        float sx = side ? -1.0f : 1.0f;
+        KlyVec3 ear = b->body0.land[side ? L_EAR_R : L_EAR_L];
+        float y0 = ear.y - 0.006f;
+        enum { NB = 40 };
+        float reach[NB];
+        for (int i = 0; i < NB; ++i) reach[i] = -1e9f;
+        bool lobe = false;
+        for (uint32_t v = 0; v < b->nv; ++v) {
+            KlyVec3 p = b->v0[v];
+            float x = sx * p.x;
+            if (x < sx * ear.x - 0.025f || fabsf(p.z - ear.z) > 0.03f) continue;
+            if (fabsf(p.y - y0) < 0.0012f) {
+                /* front (+z) first */
+                int bin = (int)floorf((ear.z + 0.03f - p.z) / 0.0015f);
+                if (bin >= 0 && bin < NB) reach[bin] = fmaxf(reach[bin], x);
+            }
+            if (p.y < ear.y - 0.020f && p.y > ear.y - 0.034f && fabsf(p.z - ear.z) < 0.012f && x > sx * ear.x - 0.006f) lobe = true;
+        }
+        int peaks = 0, last = -1;
+        float deepest = 0;
+        for (int i = 0; i < NB; ++i) {
+            if (reach[i] < -1e8f) continue;
+            bool top = true;
+            for (int d = -2; d <= 2 && top; ++d)
+                if (d && i + d >= 0 && i + d < NB && reach[i + d] > reach[i]) top = false;
+            if (!top) continue;
+            if (last >= 0) {
+                float dip = 1e9f;
+                for (int j = last; j <= i; ++j)
+                    if (reach[j] > -1e8f) dip = fminf(dip, reach[j]);
+                float depth = fminf(reach[i], reach[last]) - dip;
+                if (depth < 0.001f) continue;
+                deepest = fmaxf(deepest, depth);
+            }
+            peaks++, last = i;
+        }
+        fprintf(stderr, "    note: %s ear: %d ridges across it at the concha, its deepest bowl %.1f mm, lobe %s\n", side ? "right" : "left",
+                peaks, (double)deepest * 1e3, lobe ? "yes" : "no");
+        KLY_EXPECT(peaks >= 2);
+        KLY_EXPECT(deepest >= 0.0015f);
+        KLY_EXPECT(lobe);
+    }
+}
+
+/* The face's creases are two loops, not one: the lip line (the border
+ * between the vermilion and the skin) and the lid's crease (the border
+ * between the lid and the orbit's skin) each have a second loop close
+ * outside them (the skin's edges from the border are short: under 0.8 mm
+ * and 1.0 mm on average, where one loop left them 1-2.5 mm), and each nose
+ * wing's crease against the cheek has a column of the head's cage of its
+ * own (vertices of the cage between the wing and the cheek, where there
+ * were none). */
+static float border_skin_edge(const CharBase *b, uint16_t inside, uint16_t exclude) {
+    uint8_t *in = kly_calloc(b->nv, 1), *out = kly_calloc(b->nv, 1);
+    for (uint32_t f = 0; f < b->nf; ++f) {
+        uint16_t fl = b->ftag[f].flags;
+        if (b->ftag[f].part != G_HEAD || (fl & exclude)) continue;
+        for (int k = 0; k < 4; ++k) {
+            uint32_t v = b->quads[4 * f + k];
+            if (fl & inside) in[v] = 1;
+            else out[v] |= 1;
+        }
+    }
+    double sum = 0;
+    uint32_t n = 0;
+    for (uint32_t f = 0; f < b->nf; ++f) {
+        uint16_t fl = b->ftag[f].flags;
+        if (b->ftag[f].part != G_HEAD || (fl & (inside | exclude))) continue;
+        for (int k = 0; k < 4; ++k) {
+            uint32_t v = b->quads[4 * f + k], u = b->quads[4 * f + (k + 1) % 4];
+            /* an edge from a border vertex out into the skin */
+            bool vb = in[v] && out[v], ub = in[u] && out[u];
+            if (vb == ub || (vb ? in[u] : in[v])) continue;
+            sum += kly_v3_dist(b->v0[v], b->v0[u]), n++;
+        }
+    }
+    kly_free(in);
+    kly_free(out);
+    return n ? (float)(sum / n) : 1.0f;
+}
+
+KLY_TEST(character_base_face_creases_have_two_loops) {
+    const CharBase *b = (const CharBase *)shared_base();
+    KLY_REQUIRE(b != NULL);
+    float lip = border_skin_edge(b, FL_VERMILION, FL_MOUTH_IN | FL_EYE_SOCKET);
+    float lid = border_skin_edge(b, FL_LID_UPPER | FL_LID_LOWER, FL_EYE_SOCKET | FL_MOUTH_IN);
+    CageOut cage;
+    cage_build(&b->body0, &cage);
+    KlyVec3 tip = b->body0.land[L_NOSE_TIP];
+    int wing[2] = { 0, 0 };
+    for (uint32_t v = 0; v < cage.mesh.pos.len; ++v) {
+        KlyVec3 p = cage.mesh.pos.data[v];
+        float ax = fabsf(p.x);
+        if (ax > 0.017f && ax < 0.030f && p.y > tip.y - 0.012f && p.y < tip.y + 0.006f && p.z > tip.z - 0.04f) wing[p.x < 0]++;
+    }
+    cage_free(&cage);
+    fprintf(stderr, "    note: skin edges from the lip line %.2f mm, from the lid crease %.2f mm; cage vertices by the nose wings %d, %d\n",
+            (double)lip * 1e3, (double)lid * 1e3, wing[0], wing[1]);
+    KLY_EXPECT(lip < 0.0008f);
+    KLY_EXPECT(lid < 0.0010f);
+    KLY_EXPECT(wing[0] >= 2 && wing[1] >= 2);
+}
+
 KLY_TEST(character_base_topology_and_skeleton) {
     const CharBase *b = (const CharBase *)shared_base();
     KLY_REQUIRE(b != NULL);
@@ -293,7 +455,10 @@ KLY_TEST(character_base_topology_and_skeleton) {
     kly_char_base_info((const KlyCharBase *)b, &info);
     fprintf(stderr, "    note: template %u vertices, %u quads (%u triangles), %u targets + %u anatomy\n", info.vertex_count,
             info.face_count, info.triangle_count, info.target_count, info.anatomy_target_count);
-    KLY_EXPECT(info.triangle_count >= 10000 && info.triangle_count <= 28000);
+    /* (the budget: 40,000, raised from 28,000 for the modelled toes and
+     * nostrils, then from 36,000 for the modelled ears and the face's
+     * second loops) */
+    KLY_EXPECT(info.triangle_count >= 10000 && info.triangle_count <= 40000);
     dump_obj("template", b->v0, b->nv, b->quads, b->nf);
     /* closed, consistently oriented 2-manifold */
     PolyMesh pm;
@@ -428,8 +593,9 @@ KLY_TEST(character_template_lies_on_the_field) {
     fprintf(stderr, "    note: %u of %u fitted vertices more than 1 mm off the field (worst %.1f mm)\n", off, fitted,
             worst * 1000.0f);
     /* (the thumbs' roots are smoothed off the field's crease on purpose,
-     * smooth_thumbs: most of the vertices off it) */
-    KLY_EXPECT(off * 1000 < fitted * 25);
+     * smooth_thumbs, then put back on it where that turns no face: what
+     * stays off is most of the vertices off it) */
+    KLY_EXPECT(off * 1000 < fitted * 10);
 }
 
 /* ---- bakes ---- */
@@ -930,8 +1096,9 @@ KLY_TEST(character_hands_thumb_and_finger_gaps) {
  * and no triangle there is stretched across the hand (the fit projecting
  * the root through the palm onto its far side left edges of several
  * centimetres and sheets of folded skin, tens of square centimetres,
- * through the hand). A few square millimetres stay folded in the crease
- * on the palm's side of the web. Both hands, the gallery (a child among
+ * through the hand). At most a few square millimetres stay folded in
+ * the web's crease (the web is a sheet in the field now, its crease
+ * filled). Both hands, the gallery (a child among
  * them) and the extremes. */
 static double solid_angle(KlyVec3 a, KlyVec3 b, KlyVec3 c) {
     double la = kly_v3_len(a), lb = kly_v3_len(b), lc = kly_v3_len(c);
@@ -1000,8 +1167,8 @@ KLY_TEST(character_thumb_root_has_no_folds) {
                 }
                 if (fabs(w / (4.0 * KLY_PI)) > 0.5) folded += 0.5f * kly_v3_len(n);
             }
-            /* (12 square millimetres on a hand 97 mm long) */
-            float allow = 12e-6f * (hand / 0.097f) * (hand / 0.097f);
+            /* (4 square millimetres on a hand 97 mm long) */
+            float allow = 4e-6f * (hand / 0.097f) * (hand / 0.097f);
             if (folded > allow || edge > 0.25f * hand)
                 fprintf(stderr, "    body %d side %d: %.1f mm2 by the thumb's root folded over, longest edge %.1f mm (hand %.1f mm)\n", i, side,
                         (double)folded * 1e6, (double)edge * 1e3, (double)hand * 1e3);
@@ -2909,6 +3076,201 @@ KLY_TEST(character_pair_correctives_reshade) {
     kly_char_baker_destroy(bk);
 }
 /* ---- sculpted hair and the strand rig ---- */
+
+/* The sculpted hair's mass is a field meshed in 3D, not a height field:
+ * a short cut's designed front lock rises off the mass and rolls under at
+ * its end, so rays out of the scalp under it leave the hair, cross a gap
+ * and enter it again (a lock passing over another or over the mass), and
+ * the mesh has surfaces facing back down towards the scalp (the lock's
+ * underside), which a height field over the scalp can't have. */
+KLY_TEST(character_hair_locks_overhang) {
+    const CharBase *b = (const CharBase *)shared_base();
+    KlyCharacter c;
+    kly_char_init(&c);
+    c.hair.style = KLY_CHAR_HAIR_SHORT;
+    c.hair.fringe = 0.8f;
+    c.hair.top = 0.6f;
+    HairSculpt sc;
+    memset(&sc, 0, sizeof sc);
+    KLY_REQUIRE(hair_sculpt_build(b, &c.hair, NULL, &sc));
+    KLY_REQUIRE(sc.designed.len > 0);
+    KlyVec3 hc = b->body0.land[L_HEAD_CENTER], o = kly_v3(hc.x, hc.y - 0.01f, hc.z - 0.01f);
+    /* rays from inside the head through the designed locks' rings: count
+     * the stretches outside the hair between two inside it */
+    uint32_t rays = 0, gapped = 0;
+    float widest = 0;
+    for (uint32_t k = 0; k < sc.designed.len; ++k) {
+        const SculptLock *L = &sc.designed.data[k];
+        for (int i = 0; i < L->n; ++i, ++rays) {
+            KlyVec3 d = kly_v3_norm(kly_v3_sub(L->P[i], o));
+            bool in = true, was_in = false;
+            float gap0 = 0;
+            for (float t = 0.06f; t < 0.2f; t += 0.0004f) {
+                bool now = hair_sculpt_field(&sc, kly_v3_add(o, kly_v3_scale(d, t))) < 0;
+                if (in && !now) gap0 = t, was_in = true;
+                if (!in && now && was_in && t - gap0 > 0.001f) {
+                    gapped++;
+                    widest = fmaxf(widest, t - gap0);
+                    break;
+                }
+                in = now;
+            }
+        }
+    }
+    /* the mesh's faces turned back towards the scalp */
+    uint32_t under = 0, faces = sc.mass.tri.len / 3;
+    for (uint32_t t = 0; t < faces; ++t) {
+        const KlyVec3 *P = sc.mass.p.data;
+        uint32_t a = sc.mass.tri.data[3 * t], bb = sc.mass.tri.data[3 * t + 1], cc = sc.mass.tri.data[3 * t + 2];
+        KlyVec3 fn = kly_v3_cross(kly_v3_sub(P[bb], P[a]), kly_v3_sub(P[cc], P[a]));
+        KlyVec3 mid = kly_v3_scale(kly_v3_add(P[a], kly_v3_add(P[bb], P[cc])), 1.0f / 3.0f);
+        if (kly_v3_len2(fn) > 0 && kly_v3_dot(kly_v3_norm(fn), kly_v3_norm(kly_v3_sub(mid, o))) < -0.3f) under++;
+    }
+    fprintf(stderr, "    note: short hair: %u of %u rays through its designed locks cross a gap (widest %.1f mm); %u of %u faces turned to the scalp\n",
+            gapped, rays, (double)widest * 1e3, under, faces);
+    KLY_EXPECT(gapped >= 3);
+    KLY_EXPECT(widest > 0.002f);
+    KLY_EXPECT(under > 20);
+    hair_sculpt_free(&sc);
+    kly_char_fini(&c);
+}
+
+/* A cut's designed locks are its own (the recipe shapes them: the
+ * parting's side mirrors them) and the growth field's streamlines give
+ * way to them: the mass's strands over a designed lock run along it. */
+KLY_TEST(character_hair_lock_layouts) {
+    const CharBase *b = (const CharBase *)shared_base();
+    KlyCharacter c;
+    kly_char_init(&c);
+    static const int styles[3] = { KLY_CHAR_HAIR_SHORT, KLY_CHAR_HAIR_LONG, KLY_CHAR_HAIR_COILY };
+    static const uint32_t want[3] = { 3, 2, 0 };
+    float hcx = b->body0.land[L_HEAD_CENTER].x;
+    for (int k = 0; k < 3; ++k) {
+        c.hair.style = styles[k];
+        float tip_x[2] = { 0, 0 };
+        for (int side = 0; side < 2; ++side) {
+            c.hair.part = side ? -0.8f : 0.8f;
+            HairSculpt sc;
+            memset(&sc, 0, sizeof sc);
+            KLY_REQUIRE(hair_sculpt_build(b, &c.hair, NULL, &sc));
+            KLY_EXPECT_EQ_INT(sc.designed.len, want[k]);
+            if (sc.designed.len) {
+                const SculptLock *L = &sc.designed.data[0];
+                tip_x[side] = L->P[L->n / 2].x - hcx;
+                /* in the mass along its length */
+                uint32_t inside = 0;
+                for (int i = 0; i < L->n; ++i) inside += hair_sculpt_field(&sc, L->P[i]) < 0;
+                KLY_EXPECT(inside * 10 >= (uint32_t)L->n * 9);
+                /* the mass's strands over its middle follow it */
+                int i = L->n / 3;
+                KlyVec3 T = kly_v3_norm(kly_v3_sub(L->P[i + 1], L->P[i - 1]));
+                KlyVec3 top = kly_v3_add(L->P[i], kly_v3_scale(L->U[i], L->ht[i]));
+                uint32_t near = 0, along = 0;
+                for (uint32_t v = 0; v < sc.mass.p.len; ++v) {
+                    if (kly_v3_dist(sc.mass.p.data[v], top) > 0.004f) continue;
+                    near++;
+                    along += fabsf(kly_v3_dot(sc.mass.dir.data[v], T)) > 0.85f;
+                }
+                fprintf(stderr, "    note: style %d, parting %+.1f: designed lock's middle at x %+.1f mm, %u of %u strands over it along it\n",
+                        styles[k], (double)c.hair.part, (double)tip_x[side] * 1e3, along, near);
+                KLY_EXPECT(near > 0 && along * 4 >= near * 3);
+            }
+            hair_sculpt_free(&sc);
+        }
+        /* (mirrored by the parting's side) */
+        if (want[k]) KLY_EXPECT(tip_x[0] * tip_x[1] < 0);
+    }
+    kly_char_fini(&c);
+}
+
+/* What leaves the mass grows out of it: every free lock's first rings are
+ * strokes of the mass's field, its sweep starting inside the mass where
+ * the two surfaces are one (no crease seam): the sweep's first ring lies
+ * inside the field, and its rings up to the join on the field's surface.
+ * A ponytail's tail grows out of the hair pulled into it the same way. */
+KLY_TEST(character_hair_tips_merge_into_the_mass) {
+    const CharBase *b = (const CharBase *)shared_base();
+    KlyCharacter c;
+    kly_char_init(&c);
+    static const int styles[4] = { KLY_CHAR_HAIR_SHORT, KLY_CHAR_HAIR_LONG, KLY_CHAR_HAIR_CURLY, KLY_CHAR_HAIR_PONYTAIL };
+    for (int k = 0; k < 4; ++k) {
+        c.hair.style = styles[k];
+        HairSculpt sc;
+        memset(&sc, 0, sizeof sc);
+        KLY_REQUIRE(hair_sculpt_build(b, &c.hair, NULL, &sc));
+        const SculptLockVec *lists[3] = { &sc.locks, &sc.tips, &sc.hanging };
+        uint32_t locks = 0, joined = 0, inside = 0, on = 0, ring_pts = 0;
+        for (int l = 0; l < 3; ++l)
+            for (uint32_t i = 0; i < lists[l]->len; ++i) {
+                const SculptLock *L = &lists[l]->data[i];
+                locks++;
+                if (L->join <= 0) continue;
+                joined++;
+                inside += hair_sculpt_field(&sc, L->P[sculpt_lock_first(L)]) < 0;
+                /* the sweep's vertices on the joining ring */
+                KlyVec3 pts[SCULPT_PTS * SCULPT_SIDES + 2];
+                sculpt_lock_points(L, pts);
+                int r = L->join - sculpt_lock_first(L);
+                for (int s = 0; s < SCULPT_SIDES; ++s, ++ring_pts) on += fabsf(hair_sculpt_field(&sc, pts[r * SCULPT_SIDES + s])) < 0.0015f;
+            }
+        if (styles[k] == KLY_CHAR_HAIR_PONYTAIL) {
+            KlyVec3 g[HAIR_PTS];
+            SculptLock tail[HAIR_TAIL_LOCKS];
+            float gs[HAIR_TAIL_LOCKS][SCULPT_PTS];
+            KLY_REQUIRE(hair_ponytail_guide(&b->body0, &c.hair, g));
+            hair_tail_shapes(g, hair_tail_radius(&c.hair), tail, gs);
+            for (int t = 0; t < HAIR_TAIL_LOCKS; ++t, ++locks, ++joined) inside += hair_sculpt_field(&sc, tail[t].P[sculpt_lock_first(&tail[t])]) < 0;
+        }
+        fprintf(stderr, "    note: style %d: %u of %u free locks join the mass, %u start inside it; %u of %u joining ring points on its surface\n", styles[k],
+                joined, locks, inside, on, ring_pts);
+        KLY_EXPECT(locks > 0 && joined * 10 >= locks * 9);
+        KLY_EXPECT(inside * 10 >= joined * 9);
+        KLY_EXPECT(on * 10 >= ring_pts * 7);
+        hair_sculpt_free(&sc);
+    }
+    kly_char_fini(&c);
+}
+
+/* A full beard's underside is modelled from below: under the chin its
+ * mass has faces turned down (rising back to the throat), not a single
+ * surface hanging over the neck; and it keeps out of the chest. */
+KLY_TEST(character_beard_underside) {
+    KlyCharacter c;
+    kly_char_init(&c);
+    c.hair.facial = KLY_CHAR_FACIAL_FULL_BEARD;
+    c.hair.style = KLY_CHAR_HAIR_BALD;
+    KlyCharBaker *bk = kly_char_baker_create(shared_base());
+    KlyCharBakeOptions o = bake_opts(true);
+    kly_char_baker_update(bk, &c, &o);
+    const KlyCharBake *b = kly_char_baker_result(bk);
+    int32_t lm = kly_char_bake_find_material(b, "hair.locks"), jaw = -1;
+    for (uint32_t j = 0; j < b->joint_count; ++j)
+        if (!strcmp(b->joints_desc[j].name, "Jaw")) jaw = (int32_t)j;
+    KLY_REQUIRE(lm >= 0 && jaw >= 0);
+    float chin_y = b->joints_desc[jaw].position.y;
+    uint32_t below = 0, down = 0;
+    for (uint32_t sm = 0; sm < b->submesh_count; ++sm) {
+        if ((int32_t)b->submeshes[sm].material != lm) continue;
+        for (uint32_t i = b->submeshes[sm].first_index; i < b->submeshes[sm].first_index + b->submeshes[sm].index_count; ++i) {
+            uint32_t v = b->indices[i];
+            if (b->positions[v].y > chin_y) continue;
+            below++;
+            down += b->normals[v].y < -0.6f;
+        }
+    }
+    fprintf(stderr, "    note: full beard: %u of its %u corners below the jaw face down\n", down, below);
+    KLY_EXPECT(below > 0 && down * 8 >= below);
+    /* (on the template: none of its mass inside the chest) */
+    const CharBase *tb = (const CharBase *)shared_base();
+    CharAttach a;
+    KLY_REQUIRE(attach_facial_locks(tb, KLY_CHAR_FACIAL_FULL_BEARD, &a));
+    uint32_t in_chest = 0;
+    for (uint32_t i = 0; i < a.p.len; ++i) in_chest += body_sdf(&tb->body0, a.p.data[i], GB(G_TORSO) | GB(G_CHEST)) < -0.0005f;
+    KLY_EXPECT_EQ_INT(in_chest, 0);
+    attach_free(&a);
+    kly_char_baker_destroy(bk);
+    kly_char_fini(&c);
+}
 
 KLY_TEST(character_hair_sculpted_and_strand_rig) {
     KlyCharBaker *bk = kly_char_baker_create(shared_base()), *fresh = kly_char_baker_create(shared_base());

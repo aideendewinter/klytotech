@@ -11,6 +11,8 @@
 #include "editor/ed_ipc.h"
 #include "kly/ecs.h"
 #include "kly/editor_play.h"
+#include "kly/editor_undo.h"
+#include "kly/runtime.h"
 #include "kly/editor_ui.h"
 #include "kly/render.h"
 #include "kly/rhi.h"
@@ -412,6 +414,67 @@ KLY_TEST(editor_play_takes_live_edits) {
     e.sky.time_of_day = 7.25f;
     KLY_REQUIRE(kly_editor_set_environment(t.ed, "Main", &e));
     KLY_EXPECT(wait_live(&t, 0, "@environment Main", "time_of_day=7.25"));
+    kly_editor_play_stop(t.ed);
+    edt_fini(&t);
+}
+
+/* A component added to the selected entity while the game runs (Add
+ * Component, one undo step) reaches the game with its fields; removing it
+ * (undo) takes it away again. */
+KLY_TEST(editor_play_takes_added_and_removed_components) {
+    EdT t;
+    play_editor(&t, "play_add", false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Adds", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyEntity marker = kly_editor_create_entity(t.ed, "Marker", kly_v3(3, 0, 3));
+    KLY_REQUIRE(marker);
+    uint64_t guid = kly_entity_guid(ecs, marker);
+    kly_editor_select(t.ed, marker);
+    KLY_REQUIRE(kly_editor_play_start(t.ed));
+    KLY_REQUIRE(wait_running(&t));
+    KLY_EXPECT(wait_live(&t, guid, "KlyTransform", "pos 3.0"));
+    KLY_EXPECT(wait_live(&t, guid, "KlyLight", "(missing)"));
+    KlyLight light = { .type = 1, .color = { 1, 0.5f, 0.25f }, .intensity = 42.5f, .range = 12 };
+    KLY_REQUIRE(kly_undo_add_component(kly_editor_undo_stack(t.ed), marker, KLY_ID(KlyLight), &light));
+    KLY_EXPECT(wait_live(&t, guid, "KlyLight", "intensity=42.5"));
+    /* then edited like any other component */
+    kly_get_mut(ecs, marker, KlyLight)->range = 18.0f;
+    KLY_EXPECT(wait_live(&t, guid, "KlyLight", "range=18.0"));
+    KLY_REQUIRE(kly_editor_undo(t.ed)); /* the Add Component */
+    KLY_EXPECT(!kly_has(ecs, marker, KlyLight));
+    KLY_EXPECT(wait_live(&t, guid, "KlyLight", "(missing)"));
+    kly_editor_play_stop(t.ed);
+    edt_fini(&t);
+}
+
+/* Play keeps the player's settings like a game: the project's
+ * .klyto/settings.user is read when the session starts, and what changes
+ * while playing (the options screen, a script) is written back to it. */
+KLY_TEST(editor_play_keeps_the_players_settings) {
+    EdT t;
+    play_editor(&t, "play_settings", false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Prefs", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    char path[700], dir[700];
+    snprintf(dir, sizeof dir, "%s/.klyto", kly_editor_project_root(t.ed));
+    snprintf(path, sizeof path, "%s/settings.user", dir);
+    KLY_REQUIRE(kly_fs_mkdirs(dir));
+    static const char before[] = "settings version=1 preset=\"custom\"\ndisplay.fov 77.0\n";
+    KLY_REQUIRE(kly_fs_write(path, before, sizeof before - 1));
+    KLY_REQUIRE(kly_editor_play_start(t.ed));
+    KLY_REQUIRE(wait_running(&t));
+    KLY_EXPECT(wait_live(&t, 0, "@settings", "display.fov 77"));
+    /* changed while playing, as the options screen would */
+    kly_editor_play_write_fields(t.ed, 0, "@settings", "display.fov 82.0");
+    KLY_EXPECT(wait_live(&t, 0, "@settings", "display.fov 82"));
+    kly_editor_play_stop(t.ed);
+    size_t n = 0;
+    char *text = kly_fs_read(path, &n);
+    KLY_EXPECT(text && strstr(text, "display.fov 82") != NULL);
+    kly_free(text);
+    /* the next session starts from them */
+    KLY_REQUIRE(kly_editor_play_start(t.ed));
+    KLY_REQUIRE(wait_running(&t));
+    KLY_EXPECT(wait_live(&t, 0, "@settings", "display.fov 82"));
     kly_editor_play_stop(t.ed);
     edt_fini(&t);
 }

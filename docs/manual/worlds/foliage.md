@@ -91,7 +91,7 @@ hand-placed tree gets a clearing round it. The status block counts
 | Setting | What it does |
 | --- | --- |
 | **Name** | The type's name. Plants are saved under it. |
-| **Shape** | The built-in shape: **Grass**, **Bush**, **Tree (broadleaf)**, **Rock**, **Flower**, **Pine**, **Birch**, **Round tree**, **Spruce** or **Dead tree**. |
+| **Shape** | The built-in shape: **Grass**, **Bush**, **Tree (broadleaf)**, **Rock**, **Flower**, **Pine**, **Birch**, **Round tree**, **Spruce**, **Dead tree** or **Reed** (tall narrow leaves round stalks with brown seed heads; **Stem colour** colours the heads). |
 | **Model** | A model of your own, drawn instead of the shape. |
 | **Material** | A shader-graph material for the type. |
 | **Grows on layer** | The terrain layer it grows on. The more of that layer is painted, the more plants. |

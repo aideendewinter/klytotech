@@ -12,6 +12,7 @@
 #include "kly/platform.h"
 #include "kly/render.h"
 #include "kly/runtime.h"
+#include "kly/settings.h"
 #include "kly/stream.h"
 #include "kly/terrain.h"
 #include "kly/water.h"
@@ -217,6 +218,86 @@ KLY_TEST(editor_settings_project_title_modules_start_undo_and_reopen) {
     KLY_EXPECT(kly_project_content(p).nudity);
     KLY_EXPECT_EQ_U64(kly_project_start_zone(p), gallery);
     KLY_EXPECT_EQ_INT(unsaved(&t), 0);
+    edt_fini(&t);
+}
+
+/* Project Settings > Default player settings: settings.default, made at
+ * the first change, one undo step per change, written on save, read back
+ * on reopening; nodes the editor doesn't know (the interface language)
+ * are kept, and Play's kept options go when the defaults change. */
+KLY_TEST(editor_settings_default_player_settings) {
+    EdT t;
+    edt_init(&t, "settings_player_defaults", 1280, 800, false);
+    char root[600];
+    new_project(&t, "jac", root, sizeof root);
+    KlySettings *s = kly_editor_default_settings(t.ed);
+    KLY_REQUIRE(s);
+    KLY_EXPECT_EQ_INT(unsaved(&t), 0); /* no file until a change */
+    char *none = read_text(root, KLY_SETTINGS_DEFAULT_FILE);
+    KLY_EXPECT(none == NULL);
+    kly_free(none);
+    /* Play's options, kept from an earlier session */
+    char play[700];
+    snprintf(play, sizeof play, "%s/.klyto/settings.user", root);
+    KlyStrBuf dir = { 0 };
+    kly_path_join(&dir, root, ".klyto");
+    kly_fs_mkdirs(kly_sb_cstr(&dir));
+    kly_sb_free(&dir);
+    KLY_REQUIRE(kly_fs_write(play, "settings version=1 preset=\"low\"\n", 32));
+    KLY_EXPECT(kly_editor_set_default_setting(t.ed, "display.fov", "100"));
+    KLY_EXPECT_NEAR(kly_setting_get_float(s, "display.fov"), 100.0, 1e-9);
+    KLY_EXPECT(!kly_fs_exists(play));
+    KLY_EXPECT(!kly_editor_set_default_setting(t.ed, "no.such.setting", "1"));
+    KLY_EXPECT(!kly_editor_set_default_setting(t.ed, "display.vsync", "maybe"));
+    KLY_EXPECT_EQ_INT(unsaved(&t), 1);
+    KLY_EXPECT(kly_editor_save(t.ed));
+    KLY_EXPECT(file_has(root, KLY_SETTINGS_DEFAULT_FILE, "display.fov 100.0"));
+    /* the preset: one undo step, undone and redone */
+    KLY_EXPECT(kly_editor_set_default_preset(t.ed, "low"));
+    KLY_EXPECT_EQ_INT(kly_settings_preset(s), KLY_PRESET_LOW);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT(kly_settings_preset(s) != KLY_PRESET_LOW);
+    KLY_EXPECT_NEAR(kly_setting_get_float(s, "display.fov"), 100.0, 1e-9);
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_settings_preset(s), KLY_PRESET_LOW);
+    KLY_EXPECT(kly_editor_set_default_setting(t.ed, "render.shadows.quality", "high"));
+    KLY_EXPECT_STR(kly_setting_get_enum(s, "render.shadows.quality"), "high");
+    KLY_EXPECT(kly_editor_save(t.ed));
+    KLY_EXPECT(file_has(root, KLY_SETTINGS_DEFAULT_FILE, "preset=\"custom\""));
+    KLY_EXPECT(file_has(root, KLY_SETTINGS_DEFAULT_FILE, "render.shadows.quality \"high\""));
+    /* a node the editor doesn't know, written by hand */
+    char *text = read_text(root, KLY_SETTINGS_DEFAULT_FILE);
+    KLY_REQUIRE(text);
+    KlyStrBuf more = { 0 };
+    kly_sb_append_c(&more, text);
+    kly_sb_append_c(&more, "interface.language \"fr\"\n");
+    kly_free(text);
+    KlyStrBuf p = { 0 };
+    kly_path_join(&p, root, KLY_SETTINGS_DEFAULT_FILE);
+    KLY_REQUIRE(kly_fs_write(kly_sb_cstr(&p), more.data, more.len));
+    kly_sb_free(&p);
+    kly_sb_free(&more);
+    reopen(&t, root);
+    s = kly_editor_default_settings(t.ed);
+    KLY_EXPECT_NEAR(kly_setting_get_float(s, "display.fov"), 100.0, 1e-9);
+    KLY_EXPECT_STR(kly_setting_get_enum(s, "render.shadows.quality"), "high");
+    KLY_EXPECT_EQ_INT(unsaved(&t), 0);
+    KLY_EXPECT(kly_editor_set_default_setting(t.ed, "display.vsync", "false"));
+    KLY_EXPECT(kly_editor_save(t.ed));
+    KLY_EXPECT(file_has(root, KLY_SETTINGS_DEFAULT_FILE, "display.vsync #false"));
+    KLY_EXPECT(file_has(root, KLY_SETTINGS_DEFAULT_FILE, "interface.language \"fr\""));
+    /* the runtime starts its players there */
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = KLY_RUNTIME_NO_THREADS,
+                                                           .settings_path = "" });
+    KLY_REQUIRE(rt);
+    KLY_EXPECT_NEAR(kly_setting_get_float(kly_runtime_settings(rt), "display.fov"), 100.0, 1e-9);
+    KLY_EXPECT(!kly_setting_get_bool(kly_runtime_settings(rt), "display.vsync"));
+    kly_runtime_destroy(rt);
+    /* back to the engine's, and undone */
+    KLY_EXPECT(kly_editor_reset_default_settings(t.ed));
+    KLY_EXPECT_NEAR(kly_setting_get_float(s, "display.fov"), 90.0, 1e-9);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_NEAR(kly_setting_get_float(s, "display.fov"), 100.0, 1e-9);
     edt_fini(&t);
 }
 

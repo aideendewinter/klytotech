@@ -444,6 +444,18 @@ KLY_TEST(runtime_ui_credits_screen) {
         heading |= t && !strcmp(t, "CREDITS.md");
     }
     KLY_EXPECT(music && licence && heading);
+    /* then the acknowledgements the engine's libraries ask for */
+    uint32_t ncredits = 0;
+    const char *const *credit = kly_engine_credit_lines(&ncredits);
+    KLY_EXPECT(ncredits >= 1);
+    for (uint32_t k = 0; k < ncredits; k++) {
+        bool shown = false;
+        for (uint32_t i = 0; i < kly_gui_child_count(gui, root_node); i++) {
+            const char *t = kly_gui_text(gui, kly_gui_child(gui, root_node, i));
+            shown |= t && !strcmp(t, credit[k]);
+        }
+        KLY_EXPECT(shown);
+    }
     key(rt, KLY_KEY_ESCAPE, true);
     key(rt, KLY_KEY_ESCAPE, false);
     KLY_EXPECT(!kly_runtime_ui_credits_open(rt));

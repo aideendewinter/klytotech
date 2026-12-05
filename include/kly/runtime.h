@@ -411,6 +411,10 @@ typedef struct KlyRuntimeDesc {
     bool ui;
     const struct KlyRuntimeFont *fonts; /* faces for the text backend (copied) */
     uint32_t font_count;
+    /* The project's default settings as text, read instead of its
+     * KLY_SETTINGS_DEFAULT_FILE (the editor's unsaved ones in Play); NULL =
+     * the file, "" = none. */
+    const char *settings_default_text;
 } KlyRuntimeDesc;
 
 /* NULL (logged) if the project can't be loaded. */
@@ -780,6 +784,11 @@ typedef struct KlyGameApi {
     bool (*celestial_date)(KlyRuntime *rt, const KlyWorld *w, KlyCalendarDate *out);
     bool (*celestial_state)(KlyRuntime *rt, const KlyWorld *w, KlyDVec3 at, KlyCelestialState *out);
     bool (*tide)(KlyRuntime *rt, const KlyWorld *w, KlyDVec3 at, KlyTide *out);
+    /* ---- shift events (kly/script.h's kly_shift_tick_event) ----
+     * The i-th world shift event the last tick raised (what on_shift is
+     * called with this tick), false past the last. Reading takes nothing
+     * away: on_shift still sees every event. */
+    bool (*shift_event)(const KlyRuntime *rt, uint32_t i, KlyShiftEvent *out);
     /* ---- water and wind (kly/water.h; kly/script.h's kly_water_at,
      * kly_in_water, kly_wind, kly_sea_level, kly_add_force) ----
      * Points are world metres (entity_world_pos). add_force: a force at the
@@ -1223,6 +1232,11 @@ bool kly_runtime_ui_credits_open(const KlyRuntime *rt);
 void kly_runtime_ui_push_event(KlyRuntime *rt, uint32_t type, const char *id, const char *action, float value,
                                const char *text);
 KlyEntity kly_runtime_ui_credits_root(const KlyRuntime *rt);
+/* The credit lines the engine's libraries ask a game to carry in its
+ * documentation (FreeType's), one per entry: the credits screen ends with
+ * the ones the project's files don't already have, and Build Game adds
+ * them to the game's credits (licenses/project/). */
+const char *const *kly_engine_credit_lines(uint32_t *count);
 /* One UI frame at a viewport size (kly_runtime_frame does this with the
  * window's size; 0 keeps the last size). */
 void kly_runtime_ui_update(KlyRuntime *rt, float dt, uint32_t width, uint32_t height);

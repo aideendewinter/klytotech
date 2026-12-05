@@ -210,12 +210,28 @@ static KlyRgBuffer small_buffer(KlyRenderGraph *g, const char *name, uint64_t si
     return kly_rg_buffer(g, name, &(KlyRgBufferDesc){ KLY_MAX(size, 16ull) });
 }
 
+/* A group's dither coverage and flags: the view zone's, or a level of
+ * detail's cross-fade (kly_renderer_zone_set_materials_fade) on its
+ * material. */
+static float group_fade(const ZoneDraw *zd, const KlyDrawGroup *g, uint32_t *flags) {
+    const KlyRenderZone *z = zd->z;
+    if (flags) *flags = zd->draw_flags;
+    if (zd->fade < 1.0f || !(z->materials_fade > 0) || g->material >= 64) return zd->fade;
+    uint64_t bit = 1ull << g->material;
+    if (z->fade_out_materials & bit) return 1.0f - z->materials_fade;
+    if (z->fade_in_materials & bit) {
+        if (flags) *flags |= DRAW_FADE_COMPLEMENT;
+        return z->materials_fade;
+    }
+    return zd->fade;
+}
+
 /* Creates the pipeline variants a pass will bind (at build time, so
  * recording never creates pipelines). */
 static uint32_t pass_key(uint32_t kind, const KlyDrawGroup *g, const ZoneDraw *zd) {
     if (kind == RP_MASK) return 0;
     if (kind == RP_VELOCITY) return render_pipe_key(g->pipeline_key, false) & (PK_DOUBLE_SIDED | PK_FLIP);
-    uint32_t key = render_pipe_key(g->pipeline_key, zd->fade < 1.0f && kind != RP_SHADOW);
+    uint32_t key = render_pipe_key(g->pipeline_key, group_fade(zd, g, NULL) < 1.0f && kind != RP_SHADOW);
     if (kind == RP_SHADOW) key &= PK_ALPHA_MASK; /* both faces, no dither */
     if (kind == RP_DEPTH) key &= ~(uint32_t)PK_BLEND;
     return key;
@@ -507,7 +523,8 @@ static void draw_group(Binder *b, const ZoneDraw *zd, uint32_t gi, uint32_t view
         kly_cmd_bind_index_buffer(b->cmd, z->indices, 0, false);
         b->bound_zone = z;
     }
-    uint32_t key = pass_key(b->kind, g, zd), shader = group_shader(z, g);
+    uint32_t key = pass_key(b->kind, g, zd), shader = group_shader(z, g), gflags;
+    float gfade = group_fade(zd, g, &gflags);
     int64_t bound = ((int64_t)shader << 8) | key;
     if (bound != b->bound_key) {
         kly_cmd_bind_pipeline(b->cmd, render_draw_pipeline(b->r, b->kind, key, shader));
@@ -520,8 +537,8 @@ static void draw_group(Binder *b, const ZoneDraw *zd, uint32_t gi, uint32_t view
         .materials = kly_rhi_buffer_bindless(b->rhi, z->materials),
         .material = g->material,
         .sampler = kly_rhi_sampler_bindless(b->rhi, b->r->linear),
-        .fade = b->kind == RP_SHADOW ? 1.0f : zd->fade,
-        .draw_flags = zd->draw_flags,
+        .fade = b->kind == RP_SHADOW ? 1.0f : gfade,
+        .draw_flags = gflags,
         .zone_offset = { zd->offset[0], zd->offset[1], zd->offset[2] },
         .frame = frame,
         .prev_instances = b->kind == RP_VELOCITY ? render_zone_prev_instances(z, b->rhi) : KLY_BINDLESS_NONE,

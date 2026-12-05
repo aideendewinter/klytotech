@@ -8,40 +8,15 @@
 
 #define RT_EYE_HEIGHT 1.6f
 
-/* Smooth noise in -1..1 over x from hashed integer points (axis picks the
- * sequence): the same x always gives the same value. */
-static float shake_noise(double x, uint32_t axis) {
-    double f = floor(x);
-    int64_t i = (int64_t)f;
-    float u = (float)(x - f);
-    float v[2];
-    for (int k = 0; k < 2; ++k) {
-        uint64_t key[2] = { (uint64_t)(i + k), axis };
-        v[k] = (float)(kly_hash_bytes(key, sizeof key, 0x7368616b65ull) >> 40) / (float)(1u << 24) * 2.0f - 1.0f;
-    }
-    u = u * u * (3.0f - 2.0f * u);
-    return v[0] + (v[1] - v[0]) * u;
-}
-
-/* A world shift's camera curves (.kfx `camera { shake; fov }`): degrees
- * added to the field of view, and a shake turning the view by up to
- * RT_SHAKE_DEG per unit of shake, from noise over simulation time (the
- * same tick always shakes the same way: replays and captures match). */
-#define RT_SHAKE_DEG 1.5f
-#define RT_SHAKE_HZ 14.0
+/* A world shift's camera curves (.kfx `camera { shake; fov }`), over
+ * simulation time (the same tick always shakes the same way: replays and
+ * captures match). */
 static void shift_camera(const KlyRuntime *rt, double *fov_deg, KlyQuat *rot) {
     KlyShift sh = rt->shifts ? kly_shift_active(rt->shifts) : 0;
     KlyShiftBlend b;
     double now = kly_runtime_time(rt);
     if (!sh || !kly_shift_blend(rt->shifts, sh, now, &b)) return;
-    *fov_deg = KLY_CLAMP(*fov_deg + b.fov_offset_deg, 1.0, 179.0);
-    if (b.shake == 0) return;
-    double x = now * RT_SHAKE_HZ;
-    float a = b.shake * RT_SHAKE_DEG * KLY_DEG2RAD;
-    float pitch = shake_noise(x, 0) * a, yaw = shake_noise(x, 1) * a, roll = shake_noise(x, 2) * a * 0.5f;
-    KlyQuat q = kly_quat_mul(kly_quat_axis_angle(kly_v3(0, 1, 0), yaw),
-                             kly_quat_mul(kly_quat_axis_angle(kly_v3(1, 0, 0), pitch), kly_quat_axis_angle(kly_v3(0, 0, 1), roll)));
-    *rot = kly_quat_norm(kly_quat_mul(*rot, q));
+    kly_shift_fx_camera(&b, now, fov_deg, rot);
 }
 
 bool rt_view_camera(const KlyRuntime *rt, uint32_t view, uint32_t width, uint32_t height, bool present,

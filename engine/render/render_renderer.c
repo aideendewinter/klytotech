@@ -896,6 +896,12 @@ void kly_renderer_zone_set_materials_hidden(KlyRenderZone *z, uint64_t mask) {
     if (z) z->hidden_materials = mask;
 }
 
+void kly_renderer_zone_set_materials_fade(KlyRenderZone *z, uint64_t fade_out, uint64_t fade_in, float t) {
+    if (!z) return;
+    z->fade_out_materials = fade_out, z->fade_in_materials = fade_in;
+    z->materials_fade = t > 0 && t < 1 ? t : 0;
+}
+
 bool render_zone_ready(KlyRenderer *r, KlyRenderZone *z, KlyRenderGraph *g) {
     if (z->staged || z->hidden) return false;
     if (z->patch_sync.value) kly_rg_wait(g, z->patch_sync); /* merged entities hidden or shown */

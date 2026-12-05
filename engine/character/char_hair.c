@@ -315,41 +315,50 @@ static void add_locks(const CharBase *b, HairRig *r, const HairSculpt *sc, const
             lk.off[i] = kly_v3_sub(L->P[i], guide_at(G, lk.gs[i]));
             /* on the head where it leaves the scalp, on the guides a few
              * centimetres below */
-            lk.r[i] = i <= exit ? 0.0f : cm_smoothstep(0.0f, 0.07f, along);
+            lk.r[i] = i <= exit ? 0.0f : cm_smoothstep(0.0f, 0.02f, along);
         }
         bind_root(b, L->P[0], &lk.root);
         kly_vec_push(&r->locks, lk);
     }
 }
 
-/* A ponytail's tail on guide g: six sculpted locks bundled round it
- * (radius R0 at its fullest), swelling below the tie and tapering to tips
- * at uneven lengths, turning a little round each other. */
-static void add_tail(const CharBase *b, HairRig *r, uint32_t g, float R0) {
-    const HairGuide *gd = &r->guides.data[g];
-    enum { NL = 6 };
+float hair_tail_radius(const KlyCharHair *h) { return 0.016f + 0.010f * cm_saturate(h->volume); }
+
+bool hair_ponytail_guide(const CharBody *bd, const KlyCharHair *h, KlyVec3 *pts) {
+    KlyVec3 hc = bd->land[L_HEAD_CENTER], root;
+    float L = 0.12f + 0.42f * cm_saturate(h->length);
+    if (!body_ray(bd, kly_v3(hc.x, hc.y + 0.02f, hc.z), kly_v3_norm(kly_v3(0, 0.25f, -1)), GB(G_HEAD), 0.2f, &root)) return false;
+    root = kly_v3_add(root, kly_v3(0, 0, -0.012f));
+    return grow_strand(bd, root, kly_v3(0, 0.2f, -1), 0.6f * L + 0.06f, 0.012f, pts);
+}
+
+/* A ponytail's tail: sculpted locks bundled round its guide (radius R0
+ * at its fullest), swelling below the tie and tapering to tips at uneven
+ * lengths, turning a little round each other. Their first rings, at the
+ * tie, join the mass's field (char_sculpt.c), so the tail grows out of
+ * the hair pulled into it. */
+void hair_tail_shapes(const KlyVec3 *G, float R0, SculptLock *out, float (*gs_out)[SCULPT_PTS]) {
     KlyVec3 T[HAIR_PTS], X[HAIR_PTS];
     for (int i = 0; i < HAIR_PTS; ++i) {
-        KlyVec3 t = kly_v3_sub(gd->p[i + 1 < HAIR_PTS ? i + 1 : i], gd->p[i ? i - 1 : 0]);
+        KlyVec3 t = kly_v3_sub(G[i + 1 < HAIR_PTS ? i + 1 : i], G[i ? i - 1 : 0]);
         T[i] = kly_v3_norm(t);
         /* a frame carried along the guide */
         KlyVec3 x = i ? X[i - 1] : cm_perp(T[0]);
         x = kly_v3_sub(x, kly_v3_scale(T[i], kly_v3_dot(x, T[i])));
         X[i] = kly_v3_len2(x) > 1e-12f ? kly_v3_norm(x) : cm_perp(T[i]);
     }
-    for (int k = 0; k < NL; ++k) {
-        HairLock lk;
-        memset(&lk, 0, sizeof lk);
-        SculptLock *L = &lk.shape;
+    for (int k = 0; k < HAIR_TAIL_LOCKS; ++k) {
+        SculptLock *L = &out[k];
+        memset(L, 0, sizeof *L);
         uint32_t seed = cm_hash_u32((uint32_t)k * 0x9e3779b9u + 0x7a11u);
         float lenf = 0.78f + 0.22f * cm_hash_f(cm_hash_u32(seed + 1u));
         L->n = 16;
         for (int i = 0; i < L->n; ++i) {
             float t = (float)i / (float)(L->n - 1), gs = t * lenf * (float)(HAIR_PTS - 1);
             int gi = KLY_MIN((int)gs, HAIR_PTS - 1);
-            KlyVec3 c = guide_at(gd->p, gs), tt = T[gi], x = X[gi], y = kly_v3_cross(tt, x);
+            KlyVec3 c = guide_at(G, gs), tt = T[gi], x = X[gi], y = kly_v3_cross(tt, x);
             float R = R0 * (0.5f + 0.5f * cm_smoothstep(0.0f, 0.2f, t)) * (1.0f - 0.4f * cm_smoothstep(0.45f, 1.0f, t));
-            float a = 6.2831853f * (float)k / (float)NL + 0.9f * t;
+            float a = 6.2831853f * (float)k / (float)HAIR_TAIL_LOCKS + 0.9f * t;
             KlyVec3 dir = kly_v3_add(kly_v3_scale(x, cm_cos(a)), kly_v3_scale(y, cm_sin(a)));
             /* the locks splay a little towards their tips */
             L->P[i] = kly_v3_add(c, kly_v3_scale(dir, 0.55f * R * (1.0f + 0.7f * cm_smoothstep(0.55f, 1.0f, t))));
@@ -361,19 +370,39 @@ static void add_tail(const CharBase *b, HairRig *r, uint32_t g, float R0) {
             L->hw[i] = 0.70f * R * prof + 0.0003f;
             L->ht[i] = 0.42f * R * prof + 0.0004f;
             L->ao[i] = cm_lerp(0.55f, 1.0f, cm_smoothstep(0.0f, 0.15f, t));
-            lk.gs[i] = gs;
-            lk.off[i] = kly_v3_sub(L->P[i], c);
-            lk.r[i] = 1.0f;
+            gs_out[k][i] = gs;
         }
         L->flat = 0.7f;
         L->value = (cm_hash_f(cm_hash_u32(seed + 2u)) - 0.5f) * 0.4f;
         L->shift = (cm_hash_f(cm_hash_u32(seed + 3u)) - 0.5f) * 1.4f;
         L->seed = seed;
+        L->join = 2;
+    }
+}
+
+/* A ponytail's tail on guide g (hair_tail_shapes): on the head at the tie
+ * (its rings in the mass), on the guide from a little below it. */
+static void add_tail(const CharBase *b, HairRig *r, uint32_t g, float R0) {
+    const HairGuide *gd = &r->guides.data[g];
+    SculptLock shapes[HAIR_TAIL_LOCKS];
+    float gs[HAIR_TAIL_LOCKS][SCULPT_PTS];
+    hair_tail_shapes(gd->p, R0, shapes, gs);
+    for (int k = 0; k < HAIR_TAIL_LOCKS; ++k) {
+        HairLock lk;
+        memset(&lk, 0, sizeof lk);
+        lk.shape = shapes[k];
+        const SculptLock *L = &lk.shape;
+        for (int i = 0; i < L->n; ++i) {
+            lk.gs[i] = gs[k][i];
+            lk.off[i] = kly_v3_sub(L->P[i], guide_at(gd->p, gs[k][i]));
+            lk.r[i] = cm_smoothstep((float)L->join, (float)L->join + 1.5f, (float)i);
+        }
         lk.g0 = lk.g1 = (uint8_t)g;
-        lk.root = gd->root;
+        /* (where its first ring is: the rings on the head keep their
+         * places from it) */
+        bind_root(b, L->P[0], &lk.root);
         kly_vec_push(&r->locks, lk);
     }
-    KLY_UNUSED(b);
 }
 
 bool hair_rig_build(const CharBase *b, const KlyCharHair *h, const HairSculpt *sc, HairRig *out) {
@@ -457,13 +486,10 @@ bool hair_rig_build(const CharBase *b, const KlyCharHair *h, const HairSculpt *s
         break;
     }
     case KLY_CHAR_HAIR_PONYTAIL: {
-        KlyVec3 root;
-        if (!body_ray(bd, kly_v3(hc.x, hc.y + 0.02f, hc.z), kly_v3_norm(kly_v3(0, 0.25f, -1)), GB(G_HEAD), 0.2f, &root)) break;
-        root = kly_v3_add(root, kly_v3(0, 0, -0.012f));
-        if (!grow_strand(bd, root, kly_v3(0, 0.2f, -1), 0.6f * L + 0.06f, 0.012f, pts)) break;
+        if (!hair_ponytail_guide(bd, h, pts)) break;
         uint32_t g = add_guide(b, out, pts);
         /* the tail: sculpted locks bundled round the guide */
-        add_tail(b, out, g, 0.016f + 0.010f * volume);
+        add_tail(b, out, g, hair_tail_radius(h));
         out->radius = 0.012f;
         break;
     }
@@ -519,13 +545,41 @@ bool hair_rig_build(const CharBase *b, const KlyCharHair *h, const HairSculpt *s
         if (!body_ray(bd, o, dir, GB(G_HEAD), 0.2f, &root)) break;
         /* the knot attach_hair puts there, on one guide through it */
         float r = 0.030f + 0.014f * volume;
-        out->bun_c = kly_v3_add(root, kly_v3_scale(dir, r * 0.7f));
-        out->bun_r = r;
+        out->knot_c[0] = kly_v3_add(root, kly_v3_scale(dir, r * 0.7f));
+        out->knot_root[0] = root, out->knot_n[0] = dir;
+        out->knot_r = r;
         for (int i = 0; i < HAIR_PTS; ++i) pts[i] = kly_v3_add(root, kly_v3_scale(dir, 2.0f * r * (float)i / (float)(HAIR_PTS - 1)));
-        out->bun = (int32_t)add_guide(b, out, pts);
+        out->bun = out->knot_g[0] = (int32_t)add_guide(b, out, pts);
+        out->knots = 1;
         out->shell = false;
         out->radius = 0.004f;
         out->stiffness = 0.5f;
+        break;
+    }
+    case KLY_CHAR_HAIR_PUFFS:
+    case KLY_CHAR_HAIR_BANTU_KNOTS: {
+        /* afro puffs and bantu knots: each on a short guide of its own out
+         * of its tie (the hair volume's), so they bounce and lag with the
+         * head instead of riding it rigidly; their bases stay on the scalp */
+        HairVol v;
+        hair_vol_init(&v, bd, h);
+        bool puffs = h->style == KLY_CHAR_HAIR_PUFFS;
+        out->knot_r = puffs ? v.tie_r : 1.2f * v.tie_r;
+        for (int k = 0; k < v.ties && k < 12; ++k) {
+            KlyVec3 n = kly_v3_norm(body_sdf_grad(bd, v.tie[k], GB(G_HEAD)));
+            float r = v.tie_r;
+            for (int i = 0; i < HAIR_PTS; ++i) pts[i] = kly_v3_add(v.tie[k], kly_v3_scale(n, (puffs ? 1.6f : 1.2f) * r * (float)i / (float)(HAIR_PTS - 1)));
+            int32_t g = (int32_t)add_guide(b, out, pts);
+            out->knot_g[out->knots] = g;
+            out->knot_c[out->knots] = kly_v3_add(v.tie[k], kly_v3_scale(n, (puffs ? 0.72f : 0.55f) * r));
+            out->knot_root[out->knots] = v.tie[k], out->knot_n[out->knots] = n;
+            out->knots++;
+        }
+        out->bun = out->knots ? out->knot_g[0] : -1;
+        out->knot_fade = true;
+        out->shell = false;
+        out->radius = 0.004f;
+        out->stiffness = puffs ? 0.3f : 0.55f;
         break;
     }
     default: break;
@@ -535,17 +589,28 @@ bool hair_rig_build(const CharBase *b, const KlyCharHair *h, const HairSculpt *s
 }
 
 void hair_shell_skin(const HairRig *rig, const KlyVec3 *tp, const CharBind *bind, uint32_t first_joint, CharPart *part) {
-    if (!rig->shell && rig->bun < 0) return;
+    if (!rig->shell && rig->knots <= 0) return;
     for (uint32_t i = 0; i < part->p.len; ++i) {
         KlyVec3 q = tp[i];
         /* up to three guide bones and their shares of w */
         int32_t gb[3] = { -1, -1, -1 };
         float gw[3] = { 0, 0, 0 }, w = 0;
         int ng = 0;
-        if (rig->bun >= 0) {
-            /* the knot: all on the bun's first bone */
-            if (kly_v3_dist(q, rig->bun_c) > 1.35f * rig->bun_r) continue;
-            gb[0] = rig->bun * HAIR_BONES, gw[0] = 1.0f, ng = 1, w = 1.0f;
+        if (rig->knots > 0) {
+            /* a knot: the nearest one's, on its guide's first bone (a puff's
+             * or a bantu knot's base, by the scalp, stays on the head) */
+            int best = -1;
+            float bd2 = 1e9f;
+            for (int k = 0; k < rig->knots; ++k) {
+                float d = kly_v3_dist(q, rig->knot_c[k]);
+                if (d < bd2) bd2 = d, best = k;
+            }
+            if (best < 0 || bd2 > 1.35f * rig->knot_r) continue;
+            gb[0] = rig->knot_g[best] * HAIR_BONES, gw[0] = 1.0f, ng = 1, w = 1.0f;
+            if (rig->knot_fade) {
+                float up = kly_v3_dot(kly_v3_sub(q, rig->knot_root[best]), rig->knot_n[best]);
+                w = cm_smoothstep(0.05f * rig->knot_r, 0.45f * rig->knot_r, up);
+            }
         } else {
             /* the nearest point of each guide; the four nearest guides */
             float bd[4] = { 1e9f, 1e9f, 1e9f, 1e9f };
@@ -612,6 +677,50 @@ void hair_shell_skin(const HairRig *rig, const KlyVec3 *tp, const CharBind *bind
     }
 }
 
+/* A beard's mass below the jaw (template positions `tp`): what hangs
+ * under the chin moves from the jaw and head onto the neck (and, a long
+ * beard's lowest part, onto the upper chest), so it rests on the throat
+ * and chest as the head turns and the jaw opens instead of swinging with
+ * the jaw. */
+void beard_hang_skin(const CharBody *bd, const KlyVec3 *tp, CharPart *part) {
+    KlyVec3 chin = bd->land[L_CHIN];
+    float neck_y = bd->joint[J_NECK].y;
+    for (uint32_t i = 0; i < part->p.len && i < part->skin.len; ++i) {
+        KlyVec3 q = tp[i];
+        float hang = cm_smoothstep(chin.y + 0.004f, chin.y - 0.026f, q.y);
+        if (hang <= 0) continue;
+        float chest = cm_smoothstep(neck_y, neck_y - 0.05f, q.y);
+        CharSkinW *sk = &part->skin.data[i];
+        float moved = 0;
+        for (int k = 0; k < 4; ++k)
+            if (sk->j[k] == J_JAW || sk->j[k] == J_HEAD) {
+                float d = sk->w[k] * hang;
+                sk->w[k] -= d, moved += d;
+            }
+        if (!(moved > 0)) continue;
+        uint16_t to[2] = { J_NECK, J_SPINE2 };
+        float share[2] = { moved * (1.0f - chest), moved * chest };
+        for (int t = 0; t < 2; ++t) {
+            if (!(share[t] > 0)) continue;
+            int slot = -1;
+            for (int k = 0; k < 4; ++k)
+                if (sk->j[k] == to[t]) slot = k;
+            if (slot < 0) {
+                /* the weakest slot (its weight onto the strongest) */
+                int lo = 0, hi = 0;
+                for (int k = 1; k < 4; ++k) {
+                    if (sk->w[k] < sk->w[lo]) lo = k;
+                    if (sk->w[k] > sk->w[hi]) hi = k;
+                }
+                if (lo == hi) hi = (lo + 1) % 4;
+                sk->w[hi] += sk->w[lo];
+                sk->j[lo] = to[t], sk->w[lo] = 0, slot = lo;
+            }
+            sk->w[slot] += share[t];
+        }
+    }
+}
+
 /* ---- the body's colliders ---- */
 
 static float seg_t(KlyVec3 p, KlyVec3 a, KlyVec3 b) {
@@ -649,10 +758,14 @@ static float measure_get(const Measure *m, int k, float fallback) {
     return fallback;
 }
 
+/* A vertex's weight on a joint and the twist bones under it (they turn
+ * with it but for the limb's twist). */
 static float weight_of(const CharBase *b, uint32_t v, int joint) {
     float w = 0;
-    for (int k = 0; k < 4; ++k)
-        if (b->sj[v][k] == joint) w += b->sw[v][k];
+    for (int k = 0; k < 4; ++k) {
+        int j = b->sj[v][k];
+        if (j == joint || (J_IS_TWIST(j) && char_joint_parent[j] == joint)) w += b->sw[v][k];
+    }
     return w;
 }
 
@@ -675,19 +788,34 @@ uint32_t body_colliders(const CharBase *b, const CharPose *ps, const BodyParts *
     do {                                                                                                          \
         if (n < cap) out[n] = base[n], n++;                                                                       \
     } while (0)
-    /* head: a sphere through the skull (back and top, above the ears) */
-    if (KEEP_(GB(G_HEAD))) COPY_();
-    else {
+    /* head: the skull (above the ears, behind the brow) as two capsules
+     * of its half width, one front to back reaching its back, one up from
+     * the centre reaching its top, so the hair rests on a narrow skull's
+     * sides as on its back and crown (a sphere through them all would
+     * stand off the sides or sink into the back) */
+    if (KEEP_(GB(G_HEAD))) {
+        COPY_();
+        COPY_();
+    } else {
         KlyVec3 hc = Lm[L_HEAD_CENTER];
-        double sum = 0;
-        uint32_t cnt = 0;
+        double sum = 0, sx = 0, sy = 0, sz = 0;
+        uint32_t cnt = 0, nx = 0, ny = 0, nz = 0;
         FOR_PART_(G_HEAD, v) {
             if (ps->p[v].y < Lm[L_EAR_L].y || ps->p[v].z > Lm[L_BROW].z - 0.03f * S) continue;
-            sum += kly_v3_dist(ps->p[v], hc);
+            KlyVec3 d = kly_v3_sub(ps->p[v], hc);
+            float l = kly_v3_len(d);
+            sum += l;
             cnt++;
+            /* the skull's extents: its sides, top and back (by the
+             * vertices facing mostly that way from the centre) */
+            if (fabsf(d.x) > 0.85f * l) sx += fabsf(d.x), nx++;
+            if (d.y > 0.85f * l) sy += d.y, ny++;
+            if (-d.z > 0.85f * l) sz += -d.z, nz++;
         }
         float r = cnt ? (float)(sum / cnt) : 0.09f * S;
-        ADD_(KLY_CHAR_COLLIDER_HAIR, J_HEAD, hc, hc, r, r);
+        float rx = nx ? (float)(sx / nx) : r, ry = ny ? (float)(sy / ny) : r, rz = nz ? (float)(sz / nz) : r;
+        ADD_(KLY_CHAR_COLLIDER_HAIR, J_HEAD, kly_v3_add(hc, kly_v3(0, 0, -cm_pos(rz - rx))), hc, rx, rx);
+        ADD_(KLY_CHAR_COLLIDER_HAIR, J_HEAD, hc, kly_v3_add(hc, kly_v3(0, cm_pos(ry - rx), 0)), rx, rx);
     }
     /* neck */
     if (KEEP_(GB(G_NECK))) COPY_();
@@ -1068,9 +1196,10 @@ static void lock_eval(const HairLock *lk, const KlyVec3 *gp, const CharPose *ps,
     uint32_t first = p->p.len;
     sculpt_lock_mesh(p, &L);
     const CharBind *rb = &lk->root;
+    int r0 = sculpt_lock_first(&L), nr = L.n - r0;
     for (uint32_t v = first; v < p->p.len; ++v) {
         uint32_t rel = v - first;
-        int ring = rel < (uint32_t)(L.n * SCULPT_SIDES) ? (int)(rel / SCULPT_SIDES) : rel == (uint32_t)(L.n * SCULPT_SIDES) ? 0 : L.n - 1;
+        int ring = rel < (uint32_t)(nr * SCULPT_SIDES) ? r0 + (int)(rel / SCULPT_SIDES) : rel == (uint32_t)(nr * SCULPT_SIDES) ? r0 : L.n - 1;
         p->skin.data[v] = lock_skin(lk, first_joint, ring);
         kly_vec_push(&p->bind, *rb);
     }

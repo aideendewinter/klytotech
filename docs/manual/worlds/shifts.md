@@ -115,9 +115,9 @@ its own parameter.
 **+ shake** adds a camera shake curve: 0 is still, 1 a strong shake. Key
 it up early in the blend and back to 0 by the end. **+ fov** adds a curve
 of degrees added to the camera's field of view: a negative dip pulls the
-view in. The game applies both to the player's camera during the shift;
-the viewport preview doesn't. The shake is the same on every run, so a
-replay shows it the same way.
+view in. The game applies both to the player's camera during the shift,
+and the viewport preview to its own. The shake is the same on every run,
+so a replay shows it the same way.
 
 ### Tint the spirit side
 Under **Post (per world)**, press **+ Post**, pick **Spirit** as
@@ -127,8 +127,8 @@ in with the blend.
 
 ### Preview it
 Tick **Preview in viewport**: the viewport blends between the scene and
-the sky with your effect, looping over its duration. Untick **Loop** to
-scrub through it by hand.
+the sky with your effect, looping over its duration, with its camera
+shake and field of view. Untick **Loop** to scrub through it by hand.
 
 ### Save
 Press **Save** in the panel (or **Ctrl+Shift+S**).
@@ -145,8 +145,9 @@ in your project's `assets/` folder plays it: `sfx/shift_whoosh` plays
 `assets/sfx/shift_whoosh.wav` (or `.ogg`, `.mp3`, `.flac`), and so does
 the full name with its extension. Every cue, sound or not, also reaches
 your scripts' `on_shift` callback, so a cue such as `burst` can start a
-particle effect at the right moment. Cues aren't played in the viewport
-preview.
+particle effect at the right moment. The preview fires each cue as it
+passes it: its name shows next to the preview's time, and a sound cue
+plays.
 
 ## Shift with a key
 

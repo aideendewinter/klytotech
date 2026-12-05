@@ -346,14 +346,16 @@ static bool generate_cells(KlyRuntime *rt, KlyWorld *world, KlyZoneKey key, KlyZ
     for (uint32_t i = 0; i < n && ok; ++i) {
         const char *wk = kly_world_key(world);
         KlyZoneGenId id = kly_zone_generator_find(rt->zonegen, wk, cells[i].x, cells[i].y, cells[i].z);
-        const KlyZoneGenDesc *gd = id ? kly_zone_generator_desc(rt->zonegen, id) : NULL;
-        if (!gd) continue; /* no generator here (yet): keep the authored content */
+        /* copied: a module reload on the main thread may unregister it meanwhile */
+        char gname[128];
+        uint32_t gver = 0;
+        if (!id || !kly_zone_generator_info(rt->zonegen, id, gname, sizeof gname, &gver)) continue; /* none here (yet) */
         KlyZoneGenRequest req = {
             .world_key = wk, .world_seed = kly_world_seed(world), .zone_key = key, .cell = cells[i],
             .tiles = tiled ? cell_tile_box(per, cells[i]) : kly_cell_box(0, 0, 0, 0, 0, 0),
-            .seams = tiled ? &lat : NULL, .params = generator_params(world, gd->name) };
+            .seams = tiled ? &lat : NULL, .params = generator_params(world, gname) };
         ok = kly_zone_generate(rt->zonegen, &req, sink, NULL);
-        if (version) *version = gd->version;
+        if (version) *version = gver;
         if (ran) (*ran)++;
     }
     return ok;

@@ -110,7 +110,7 @@ KLY_TEST(runtime_char_bakes_land_one_tick_later) {
         KLY_EXPECT(kly_runtime_char_stats(rt).in_place >= 1);
         for (int i = 0; i < 5; ++i) kly_runtime_tick(rt);
         KlyStateDigest d = { 0 };
-        kly_runtime_digest(rt, 0, &d);
+        kly_runtime_digest(rt, KLY_DIGEST_PORTABLE | KLY_DIGEST_PHYSICS, &d);
         hashes[run] = kly_hash_combine(d.hash, kly_anim_state_hash(kly_runtime_anim(rt)));
         kly_digest_free(&d);
         kly_char_fini(&c);
@@ -160,7 +160,7 @@ KLY_TEST(runtime_char_hair_follows_in_ticks) {
         lag[run] = kly_v3_dist(kly_v3(tm.m[12], tm.m[13], tm.m[14]), kly_v3(rigid.m[12], rigid.m[13], rigid.m[14]));
         kly_runtime_run_ticks(rt, 30);
         KlyStateDigest d = { 0 };
-        kly_runtime_digest(rt, 0, &d);
+        kly_runtime_digest(rt, KLY_DIGEST_PORTABLE | KLY_DIGEST_PHYSICS, &d);
         hashes[run] = kly_hash_combine(d.hash, kly_anim_state_hash(kly_runtime_anim(rt)));
         kly_digest_free(&d);
         kly_char_fini(&c);
@@ -249,7 +249,7 @@ KLY_TEST(runtime_char_hair_follows_live_shapes_on_any_worker_count) {
             joints[run][j] = kly_v3(m.m[12], m.m[13], m.m[14]);
         }
         KlyStateDigest d = { 0 };
-        kly_runtime_digest(rt, 0, &d);
+        kly_runtime_digest(rt, KLY_DIGEST_PORTABLE | KLY_DIGEST_PHYSICS, &d);
         hashes[run] = kly_hash_combine(d.hash, kly_anim_state_hash(kly_runtime_anim(rt)));
         kly_digest_free(&d);
         kly_char_fini(&c);
@@ -300,7 +300,7 @@ static void creator_character(KlyCharacter *c) {
 
 static uint64_t tick_hash(KlyRuntime *rt) {
     KlyStateDigest d = { 0 };
-    kly_runtime_digest(rt, 0, &d);
+    kly_runtime_digest(rt, KLY_DIGEST_PORTABLE | KLY_DIGEST_PHYSICS, &d);
     uint64_t h = kly_hash_combine(d.hash, kly_anim_state_hash(kly_runtime_anim(rt)));
     kly_digest_free(&d);
     return h;

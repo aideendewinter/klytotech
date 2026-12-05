@@ -75,7 +75,7 @@ which the editor scatters thousands. Plants you place by hand stay put.
    | bluebell | Flower | meadow | 0.08 | 25 | -0.1 | 0.4 | 0.45, 0.48, 0.95 |
    | spruce | Spruce | grass | 0.0006 | 30 | 8 | 11 | 0.09, 0.22, 0.13 |
    | kaykit stone | Rock | rock | 0.002 | 60 | -0.1 | 6 | 1, 1, 1 |
-   | reed | Grass | mud | 1.4 | 40 | -0.5 | 1.2 | 0.36, 0.43, 0.15 |
+   | reed | Reed | mud | 1.4 | 40 | -0.5 | 1.2 | 0.36, 0.43, 0.15 |
    | marsh marigold | Flower | mud | 0.12 | 40 | -0.2 | 0.4 | 0.98, 0.8, 0.12 |
    | birch | Birch | grass | 0.00025 | 25 | 1 | 10 | 0.36, 0.54, 0.16 |
    | hawthorn | Round tree | grass | 0.00025 | 25 | 1 | 5 | 0.25, 0.44, 0.12 |

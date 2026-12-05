@@ -1178,6 +1178,7 @@ void ed_settings_panel(KlyEditor *ed, void *user) {
         }
     }
     if (kui_component_header("Streaming", KUI_ICON_MAP, NULL)) streaming_props(ed, s);
+    if (kui_component_header("Default player settings", KUI_ICON_CHART, NULL)) ed_player_settings_section(ed);
     if (kui_component_header("Game modules", KUI_ICON_PLUG, NULL)) {
         for (uint32_t i = 0; i < kly_project_module_count(p); i++) {
             igPushID_Int((int)i);

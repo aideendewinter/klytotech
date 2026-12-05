@@ -186,14 +186,15 @@ void kly_platform_destroy(KlyPlatform *p);
 bool kly_platform_headless(const KlyPlatform *p);
 const char *kly_platform_video_driver(const KlyPlatform *p);
 /* The display server connection went away (an X server that dropped the
- * connection: Xlib would otherwise exit the process). Windows can no longer
+ * connection: Xlib would otherwise exit the process; a Wayland compositor
+ * that went away). Windows can no longer
  * present or change mode; the next kly_platform_pump queues one
  * KLY_EVENT_QUIT. Destroying windows and the platform stays safe, and a new
  * platform in the same process starts on a fresh connection. */
 bool kly_platform_display_lost(const KlyPlatform *p);
 /* Reconnects after a loss without restarting the process: tears SDL's video
- * down (the dead connection closed) and initialises it again on the display
- * DISPLAY names now. Destroy every window first (and swapchains and
+ * down (the dead connection closed) and initialises it again, on the same
+ * video driver, on the display DISPLAY (X11) or WAYLAND_DISPLAY names now. Destroy every window first (and swapchains and
  * surfaces made from them before that); make new ones once this returns
  * true. False while no display server answers: call again later (the
  * platform stays lost, pumping does nothing). True at once when not lost. */

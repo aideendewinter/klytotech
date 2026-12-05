@@ -84,14 +84,16 @@ Captured: docs_gameplay.c shot_new_script_dialog
 ## gameplay-replay-verified
 
 - Page: gameplay/replays
-- Shows: the Play panel at the end of a replay of the example (Running,
-  the game holding the recording's last frame) with the status *Replay
-  verified: N ticks match the recording*; the Console with the `[play]`
-  lines. (Record and Replay show beside Play while no session runs.)
+- Shows: the Play panel after a replay of the example verified and the
+  session stopped: Play, Record and Replay, and under them the status
+  *Replay verified: N ticks match the recording*; the viewport on the
+  furnished Entrance Hall from near its door; the Console with the
+  `[play]` lines.
 - How: open `examples/jac` (Entrance Hall active),
   `kly_editor_play_record`, run about 180 ticks, stop, then
-  `kly_editor_play_replay` and wait for the replay status
-  (`kly_editor_play_replay_status`) to say it verified.
+  `kly_editor_play_replay`, wait for the replay status
+  (`kly_editor_play_replay_status`) to say it verified, stop, and frame
+  the hall (eye 16, 2.2, 18 looking at 7, 0.9, 9).
 - Panels: as gameplay-play-running.
 
 Captured: docs_gameplay.c shot_replay_verified

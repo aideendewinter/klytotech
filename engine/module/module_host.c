@@ -316,8 +316,10 @@ static void run_load(Module *m, KlyModuleEntryFn load_fn, KlyModuleReport *r) {
 }
 
 static void run_unload(Module *m, KlyModuleReport *r) {
-    if (m->unload_fn) m->unload_fn(&m->ctx);
+    /* first, waiting for a generator running on a streaming thread: after
+     * unload() its state is gone, then its code */
     generators_drop(m);
+    if (m->unload_fn) m->unload_fn(&m->ctx);
     m->ctx.module_user = NULL;
     kly_systems_remove_module(m->ctx.ecs, m->ctx.module_id);
     r->systems_removed = m->system_count;

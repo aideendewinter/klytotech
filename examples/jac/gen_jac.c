@@ -2979,7 +2979,7 @@ static KlyFoliageType foliage(const char *name, KlyFoliageShape shape, uint32_t 
     KlyFoliageType f = { .layer = layer_index, .density = density, .max_slope_deg = max_slope, .min_height = min_height,
                          .max_height = 96.0f, .min_scale = 0.75f, .max_scale = 1.3f, .size = size, .shape = (uint32_t)shape,
                          .color = { r, g, b, 1.0f }, .hlod = hlod,
-                         .clearance = shape == KLY_FOLIAGE_GRASS || shape == KLY_FOLIAGE_FLOWER ? 0.0f : 6.0f };
+                         .clearance = shape == KLY_FOLIAGE_GRASS || shape == KLY_FOLIAGE_FLOWER || shape == KLY_FOLIAGE_REED ? 0.0f : 6.0f };
     snprintf(f.name, sizeof f.name, "%s", name);
     return f;
 }
@@ -3026,7 +3026,7 @@ static KlyTerrainSettings outdoor_settings(void) {
     /* the pond: reeds in its shallows and on the wet bank below the
      * meadow's level, marsh marigolds among them */
     s.foliage_count = 12;
-    s.foliage[10] = foliage("reed", KLY_FOLIAGE_GRASS, 4, 1.4f, 40, -0.5f, 1.2f, 0.36f, 0.43f, 0.15f, false);
+    s.foliage[10] = foliage("reed", KLY_FOLIAGE_REED, 4, 1.4f, 40, -0.5f, 1.2f, 0.36f, 0.43f, 0.15f, false);
     s.foliage[10].max_height = -0.04f;
     s.foliage[10].min_scale = 0.6f;
     s.foliage[11] = foliage("marsh marigold", KLY_FOLIAGE_FLOWER, 4, 0.12f, 40, -0.2f, 0.4f, 0.98f, 0.8f, 0.12f, false);

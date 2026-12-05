@@ -126,6 +126,8 @@ enum {
     ED_MSG_CRASH,        /* debug: crash on purpose */
     ED_MSG_WRITE_NODE,   /* u64 guid, component name (NUL), KDL node of the fields to set (NUL): a live Inspector edit */
     ED_MSG_ENVIRONMENT,  /* world key (NUL), KDL `environment` node (NUL; "" = the defaults): a live Environment edit */
+    ED_MSG_ADD_COMPONENT,    /* u64 guid, component name (NUL), KDL node of its fields (NUL; "" for a tag): added in the editor */
+    ED_MSG_REMOVE_COMPONENT, /* u64 guid, component name (NUL): removed in the editor */
     ED_MSG_WATER,        /* world key (NUL), KDL `wind` and `ocean` nodes (NUL; either may be missing): a live water edit */
     /* child -> editor */
     ED_MSG_LOG = 64,     /* u8 level, text */

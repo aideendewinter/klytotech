@@ -577,6 +577,13 @@ static inline bool kly_shift_done(KlyScript *s, KlyShift sh) {
     KlyShiftState st = s->game->shift_state(s->game->rt, sh);
     return st == KLY_SHIFT_DONE || st == KLY_SHIFT_INVALID;
 }
+/* The i-th world shift event of the last tick (started, arrived, a cue,
+ * done: kly/shift.h), false past the last: the events on_shift is called
+ * with this tick, for a script that would rather look at them in its
+ * update. Reading them takes nothing away from on_shift. */
+static inline bool kly_shift_tick_event(KlyScript *s, uint32_t i, KlyShiftEvent *out) {
+    return s->game->shift_event && s->game->shift_event(s->game->rt, i, out);
+}
 static inline const char *kly_world_name(KlyScript *s, KlyWorld *w) { return w ? s->game->world_key(w) : ""; }
 /* The world a zone (KLY_ZONE_REF) is in, NULL if none. */
 static inline KlyWorld *kly_zone_world(KlyScript *s, uint64_t zone) {

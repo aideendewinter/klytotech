@@ -900,7 +900,7 @@ static KlyFoliageType plant(const char *name, KlyFoliageShape shape, uint32_t la
     KlyFoliageType f = { .layer = lay, .density = density, .max_slope_deg = max_slope, .min_height = min_height,
                          .max_height = 96.0f, .min_scale = 0.75f, .max_scale = 1.3f, .size = size, .shape = (uint32_t)shape,
                          .color = { r, g, b, 1.0f }, .hlod = hlod,
-                         .clearance = shape == KLY_FOLIAGE_GRASS || shape == KLY_FOLIAGE_FLOWER ? 0.0f : 6.0f };
+                         .clearance = shape == KLY_FOLIAGE_GRASS || shape == KLY_FOLIAGE_FLOWER || shape == KLY_FOLIAGE_REED ? 0.0f : 6.0f };
     snprintf(f.name, sizeof f.name, "%s", name);
     return f;
 }
@@ -952,7 +952,7 @@ static void ch3_outdoors(Tut *u) {
     f[8].min_scale = 0.5f, f[8].max_scale = 1.2f;
     f[9] = plant("kaykit stone", KLY_FOLIAGE_ROCK, 2, 0.002f, 60, dry, 6.0f, 1, 1, 1, true);
     f[9].mesh = 15045886345244223577ull; /* the art pack's rock, picked in the Model field (nothing drawn without the pack) */
-    f[10] = plant("reed", KLY_FOLIAGE_GRASS, 4, 1.4f, 40, -0.5f, 1.2f, 0.36f, 0.43f, 0.15f, false);
+    f[10] = plant("reed", KLY_FOLIAGE_REED, 4, 1.4f, 40, -0.5f, 1.2f, 0.36f, 0.43f, 0.15f, false);
     f[10].max_height = -0.04f, f[10].min_scale = 0.6f;
     f[11] = plant("marsh marigold", KLY_FOLIAGE_FLOWER, 4, 0.12f, 40, -0.2f, 0.4f, 0.98f, 0.8f, 0.12f, false);
     f[11].max_height = 0.02f;

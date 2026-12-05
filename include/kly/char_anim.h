@@ -154,11 +154,15 @@ void kly_char_bake_morph_weights(const KlyCharBake *b, float *out);
  *   they pressed drives the regional "legsPress" pose correctives
  *   (kly_char_secondary_press_weights). Deterministic: a function of the
  *   pose and the ankles' last positions (saved with the hair's state).
- * - Twist: the twist bones (LeftArmTwist, LeftForeArmTwist,
- *   LeftUpLegTwist and the right side's; clips never key them, and
- *   kly_char_retarget_bone maps nothing onto them) take their limb's
- *   twist: the forearm's turns by the hand's twist about the forearm (the
- *   skin's share of it grows from the elbow to the wrist), the upper
+ * - Twist: the twist bones (LeftArmTwist, LeftElbowTwist,
+ *   LeftForeArmTwist, LeftUpLegTwist and the right side's; clips never
+ *   key them, and kly_char_retarget_bone maps nothing onto them) take
+ *   their limb's twist: the forearm's skin is carried by its two twist
+ *   bones only, the wrist's (LeftForeArmTwist) turning with the hand's
+ *   twist about the forearm and the elbow's (LeftElbowTwist) undoing the
+ *   forearm bone's own twist against the upper arm, so pronation spreads
+ *   from the elbow to the wrist whether a clip keys it on the hand or on
+ *   the forearm; the upper
  *   arm's and the thigh's undo their bone's twist against the shoulder or
  *   the hips (their share grows towards the top), so a twisted limb turns
  *   evenly along its length instead of pinching at one joint.
@@ -293,24 +297,38 @@ uint32_t kly_char_secondary_press_weights(const KlyCharSecondary *s, float *out,
  * NULL past the count. */
 const char *kly_char_legs_press_name(uint32_t i);
 /* The joints' bends: the weights of the bake's bend pose correctives
- * (kly_char_joint_bend_name), each the bend of its joint in the last
- * step's pose (the bone below the joint against the one above, the angle
- * about the joint's hinge that the bend takes: the forearm forward, the
- * shin back, the arm up to the side, the thigh forward, the arm forward)
- * over 90 degrees, 0..1 (the forward raise's fading again past 90, as
- * the arm goes on overhead, where the side raise's takes over). The
- * correctives keep the limb's distance from its axis around the bent
- * joint (its volume), the inside of the bend meeting in a soft crease.
- * The armpit's ("axilla") is driven by the arm's elevation however it is
- * raised (none at the rest pose's 45 degrees, full from 105): its hollow
- * between the pectoral and latissimus folds. Returns the count written
- * (KLY_CHAR_JOINT_BEND_COUNT at most). The runtime sets them every
- * tick. */
-#define KLY_CHAR_JOINT_BEND_COUNT 12u
+ * (kly_char_joint_bend_name) in the last step's pose. Each direction a
+ * joint bends in (the forearm forward, the shin back, the arm up to the
+ * side, forward and back, the thigh forward and out to the side; the
+ * bone below the joint against the one above, the angle about the
+ * joint's hinge that the bend takes) has correctives made at a few
+ * bends (45, 90 and 135 degrees for the elbow, the knee, the side raise
+ * and the thigh forward; 45 and 90 for the forward raise; 45 for the arm
+ * back and the thigh out): the two either side of the pose's bend are
+ * weighted by where it lies between them, so each is exact at its own
+ * bend and a bend between blends two exact shapes (below the first, the
+ * first grows from 0; past the last, the last stays at 1, except the
+ * forward raise's, which fades again as the arm goes on overhead, where
+ * the side raise's take over). The correctives keep the limb's distance
+ * from its axis around the bent joint (its volume), the inside of the
+ * bend meeting in a soft crease; the hip's bend the torso's side of the
+ * joint too (the buttock and the groin). The armpit's ("axilla") is
+ * driven by the arm's elevation however it is raised (none at the rest
+ * pose's 45 degrees, full from 105): its hollow between the pectoral and
+ * latissimus folds, which stand out as the muscles' edges. The
+ * clavicle's ("clavicle", made at a 30 degree rise) keeps the shoulder's
+ * volume as the clavicle rises with the arm (the shoulder rhythm).
+ * Returns the count written (KLY_CHAR_JOINT_BEND_COUNT at most). The
+ * runtime sets them every tick. */
+#define KLY_CHAR_JOINT_BEND_COUNT 36u
 uint32_t kly_char_secondary_bend_weights(const KlyCharSecondary *s, float *out, uint32_t cap);
-/* "jointBend.L.elbow", "jointBend.L.knee", "jointBend.L.shoulder",
- * "jointBend.L.hip", "jointBend.L.shoulderFront", "jointBend.L.axilla",
- * then R; NULL past the count. */
+/* "jointBend.L.elbow45", "jointBend.L.elbow90", "jointBend.L.elbow135",
+ * "jointBend.L.knee45" .. "knee135", "jointBend.L.shoulder45" ..
+ * "shoulder135", "jointBend.L.hip45" .. "hip135",
+ * "jointBend.L.shoulderFront45", "jointBend.L.shoulderFront90",
+ * "jointBend.L.axilla", "jointBend.L.shoulderBack45",
+ * "jointBend.L.hipOut45", "jointBend.L.clavicle", then R; NULL past the
+ * count. */
 const char *kly_char_joint_bend_name(uint32_t i);
 
 /* ---- retargeting ---- */

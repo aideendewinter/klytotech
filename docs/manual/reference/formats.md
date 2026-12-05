@@ -72,8 +72,8 @@ and `.klyto`; the first script you add creates `scripts/`.
 | `.kfx` | **Effects** panel |
 | `.kui`, `.kstyle`, `.kstrings` | **UI Layout** panel |
 | `scripts/*.c`, `scripts/*.h` | You, in the **Code** panel (**Add Component > New Script...**, **File > New Script...**) |
-| `settings.user` | The game's options screen, whenever a setting changes and when the game exits |
-| `settings.default` | You: a `settings.user` copied and renamed (see [Settings and performance](ship/performance#ship-your-own-defaults)) |
+| `settings.user` | The game's options screen, whenever a setting changes and when the game exits (Play in the editor: `.klyto/settings.user`) |
+| `settings.default` | **Project Settings > Default player settings** (see [Settings and performance](ship/performance#ship-your-own-defaults)) |
 | save files, recordings | The game (`klyto-player --save`, `--record`) |
 
 ## project.kproj {#kproj}
@@ -185,7 +185,7 @@ zone "x+0000.y+0000.z+0000" name="Entrance Hall" {
 | `zone ID name= { cell X Y Z; alias ID; overlap ...; generator ... }` | A zone: its anchor's location ID, display name, the cells it covers, old IDs it answers to, per-face overlap overrides, and `generator seed= version=` when the game generates it. |
 | `edge A B level="none"|"lod"|"full"` | An override of the neighbour graph inside the world. |
 | `tileset NAME` | The tileset the Build tools use here (`tilesets/NAME.ktiles`). |
-| `generator name= new-zones= ...` | The world's zone generator ([Write a zone generator](worlds/generators)): its registered name, whether the editor bakes new zones, and its parameters as the other properties. |
+| `generator name= new-zones= ...` | One of the world's zone generators, one node each ([Write a zone generator](worlds/generators)): its registered name, whether the editor bakes new zones, and its parameters as the other properties. |
 | `environment { ... }` | Sky, fog, exposure and grade ([below](#environment)). |
 | `wind ...` | The world's wind ([below](#wind)). |
 | `ocean ... { ... }` | The world's ocean ([below](#ocean)). |
@@ -833,7 +833,8 @@ every value that differs from it, sorted by key. The game writes it
 whenever a setting changes (the options screen, a script) and when it
 exits. A game build keeps it in the player's config folder; `klyto-player`
 run on the project keeps it in the project folder (not committed). Play in
-the editor neither reads nor writes it.
+the editor keeps its own, `.klyto/settings.user`, read when a session
+starts and written like a game's.
 
 ```kdl
 settings version=1 preset="high"

@@ -1722,6 +1722,77 @@ KLY_TEST(zonegen_unregister_during_generate_is_safe) {
     kly_zone_gen_registry_destroy(c.r);
 }
 
+/* A generator still running on a streaming thread when its module reloads
+ * (the module unregisters it, then its code is unloaded): unregistering
+ * waits for the call to return, so no thread is left in unloaded code. */
+typedef struct GenSlow {
+    _Atomic int entered, release, returned;
+} GenSlow;
+
+static bool gen_slow(const KlyZoneGenInput *in, KlyZoneSink *out, void *user) {
+    KLY_UNUSED(in), KLY_UNUSED(out);
+    GenSlow *g = user;
+    atomic_store(&g->entered, 1);
+    while (!atomic_load(&g->release)) kly_thread_sleep_ms(1);
+    atomic_store(&g->returned, 1);
+    return true;
+}
+
+typedef struct GenSlowRun {
+    KlyZoneGenRegistry *r;
+    bool ok;
+} GenSlowRun;
+
+static void gen_slow_thread(void *arg) {
+    GenSlowRun *run = arg;
+    KlyZoneGenRequest req = { .world_key = "Main", .world_seed = 1, .zone_key = 2, .cell = { 0, 0, 0 } };
+    KlyZoneSink sink;
+    kly_zone_sink_init(&sink, NULL);
+    run->ok = kly_zone_generate(run->r, &req, &sink, NULL);
+    kly_zone_sink_free(&sink);
+}
+
+typedef struct GenUnreg {
+    KlyZoneGenRegistry *r;
+    KlyZoneGenId id;
+    _Atomic int done;
+} GenUnreg;
+
+static void gen_unreg_thread(void *arg) {
+    GenUnreg *u = arg;
+    kly_zone_generator_unregister(u->r, u->id);
+    atomic_store(&u->done, 1);
+}
+
+KLY_TEST(zonegen_unregister_waits_for_a_running_generator) {
+    GenSlow g = { 0 };
+    KlyZoneGenRegistry *r = kly_zone_gen_registry_create();
+    KlyZoneGenId id = kly_zone_generator_register(r, &(KlyZoneGenDesc){ .name = "slow", .world_key = "Main", .whole_world = true,
+                                                                        .generate = gen_slow, .user = &g });
+    KLY_REQUIRE(id);
+    GenSlowRun run = { r, false };
+    KlyThread gt, ut;
+    KLY_REQUIRE(kly_thread_start(&gt, "gen", gen_slow_thread, &run, KLY_THREAD_PRIORITY_NORMAL));
+    while (!atomic_load(&g.entered)) kly_thread_sleep_ms(1);
+    KLY_EXPECT_EQ_INT(kly_zone_generator_running(r), 1);
+    GenUnreg u = { r, id, 0 };
+    KLY_REQUIRE(kly_thread_start(&ut, "unreg", gen_unreg_thread, &u, KLY_THREAD_PRIORITY_NORMAL));
+    kly_thread_sleep_ms(50);
+    /* still inside the generator: unregistering hasn't returned */
+    KLY_EXPECT_EQ_INT(atomic_load(&u.done), 0);
+    KLY_EXPECT(kly_zone_generator_find(r, "Main", 0, 0, 0) == id);
+    atomic_store(&g.release, 1);
+    kly_thread_join(&ut);
+    KLY_EXPECT_EQ_INT(atomic_load(&g.returned), 1); /* returned before unregister did */
+    kly_thread_join(&gt);
+    KLY_EXPECT(run.ok);
+    KLY_EXPECT_EQ_INT(kly_zone_generator_running(r), 0);
+    KLY_EXPECT(kly_zone_generator_find(r, "Main", 0, 0, 0) == 0);
+    char name[16];
+    KLY_EXPECT(!kly_zone_generator_info(r, id, name, sizeof name, NULL));
+    kly_zone_gen_registry_destroy(r);
+}
+
 static void paint_setup(const KlyTileset *ts, KlyTileBuild *b) {
     kly_tile_paint(b, kly_cell_box(0, 0, 0, 9, 1, 9), 1, NULL);
     kly_tile_paint(b, kly_cell_box(2, 0, 2, 5, 1, 4), 2, NULL);

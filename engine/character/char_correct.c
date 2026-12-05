@@ -310,10 +310,15 @@ uint32_t kly_char_secondary_bend_weights(const KlyCharSecondary *s, float *out, 
 }
 
 const char *kly_char_joint_bend_name(uint32_t i) {
-    static const char *const names[KLY_CHAR_JOINT_BEND_COUNT] = {
-        "jointBend.L.elbow", "jointBend.L.knee", "jointBend.L.shoulder", "jointBend.L.hip", "jointBend.L.shoulderFront", "jointBend.L.axilla",
-        "jointBend.R.elbow", "jointBend.R.knee", "jointBend.R.shoulder", "jointBend.R.hip", "jointBend.R.shoulderFront", "jointBend.R.axilla",
-    };
+#define BEND_NAMES_(S)                                                                                                             \
+    "jointBend." S ".elbow45", "jointBend." S ".elbow90", "jointBend." S ".elbow135", "jointBend." S ".knee45",                    \
+        "jointBend." S ".knee90", "jointBend." S ".knee135", "jointBend." S ".shoulder45", "jointBend." S ".shoulder90",            \
+        "jointBend." S ".shoulder135", "jointBend." S ".hip45", "jointBend." S ".hip90", "jointBend." S ".hip135",                \
+        "jointBend." S ".shoulderFront45", "jointBend." S ".shoulderFront90", "jointBend." S ".axilla", "jointBend." S ".shoulderBack45", \
+        "jointBend." S ".hipOut45", "jointBend." S ".clavicle"
+    static const char *const names[KLY_CHAR_JOINT_BEND_COUNT] = { BEND_NAMES_("L"), BEND_NAMES_("R") };
+#undef BEND_NAMES_
+    _Static_assert(KLY_CHAR_JOINT_BEND_COUNT == CHAR_BEND_COUNT, "one name per bend corrective");
     return i < KLY_CHAR_JOINT_BEND_COUNT ? names[i] : NULL;
 }
 
@@ -745,25 +750,28 @@ static KlyQuat twist_about(KlyQuat q, KlyVec3 a) {
 }
 
 /* Each twist bone onto its limb's twist (kly/char_anim.h): the forearm's
- * takes the hand's twist about the forearm, the upper arm's and the
- * thigh's undo their bone's twist against the shoulder or the hips, each
- * about the limb's axis through its joint. */
+ * wrist end takes the hand's twist about the forearm; its elbow end, the
+ * upper arm's and the thigh's undo their bone's twist against the upper
+ * arm, the shoulder or the hips, each about the limb's axis through its
+ * joint. */
 static uint32_t drive_twists(const KlyCharSecondary *s, KlyMat4 *models) {
-    /* twist bone, limb bone, the bone it twists against, the limb's far joint */
-    static const int8_t tw[6][4] = {
-        { J_FOREARM_TWIST_L, J_FOREARM_L, J_HAND_L, J_HAND_L }, { J_ARM_TWIST_L, J_ARM_L, J_SHOULDER_L, J_FOREARM_L },
-        { J_UPLEG_TWIST_L, J_UPLEG_L, J_HIPS, J_LEG_L },        { J_FOREARM_TWIST_R, J_FOREARM_R, J_HAND_R, J_HAND_R },
-        { J_ARM_TWIST_R, J_ARM_R, J_SHOULDER_R, J_FOREARM_R },  { J_UPLEG_TWIST_R, J_UPLEG_R, J_HIPS, J_LEG_R },
+    /* twist bone, limb bone, the bone it twists against, the limb's far
+     * joint, whether it takes that bone's twist (else it undoes its own) */
+    static const int8_t tw[8][5] = {
+        { J_FOREARM_TWIST_L, J_FOREARM_L, J_HAND_L, J_HAND_L, 1 }, { J_ARM_TWIST_L, J_ARM_L, J_SHOULDER_L, J_FOREARM_L, 0 },
+        { J_UPLEG_TWIST_L, J_UPLEG_L, J_HIPS, J_LEG_L, 0 },        { J_FOREARM_TWIST_R, J_FOREARM_R, J_HAND_R, J_HAND_R, 1 },
+        { J_ARM_TWIST_R, J_ARM_R, J_SHOULDER_R, J_FOREARM_R, 0 },  { J_UPLEG_TWIST_R, J_UPLEG_R, J_HIPS, J_LEG_R, 0 },
+        { J_ELBOW_TWIST_L, J_FOREARM_L, J_ARM_L, J_HAND_L, 0 },    { J_ELBOW_TWIST_R, J_FOREARM_R, J_ARM_R, J_HAND_R, 0 },
     };
     uint32_t changed = 0;
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < 8; ++i) {
         int t = tw[i][0], limb = tw[i][1], ref = tw[i][2], far = tw[i][3];
-        bool fore = limb == J_FOREARM_L || limb == J_FOREARM_R;
+        bool take = tw[i][4] != 0;
         KlyQuat ql = skin_rot(s, models, limb), qr = skin_rot(s, models, ref);
-        KlyQuat rel = fore ? kly_quat_mul(kly_quat_conj(ql), qr) : kly_quat_mul(kly_quat_conj(qr), ql);
+        KlyQuat rel = take ? kly_quat_mul(kly_quat_conj(ql), qr) : kly_quat_mul(kly_quat_conj(qr), ql);
         KlyQuat q = twist_about(rel, kly_v3_norm(kly_v3_sub(s->bpos[far], s->bpos[limb])));
         if (q.w < 0) q = (KlyQuat){ -q.x, -q.y, -q.z, -q.w };
-        if (!fore) q = kly_quat_conj(q);
+        if (!take) q = kly_quat_conj(q);
         KlyVec3 pv = s->bpos[limb];
         KlyMat4 m = kly_mat4_mul(kly_mat4_translate(pv), kly_mat4_mul(kly_mat4_from_quat(q), kly_mat4_translate(kly_v3_neg(pv))));
         KlyMat4 out = kly_mat4_mul(kly_mat4_mul(kly_mat4_mul(models[limb], s->ib[limb]), m), s->tw_bind[t - J_TWIST_FIRST]);
@@ -827,8 +835,8 @@ static uint32_t shoulder_rhythm(const KlyCharSecondary *s, KlyMat4 *models, uint
 
 /* Each bend corrective's weight: the turn of its bone against the one
  * above about the joint's hinge (the bone's rest direction turned by the
- * pose, in the plane across the hinge), over the bend the corrective was
- * made at. */
+ * pose, in the plane across the hinge), placed among its direction's
+ * samples (char_bend_weight). */
 float char_axilla_weight(float e) {
     /* none at the rest pose's 45 degrees, full from 105 (the arm out to
      * the side at 90 has most of it) */
@@ -847,21 +855,17 @@ static float arm_elevation(const KlyCharSecondary *s, const KlyMat4 *models, int
 
 static void bend_weights(KlyCharSecondary *s, const KlyMat4 *models) {
     for (uint32_t c = 0; c < CHAR_BEND_COUNT; ++c) {
-        if (c % CHAR_BEND_SIDE == CHAR_BEND_AXILLA) {
+        CharBend bd;
+        char_bend(c, &bd);
+        if (bd.kind == CB_AXILLA) {
             s->bend[c] = char_axilla_weight(arm_elevation(s, models, c >= CHAR_BEND_SIDE));
             continue;
         }
-        CharBend bd;
-        char_bend(c, &bd);
         KlyQuat rel = kly_quat_mul(kly_quat_conj(skin_rot(s, models, bd.frame)), skin_rot(s, models, bd.root));
         KlyVec3 h = s->bend_h[c], d0 = s->bend_d[c], d1 = kly_quat_rotate(rel, d0);
         d1 = kly_v3_sub(d1, kly_v3_scale(h, kly_v3_dot(h, d1)));
         float ang = cm_atan2(kly_v3_dot(kly_v3_cross(d0, d1), h), kly_v3_dot(d0, d1));
-        float w = cm_saturate(ang / CHAR_BEND_ANGLE);
-        /* the forward raise fades as the arm goes on overhead (the side
-         * raise's corrective, saturated there, takes over) */
-        if (c % CHAR_BEND_SIDE == 4 && ang > CHAR_BEND_ANGLE) w = cm_saturate((2.6f - ang) / (2.6f - CHAR_BEND_ANGLE));
-        s->bend[c] = w;
+        s->bend[c] = char_bend_weight(&bd, ang);
     }
 }
 

@@ -11,10 +11,15 @@
  * composite at its "t" curve, looping over its duration or held at a
  * scrubbed time, with the `post` of the viewport's world on the scene and
  * the post of another world (the first) on the sky it shifts into, as the
- * runtime applies them. Cues are edited and saved but not previewed. */
+ * runtime applies them. The camera follows the effect's "shake" and "fov"
+ * curves as the game's does (kly_shift_fx_camera), and each cue fires when
+ * the preview passes it: its name shows in the panel and, when it names an
+ * audio asset, its sound plays through the host's mixer
+ * (KlyEditorDesc.audio), as the runtime plays them. */
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "kly/assets.h"
+#include "kly/audio.h"
 #include "kly/editor_links.h"
 #include "kly/editor_undo.h"
 #include "kly/fs.h"
@@ -39,6 +44,14 @@ struct EdFx {
     float scrub;               /* < 0: loop */
     float time;
     float u;                   /* this frame's */
+    float prev_u;              /* last frame's (< 0: none yet): cues between them fire */
+    uint32_t cues_fired;
+    char last_cue[64];
+    float cue_shown;           /* seconds the last cue's name stays in the panel */
+    /* cue sounds: clips made from the assets' cooked files */
+    KlyVec(uint64_t) sound_assets;
+    KlyVec(uint64_t) sound_clips;
+    KlyVec(KlyMappedFile) sound_files;
     char new_name[64];
     uint32_t list_frame;
 };
@@ -52,8 +65,18 @@ static EdFx *state(KlyEditor *ed) {
     return ed->fx;
 }
 
+static void sounds_free(KlyEditor *ed, EdFx *s) {
+    KlyAudio *au = ed->desc.audio;
+    kly_vec_foreach(uint64_t, c, &s->sound_clips) if (au && *c) kly_audio_clip_release(au, (KlyAudioClip)*c);
+    kly_vec_foreach(KlyMappedFile, f, &s->sound_files) kly_cooked_unmap(f);
+    kly_vec_free(&s->sound_assets);
+    kly_vec_free(&s->sound_clips);
+    kly_vec_free(&s->sound_files);
+}
+
 void ed_fx_free(KlyEditor *ed) {
     if (!ed->fx) return;
+    sounds_free(ed, ed->fx);
     kly_sb_free(&ed->fx->saved);
     kly_free(ed->fx);
     ed->fx = NULL;
@@ -258,6 +281,7 @@ void kly_editor_effect_preview(KlyEditor *ed, bool on, float u) {
     s->preview = on;
     s->scrub = u;
     s->time = 0;
+    s->prev_u = -1.0f;
 }
 
 static float preview_u(const EdFx *s) {
@@ -268,11 +292,88 @@ static float preview_u(const EdFx *s) {
     return KLY_MIN(t / d, 1.0f);
 }
 
+/* A cue's sound: the name is an audio asset's path under assets/, with or
+ * without its extension (the runtime's rule); a name that is none (an event
+ * for scripts) plays nothing. */
+static void play_cue(KlyEditor *ed, EdFx *s, const char *name) {
+    KlyAudio *au = ed->desc.audio;
+    KlyAssetDb *db = kly_editor_assets(ed);
+    if (!au || !db || !name[0]) return;
+    KlyAssetRef a = kly_assets_find(db, name);
+    static const char *const exts[] = { ".wav", ".ogg", ".mp3", ".flac" };
+    char path[96];
+    for (uint32_t i = 0; !a && i < KLY_ARRAY_COUNT(exts); i++) {
+        snprintf(path, sizeof path, "%s%s", name, exts[i]);
+        a = kly_assets_find(db, path);
+    }
+    if (!a) return;
+    KlyAudioClip clip = 0;
+    for (uint32_t i = 0; i < s->sound_assets.len; i++)
+        if (s->sound_assets.data[i] == (uint64_t)a) clip = (KlyAudioClip)s->sound_clips.data[i];
+    if (!clip) {
+        KlyMappedFile f;
+        if (!kly_assets_map(db, a, &f)) return;
+        clip = kly_audio_clip_from_cooked(au, f.data, f.size);
+        kly_vec_push(&s->sound_assets, (uint64_t)a);
+        kly_vec_push(&s->sound_clips, (uint64_t)clip);
+        kly_vec_push(&s->sound_files, f);
+    }
+    if (clip) kly_audio_play(au, &(KlyAudioPlayDesc){ .clip = clip, .volume = 1.0f });
+}
+
+/* The cues between last frame's u and this one's, in order (a loop that
+ * wrapped fires the rest of the last pass, then the start of this one). */
+static void fire_cues(KlyEditor *ed, EdFx *s, float from, float to) {
+    for (int pass = 0; pass < 2; pass++) {
+        float lo = pass == 0 ? from : -1.0f, hi = pass == 0 ? (to < from ? 2.0f : to) : (to < from ? to : -2.0f);
+        for (uint32_t i = 0; i < s->fx.cue_count; i++) {
+            const KlyFxCue *c = &s->fx.cues[i];
+            if (!(c->at > lo && c->at <= hi)) continue;
+            s->cues_fired++;
+            snprintf(s->last_cue, sizeof s->last_cue, "%s", c->name);
+            s->cue_shown = 0.75f;
+            play_cue(ed, s, c->name);
+        }
+    }
+}
+
 void ed_fx_update(KlyEditor *ed, float dt) {
     EdFx *s = ed->fx;
-    if (!s || !s->open || !s->preview) return;
+    if (s) s->cue_shown = KLY_MAX(s->cue_shown - dt, 0.0f);
+    if (!s || !s->open || !s->preview) {
+        if (s) s->prev_u = -1.0f;
+        return;
+    }
     s->time += dt; // determinism: editor preview clock (presentation only)
     s->u = preview_u(s);
+    /* a cue at 0 fires as the blend starts: the first frame comes from below it */
+    float from = s->prev_u < 0 ? -1.0f : s->prev_u;
+    if (s->u != from) fire_cues(ed, s, from, s->u);
+    s->prev_u = s->u;
+}
+
+uint32_t kly_editor_effect_preview_cues(const KlyEditor *ed, const char **last) {
+    const EdFx *s = ed->fx;
+    if (last) *last = s ? s->last_cue : "";
+    return s ? s->cues_fired : 0;
+}
+
+/* The preview's seconds into the blend: the shake's noise runs on them. */
+static double preview_seconds(const EdFx *s) {
+    float d = s->fx.duration_s > 0 ? s->fx.duration_s : 1.0f;
+    return (double)preview_u(s) * d;
+}
+
+bool kly_editor_effect_preview_camera(const KlyEditor *ed, float *fov_offset_deg, KlyQuat *shake) {
+    const EdFx *s = ed->fx;
+    if (!s || !s->open || !s->preview) return false;
+    KlyShiftBlend b;
+    kly_shift_fx_blend(&s->fx, preview_u(s), &b);
+    KlyQuat q = kly_quat_identity();
+    kly_shift_fx_camera(&b, preview_seconds(s), NULL, &q);
+    if (fov_offset_deg) *fov_offset_deg = b.fov_offset_deg;
+    if (shake) *shake = q;
+    return true;
 }
 
 bool kly_editor_effect_preview_blend(const KlyEditor *ed, float *u, float *t) {
@@ -290,6 +391,20 @@ bool ed_fx_scene(KlyEditor *ed, EdScene *scene) {
     if (!s || !s->open || !s->preview || ed_play_running(ed)) return false;
     kly_shift_fx_blend(&s->fx, preview_u(s), &scene->fx_blend);
     scene->fx_blend.shader = s->fx.composite;
+    /* the camera curves, as the game's camera takes them: the field of
+     * view widened or narrowed, the view shaken */
+    double fov = (double)ed->vp.cam.fov_y * (180.0 / KLY_PI);
+    KlyQuat rot = scene->cam_rot;
+    kly_shift_fx_camera(&scene->fx_blend, preview_seconds(s), &fov, &rot);
+    if (scene->fx_blend.fov_offset_deg != 0) {
+        float aspect = ed->vp.h > 0 ? ed->vp.w / ed->vp.h : 1.0f;
+        scene->proj = kly_mat4_perspective((float)(fov * KLY_DEG2RAD), aspect, 0.1f, 4000.0f);
+    }
+    if (scene->fx_blend.shake != 0) {
+        scene->cam_rot = rot;
+        KlyVec3 fwd = kly_quat_rotate(rot, kly_v3(0, 0, -1)), up = kly_quat_rotate(rot, kly_v3(0, 1, 0));
+        scene->view = kly_mat4_look_at(scene->cam_pos, kly_v3_add(scene->cam_pos, fwd), up);
+    }
     /* the scene is the viewport's world; the sky stands in for another */
     const char *here = ed->zones.world ? kly_world_key(ed->zones.world) : "";
     scene->fx_blend.from_post = scene->fx_blend.to_post = NULL;
@@ -458,7 +573,11 @@ void ed_fx_panel(KlyEditor *ed, void *user) {
     }
     if (s->preview) {
         float u = preview_u(s);
-        kui_text_dim("u %.2f   t %.2f   (cues aren't previewed)", u, kly_shift_fx_eval(&s->fx, "t", u, u));
+        kui_text_dim("u %.2f   t %.2f", u, kly_shift_fx_eval(&s->fx, "t", u, u));
+        if (s->cue_shown > 0) {
+            kui_same_line();
+            kui_text(KUI_ICON_TAG " %s", s->last_cue);
+        }
     }
     igSeparator();
 

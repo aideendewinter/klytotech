@@ -252,3 +252,33 @@ KLY_TEST(procgen_solid_parts_face_outwards) {
             kly_procgen_mesh_free(&m);
         }
 }
+
+/* Reeds (the Meadow pond's): a tall narrow clump, its seed heads solid
+ * (the bark slot, so the stem colour browns them) high on the stalks, and
+ * nothing of them at the far level but fewer leaves and coarser heads. */
+KLY_TEST(procgen_reed_is_tall_with_seed_heads) {
+    for (uint32_t seed = 0; seed < 3; ++seed) {
+        for (uint32_t l = 0; l < kly_procgen_plant_lods(KLY_PROC_REED); ++l) {
+            KlyProcMesh m;
+            kly_procgen_plant(KLY_PROC_REED, seed, l, &m);
+            float reach = 0, head_lo = 1e9f, head_hi = -1e9f;
+            uint32_t head_verts = 0, blade_verts = 0;
+            kly_vec_foreach(KlyProcVertex, v, &m.verts) {
+                reach = KLY_MAX(reach, sqrtf(v->pos.x * v->pos.x + v->pos.z * v->pos.z));
+                if (v->slot == KLY_PROC_SLOT_BARK) {
+                    head_verts++;
+                    head_lo = KLY_MIN(head_lo, v->pos.y);
+                    head_hi = KLY_MAX(head_hi, v->pos.y);
+                    KLY_EXPECT(!(v->flags & KLY_PROC_VERTEX_CARD));
+                }
+                blade_verts += v->slot == KLY_PROC_SLOT_BLADE;
+            }
+            fprintf(stderr, "    reed %u lod %u: %u triangles, reach %.2f, heads %.2f-%.2f\n", seed, l, m.indices.len / 3,
+                    (double)reach, (double)head_lo, (double)head_hi);
+            KLY_EXPECT(head_verts > 0 && blade_verts > 0);
+            KLY_EXPECT(reach < 0.5f); /* tall and narrow: a clump half as wide as it is tall at most */
+            KLY_EXPECT(head_lo > 0.55f && head_hi < 1.0f); /* the heads high on the stalks, under the spikes */
+            kly_procgen_mesh_free(&m);
+        }
+    }
+}

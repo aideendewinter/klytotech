@@ -254,6 +254,66 @@ KLY_TEST(editor_links_viewport_draws_portal_views) {
     edt_fini(&t);
 }
 
+/* A portal into another world: the editor loads the linked zone (the
+ * Meadow, in Outdoors) read-only and the viewport draws the view through
+ * the hall's portal from it, as the game does, instead of a flat colour.
+ * The Meadow stays out of the viewport itself, can't be picked, and
+ * leaves the project unsaved-free. */
+KLY_TEST(editor_links_viewport_draws_a_portal_into_another_world) {
+    EdT t;
+    edt_init(&t, "links_view_world", 1280, 800, true);
+    char root[600];
+    jac_root(&t, root, sizeof root);
+    KLY_REQUIRE(kly_editor_open_project(t.ed, root));
+    kly_editor_assets_wait(t.ed);
+    KLY_REQUIRE(kly_editor_set_active_zone(t.ed, "Main", kly_iv3(0, 0, 0)));
+    edt_frames(&t, 3);
+    KlyProject *p = kly_editor_project(t.ed);
+    KlyWorld *outdoors = kly_project_world(p, "Outdoors");
+    KLY_REQUIRE(outdoors);
+    KlyZoneKey meadow = kly_world_zone_at_cell(outdoors, kly_iv3(0, 0, 0));
+    KLY_REQUIRE(meadow);
+    EdResident *r = ed_zones_find(t.ed, meadow);
+    KLY_REQUIRE(r);
+    KLY_EXPECT(r->foreign && r->loaded);
+    /* in the scene as another world's zone, with something to draw */
+    const EdScene *sc = &t.ed->scene;
+    bool found = false;
+    for (uint32_t i = 0; i < sc->zones.len; i++) {
+        const EdSceneZone *z = &sc->zones.data[i];
+        if (z->key != meadow) continue;
+        found = true;
+        KLY_EXPECT(z->world == outdoors);
+        KLY_EXPECT(z->mesh_count + z->box_count > 0);
+    }
+    KLY_EXPECT(found);
+    /* the hall's portal looks out of the Meadow's (an exit only) */
+    bool src = false, exit = false;
+    for (uint32_t i = 0; i < sc->portals.len; i++) {
+        const KlyPortalSurface *s = &sc->portals.data[i];
+        if (s->guid == MAIN_PORTAL) src = s->partner == MEADOW_PORTAL && (s->flags & KLY_PORTAL_SOURCE);
+        if (s->guid == MEADOW_PORTAL) exit = s->world == outdoors && !(s->flags & KLY_PORTAL_SOURCE);
+    }
+    KLY_EXPECT(src && exit);
+    KLY_EXPECT_EQ_INT(kly_editor_unsaved(t.ed, NULL), 0);
+    if (t.rhi) {
+        /* in front of the hall's portal (at 10, 0.2, 20; the model faces +Z), looking at it */
+        t.ed->vp.cam.pos = kly_v3(10, 1.6f, 23);
+        t.ed->vp.cam.yaw = 0.0f;
+        t.ed->vp.cam.pitch = 0.0f;
+        edt_frames(&t, 4);
+        EdSceneGpuStats st = ed_scene_gpu_stats(ed_gpu_scene(t.ed->gpu));
+        KLY_EXPECT(st.portal_views >= 1);
+        edt_shot(&t, "links_viewport_portal_other_world");
+    }
+    /* another active zone without such a portal lets the Meadow go */
+    KLY_REQUIRE(kly_editor_set_active_zone(t.ed, "Outdoors", kly_iv3(0, 0, 0)));
+    edt_frames(&t, 2);
+    r = ed_zones_find(t.ed, meadow);
+    KLY_EXPECT(r && !r->foreign); /* now the zone being edited */
+    edt_fini(&t);
+}
+
 /* ---- linked in the editor, crossed by the runtime ---- */
 
 /* Worlds Main and Outdoors with a floor and a portal each (A in Main at
@@ -481,6 +541,59 @@ KLY_TEST(editor_links_effect_edits_round_trip) {
     F(uint64_t, effect, KLY_ASSET_REF_OF("kfx"))
 KLY_COMPONENT(TestPlaces, TEST_PLACES_FIELDS)
 KLY_COMPONENT_IMPL(TestPlaces, TEST_PLACES_FIELDS)
+
+/* The Effects panel's preview moves the viewport camera with the effect's
+ * camera curves, as the game does (the "fov" curve's degrees added, the
+ * view shaken by "shake"), and fires each cue as it passes it, every loop. */
+KLY_TEST(editor_links_effect_preview_camera_and_cues) {
+    EdT t;
+    edt_init(&t, "links_fx_preview", 1280, 800, false);
+    char root[600];
+    jac_root(&t, root, sizeof root);
+    KLY_REQUIRE(kly_editor_open_project(t.ed, root));
+    kly_editor_assets_wait(t.ed);
+    KLY_REQUIRE(kly_editor_new_effect(t.ed, "Preview Test", NULL));
+    KlyShiftFx e = *kly_editor_effect(t.ed, NULL);
+    e.duration_s = 0.5f;
+    KlyCurve shake = { .name = "shake", .key_count = 1, .keys = { { 0, 1, KLY_CURVE_LINEAR } } };
+    KlyCurve fov = { .name = "fov", .key_count = 1, .keys = { { 0, 12, KLY_CURVE_LINEAR } } };
+    KLY_REQUIRE(kly_shift_fx_set_curve(&e, &shake) && kly_shift_fx_set_curve(&e, &fov));
+    e.cue_count = 2;
+    snprintf(e.cues[0].name, sizeof e.cues[0].name, "whoosh");
+    e.cues[0].at = 0.25f;
+    snprintf(e.cues[1].name, sizeof e.cues[1].name, "thud");
+    e.cues[1].at = 0.75f;
+    KLY_REQUIRE(kly_editor_effect_set(t.ed, &e));
+    kly_editor_show_panel(t.ed, "Viewport", true);
+    edt_frames(&t, 2);
+    float fov_off = 0;
+    KlyQuat rot;
+    KLY_EXPECT(!kly_editor_effect_preview_camera(t.ed, &fov_off, &rot)); /* off */
+    /* held at u = 0.6: the field of view 12 degrees wider, the view turned */
+    kly_editor_effect_preview(t.ed, true, 0.6f);
+    edt_frames(&t, 2);
+    KLY_REQUIRE(kly_editor_effect_preview_camera(t.ed, &fov_off, &rot));
+    KLY_EXPECT_NEAR(fov_off, 12.0f, 1e-4f);
+    KLY_EXPECT(fabsf(rot.x) + fabsf(rot.y) + fabsf(rot.z) > 1e-5f);
+    KLY_EXPECT(fabsf(rot.x) + fabsf(rot.y) + fabsf(rot.z) < 0.05f); /* a degree or so */
+    /* the same u shakes the same way */
+    float fov2 = 0;
+    KlyQuat rot2;
+    KLY_REQUIRE(kly_editor_effect_preview_camera(t.ed, &fov2, &rot2));
+    KLY_EXPECT(rot2.x == rot.x && rot2.y == rot.y && rot2.z == rot.z && rot2.w == rot.w);
+    /* the scrub passed the first cue: it fired once */
+    const char *last = NULL;
+    KLY_EXPECT_EQ_INT(kly_editor_effect_preview_cues(t.ed, &last), 1);
+    KLY_EXPECT_STR(last, "whoosh");
+    /* looping: 0.5 s and a pause per pass, both cues each pass */
+    kly_editor_effect_preview(t.ed, true, -1.0f);
+    uint32_t before = kly_editor_effect_preview_cues(t.ed, NULL);
+    edt_frames(&t, 2 * 66 + 10); /* two passes and a bit (1.1 s each) */
+    uint32_t fired = kly_editor_effect_preview_cues(t.ed, &last);
+    KLY_EXPECT(fired - before >= 4 && fired - before <= 6);
+    kly_editor_effect_preview(t.ed, false, -1);
+    edt_fini(&t);
+}
 
 KLY_TEST(editor_links_place_pickers_set_fields) {
     EdT t;

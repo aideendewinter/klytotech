@@ -17,17 +17,20 @@
 /* Renders until the textures in view are on the GPU: with texture
  * streaming a texture samples as its material's constant (white) until its
  * first mips land, which takes a frame to ask for them and a loader thread
- * to copy them. */
+ * to copy them. kly_renderer_wait_textures makes each streaming step take
+ * a fixed number of frames, so this counts frames instead of sleeping: a
+ * frame asks, the next copies, the one after publishes, and mips coarse
+ * to fine repeat that until nothing more is asked for. */
 static void render_textured(KlyRuntime *rt, uint32_t w, uint32_t h, uint8_t *px) {
     KlyRenderer *r = kly_runtime_renderer(rt);
     bool ready = false;
-    for (int i = 0; i < 400 && !ready; ++i) {
+    for (int i = 0; i < 64 && !ready; ++i) {
         kly_runtime_wait_resident(rt);
         KLY_REQUIRE(kly_runtime_render_offscreen(rt, w, h, px));
+        kly_renderer_wait_textures(r);
         uint64_t resident, uploading;
         kly_renderer_texture_memory(r, &resident, &uploading);
         ready = i >= 3 && uploading == 0 && resident > 0;
-        if (!ready) kly_thread_sleep_ms(5);
     }
     KLY_EXPECT(ready);
     KLY_REQUIRE(kly_runtime_render_offscreen(rt, w, h, px));
@@ -700,7 +703,7 @@ KLY_TEST(example_captures_apply_pending_settings) {
     }
     KLY_EXPECT(!same_frames(rt, a, b, W, H)); /* the defaults: TAA jitter moves the image */
     KlyStateDigest d = { 0 };
-    kly_runtime_digest(rt, 0, &d);
+    kly_runtime_digest(rt, KLY_DIGEST_PORTABLE | KLY_DIGEST_PHYSICS, &d);
     uint64_t before = d.hash, tick = kly_runtime_tick_index(rt);
     /* no temporal effects, set without a frame boundary */
     KlySettings *s = kly_runtime_settings(rt);
@@ -724,7 +727,7 @@ KLY_TEST(example_captures_apply_pending_settings) {
     KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, a));
     KLY_EXPECT(memcmp(a, b, W * H * 4) == 0);
     /* settings are presentation: the state is the one before them */
-    kly_runtime_digest(rt, 0, &d);
+    kly_runtime_digest(rt, KLY_DIGEST_PORTABLE | KLY_DIGEST_PHYSICS, &d);
     KLY_EXPECT_EQ_U64(d.hash, before);
     KLY_EXPECT_EQ_U64(kly_runtime_tick_index(rt), tick);
     kly_digest_free(&d);
@@ -923,7 +926,7 @@ static uint64_t render_run(const char *name, uint8_t **frames, int count, uint32
     pt->rot = kly_quat_axis_angle(kly_v3(0, 1, 0), -KLY_PI * 0.4f);
     kly_runtime_run_ticks(rt, 20);
     KlyStateDigest d = { 0 };
-    kly_runtime_digest(rt, 0, &d);
+    kly_runtime_digest(rt, KLY_DIGEST_PORTABLE | KLY_DIGEST_PHYSICS, &d);
     uint64_t before = d.hash;
     uint64_t sum = 0;
     for (int f = 0; f < count; ++f) {
@@ -933,7 +936,7 @@ static uint64_t render_run(const char *name, uint8_t **frames, int count, uint32
         sum = kly_hash_combine(sum, kly_hash_bytes(frames[f], (size_t)w * h * 4, 0));
     }
     /* the same ticks without drawing: the state the frames left */
-    kly_runtime_digest(rt, 0, &d);
+    kly_runtime_digest(rt, KLY_DIGEST_PORTABLE | KLY_DIGEST_PHYSICS, &d);
     *state = kly_hash_combine(before, d.hash);
     kly_digest_free(&d);
     kly_runtime_destroy(rt);
@@ -1018,7 +1021,7 @@ static void walk_digests(const char *name, uint32_t workers, bool renderer, int 
     for (int t = 0; t < ticks; ++t) {
         kly_runtime_tick(rt);
         for (int f = 0; draw && t % every == 0 && f < frames; ++f) KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
-        kly_runtime_digest(rt, 0, &d);
+        kly_runtime_digest(rt, KLY_DIGEST_PORTABLE | KLY_DIGEST_PHYSICS, &d);
         out[t] = d.hash;
     }
     kly_digest_free(&d);

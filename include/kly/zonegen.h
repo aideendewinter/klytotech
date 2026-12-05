@@ -76,11 +76,18 @@ typedef uint32_t KlyZoneGenId;      /* 0 = none */
 KlyZoneGenRegistry *kly_zone_gen_registry_create(void);
 void kly_zone_gen_registry_destroy(KlyZoneGenRegistry *r);
 KlyZoneGenId kly_zone_generator_register(KlyZoneGenRegistry *r, const KlyZoneGenDesc *desc);
+/* Waits until no call of the generator's functions is running (one may be
+ * on a streaming thread): after it returns, the code may be unloaded. */
 bool kly_zone_generator_unregister(KlyZoneGenRegistry *r, KlyZoneGenId id);
 KlyZoneGenId kly_zone_generator_find(const KlyZoneGenRegistry *r, const char *world_key, int32_t cx, int32_t cy,
                                      int32_t cz);
-/* NULL if unknown. Valid until the generator is unregistered. */
+/* NULL if unknown. Valid until the generator is unregistered (use
+ * kly_zone_generator_info where another thread may unregister it). */
 const KlyZoneGenDesc *kly_zone_generator_desc(const KlyZoneGenRegistry *r, KlyZoneGenId id);
+/* Its name and version, copied under the registry's lock; false if unknown. */
+bool kly_zone_generator_info(const KlyZoneGenRegistry *r, KlyZoneGenId id, char *name, size_t name_cap, uint32_t *version);
+/* Calls of generator functions running now (all generators). */
+uint32_t kly_zone_generator_running(const KlyZoneGenRegistry *r);
 
 typedef struct KlyZoneGenRequest {
     const char *world_key;
