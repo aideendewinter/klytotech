@@ -1,472 +1,275 @@
 ---
 title: Make a world of zones
-summary: Add a world to a project, create and name its zones on the Zone Map, shape the neighbour graph, and see what the editor and the player load.
-time: 30 minutes
-needs: The example project (examples/jac), built; a text editor
+summary: Add a world to your project, create and name its zones on the Zone Map, and choose what loads with what.
+time: 25 minutes
+needs: The example project open in the editor (Open the Example on the welcome screen)
 ---
 
-A Klytotech project is made of **worlds**, and every world is a 3D grid of
-**cells**. A **zone** owns one or more cells: it has its own file, it is
-the unit that streams in and out, and it is where everything you place is
-saved. In this guide you add a small world called `Caves` to the example
-project, create two zones in it from the editor's Zone Map, cut and add
-neighbour edges, link it to the Library in the `Main` world, and then
-check what the editor and `klyto-player` keep loaded.
-
-You need nothing beyond the example project. If you have not opened it yet,
-start with [Install and run the example](start/install), and read
-[Worlds, zones and determinism](start/concepts) for the ideas behind this
-page. You will work on a fresh copy of the example, so the checkout stays
-clean.
-
-## Cells, zones and IDs
-
-A few rules hold everywhere, and the rest of the guide relies on them:
-
-- A world has an immutable **key** (`Main`, `Outdoors`, `Caves`): letters,
-  digits, `_` and `-`, starting with a letter, at most 32 characters. It
-  names the world's folder and file, `worlds/<key>/<key>.kworld`.
-- Cells have a size per world, in metres, a power of two on each axis
-  (X × Y × Z, Y up). The default is 128 × 64 × 128; the example's `Main` and
-  `Spirit` worlds use 32 × 16 × 32 and `Outdoors` 64 × 32 × 64.
-- A zone's **location ID** names its anchor cell, the lowest X, then Y,
-  then Z cell it had when it was created: `x+0001.y+0000.z+0000`. With the
-  world it becomes a fully qualified ID, `w:Main/x+0001.y+0000.z+0000`.
-  The ID never changes, whatever cells the zone gains or loses later, and
-  it names the zone's file: `worlds/Main/zones/x+0001.y+0000.z+0000.kzone`.
-- Display names ("Gallery") are only labels. Renaming a zone changes no
-  ID, no file name and no reference.
-- A cell nobody has edited has no zone and no file. It still works as an
-  *implicit* one-cell zone, so you can stand in it, make it active in the
-  editor, and climb through empty sky without loading anything.
-
-## Add a world to the project
-
-The editor has no command that creates a world yet: a world is two lines in
-`project.kproj` and a short `.kworld` file, which you write by hand.
-
-:::steps
-### Make a copy of the example
-The example generator writes the whole project into any folder you name:
-
-```sh
-zig-out/bin/klyto-example-jac my-jac
-```
-
-It prints `wrote my-jac`. The rest of the guide works in `my-jac/`. Don't
-have the editor open on it while you edit its files by hand: the editor
-writes `project.kproj` and every `.kworld` when it saves, and would
-overwrite your edits.
-
-### List the world in project.kproj
-Open `my-jac/project.kproj` and add a `world` line after the
-others:
-
-```kdl
-project "Jac's First Session" version="0.1.0"
-world "Main"
-world "Outdoors"
-world "Spirit"
-world "Caves"
-pair "Main" "Spirit" mirror="prefetch"
-module "jac_game"
-start "w:Main/x+0000.y+0000.z+0000"
-```
-
-The order of `world` lines is the order worlds are created in; `pair`
-lines must come after the worlds they name.
-
-### Write the world file
-Create the folder `my-jac/worlds/Caves/` and in it `Caves.kworld`:
-
-```kdl
-world "Caves" name="Caves" seed=5
-cell-size 32 16 32
-overlap 4.0
-hlod-levels 4
-```
-
-`world` takes the key (it must match the folder and the line in
-`project.kproj`), a display name and the world's seed. `cell-size` is in
-metres, `overlap` is the default margin around each zone in metres (at
-most half the smallest cell side), and `hlod-levels` is the highest level
-of baked distant LODs (1 to 16). With no `zone` nodes, the world is empty.
-
-### Open the project
-Run the editor on the copy:
-
-```sh
-zig-out/bin/klyto-editor --project my-jac
-```
-
-The editor opens in the start zone, `Main`'s Entrance Hall. If it can't
-read a file, the welcome screen says `Could not open my-jac:`
-followed by the file, line and problem (see
-[Troubleshooting](worlds/zones#troubleshooting)).
-:::
-
-## Find your way: the active zone
-
-Everything in the editor happens in the **active zone**. Objects you
-create are saved in it, the Build and Terrain tools edit it, and the
-editor loads what the neighbour graph says it needs. The camera never
-changes the active zone; only you do. It is shown in four places:
-
-- **The breadcrumb** at the top left of the toolbar:
-  `Jac's First Session › Main › Entrance Hall (x+0000.y+0000.z+0000)`.
-  Click the world part for a list of worlds, the zone part for a list of
-  the world's zones.
-- **The viewport**: the active zone's core is drawn as a solid
-  accent-coloured box and its placement limit as a dashed box. Full
-  neighbours are tinted faintly and LOD zones are desaturated. You can see
-  entities of other zones, but they are locked: clicking one opens a
-  message with a **Make this zone active** button.
-- **The status bar** at the bottom: the fully qualified ID (with
-  `(empty)` for an implicit zone), `Resident N (1 active, F full, L LOD)`,
-  memory per tier and the `HLOD bake queue`.
-- **The Zone Map panel** (**View > Zone Map**).
+In this guide you add a small cave world to the example project, make two
+zones in it on the **Zone Map**, name them, and link the cave to the
+Library in the house so the two load together. At the end you know how
+the editor decides what is loaded around you, and how to change it.
 
 :::shot worlds-zones-map
-The Zone Map panel with the Entrance Hall active: its cell outlined in the accent colour, the Gallery next to it coloured Full, the Library two cells away coloured LOD, and the legend Active, Full, LOD, Override below the map
-caption: The Zone Map on the example's `Main` world, Entrance Hall active.
+The Zone Map with the Entrance Hall active: its cell outlined in the accent colour, the Gallery next to it coloured Full, the Library two cells away coloured LOD, and the legend Active, Full, LOD, Override, Portal below the map
+caption: The Zone Map on the example's Main world, with the Entrance Hall active.
 :::
 
-The Zone Map draws one horizontal layer of the world's cells, the layer
-chosen with the **Layer Y** slider (−16 to 16). Each cell is coloured by
-its zone's tier in the editor: the accent colour for the active zone, then
-Full, LOD, or the plain background for zones that aren't resident. The
-active zone's outline is drawn thick. Drag with the middle mouse button
-to pan, use the wheel to zoom, and press **Active** (the house button) to
-centre the map on the active zone and its layer again.
+## Worlds, cells and zones
 
-## Create the Caves zones
+A **world** is one continuous space, like a Unity scene or a Godot main
+scene. A project can have many: the example has *Main* (the house),
+*Outdoors* (the Meadow) and *Spirit* (the house's ghostly twin).
+
+Every world is divided into a grid of equal boxes called **cells**. A
+**zone** is one or more cells that belong together: a room, a stretch of
+landscape, a building. The engine loads, saves and streams a zone as one
+piece, so think of a zone as a chunk of scene that streams in and out on
+its own. Everything you place belongs to a zone.
+
+A few things to know before you start:
+
+- A zone has a **display name** ("Gallery") you can change at any time,
+  and a **location ID** (`x+0001.y+0000.z+0000`, the cell it started in)
+  that never changes. Scripts and links use the ID, so renaming a zone
+  never breaks anything.
+- A cell nobody has touched has no zone yet. It still behaves like one:
+  you can stand in it and edit there, and the first edit creates the zone.
+- Zones can be far apart, or in different worlds, and still load
+  together. You decide that with **links**, below.
+
+## Add a world
 
 :::steps
-### Switch to the Caves world
-Click **Main** in the breadcrumb and choose **Caves** from the list.
-The editor makes the cell `x+0000.y+0000.z+0000` of `Caves` active; as
-the world has no zones yet, it is an implicit zone. The breadcrumb now
-reads `… › Caves › Empty cell (x+0000.y+0000.z+0000)` and the status bar
-shows `w:Caves/x+0000.y+0000.z+0000 (empty)`. The camera moves to look
-over the new cell.
+### Open the New World form
+Choose **File > New World...**. The **Project Settings** panel opens with
+a New World form under **Worlds**.
 
-### Create the first zone
-Open **View > Zone Settings**. For an implicit zone it shows the ID and
-`Empty cell (no zone yet). Edit anything here to create it.` Press
-**Create zone**. A toast says `Created zone on first edit`, and the Zone
-Settings panel now shows the zone's fields.
-
-You don't have to use the button: the first edit in an empty cell
-(creating an entity with **Edit > Create Entity**, a Build tool, a terrain
-stroke) creates the zone the same way.
-
-### Name it
-In Zone Settings, type `Cave Mouth` in **Display name** and press Enter.
-The breadcrumb follows at once. **Location ID** stays
-`x+0000.y+0000.z+0000`, and **Cells** shows `1`. The rename is one undo
-step (**Edit > Undo**, Ctrl+Z).
-
-### Make the next cell active
-On the Zone Map, double-click the cell to the right of the active one
-(X = 1). It becomes the active zone, as an empty cell again. Every
-double-click on the map is a switch of the active zone; nothing is
-created until you edit.
-
-### Create and name the second zone
-Press **Create zone** in Zone Settings and name the zone `Long Gallery`.
-On the Zone Map both cells are now coloured: `Long Gallery` as Active and
-`Cave Mouth` as Full, because spatial neighbours are Full by default.
-
-### Save
-Press Ctrl+S (**File > Save**). A toast says `Saved Jac's First Session`.
+:::shot worlds-new-world
+The Project Settings panel: the Worlds section lists Main, Outdoors and Spirit with Settings and Open buttons, and below them the New World form filled in with World key Caves, cell size 32 16 32 and overlap 4 m
+caption: File > New World... opens this form in Project Settings.
 :::
 
-### What just happened
+### Fill it in
+- **World key**: `Caves`. The key is the world's permanent name: letters,
+  digits, `-` and `_`, starting with a letter. It can't be changed later.
+- **World name**: `Caves`. The name shown in the editor; change it any
+  time in **World Settings**.
+- **World seed**: any number. Random generation in this world (tiles,
+  foliage) starts from it.
+- **World cell size**: `32` `16` `32`. The size of a cell in metres,
+  across, up and deep. Each must be a power of two (8, 16, 32, 64, 128,
+  ...). Small cells suit interiors; the default 128 × 64 × 128 suits open
+  landscape.
+- **World overlap**: `4` m. How far things you place may stick out of a
+  zone (see [Overlap](worlds/zones#overlap)).
+- **World HLOD levels**: leave `4`. How far the engine simplifies distant
+  zones.
+- **World tileset**: leave *(none)*, or pick a tileset for the Build tools
+  ([Build rooms with the tile tools](worlds/rooms)).
 
-Saving wrote the world file and one zone file per zone. `Caves.kworld`
-now lists the zones and their cells:
+### Press Create World
+A toast says *New world Caves*, and the world appears in the **Worlds**
+list. Creating a world is one undo step.
 
-```kdl
-world "Caves" name="Caves" seed=5
-cell-size 32 16 32
-overlap 4.0
-hlod-levels 4
-zone "x+0000.y+0000.z+0000" name="Cave Mouth" {
-    cell 0 0 0
-}
-zone "x+0001.y+0000.z+0000" name="Long Gallery" {
-    cell 1 0 0
-}
-```
+### Go to the new world
+Click **Open** next to *Caves* in the list, or click the world name in the
+toolbar breadcrumb (`Jac's First Session › Main › Entrance Hall
+(x+0000.y+0000.z+0000)`) and choose **Caves**. The breadcrumb now ends in
+`Empty cell (x+0000.y+0000.z+0000)`: the world has no zones yet.
+:::
 
-and `worlds/Caves/zones/` holds `x+0000.y+0000.z+0000.kzone` and
-`x+0001.y+0000.z+0000.kzone`. A zone file starts with
-`zone "<id>" world="<key>"` and lists the zone's entities, sorted by GUID
-so that diffs stay small. Files are written in a fixed order, so saving
-twice gives the same bytes.
+Every world's settings stay editable in **View > World Settings** (or
+**World Settings** in the breadcrumb's world menu): its name, seed, cell
+size, overlap, HLOD levels, tileset and terrain. A world you no longer
+need is deleted with the trash button in Project Settings' **Worlds**
+list.
 
-## Zone settings
+## The active zone
+
+You always edit in one **active zone**. New objects go into it, the Build,
+Terrain and Foliage tools edit it, and objects in other zones are shown
+but locked. Moving the camera never changes the active zone; only you do.
+
+You can see the active zone in four places:
+
+- **The breadcrumb** in the toolbar: *Project › World › Zone (ID)*. Click
+  the world or the zone part to jump to another.
+- **The viewport**: a solid box in the accent colour around the zone's
+  cells, and a dashed box around the space objects may use.
+- **The status bar**: the zone's full ID and how many zones are loaded.
+- **The Zone Map** (**View > Zone Map**): the outlined cell.
+
+Clicking a locked object of another zone offers **Make this zone active**.
+
+## Make two zones
+
+:::steps
+### Create the first zone
+Open **View > Zone Settings**. For an empty cell it says *Empty cell (no
+zone yet). Edit anything here to create it.* Press **Create zone**.
+
+You don't need the button: placing an object, painting tiles or sculpting
+terrain in an empty cell creates the zone too (*Created zone on first
+edit*).
+
+### Name it
+Type `Cave Mouth` in **Display name** and press Enter. The breadcrumb
+updates at once.
+
+### Move to the next cell
+On the Zone Map, double-click the cell to the right of the outlined one.
+It becomes the active zone, still empty. Double-clicking only switches;
+nothing is created until you edit.
+
+### Create and name the second zone
+Press **Create zone** and name it `Long Gallery`. On the Zone Map,
+*Cave Mouth* is now coloured as a Full neighbour: zones next to each other
+load together by default.
+
+### Save
+Press **Ctrl+S** (**File > Save**), or **Ctrl+Shift+S** to save everything.
+:::
+
+The Zone Map shows one horizontal layer of cells at a time; pick the layer
+with **Layer Y**. Drag with the middle mouse button to pan, scroll to zoom,
+and press **Active** to centre the map on the active zone again.
+
+## Zone Settings
 
 **View > Zone Settings** edits the active zone:
 
 | Field | What it does |
 | --- | --- |
-| **Display name** | The label shown in the breadcrumb and lists. Undoable. |
-| **Location ID** | The zone's ID (read only). |
-| **Cells** | How many cells the zone owns (read only). |
-| **Overlap -X** … **Overlap +Z** | The overlap margin on each face, in metres. The world's `overlap` until you change one; a changed face is saved as an override. Undoable. |
-| **Notes** | Free text for your team, saved in the world file as a `zone-notes` node. |
-| **Rebake HLOD** | Queues the zone's distant LOD to be baked again. The line next to it shows `HLOD stale (queued)` or the last bake's triangle count and error. |
+| **Display name** | The zone's name in the editor. |
+| **Location ID**, **Full ID** | The zone's permanent ID, without and with its world. The copy buttons put them on the clipboard. |
+| **Zone key** | The number a zone field in a script holds. |
+| **Cells** | How many cells the zone covers. |
+| **Overlap -X** to **Overlap +Z** | How far objects may stick out of each side, in metres. |
+| **Notes** | Free text for your team. |
+| **Rebake HLOD** | Rebuilds the zone's simplified distant version now (the editor also does it on its own). |
 
-`Unsaved changes` under the button means the zone has edits that aren't
-on disk. A zone with unsaved edits stays loaded when you switch the active
-zone away, so switching never loses work and never writes files behind
-your back.
+*Unsaved changes* under the button means the zone has edits that aren't
+saved yet. A zone with unsaved edits stays loaded when you move to another
+zone, so switching zones never loses work.
 
-### Overlap and the placement limit
+### Overlap and the placement limit {#overlap}
 
-Each zone has three nested regions:
+Things you place may stick out of their zone by the overlap, so a doorway
+or a bridge can straddle the border between two zones. The dashed box in
+the viewport is that limit. A move that would go past it stops, the face
+it hits turns red, and the tooltip says *Placement blocked at the +X face
+of ...'s placement limit*. To place something further out, make the
+neighbouring zone active.
 
-- the **core**, its cells: ownership, the active zone and streaming use it;
-- the **overlap**, a margin around the core (per face, see above) where
-  objects may stick out, so a doorway or a bridge can straddle a seam;
-- the **placement limit**, core plus overlap.
+This limit is only for editing. In the game, characters, physics objects
+and projectiles move freely between zones.
 
-The editor keeps every object you place or move inside the active zone's
-placement limit. A drag that hits it stops, the face it hit turns red,
-and the tooltip explains: `Placement blocked at the +X face of
-x+0000.y+0000.z+0000's placement limit (core + 4 m overlap). Objects are
-saved in the active zone, so they must stay inside it: make the
-neighbouring zone active to place this further.` At runtime nothing is
-clamped: characters, projectiles and physics bodies move freely between
-zones.
+## Choose what loads with what
 
-Overlaps in the world file look like this (only the faces you changed):
+When a zone is active (in the editor, or because the player stands in it),
+other zones load around it. Every pair of zones is joined by a one-way
+**edge** with one of three levels:
 
-```kdl
-zone "x+0000.y+0000.z+0000" name="Cave Mouth" {
-    cell 0 0 0
-    overlap +x=8.0
-}
-```
-
-## Zones of several cells
-
-A zone can own any set of face-connected cells: a great hall, a long
-corridor, a cavern. The editor doesn't edit a zone's cells yet: there is
-no tool to add cells to a zone, remove them or merge two zones. Give a
-zone more cells in its world file, with the editor closed:
-
-```kdl
-zone "x+0001.y+0000.z+0000" name="Long Gallery" {
-    cell 1 0 0
-    cell 2 0 0
-    cell 3 0 0
-}
-```
-
-The rules, checked when the file is read:
-
-- every cell belongs to at most one zone, and a zone's cells must be
-  face-connected;
-- the zone's ID stays the one it was created with, even if you later
-  remove the anchor cell (`alias` children keep old IDs valid after a
-  merge: `alias "x+0004.y+0000.z+0000"`);
-- cell coordinates are limited to ±1,048,575.
-
-In C, `kly_world_zone_add_cells`, `kly_world_zone_remove_cells` and
-`kly_world_zone_merge` (in `kly/world.h`) do the same and keep IDs and
-aliases right, which is what a tool of your own would call.
-
-:::warn
-**Keep cells and content together.** Entity positions in a `.kzone` are
-relative to the zone's origin, the minimum corner of its anchor cell.
-Moving the anchor by hand (renaming the zone node and the file) moves
-everything in it. Leave the first cell in place and add cells around it.
-:::
-
-## The neighbour graph
-
-When a zone is active, the **neighbour graph** says which other zones are
-loaded with it. Every edge is directed and has a level:
-
-| Level | When the source zone is active, the target is |
+| Level | The other zone is |
 | --- | --- |
-| Full | loaded: simulated, drawn and collidable |
-| LOD | drawn only from its baked LOD, even close up |
-| None | ignored, even when it is next door |
+| **Full** | loaded completely: objects, physics, scripts |
+| **LOD** | only drawn, as its simplified distant version |
+| **None** | not loaded, even if it is right next door |
 
-Edges come from three places. **Spatial** edges are implicit: every zone
-owning a cell next to one of the zone's cells, in all 26 directions, is a
-Full neighbour. **Authored** edges change a spatial edge (an override) or
-add one to any zone in any world at any distance (an explicit link).
-**Portal** edges are added while two linked portals exist (see
-[Link worlds with a portal](worlds/portals)). Only authored edges are
-saved.
+Out of the box, every zone has Full edges to the zones touching it. You
+change that in two ways: cut or weaken an edge between neighbours (a
+closed room doesn't need the garden outside), or **link** two zones that
+aren't neighbours, even in different worlds (a window that looks onto a
+valley far away). [Portals](worlds/portals) add links of their own.
 
 :::steps
-### Cut an edge
-Make `Long Gallery` active. On the Zone Map, a short line crosses the
-border between the two zones: the edge marker. Hover it: the tooltip says
-`Edge Full: click to cycle Full > LOD > None (Shift: one direction)`.
-Click it once: the line gets a small circle, and both directions are now
-LOD. Click again: the line is drawn broken, the edge is None, and
-`Cave Mouth` turns to the plain, not-resident colour. Overridden edges are
-drawn thicker in the override colour, so they are easy to audit.
+### Cut an edge between neighbours
+Make *Long Gallery* active. On the Zone Map, a short marker crosses the
+border between the two zones. Hover it: *Edge Full: click to cycle Full >
+LOD > None (Shift: one direction)*. Click once for LOD, again for None:
+*Cave Mouth* is no longer coloured as loaded. Changed edges are drawn in
+the Override colour, so they are easy to spot.
 
-### Edit one direction only
-Hold Shift and click the marker: only the edge away from the active zone
-changes. Click without Shift to set both directions again. Each click is
-one undo step (labelled `Edge -> LOD` and so on). Leave the edge at Full.
+### Change one direction only
+Hold **Shift** and click the marker: only the edge going away from the
+active zone changes. Click without Shift to set both ways again, and leave
+it at Full.
 
 ### Link to a zone in another world
-Choose the level of the new link in the small combo next to the link
-button (**Full** or **LOD**) and pick **LOD**. Press the link button
-(its tooltip reads `Add link: drag from a zone to the zone to link (drop
-elsewhere for a list of every zone, in any world)`). The map shows
-`Drag from a zone to the zone to link (right-click: done)`. Drag from
-`Long Gallery` and release on an empty spot: a picker titled
-**Link to zone** opens with every zone of every world. Type `Library` in
-the filter and choose `w:Main/x+0002.y+0000.z+0000  Library`. A toast
-confirms `Linked to w:Main/x+0002.y+0000.z+0000 (LOD)`. Right-click the
-map to leave link mode.
+Pick **LOD** in the small combo next to the link button, then press the
+link button (*Add link*). Drag from *Long Gallery* and release on an empty
+spot of the map: **Link to zone** lists every zone in every world. Type
+`Library` and choose `w:Main/x+0002.y+0000.z+0000  Library`. A toast
+confirms the link. Right-click the map to leave link mode.
 
 ### Check the link
-The link appears as an arrow from `Long Gallery` with the target's ID
-next to it (targets in another world or on another layer get a short
-arrow with the ID). Under the map, the active zone's explicit links are
-listed with a **Full**/**LOD** button that toggles the level and a
-trash button that removes the link.
+The link shows as an arrow from *Long Gallery* labelled with the target's
+ID, and it is listed under the map with a **Full**/**LOD** button to change
+its level and a trash button to remove it. The **Links** panel (**View >
+Links**) lists every link in the project under **Zone links**.
 
 ### Save
-Press Ctrl+S.
+Press **Ctrl+S**.
 :::
 
 :::shot worlds-zones-link
 The Zone Map on the Main world with the Entrance Hall active: an arrow from its cell labelled w:Outdoors/x+0000.y+0000.z+0000, and below the legend the link listed with an LOD button and a trash button
-caption: An explicit link to a zone in another world, here from the Entrance Hall to the Meadow, drawn as an arrow with the target's ID and listed under the map.
+caption: A link from the Entrance Hall to the Meadow in another world: an arrow on the map, and a line under it.
 :::
 
-Edges between zones of one world are saved in the world file; edges that
-cross worlds go to `links.klinks` in the project folder, with fully
-qualified IDs:
+Links go one way. The link you made shows the Library while you stand in
+*Long Gallery*, but standing in the Library shows nothing of the caves.
+For both, make the Library active and link back.
 
-```kdl
-edge "w:Caves/x+0001.y+0000.z+0000" "w:Main/x+0002.y+0000.z+0000" level="lod"
-```
+Every edge change is one undo step.
 
-An override inside `Caves.kworld` looks the same with short IDs:
+## What loads in the editor and in the game
 
-```kdl
-edge "x+0001.y+0000.z+0000" "x+0000.y+0000.z+0000" level="none"
-```
+In the editor, the Zone Map's colours tell you exactly what is loaded:
+the active zone, its Full neighbours (visible, locked), LOD zones drawn
+simplified, and any zone with unsaved changes.
 
-A classic use: zone B lies under zone A but can only be seen or entered
-from zone C, two cells away. Set A → B to None and add an explicit C → B
-edge at Full.
+In the game the same rules apply around the player:
 
-## What the editor keeps loaded
+- The active zone is the one the player stands in. It changes only when
+  the player is a couple of metres past the border, so standing on a seam
+  doesn't make zones flicker.
+- The active zone and its Full neighbours are fully loaded; LOD
+  neighbours and distant zones are drawn simplified.
+- The engine looks ahead along the player's path and loads what is coming
+  in the background, so the game never stops to wait for the disk.
+- Zones are loaded at fixed moments, the same in every run, so the game
+  plays out the same however fast the disk is.
 
-When you make a zone active, the editor works out residency from the
-graph:
+Where a new game starts is the **Start zone** in **Project Settings**:
+pick a zone there, or go to a zone and press **Use active zone**. **Play
+from here** starts the game in the active zone, which is the quickest way
+to try a world you are building.
 
-1. the active zone, loaded in full and editable;
-2. the targets of its Full edges, loaded in full (their entities are
-   visible, locked);
-3. the targets of its LOD edges, and every other zone of the world within
-   6 cells of the active zone's anchor on each axis, shown as LOD
-   footprints, except neighbours you cut off with a None edge;
-4. any zone with unsaved edits, whatever its tier, until you save.
+## Troubleshooting
 
-The Zone Map colours are exactly this list, for the zones of the world it
-shows. Zones of other worlds that a link points at are resident too: with
-`Long Gallery` active, the Library counts in the status bar's LOD figure.
+| You see | What to do |
+| --- | --- |
+| *A world key starts with a letter and uses letters, digits, - and _* | The key has a space or starts with a digit. The **World name** can be anything. |
+| *Cell sides must be powers of two from 1 to 65536 m* | Use sizes like 16, 32, 64, 128. |
+| *The overlap must be between 0 and half the smallest cell side* | With 32 × 16 × 32 cells, the overlap can be at most 8 m. |
+| *"NAME" belongs to zone ... Entities from other zones are locked.* | Press **Make this zone active**, or double-click its cell on the Zone Map. |
+| *Placement blocked at the ... face* | Make the neighbouring zone active to place things further out. |
+| *The active cell has no zone yet: create it first* | Press **Create zone** in Zone Settings before using it as the start zone. |
 
-## What the player loads
-
-`klyto-player` streams zones with the same graph, around the player
-instead of a chosen zone:
-
-- The **active zone** is the zone whose core holds the player. It changes
-  only once the player is 2 m past the core's boundary, so standing on a
-  seam doesn't flicker. An empty cell is an implicit zone and costs nothing
-  to make active.
-- The active zone and the targets of its Full edges are instantiated:
-  entities, physics bodies, meshes. Their `.kzone` files, cooked batches
-  and the terrain of their columns are read on a separate I/O job queue.
-- Targets of LOD edges and other zones within the view distance are drawn
-  from baked HLODs only (no entities).
-- The streamer looks ahead along the player's velocity (2 seconds by
-  default) and prefetches zones on that path; zones near visible portals,
-  and the partners of zones in a paired world, are prefetched too.
-- Loads requested in one tick are applied in the next, never later: the
-  main thread waits at the start of the next tick if the I/O isn't done.
-  That keeps every run, and every replay, identical whatever the disk
-  speed.
-
-The project's `start` line names the zone a new game begins in, and the
-player appears at the entity named `player_start` if the zone has one.
-
-Edges are directed. The link you made goes from `Long Gallery` to the
-Library: it shows the Library as LOD while `Long Gallery` is active, and
-does nothing while the player stands in the Library. To have the Library
-pull `Caves` in, make the Library active and add a link the other way.
-
-### Streaming and HLOD settings
-
-| Setting | Where | Default | What it changes |
-| --- | --- | --- | --- |
-| `cell-size` | `.kworld` | 128 64 128 | Cell size in metres, powers of two |
-| `overlap` | `.kworld` | 16 | Default overlap margin, metres |
-| `hlod-levels` | `.kworld` | 4 | Highest HLOD level: level *L* covers 2^L cells on each axis |
-| `edge` | `.kworld`, `links.klinks` | spatial = Full | What loads with each zone |
-| Distant zone detail (`render.hlod.distance`) | player settings | 1 | Multiplies the distance before coarser HLODs take over (0.25 to 4) |
-| View distance (`render.view_distance`) | player settings | 2000 m | How far zones are drawn |
-
-The runtime's streamer itself (look-ahead, view distance for the LOD
-tier, byte budgets per tier, the 0.25 s cross-fade) uses the defaults in
-`KlyStreamDesc` (`kly/stream.h`); a project can't change them yet. Game
-code that knows where the player is heading can raise priorities with
-streaming hints (`kly_stream_hint_point`, `kly_stream_hint_zone`,
-`kly_stream_hint_path`), which never force a synchronous load.
-
-## Try it in the player
-
-```sh
-zig-out/bin/klyto-player my-jac --headless --ticks 600
-```
-
-The player starts in the Entrance Hall and prints `600 ticks`. Nothing in
-`Caves` loads, because nothing pulls it in yet: no edge from a zone the
-player reaches, no portal. To make a world reachable, link a portal into
-it ([Link worlds with a portal](worlds/portals)) or pair it for world
-shifts ([Author a world shift](worlds/shifts)).
-
-When you're done, delete `my-jac/`, or run `klyto-example-jac my-jac`
-again to rewrite the files it generated (it leaves `worlds/Caves/` alone).
-
-## Troubleshooting {#troubleshooting}
-
-- `project.kproj:N: world needs a valid key ([A-Za-z][A-Za-z0-9_-]*, at most 32)`: The key has a space or starts with a digit. Keys are identifiers; display names (`name=`) can be anything.
-- `.../worlds/Caves/Caves.kworld:0: cannot read file`: A world listed in `project.kproj` must have its file at `worlds/<key>/<key>.kworld`, with the same spelling.
-- `world key must be "Caves"`: The `world` node in the file names another key than its folder.
-- `cell-size needs three powers of two (metres)`: Each of the three sizes must be a power of two (1, 2, 4 … 1024 …).
-- `overlap is more than half the smallest cell side`: With 32 × 16 × 32 cells, the overlap can be at most 8 m.
-- `zone x+0001.y+0000.z+0000: cells must be in range, unowned and face-connected`: Two zones claim the same cell, or a zone's cells don't touch face to face.
-- `edge "…" -> "…": both zones must exist and differ`: An `edge` names a zone that isn't in the world file (or in another world, for `links.klinks`), or both ends are the same zone.
-- `paired worlds Main and Spirit must share a cell size`: Worlds paired for shifts must have the same `cell-size`.
-- `Tiles are edited in the active zone only`: A Build tool reached outside the active zone. Make the other zone active (double-click it on the Zone Map) first.
-- Your edits to `project.kproj` or a `.kworld` disappeared: the editor rewrites those files when it saves. Close the project before editing them by hand.
+:::note
+**Zones of several cells.** The editor makes one-cell zones. Giving a zone
+more cells (a great hall bigger than one cell) or merging two zones can't
+be done in the editor yet: it means editing the world file by hand with
+the project closed (the `zone` node in [File formats](reference/formats)).
+A one-cell zone with generous overlaps covers most needs.
+:::
 
 ## Next
 
-- [Sculpt and paint terrain](worlds/terrain): terrain tiles stream with
-  the zones of their column.
-- [Build rooms with the tile tools](worlds/rooms): fill a zone with walls,
-  floors and doors.
-- [Write a zone generator](worlds/generators): zones whose content is
-  made by code on first load.
-- [Link worlds with a portal](worlds/portals): portal edges in the graph.
-- [File formats](reference/formats): every node of `.kproj`, `.kworld`,
-  `.kzone` and `.klinks`.
-- [Known issues](reference/known-issues).
+- [Sculpt and paint terrain](worlds/terrain): ground for an outdoor world.
+- [Build rooms with the tile tools](worlds/rooms): walls, floors and doors.
+- [Link worlds with a portal](worlds/portals): a doorway between worlds.
+- [Author a world shift](worlds/shifts): jump between two overlaid worlds.
+- [Worlds, zones and determinism](start/concepts): the ideas behind zones.
