@@ -1743,7 +1743,7 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
         const KlyTerrainSettings *ts = (*rw)->terrain ? kly_terrain_settings((*rw)->terrain) : NULL;
         for (uint32_t l = 0; ts && l < ts->layer_count; ++l) layer_materials = layer_materials || ts->layers[l].material;
     }
-    if (rt->project_path && (rt->desc.assets || rt->desc.renderer || layer_materials)) {
+    if (rt->project_path && (rt->desc.assets || rt->desc.cook_assets || rt->desc.renderer || layer_materials)) {
         kly_char_register_importer(); /* .kchar files are assets */
         kly_shader_graph_register_importers(); /* .kgraph and .kmat */
         /* graphs in neither cache cook without SPIR-V and compile in the

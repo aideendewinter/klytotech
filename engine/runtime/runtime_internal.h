@@ -300,6 +300,7 @@ struct KlyRuntime {
     /* physics content */
     KlyMap phys_models;       /* model GUID -> RtModel * (mapped cooked file) */
     KlyMap asset_shapes;      /* hash(GUID, cook key, type) -> KlyShape * */
+    bool warned_no_assets;    /* rt_resolve_collider said once that asset colliders need the asset database */
     RtTileChunkVec tile_chunks; /* in creation order */
     bool tiles_dirty;
     uint64_t tile_builds;

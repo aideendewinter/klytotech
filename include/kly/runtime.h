@@ -378,9 +378,11 @@ typedef struct KlyRuntimeDesc {
      * when it wants them on disk before it exits. */
     const char *settings_path;
     const char *input_path;     /* NULL = <project>/input.kdl (default map if missing); "" = default */
-    bool assets;                /* open the asset database (implied by renderer, and by terrain
-                                 * layer materials: physics follows their static vertex offsets) */
-    bool cook_assets;           /* cook stale assets at startup and wait */
+    bool assets;                /* open the asset database (implied by renderer, by cook_assets and
+                                 * by terrain layer materials: physics follows their static vertex
+                                 * offsets). Without it, colliders built from assets (mesh, hull,
+                                 * compound) make no bodies. */
+    bool cook_assets;           /* cook stale assets at startup and wait (opens the asset database) */
     bool renderer;              /* Vulkan renderer; skipped (logged) without a device */
     bool audio;                 /* mixer (the device belongs to the platform) */
     KlyWindow *window;          /* with renderer: present frames into this window */

@@ -150,7 +150,15 @@ static KlyShape *compound_from_model(KlyRuntime *rt, const KlyModelView *v) {
 
 KlyShape *rt_resolve_collider(void *user, const KlyCollider *c, uint32_t motion) {
     KlyRuntime *rt = user;
-    if (!rt->assets || !c->asset) return NULL;
+    if (!c->asset) return NULL;
+    if (!rt->assets) {
+        if (!rt->warned_no_assets) {
+            rt->warned_no_assets = true;
+            kly_log_warn("runtime: a collider is built from asset %016llx, but the asset database isn't open "
+                         "(KlyRuntimeDesc.assets): it makes no body", (unsigned long long)c->asset);
+        }
+        return NULL;
+    }
     uint32_t type = c->type;
     if (type != KLY_SHAPE_CONVEX_HULL && type != KLY_SHAPE_MESH && type != KLY_SHAPE_HEIGHTFIELD &&
         type != KLY_SHAPE_COMPOUND)
