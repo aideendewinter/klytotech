@@ -34,6 +34,7 @@
  * viewport places it in the active zone (clamped to the placement limit,
  * one undo step). Double-clicking an asset of an extension's asset type
  * opens it in that type's editor. */
+#include "ed_anim.h"
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "kly/editor_modules.h"
@@ -44,6 +45,9 @@
 #include "kly/assets.h"
 #include "kly/ecs.h"
 #include "kly/editor_ext.h"
+#include "kly/editor_ui.h"
+#include "kly/editor_links.h"
+#include "kly/editor_anim.h"
 #include "kly/editor_shader.h"
 #include "kly/editor_tools.h"
 #include "kly/editor_undo.h"
@@ -85,6 +89,7 @@ struct EdAssets {
     uint32_t cooked_events, failed_events;
     KlyVec(FailedCook) failed;
     KlyPathList scripts;       /* scripts/ *.c, sorted, looked at every second or so */
+    KlyPathList files;         /* ui/ and tilesets/ files (project-relative), sorted, polled with them */
     uint32_t scripts_poll;
     /* panel */
     char folder[256];
@@ -171,6 +176,7 @@ void ed_asset_db_close(EdAssets *a) {
     kly_jobs_destroy(a->jobs);
     kly_vec_free(&a->failed);
     kly_fs_list_free(&a->scripts);
+    kly_fs_list_free(&a->files);
     kly_free(a);
 }
 
@@ -709,6 +715,35 @@ static const char *base_name(const char *path) {
 
 static int cmp_name(const void *x, const void *y) { return strcmp(*(char *const *)x, *(char *const *)y); }
 
+/* A project file outside assets/ (a script, a UI layout, a tileset): its
+ * tile, which double-click opens in its editor. */
+static void file_tile(KlyEditor *ed, const char *rel, const char *icon, const char *kind, float size) {
+    const EdTheme *th = ed->light ? &ed->theme_light : &ed->theme_dark;
+    const char *file = base_name(rel);
+    igPushID_Str(rel);
+    ImVec2 p = igGetCursorScreenPos();
+    float text_h = igGetTextLineHeight();
+    igInvisibleButton("file", ed_v2(size, size + text_h + 4), 0);
+    bool hovered = igIsItemHovered(0);
+    char an[300];
+    snprintf(an, sizeof an, "assets.file.%s", rel);
+    ed_kui_anchor(an);
+    ImDrawList *dl = igGetWindowDrawList();
+    ImVec2 q = ed_v2(p.x + size, p.y + size);
+    ImDrawList_AddRectFilled(dl, p, q, ed_rgba(th->colors[ED_COL_PANEL_ALT]), 4, 0);
+    ImVec2 ts = igCalcTextSize(icon, NULL, false, -1);
+    ImDrawList_AddText_Vec2(dl, ed_v2(p.x + (size - ts.x) * 0.5f, p.y + (size - ts.y) * 0.5f),
+                            ed_rgba(th->colors[ED_COL_ACCENT]), icon, NULL);
+    if (hovered) ImDrawList_AddRect(dl, p, q, ed_rgba(th->colors[ED_COL_ACCENT_HOVER]), 4, 1.0f, 0);
+    ImDrawList_PushClipRect(dl, ed_v2(p.x, q.y), ed_v2(q.x, q.y + text_h + 4), true);
+    ImVec2 ns = igCalcTextSize(file, NULL, false, -1);
+    ImDrawList_AddText_Vec2(dl, ed_v2(p.x + KLY_MAX((size - ns.x) * 0.5f, 0.0f), q.y + 2), ed_rgba(th->colors[ED_COL_TEXT]), file, NULL);
+    ImDrawList_PopClipRect(dl);
+    if (hovered) snprintf(ed->tooltip, sizeof ed->tooltip, "%s\n%s: double-click to edit", rel, kind);
+    if (hovered && igIsMouseDoubleClicked_Nil(0)) ed_open_project_file(ed, rel);
+    igPopID();
+}
+
 /* A script tile (scripts/<Name>.c): double-click opens it in the code
  * editor (Add Component lists it under Scripts). */
 static void script_tile(KlyEditor *ed, const char *file, float size) {
@@ -816,19 +851,116 @@ static bool asset_tile(KlyEditor *ed, const KlyAssetInfo *info, float size, bool
     return dbl;
 }
 
-static void open_asset(KlyEditor *ed, const KlyAssetInfo *info) {
-    KlyStrBuf abs = { 0 };
-    asset_abs(ed, info->path, &abs);
-    KlyStr ext = kly_path_extension(kly_str(info->path));
-    if (kly_str_eq_c(ext, "kmat")) {
-        kly_editor_material_open(ed, info->ref);
-    } else if (kly_str_eq_c(ext, "kgraph") && ed_shader_is_shader_file(ed, info->path)) {
-        kly_editor_shader_graph_open(ed, info->path);
-    } else if (!kly_editor_open_asset(ed, kly_sb_cstr(&abs))) {
-        if (info->type == KLY_ASSET_MODEL) ed_toast(ed, "Drag %s onto the viewport to place it", base_name(info->path));
-        else ed_toast(ed, "No editor is registered for %s", base_name(info->path));
+/* Equal paths, either separator. */
+static bool same_path(const char *a, const char *b) {
+    for (;; a++, b++) {
+        char x = *a == '\\' ? '/' : *a, y = *b == '\\' ? '/' : *b;
+        if (x != y) return false;
+        if (!x) return true;
     }
+}
+
+/* The library id of the spline or timeline document read from abs. */
+static uint64_t anim_doc_of(KlyEditor *ed, const char *abs, bool spline) {
+    EdAnim *a = ed_anim(ed);
+    if (!a) return 0;
+    if (spline) {
+        kly_vec_foreach(EdSplineDoc, d, &a->spl.docs) if (d->path && same_path(d->path, abs)) return d->guid;
+    } else {
+        kly_vec_foreach(EdTimelineDoc, d, &a->tl.docs) if (d->path && same_path(d->path, abs)) return d->guid;
+    }
+    return 0;
+}
+
+static bool ext_is(KlyStr ext, const char *a) { return kly_str_eq_c(ext, a); }
+
+bool ed_open_project_file(KlyEditor *ed, const char *rel) {
+    if (!ed->project || !rel || !rel[0]) return false;
+    KlyStr ext = kly_path_extension(kly_str(rel));
+    const char *in_assets = strncmp(rel, "assets/", 7) == 0 ? rel + 7 : NULL;
+    KlyAssetDb *db = kly_editor_assets(ed);
+    uint64_t guid = in_assets && db ? kly_assets_find(db, in_assets) : 0;
+    KlyStrBuf abs = { 0 };
+    kly_path_join(&abs, ed->root, rel);
+    bool ok = false;
+    const char *panel = NULL;
+    if (ext_is(ext, "kui") || ext_is(ext, "kstyle")) {
+        ok = kly_editor_ui_open_file(ed, rel);
+        panel = "UI Layout"; /* also when it was open already */
+    } else if (ext_is(ext, "kfx") && in_assets) {
+        ok = kly_editor_open_effect(ed, 0, in_assets);
+        panel = "Effects";
+    } else if (ext_is(ext, "kspline")) {
+        uint64_t id = anim_doc_of(ed, kly_sb_cstr(&abs), true);
+        ok = id && kly_editor_spline_open(ed, id);
+        panel = "Splines";
+    } else if (ext_is(ext, "ktimeline")) {
+        uint64_t id = anim_doc_of(ed, kly_sb_cstr(&abs), false);
+        ok = id && kly_editor_timeline_open(ed, id);
+        panel = "Timeline";
+    } else if (ext_is(ext, "kmat") && guid) {
+        ok = kly_editor_material_open(ed, guid);
+        panel = "Material";
+    } else if (ext_is(ext, "kgraph") && in_assets) {
+        if (ed_shader_is_shader_file(ed, in_assets)) {
+            ok = kly_editor_shader_graph_open(ed, in_assets);
+            panel = "Shader Graph";
+        } else {
+            ok = kly_editor_anim_graph_open(ed, in_assets);
+            panel = "Graph";
+        }
+    } else if (ext_is(ext, "ktiles")) {
+        for (uint32_t i = 0; i < ed_build_tileset_count(ed) && !ok; i++) {
+            const char *trel = NULL;
+            const KlyTileset *ts = ed_build_tileset_at(ed, i, &trel);
+            if (ts && ts->name && trel && same_path(trel, rel)) ok = kly_editor_open_tileset(ed, ts->name);
+        }
+        panel = "Tileset";
+    } else if (ext_is(ext, "kchar") && guid) {
+        ok = kly_editor_character_open(ed, guid);
+        panel = "Character";
+    } else if (ext_is(ext, "c") || ext_is(ext, "h")) {
+        ok = kly_editor_open_source(ed, rel, 0); /* the Code panel */
+    } else if (kly_editor_open_asset(ed, kly_sb_cstr(&abs))) {
+        ok = true; /* an extension's editor */
+    } else if (guid && db) {
+        KlyAssetInfo info;
+        bool model = kly_assets_info(db, guid, &info) && info.type == KLY_ASSET_MODEL;
+        ed_toast(ed, model ? "Drag %s onto the viewport to place it" : "No editor is registered for %s", base_name(rel));
+        kly_sb_free(&abs);
+        return false;
+    }
+    if (ok && panel) kly_editor_show_panel(ed, panel, true);
+    if (!ok) ed_toast(ed, "Could not open %s", rel);
     kly_sb_free(&abs);
+    return ok;
+}
+
+static void open_asset(KlyEditor *ed, const KlyAssetInfo *info) {
+    char rel[600];
+    snprintf(rel, sizeof rel, "assets/%s", info->path);
+    ed_open_project_file(ed, rel);
+}
+
+/* ui/ and tilesets/ files (project-relative), for their tiles. */
+static void list_project_files(KlyEditor *ed, KlyPathList *out) {
+    static const char *const dirs[] = { "ui", "tilesets" };
+    for (uint32_t d = 0; d < KLY_ARRAY_COUNT(dirs); d++) {
+        KlyStrBuf dir = { 0 };
+        kly_path_join(&dir, ed->root, dirs[d]);
+        KlyPathList names = { 0 };
+        if (kly_fs_list(kly_sb_cstr(&dir), &names)) {
+            kly_vec_foreach(char *, n, &names) {
+                KlyStr x = kly_path_extension(kly_str(*n));
+                if ((*n)[0] == '.' || !(ext_is(x, "kui") || ext_is(x, "kstyle") || ext_is(x, "ktiles"))) continue;
+                char rel[300];
+                snprintf(rel, sizeof rel, "%s/%s", dirs[d], *n);
+                kly_vec_push(out, kly_strdup(rel));
+            }
+        }
+        kly_fs_list_free(&names);
+        kly_sb_free(&dir);
+    }
 }
 
 static void details(KlyEditor *ed) {
@@ -1023,11 +1155,23 @@ void ed_asset_browser_panel(KlyEditor *ed, void *user) {
         kly_fs_list_free(&a->scripts);
         kly_editor_scripts(ed, &a->scripts);
         if (a->scripts.len) qsort(a->scripts.data, a->scripts.len, sizeof *a->scripts.data, cmp_name);
+        kly_fs_list_free(&a->files);
+        list_project_files(ed, &a->files);
+        if (a->files.len) qsort(a->files.data, a->files.len, sizeof *a->files.data, cmp_name);
     }
     if ((!a->folder[0] && a->filter == FILTER_ALL) || searching)
         kly_vec_foreach(char *, f, &a->scripts) {
             if (searching && !contains_nocase(*f, a->search)) continue;
             script_tile(ed, *f, tile);
+            shown++;
+            NEXT_CELL();
+        }
+    /* the UI layouts and tilesets (ui/, tilesets/), at the top level too */
+    if ((!a->folder[0] && a->filter == FILTER_ALL) || searching)
+        kly_vec_foreach(char *, f, &a->files) {
+            if (searching && !contains_nocase(*f, a->search)) continue;
+            bool tiles = ext_is(kly_path_extension(kly_str(*f)), "ktiles");
+            file_tile(ed, *f, tiles ? KUI_ICON_GRID : KUI_ICON_LAYOUT, tiles ? "Tileset" : "UI layout", tile);
             shown++;
             NEXT_CELL();
         }

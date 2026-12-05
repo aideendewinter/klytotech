@@ -848,6 +848,10 @@ bool ed_kui_take_display(char *out, size_t cap);
  * "half_extents" -> "Half Extents"). */
 void ed_component_display_name(const char *raw, char *out, size_t cap);
 void ed_field_display_name(const KlyFieldDesc *f, const char *raw, char *out, size_t cap);
+/* Opens a project file (project-relative: "assets/fx/glow.kfx",
+ * "ui/hud.kui", "tilesets/interior.ktiles", "scripts/Door.c") in its
+ * editor and shows that panel: the Assets panel's double-click. */
+bool ed_open_project_file(KlyEditor *ed, const char *project_rel);
 
 /* ---- console ---- */
 

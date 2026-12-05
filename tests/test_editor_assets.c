@@ -7,6 +7,10 @@
 #include "fixtures/asset_fixtures.h"
 #include "kly/assets.h"
 #include "kly/ecs.h"
+#include "kly/editor_anim.h"
+#include "kly/editor_links.h"
+#include "kly/editor_modules.h"
+#include "kly/editor_ui.h"
 #include "kly/module.h"
 #include "kly/runtime.h"
 #include "kly/world.h"
@@ -461,4 +465,54 @@ KLY_TEST(editor_assets_blend_export_runs_in_the_background) {
     unsetenv("KLY_BLENDER_SCRIPT");
     edt_fini(&t);
 #endif
+}
+
+/* Double-click in the Assets panel opens each kind of project file in its
+ * editor and shows that panel: effects, splines, timelines, animation
+ * graphs, tilesets, characters, UI layouts and scripts. */
+static bool opens_in(EdT *t, const char *rel, const char *panel) {
+    kly_editor_show_panel(t->ed, panel, false);
+    edt_frames(t, 1);
+    bool ok = ed_open_project_file(t->ed, rel);
+    edt_frames(t, 1);
+    bool shown = kly_editor_panel_open(t->ed, panel);
+    if (!ok || !shown) fprintf(stderr, "    %s: %s, %s %s\n", rel, ok ? "opened" : "not opened", panel, shown ? "shown" : "hidden");
+    return ok && shown;
+}
+
+KLY_TEST(editor_assets_double_click_opens_each_kind_in_its_editor) {
+    EdT t;
+    edt_init(&t, "assets_open", 1280, 800, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Opener", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KLY_REQUIRE(kly_editor_new_effect(t.ed, "glow", NULL));
+    KLY_REQUIRE(kly_editor_spline_new(t.ed, "path") != 0);
+    KLY_REQUIRE(kly_editor_timeline_new(t.ed, "intro", false) != 0);
+    KLY_REQUIRE(kly_editor_anim_graph_new(t.ed, "walker"));
+    KLY_REQUIRE(kly_editor_new_tileset(t.ed, "rooms", false));
+    KLY_REQUIRE(kly_editor_ui_new_layout(t.ed, "ui/hud.kui"));
+    char why[200];
+    KLY_REQUIRE(kly_editor_new_script(t.ed, "Door", 0, why, sizeof why));
+    kly_editor_assets_wait(t.ed);
+    KLY_EXPECT(kly_editor_new_character(t.ed, "hero") != 0);
+    kly_editor_assets_wait(t.ed);
+    KLY_EXPECT(opens_in(&t, "assets/fx/glow.kfx", "Effects"));
+    KLY_EXPECT(opens_in(&t, "assets/anim/path.kspline", "Splines"));
+    KLY_EXPECT(opens_in(&t, "assets/cutscenes/intro.ktimeline", "Timeline"));
+    KLY_EXPECT(opens_in(&t, "assets/anim/walker.kgraph", "Graph"));
+    KLY_EXPECT(opens_in(&t, "tilesets/rooms.ktiles", "Tileset"));
+    KLY_EXPECT(opens_in(&t, "assets/characters/hero.kchar", "Character"));
+    KLY_EXPECT(opens_in(&t, "ui/hud.kui", "UI Layout"));
+    KLY_EXPECT(opens_in(&t, "scripts/Door.c", "Code"));
+    KLY_EXPECT(!ed_open_project_file(t.ed, "assets/missing.kfx"));
+    /* the panel lists ui/ and tilesets/ files beside the assets; a
+     * double-click on one opens it */
+    kly_editor_show_panel(t.ed, "UI Layout", false);
+    kly_editor_show_panel(t.ed, "Assets", true);
+    edt_frames(&t, 70); /* the panel polls the folders about once a second */
+    KLY_EXPECT(anchor(&t, "assets.file.tilesets/rooms.ktiles"));
+    if (edt_click(&t, "assets.file.ui/hud.kui", true)) {
+        edt_frames(&t, 5);
+        KLY_EXPECT(kly_editor_panel_open(t.ed, "UI Layout"));
+    }
+    edt_fini(&t);
 }
