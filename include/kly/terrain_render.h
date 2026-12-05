@@ -114,9 +114,10 @@ typedef struct KlyFoliageMaterial {
     KlyPipeline pipeline;     /* 0 = the type's colour */
     uint32_t materials, material, sampler, textures; /* as KlyTerrainLayerMaterial */
     KlyPipeline depth_pipeline, shadow_pipeline; /* 0 = the plain shapes */
-    /* motion vectors of an animated offset (wind; kly_renderer_foliage_
-     * velocity_pipeline), drawn by kly_terrain_render_add_velocity; 0 =
-     * none (the shapes move with the camera only) */
+    /* motion vectors of the terrain's wind and the material's animated
+     * offset (kly_renderer_foliage_velocity_pipeline), drawn by
+     * kly_terrain_render_add_velocity; 0 = none (the shapes move with the
+     * camera only) */
     KlyPipeline velocity_pipeline;
 } KlyFoliageMaterial;
 
@@ -222,14 +223,18 @@ KlyTerrainRenderStats kly_terrain_render_stats(const KlyTerrainRenderer *r);
 
 /* ---- foliage from models ---------------------------------------------------------- */
 
-/* A foliage type drawn from a model (KlyFoliageType.mesh): its levels of
- * detail (positions with feet at y = 0, at the size `KlyFoliageType.size`
- * scales; level 0 the full mesh) and up to four material slots (a vertex's
- * slot index picks one). The renderer copies the geometry; textures are
- * the caller's bindless indices (sRGB views of base colour images) and must
+/* A foliage type drawn from a model (KlyFoliageType.mesh): its variants
+ * (instances pick one by kly_foliage_instance_pick modulo their count),
+ * each with levels of detail (positions with feet at y = 0, at the size
+ * `KlyFoliageType.size` scales; level 0 the full mesh), and up to
+ * KLY_FOLIAGE_MESH_SLOTS material slots (a vertex's slot index picks one):
+ * base colour, and with KLY_FOLIAGE_SLOT_PBR roughness, metalness, a
+ * normal map, a metal-roughness map and emission too. The renderer copies
+ * the geometry; textures are the caller's bindless indices (sRGB views of
+ * colour images, linear views of normal and metal-roughness maps) and must
  * stay alive while set. Wind sways each vertex by its height over the
  * model's (y / top, rigid at the feet). Main thread. */
-#define KLY_FOLIAGE_MESH_SLOTS 4u
+#define KLY_FOLIAGE_MESH_SLOTS 16u
 typedef struct KlyFoliageMeshLod {
     const KlyVec3 *positions, *normals; /* normals may be NULL (up) */
     const KlyVec2 *uvs;       /* may be NULL */
@@ -238,14 +243,26 @@ typedef struct KlyFoliageMeshLod {
     const uint32_t *indices;
     uint32_t index_count;
 } KlyFoliageMeshLod;
+enum { KLY_FOLIAGE_SLOT_PBR = 1u << 0 };
 typedef struct KlyFoliageMeshSlot {
     uint32_t texture;         /* bindless base colour (sRGB view), KLY_BINDLESS_NONE = none */
     KlyVec4 color;            /* linear base colour factor (w unused) */
+    /* with flags KLY_FOLIAGE_SLOT_PBR (else roughness 0.7, nothing else): */
+    uint32_t flags;
+    float roughness, metallic, normal_scale;
+    KlyVec3 emissive;         /* linear, times emissive_texture */
+    uint32_t normal_texture, metal_rough_texture, emissive_texture; /* KLY_BINDLESS_NONE = none */
 } KlyFoliageMeshSlot;
-typedef struct KlyFoliageMesh {
-    uint64_t key;             /* identifies the geometry (model GUID and cook); the same key keeps the upload */
+typedef struct KlyFoliageMeshVariant {
     uint32_t lod_count;       /* 1..KLY_FOLIAGE_LODS */
     KlyFoliageMeshLod lods[KLY_FOLIAGE_LODS];
+} KlyFoliageMeshVariant;
+typedef struct KlyFoliageMesh {
+    uint64_t key;             /* identifies the geometry (model GUID and cook); the same key keeps the upload */
+    uint32_t lod_count;       /* variant 0: 1..KLY_FOLIAGE_LODS */
+    KlyFoliageMeshLod lods[KLY_FOLIAGE_LODS];
+    uint32_t variant_count;   /* 0 or 1 = variant 0 alone; up to KLY_FOLIAGE_VARIANTS */
+    KlyFoliageMeshVariant more[KLY_FOLIAGE_VARIANTS - 1]; /* variants 1.. */
     uint32_t slot_count;
     KlyFoliageMeshSlot slots[KLY_FOLIAGE_MESH_SLOTS];
 } KlyFoliageMesh;

@@ -60,6 +60,7 @@ typedef struct ProjSnap {
     KlyZoneKey start;
     uint64_t player;
     KlyProjectContent content;
+    KlyProjectStreaming streaming;
     KlyVec(char *) modules;
     KlyVec(PairSnap) pairs;
 } ProjSnap;
@@ -70,6 +71,10 @@ struct EdSettings {
     char title[128], version[32], new_module[64];
     char module_edit[64];
     int32_t module_editing;
+    /* Streaming fields as shown (effective values; committed when a field
+     * loses focus) */
+    double st_prediction, st_view, st_error, st_sse, st_fade;
+    int64_t st_loads, st_full, st_prefetch, st_lod;
     /* New World form */
     bool nw_open;
     char nw_key[KLY_WORLD_KEY_MAX + 1], nw_name[128], nw_tileset[64];
@@ -154,6 +159,7 @@ static void proj_take(KlyEditor *ed, ProjSnap *p) {
     p->start = kly_project_start_zone(pr);
     p->player = kly_project_player_character(pr);
     p->content = kly_project_content(pr);
+    p->streaming = kly_project_streaming(pr);
     for (uint32_t i = 0; i < kly_project_module_count(pr); i++) kly_vec_push(&p->modules, kly_strdup(kly_project_module(pr, i)));
     for (uint32_t i = 0; i < kly_project_pair_count(pr); i++) {
         KlyWorldPair wp = kly_project_pair(pr, i);
@@ -167,6 +173,7 @@ static void proj_take(KlyEditor *ed, ProjSnap *p) {
 static bool proj_equal(const ProjSnap *a, const ProjSnap *b) {
     if (strcmp(a->name, b->name) || strcmp(a->version, b->version) || a->start != b->start || a->player != b->player ||
         a->content.nudity != b->content.nudity || a->content.young_ages != b->content.young_ages ||
+        memcmp(&a->streaming, &b->streaming, sizeof a->streaming) != 0 ||
         a->modules.len != b->modules.len || a->pairs.len != b->pairs.len)
         return false;
     for (uint32_t i = 0; i < a->modules.len; i++)
@@ -185,6 +192,7 @@ static void proj_apply(KlyEditor *ed, const ProjSnap *p) {
     kly_project_set_start_zone(pr, p->start);
     kly_project_set_player_character(pr, p->player);
     kly_project_set_content(pr, p->content);
+    kly_project_set_streaming(pr, &p->streaming);
     while (kly_project_module_count(pr)) kly_project_remove_module(pr, 0);
     kly_vec_foreach(char *, m, &p->modules) kly_project_add_module(pr, *m);
     while (kly_project_pair_count(pr)) kly_project_unpair_world(pr, kly_project_pair(pr, 0).a);
@@ -804,6 +812,19 @@ bool kly_editor_set_project_content(KlyEditor *ed, bool nudity, bool young_ages)
     return proj_edit(ed, "Project content", set_content, &c);
 }
 
+static void set_streaming(KlyEditor *ed, const void *a) { kly_project_set_streaming(ed->project, a); }
+
+bool kly_editor_set_project_streaming(KlyEditor *ed, const KlyProjectStreaming *st) {
+    if (!ed->project) return false;
+    KlyProjectStreaming probe = kly_project_streaming(ed->project);
+    if (!kly_project_set_streaming(ed->project, st)) {
+        ed_settings_fail(ed, "A streaming setting is out of range");
+        return false;
+    }
+    kly_project_set_streaming(ed->project, &probe); /* proj_edit applies it as one undo step */
+    return proj_edit(ed, "Streaming settings", set_streaming, st);
+}
+
 static bool module_name_ok(KlyEditor *ed, const char *name) {
     if (!name || !name[0] || strlen(name) > 48) {
         ed_settings_fail(ed, "A module name uses letters, digits and _ (at most 48)");
@@ -1047,6 +1068,77 @@ static void new_world_form(KlyEditor *ed, EdSettings *s) {
 
 /* ---- the Project Settings panel ---- */
 
+/* The engine's defaults (KlyStreamDesc), shown for fields left at 0. */
+#define ST_PREDICTION 2.0
+#define ST_VIEW 2048.0
+#define ST_ERROR 1.0
+#define ST_SSE 2.0
+#define ST_FADE 0.25
+#define ST_LOADS 4
+
+static double st_shown(float v, double dflt) { return v == 0.0f ? dflt : v < 0.0f ? 0.0 : (double)v; }
+/* A shown value back to the stored one: the default as 0, and 0 as "off"
+ * (negative) where off exists. */
+static float st_stored(double v, double dflt, bool can_be_off) {
+    if (v == dflt) return 0.0f;
+    if (v <= 0.0) return can_be_off ? -1.0f : 0.0f;
+    return (float)v;
+}
+
+static void streaming_props(KlyEditor *ed, EdSettings *s) {
+    KlyProjectStreaming cur = kly_project_streaming(ed->project);
+    if (!igIsAnyItemActive()) {
+        s->st_prediction = st_shown(cur.prediction_s, ST_PREDICTION);
+        s->st_view = st_shown(cur.view_distance_m, ST_VIEW);
+        s->st_error = st_shown(cur.hlod_error_m, ST_ERROR);
+        s->st_sse = st_shown(cur.sse_threshold_px, ST_SSE);
+        s->st_fade = st_shown(cur.fade_s, ST_FADE);
+        s->st_loads = cur.max_inflight ? cur.max_inflight : ST_LOADS;
+        s->st_full = cur.budget_full_mb, s->st_prefetch = cur.budget_prefetch_mb, s->st_lod = cur.budget_lod_mb;
+    }
+    if (!kui_props_begin("streaming")) return;
+    bool commit = false;
+    kui_prop_float("Look-ahead", &s->st_prediction, 0.05, 0.0, 30.0, "s");
+    kui_tooltip("How far ahead of a moving player zones load, along its velocity (0: off)");
+    commit |= igIsItemDeactivatedAfterEdit();
+    kui_prop_float("LOD distance", &s->st_view, 4.0, 64.0, 1e6, "m");
+    kui_tooltip("Zones within this distance of the player show as far versions (HLOD)");
+    commit |= igIsItemDeactivatedAfterEdit();
+    kui_prop_float("HLOD error", &s->st_error, 0.01, 0.01, 1000.0, "m");
+    kui_tooltip("The simplification a level-0 far version may have; each level up doubles it");
+    commit |= igIsItemDeactivatedAfterEdit();
+    kui_prop_float("Screen error", &s->st_sse, 0.05, 0.1, 100.0, "px");
+    kui_tooltip("How far a far version may stray on screen before a finer one loads "
+                "(the player's Distant zone detail scales it)");
+    commit |= igIsItemDeactivatedAfterEdit();
+    kui_prop_float("Cross-fade", &s->st_fade, 0.01, 0.0, 10.0, "s");
+    kui_tooltip("How long a zone takes to fade between its far and full versions (0: at once)");
+    commit |= igIsItemDeactivatedAfterEdit();
+    kui_prop_int("Loads at once", &s->st_loads, 1, 64, NULL);
+    commit |= igIsItemDeactivatedAfterEdit();
+    kui_prop_int("Full budget", &s->st_full, 0, 1 << 20, "MiB");
+    kui_tooltip("Memory for zones loaded in full (0: no limit); the zone the player is in is never dropped");
+    commit |= igIsItemDeactivatedAfterEdit();
+    kui_prop_int("Prefetch budget", &s->st_prefetch, 0, 1 << 20, "MiB");
+    commit |= igIsItemDeactivatedAfterEdit();
+    kui_prop_int("LOD budget", &s->st_lod, 0, 1 << 20, "MiB");
+    commit |= igIsItemDeactivatedAfterEdit();
+    kui_props_end();
+    if (!commit) return;
+    KlyProjectStreaming st = {
+        .prediction_s = st_stored(s->st_prediction, ST_PREDICTION, true),
+        .view_distance_m = st_stored(s->st_view, ST_VIEW, false),
+        .hlod_error_m = st_stored(s->st_error, ST_ERROR, false),
+        .sse_threshold_px = st_stored(s->st_sse, ST_SSE, false),
+        .fade_s = st_stored(s->st_fade, ST_FADE, true),
+        .max_inflight = s->st_loads == ST_LOADS ? 0u : (uint32_t)s->st_loads,
+        .budget_full_mb = (uint32_t)s->st_full,
+        .budget_prefetch_mb = (uint32_t)s->st_prefetch,
+        .budget_lod_mb = (uint32_t)s->st_lod,
+    };
+    if (memcmp(&st, &cur, sizeof st) != 0) kly_editor_set_project_streaming(ed, &st);
+}
+
 void ed_settings_panel(KlyEditor *ed, void *user) {
     (void)user;
     if (!ed->project) return;
@@ -1085,6 +1177,7 @@ void ed_settings_panel(KlyEditor *ed, void *user) {
             kui_props_end();
         }
     }
+    if (kui_component_header("Streaming", KUI_ICON_MAP, NULL)) streaming_props(ed, s);
     if (kui_component_header("Game modules", KUI_ICON_PLUG, NULL)) {
         for (uint32_t i = 0; i < kly_project_module_count(p); i++) {
             igPushID_Int((int)i);
@@ -1335,4 +1428,5 @@ void ed_world_settings_panel(KlyEditor *ed, void *user) {
         ed_toast(ed, "Cell size changed: zones keep their cells, which are now %d x %d x %d m", kly_world_cell_size(w).x,
                  kly_world_cell_size(w).y, kly_world_cell_size(w).z);
     ed_terrain_world_settings(ed, w); /* resolution, height range, wind (ed_terrain_edit.c) */
+    ed_gen_world_settings(ed, w);     /* the world's zone generator (ed_gen.c) */
 }

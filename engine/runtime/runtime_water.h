@@ -25,15 +25,13 @@ struct RtWaterWorld {
     KlyWindDesc wind;
     KlyOceanDesc ocean;
     KlyWaveSet waves;
-    bool has_celestial;       /* environment > celestial is on: the tide comes from it */
-    KlyCelestialDesc celestial;
     uint64_t level_tick;      /* tick + 1 the level was measured at (0: never) */
     double level;             /* the sea level (world Y) this tick: mean plus tide */
     uint64_t volumes_tick;    /* tick + 1 the volumes were collected at */
     KlyVec(RtWaterVolume) volumes; /* sorted by GUID */
 };
 
-/* Reads a world's wind, ocean and celestial settings (at its creation and
+/* Reads a world's wind and ocean settings (at its creation and
  * when set live). */
 void rt_water_world_load(KlyRuntime *rt, RtWorld *rw);
 void rt_water_world_free(RtWorld *rw);

@@ -71,12 +71,13 @@ depth, in metres, where the water foams against the land.
 
 ### Tides
 
-When the world has a sky with suns and moons (the **Celestial** section of
-the Environment panel), and **Tides** is on, the sea level rises and falls
-with them: shores flood at high tide and dry out at low tide. **Tide
-Measured At** is the place whose tide the whole sea follows. Drag
-**Preview Time** to see the sea at a later hour in the viewport; in Play
-the tide moves with the game's clock.
+When the world has a sky with suns and moons (the **Suns, moons and
+stars** section of the Environment panel), and **Tides** is on, the sea
+level rises and falls with them: shores flood at high tide and dry out at
+low tide. **Tide Measured At** is the place whose tide the whole sea
+follows. Drag that section's **Preview day** and **Preview time of day**
+to see the sea, and the sky, at a later hour in the viewport; in Play the
+tide moves with the game's clock.
 
 ## Add a pond
 

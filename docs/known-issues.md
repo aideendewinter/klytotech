@@ -5,31 +5,6 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 
 ## Not implemented yet
 
-**Rendering**
-- The temporal upscaler accumulates display values (after tonemapping)
-  and reprojects portal and world-shift composites with the main view's
-  depth and motion; in the test scenes it resolves about as much detail as
-  the spatial path, not more.
-- The procedural sky has no light probes: interiors take the sky's ambient
-  through their walls (only screen-space AO and the lamps tell a room from
-  the outside), and reflections show the sky indoors too. Clouds cast no
-  shadows on the ground, and the night sky has no stars or moon.
-- Auto exposure meters the sky with the scene (the 40th to 95th
-  percentile of the whole image), so a bright sky darkens the ground; the
-  example's worlds compensate with their environment's exposure.
-- Foliage (`engine/terrain/terrain_render.c`, `shaders/terrain.slang`):
-  types drawn with a shader-graph material move only by their material's
-  offset (no built-in wind) and switch levels of detail at the band edges
-  without the dithered cross-fade (they shrink away at the far end);
-  models (`mesh=`) have one variant, up to four material slots (base
-  colour and texture only) and levels simplified at load; HLOD bakes give
-  built-in shapes their type's flat colour (no card textures, the last
-  level's solid shapes). The painterly textures and the shapes' variants
-  are generated when a terrain renderer is created (tens of
-  milliseconds, single-threaded). Tree crowns don't respond to their
-  neighbours (no crowding or shading by nearby trees); a tree's age
-  follows its scale only through the young variants' share.
-
 **Character creator** (`engine/character/`, `engine/charui/`, `runtime_char.c`, `ed_char.c`)
 - Skeletal slider re-bakes with long hair meet the 8 ms goal only with
   workers (`kly_char_baker_set_jobs`: the editor's bakers have a job
@@ -99,19 +74,16 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   and the hair cap out again (`KlyCharBake.crease_rest`): about 2 ms on
   one thread and 1.2 on four workers for 1900 garment vertices, 0.9-1 ms
   for the long hair's cap alone, and writing them into the mesh 0.04 ms.
-- Painted faces (`pbr.slang`'s contour and tempera, `char_body.c`,
-  `char_skin.c`): the contour is drawn by the built-in shader's FULL path
-  only (the BASIC path and shader-graph materials draw none) from the
-  smooth normal's turn from the eye, so it follows silhouettes and the
-  folds that face away; creases seen face on (the lid crease, the lips'
-  edges, the nose's wings, the mouth's corners) are painted into the skin
-  instead, and where one form passes in front of another without turning
-  away (a cheek over the far nose wing in three quarter) there is no line.
-  Its width follows the turn's screen derivative, so it widens a little
-  where a broad form turns slowly, and it fades out once a pixel covers
-  more than about 12 mm. The tempera half-tones follow the sun alone
-  (local lights shade without the hue's turn) and know no cast shadows.
-  The upper lids rest at 9 degrees above the eye's centre, the lower ones
+- Painted faces (`lighting.slang`'s painted contour and tempera,
+  `char_body.c`, `char_skin.c`): the contour follows the smooth normal's
+  turn from the eye and the depth gaps where one form passes in front of
+  another; it draws no line between two touching objects at the same
+  depth (there is no object-ID buffer), and creases seen face on (the lid
+  crease, the lips' edges, the nose's wings, the mouth's corners) are
+  painted into the skin instead. Its width follows the turn's screen
+  derivative, so it widens a little where a broad form turns slowly, and
+  it fades out once a pixel covers more than about 12 mm. The upper lids
+  rest at 9 degrees above the eye's centre, the lower ones
   at 37 below (a closing upper lid now stops where its own vertex
   is as high as the lower lid's top, at its own distance from the eye,
   so the lid's thickness no longer crosses the lower margin). The lips' seam is a narrow gap at rest (about a
@@ -248,17 +220,6 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   with an arm out to the side, 2.4% overhead).
 
 **Example project** (`examples/jac`)
-- The furniture and props from the art packs (`zig build example-assets
-  -Dfetch-art`) are drawn only: they have no colliders, so Jac walks
-  through the couch. A collider that exists only when a pack is fetched
-  would make the game play differently with and without it; colliders
-  authored by the generator for every prop (packs or not) would change
-  where Jac and the crate can go, and the story's tests with them.
-- The kit is made for one-storey rooms: its floor tile carries the
-  storey's ceiling, and its walls their skirting and cornice, so a room
-  painted taller in the editor gets a closed storey under its top (the
-  Room tool tags a one-storey room's cells "floor" only, and the solver
-  can't tell a tile which storey it is in).
 - The Meadow pond's reeds are the built-in grass clump drawn tall. The
   hand-placed groves and stones are written with the Meadow's scattered
   foliage, so rescattering the zone in the editor drops them.

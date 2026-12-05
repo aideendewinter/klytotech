@@ -119,6 +119,11 @@ typedef struct KlyEditorDesc {
     const char *play_child_exe;
     const char *const *play_child_args;
     uint32_t play_child_arg_count;
+    /* Arguments that make play_child_exe run a zone generator instead
+     * (the request file's path is in $KLY_GEN_REQUEST); none: this
+     * process's executable with "--generate-child REQUEST". */
+    const char *const *gen_child_args;
+    uint32_t gen_child_arg_count;
     /* Play start limits (kly/editor_play.h): cooking and module builds
      * (0 = 180 s), and the child reaching its first tick (0 = 90 s). */
     uint32_t play_build_timeout_ms;
@@ -303,6 +308,20 @@ uint32_t kly_editor_resident_count(const KlyEditor *ed);
 /* "Project › World › Entrance Hall (x+0000.y+0000.z+0000)". */
 void kly_editor_breadcrumb(const KlyEditor *ed, KlyStrBuf *out);
 
+/* Zone cells (the Zone Map's cell tools, Zone Settings' Merge and Split),
+ * each one undoable step of the active world; a zone being changed is
+ * loaded first and saved with the next save, and the file of a zone that
+ * went away is deleted then. A cell taken out of a zone must be empty (no
+ * entities, no tiles) and leave the zone in one piece. A merge moves the
+ * absorbed zone's entities and foliage into the survivor (its ID lives on
+ * as an alias); a split moves the cells, with the entities standing in
+ * them and their foliage, into a new zone named after its lowest cell
+ * (the zone's own ID cell stays). False with a toast when refused. */
+bool kly_editor_zone_add_cell(KlyEditor *ed, KlyZoneKey zone, KlyIVec3 cell);
+bool kly_editor_zone_remove_cell(KlyEditor *ed, KlyZoneKey zone, KlyIVec3 cell);
+bool kly_editor_zone_merge(KlyEditor *ed, KlyZoneKey survivor, KlyZoneKey absorbed);
+KlyZoneKey kly_editor_zone_split(KlyEditor *ed, KlyZoneKey zone, const KlyIVec3 *cells, uint32_t count);
+
 /* ---- selection and editing ----------------------------------------------------- */
 
 void kly_editor_select(KlyEditor *ed, KlyEntity e);
@@ -330,7 +349,8 @@ typedef enum KlyEditorBuildTool {
     KLY_BUILD_PLACE,    /* the selected tile variant at a */
     KLY_BUILD_REMOVE,
     KLY_BUILD_EYEDROP,
-    KLY_BUILD_PIN,
+    KLY_BUILD_PIN,      /* locks the solved tile at a */
+    KLY_BUILD_UNPIN,    /* hands the pinned or manual tile at a back to the solver */
     KLY_BUILD_REROLL,   /* box a..b with a new seed */
     KLY_BUILD_TOOL_COUNT,
 } KlyEditorBuildTool;
@@ -355,6 +375,10 @@ typedef struct KlyEditorBuildStatus {
 bool kly_editor_build_apply(KlyEditor *ed, KlyEditorBuildTool tool, KlyIVec3 a, KlyIVec3 b);
 bool kly_editor_build_select_tile(KlyEditor *ed, const char *tile, uint32_t layer, uint32_t rotation, bool mirror);
 void kly_editor_build_set_manual(KlyEditor *ed, bool manual);
+/* Manual mode's Solve queued changes: solves what is queued as one undoable
+ * step (undo brings the tiles and the queue back). False when nothing is
+ * queued or a cell failed. */
+bool kly_editor_build_solve_queued(KlyEditor *ed);
 KlyEditorBuildStatus kly_editor_build_status(const KlyEditor *ed);
 /* Room tool height in tiles (1..8; the panel's Room height) and the tile
  * row the tools work on (Level). */
@@ -549,6 +573,10 @@ bool kly_editor_rename_module(KlyEditor *ed, const char *from, const char *to);
 bool kly_editor_set_player_character(KlyEditor *ed, uint64_t kchar_guid);
 /* Content the project allows (nudity, ages below adult). */
 bool kly_editor_set_project_content(KlyEditor *ed, bool nudity, bool young_ages);
+/* How the game streams its zones (kly_project_set_streaming): one undo
+ * step; false (with the settings error) when a value is out of range. */
+struct KlyProjectStreaming;
+bool kly_editor_set_project_streaming(KlyEditor *ed, const struct KlyProjectStreaming *s);
 
 typedef struct KlyEditorWorldDesc {
     const char *key;            /* New World: [A-Za-z][A-Za-z0-9_-]*, the folder and file name */
@@ -580,6 +608,18 @@ bool kly_editor_unpair_world(KlyEditor *ed, const char *key);
  * whether the world has one. */
 typedef struct KlyEnvironmentDesc KlyEnvironmentDesc;
 bool kly_editor_set_environment(KlyEditor *ed, const char *world, const KlyEnvironmentDesc *env);
+/* Light probes (KlyLightProbe). Fit: a probe entity's box to the room
+ * around it (walls, floor and ceiling found by rays out along the axes
+ * against objects' bounds, the terrain and the zone's floor), centred
+ * between them; one undo step; false without a probe, with a parent, or
+ * with no closed room around it. Add room probes: a probe grid and a
+ * reflection probe fitted to the room around `local_pos` (zone-local),
+ * one undo step (0 = not in a room). Bake: the viewport's next frame
+ * captures every probe. */
+bool kly_editor_fit_probe_to_room(KlyEditor *ed, KlyEntity e);
+KlyEntity kly_editor_add_room_probes(KlyEditor *ed, KlyVec3 local_pos);
+void kly_editor_bake_probes(KlyEditor *ed);
+struct KlyProbeStats kly_editor_probe_stats(const KlyEditor *ed);
 bool kly_editor_environment(KlyEditor *ed, const char *world, KlyEnvironmentDesc *out);
 /* Play with the active zone as the start zone (the project's stays). */
 bool kly_editor_play_from_here(KlyEditor *ed);
@@ -730,6 +770,32 @@ bool kly_editor_about_shown(const KlyEditor *ed);
  * attaches to the editor's shared memory, loads the snapshot and runs the
  * ECS and game modules until told to stop. Returns the exit code. */
 int kly_editor_play_child_main(const char *shm_name);
+
+/* ---- zone generators (ed_gen.c) ----------------------------------------------- */
+
+/* The world's generator settings (its `generator` node): the registered
+ * generator's name ("" removes the node), its parameters as KDL
+ * properties ("pillars=12 size=32.0") and whether zones the editor
+ * creates are generated at once. One undo step; false when the
+ * parameters don't parse. */
+bool kly_editor_world_set_generator(KlyEditor *ed, const char *world_key, const char *name, const char *params, bool new_zones);
+/* Marks a zone of the active world as generated in the game (its
+ * `generator` entry in the world file), one undo step. */
+bool kly_editor_zone_set_generated(KlyEditor *ed, KlyZoneKey zone, bool generated);
+/* Saves, then runs the world's generator for a zone of the active world
+ * in a child process (game modules run only there); when it ends, what it
+ * made is baked into the zone as one undo step, replacing an earlier
+ * bake. False when it can't start. */
+bool kly_editor_zone_generate(KlyEditor *ed, KlyZoneKey zone);
+bool kly_editor_generate_busy(const KlyEditor *ed);
+/* Waits for the running generator and bakes its result; false on timeout
+ * or failure. */
+bool kly_editor_generate_wait(KlyEditor *ed, uint32_t timeout_ms);
+/* The generator child (klyto-editor --generate-child REQUEST). */
+int kly_editor_gen_child_main(const char *request_path);
+/* Modules linked into the executable, for the generator child (tests). */
+struct KlyStaticModule;
+void kly_editor_gen_child_static_modules(const struct KlyStaticModule *mods, uint32_t count);
 
 KLY_EXTERN_C_END
 

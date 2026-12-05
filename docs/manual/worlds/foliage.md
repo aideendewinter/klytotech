@@ -136,12 +136,28 @@ mushroom. It is drawn at its own size times **Size**, sways from its base,
 and uses its materials' colours and textures. Import the model first
 (**File > Import Assets...**, or see [Import from Blender](look/blender)).
 
-Model foliage has one variant and simplified distance versions made when
-it loads, so it is rougher than the built-in shapes up close
-([Known issues](reference/known-issues)).
+A model can hold several versions of the plant. In your modelling tool,
+put each version under its own top-level object named `variant`
+something (`variant_a`, `variant_tall`): every plant of the type picks
+one, so a grove isn't one tree copied. Without such objects the whole
+model is one version.
 
-A type with a **Material** is drawn with that shader-graph material; it
-then sways only by the material's own vertex offset.
+Distance versions work the Unity way: objects whose names end in `_LOD1`
+and `_LOD2` (or sit under one that does) are drawn from **Detail 1 from**
+and **Detail 2 from** on. A model without them gets simpler versions made
+when it loads. Every material of the model is kept, with its colour
+texture, normal map, roughness, metalness and glow.
+
+A type with a **Material** is drawn with that shader-graph material. It
+sways in the wind like the built-in shapes (the material's own vertex
+offset adds to that) and fades between its distance versions the same
+way.
+
+Trees know their neighbours: in a dense wood, crowns grow narrower and
+taller and are darker underneath, while a tree standing alone spreads
+out. Size tells a tree's age: the larger it is within **Smallest scale**
+and **Largest scale**, the wider and darker its crown. In the simplified
+distant zones (**In HLODs**), leaves keep their painted texture.
 
 ## Players' settings
 

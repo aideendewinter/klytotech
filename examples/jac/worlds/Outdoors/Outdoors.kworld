@@ -4,7 +4,7 @@ overlap 16.0
 hlod-levels 4
 tileset "terrain"
 environment {
-    exposure 1.45
+    exposure 1.0
     fog density=0.002 height_falloff=0.05 base_height=0.0 anisotropy=0.6 distance=160.0
     sky time_of_day=16.0 sun_azimuth=20.0 sun_elevation=55.0 turbidity=2.8 sun_intensity=1.0 ambient=0.7 {
         sun_direction 0.35 1.0 0.55

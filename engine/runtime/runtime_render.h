@@ -158,6 +158,15 @@ typedef struct RtLight {
     KlyRenderLight light;
 } RtLight;
 
+typedef struct RtProbe {
+    KlyWorld *world;
+    uint64_t guid;
+    KlyDVec3 pos;
+    uint32_t type;           /* KlyLightProbe: 0 grid, 1 reflection */
+    KlyVec3 size;
+    float spacing;
+} RtProbe;
+
 typedef struct RtFrame {
     KlyWorld *world;         /* the camera's world; zones of other worlds are for portal views */
     KlyQuat rot;             /* camera orientation */
@@ -178,6 +187,8 @@ typedef struct RtFrame {
     bool shifting;                   /* a world shift is blending: also draw blend.from */
     KlyShiftBlend blend;
     float time_s;                    /* seconds of presentation, animates film grain */
+    double tick;                     /* the presented tick (fractional: between two), celestial skies */
+    double tick_seconds;             /* seconds a tick */
     KlyTerrain *terrain;             /* the camera world's terrain (may be NULL) */
     KlyDVec3 camera_world;           /* camera position in that world, metres */
     const KlyWaterView *water;       /* the camera world's ocean and water volumes (NULL: none) */
@@ -195,6 +206,9 @@ typedef struct RtFrame {
     uint32_t environment_count;
     const RtLight *lights;   /* every world's, by GUID */
     uint32_t light_count;
+    const RtProbe *probes;   /* every world's light probes, by GUID */
+    uint32_t probe_count;
+    uint32_t probe_budget;   /* render.probes.budget: captures per frame */
     KlyRenderFocus focus;            /* the camera's depth of field (distance 0 = none) */
     float foliage_density;           /* render.foliage.density: fraction of foliage drawn */
     bool shift_simplified;           /* render.shift.quality = simplified */

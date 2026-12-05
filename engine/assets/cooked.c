@@ -8,6 +8,9 @@
 
 #include "kly/log.h"
 
+#include <stdlib.h>
+#include <string.h>
+
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -474,4 +477,40 @@ void kly_cooked_model_triangles(const KlyModelView *v, KlyMat4 xf, bool flip, Kl
         if (m < 0 || (uint32_t)m >= v->mesh_count) continue;
         kly_cooked_mesh_triangles(v, (uint32_t)m, kly_mat4_mul(xf, kly_cooked_node_world(v, (int32_t)n)), flip, verts, idx);
     }
+}
+
+static bool prefix_nocase(const char *s, const char *p) {
+    for (; *p; ++s, ++p) {
+        char a = *s, b = *p;
+        if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+        if (a != b) return false;
+    }
+    return true;
+}
+
+uint32_t kly_cooked_foliage_variants(const KlyModelView *v, int32_t *roots, uint32_t max) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < v->node_count && n < max; ++i) {
+        if (v->nodes[i].parent >= 0) continue;
+        if (prefix_nocase(kly_cooked_str(v, v->nodes[i].name), "variant")) roots[n++] = (int32_t)i;
+    }
+    return n;
+}
+
+uint32_t kly_cooked_node_lod(const KlyModelView *v, int32_t node) {
+    for (int32_t n = node, guard = 0; n >= 0 && (uint32_t)n < v->node_count && guard < 256; n = v->nodes[n].parent, ++guard) {
+        const char *s = kly_cooked_str(v, v->nodes[n].name);
+        size_t len = strlen(s);
+        /* "..._LOD<digits>" */
+        size_t d = len;
+        while (d > 0 && s[d - 1] >= '0' && s[d - 1] <= '9') --d;
+        if (d < len && d >= 4 && prefix_nocase(s + d - 4, "_lod")) return (uint32_t)atoi(s + d);
+    }
+    return 0;
+}
+
+bool kly_cooked_node_under(const KlyModelView *v, int32_t node, int32_t root) {
+    for (int32_t n = node, guard = 0; n >= 0 && (uint32_t)n < v->node_count && guard < 256; n = v->nodes[n].parent, ++guard)
+        if (n == root) return true;
+    return false;
 }

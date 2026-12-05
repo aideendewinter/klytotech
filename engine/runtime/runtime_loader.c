@@ -10,6 +10,7 @@
  * around the reads and released before cooking and baking. HLOD bakes are
  * shared through hlod_lock. */
 #include "runtime_internal.h"
+#include "kly/procgen.h"
 
 #include <math.h>
 #include <stdatomic.h>
@@ -323,41 +324,60 @@ static const KlyKdlNode *generator_params(KlyWorld *w, const char *name) {
     return NULL;
 }
 
+/* Runs the generators of a zone's cells into a sink (tiles into
+ * sink->tiles). The caller holds the world's reader lock. */
+static bool generate_cells(KlyRuntime *rt, KlyWorld *world, KlyZoneKey key, KlyZoneSink *sink, uint32_t *version,
+                           uint32_t *ran) {
+    RtWorld *rw = rt_world(rt, world);
+    const RtTileset *t = rw ? world_grid_tileset(rt, rw) : NULL;
+    int32_t per[3] = { 0, 0, 0 };
+    bool tiled = t && tiles_per_cell(world, &t->ts, per) && per[0] >= 3 && per[1] >= 3 && per[2] >= 3;
+    KlyWfcLattice lat = { 0 };
+    if (tiled) {
+        lat.ts = &t->ts;
+        memcpy(lat.block_tiles, per, sizeof per);
+        lat.world_seed = kly_world_seed(world);
+        lat.key = lattice_key;
+        lat.key_user = world;
+    }
+    uint32_t n;
+    const KlyIVec3 *cells = kly_world_zone_cells(world, key, &n);
+    bool ok = true;
+    for (uint32_t i = 0; i < n && ok; ++i) {
+        const char *wk = kly_world_key(world);
+        KlyZoneGenId id = kly_zone_generator_find(rt->zonegen, wk, cells[i].x, cells[i].y, cells[i].z);
+        const KlyZoneGenDesc *gd = id ? kly_zone_generator_desc(rt->zonegen, id) : NULL;
+        if (!gd) continue; /* no generator here (yet): keep the authored content */
+        KlyZoneGenRequest req = {
+            .world_key = wk, .world_seed = kly_world_seed(world), .zone_key = key, .cell = cells[i],
+            .tiles = tiled ? cell_tile_box(per, cells[i]) : kly_cell_box(0, 0, 0, 0, 0, 0),
+            .seams = tiled ? &lat : NULL, .params = generator_params(world, gd->name) };
+        ok = kly_zone_generate(rt->zonegen, &req, sink, NULL);
+        if (version) *version = gd->version;
+        if (ran) (*ran)++;
+    }
+    return ok;
+}
+
+bool kly_runtime_generate_zone(KlyRuntime *rt, KlyWorld *world, KlyZoneKey zone, KlyZoneSink *out, uint32_t *version) {
+    uint32_t ran = 0;
+    kly_world_read_lock(world);
+    KlyZoneKey key = kly_world_zone_resolve(world, zone);
+    bool ok = key && generate_cells(rt, world, key, out, version, &ran);
+    kly_world_read_unlock(world);
+    return ok && ran > 0;
+}
+
 /* Generation queries zones at arbitrary cells (seams), so it runs under the
  * reader lock throughout; edits on the main thread wait for it. */
 static bool ld_generate(void *user, const KlyZoneRef *z, KlyZoneBlob *blob) { /* [job] */
     KlyRuntime *rt = user;
     kly_world_read_lock(z->world);
     RtBlob *b = blob->data;
-    RtWorld *rw = rt_world(rt, z->world);
-    const RtTileset *t = world_grid_tileset(rt, rw);
-    int32_t per[3] = { 0, 0, 0 };
-    bool tiled = t && tiles_per_cell(z->world, &t->ts, per) && per[0] >= 3 && per[1] >= 3 && per[2] >= 3;
-    KlyWfcLattice lat = { 0 };
-    if (tiled) {
-        lat.ts = &t->ts;
-        memcpy(lat.block_tiles, per, sizeof per);
-        lat.world_seed = kly_world_seed(z->world);
-        lat.key = lattice_key;
-        lat.key_user = z->world;
-    }
     b->gen_tiles = kly_tile_grid_create();
     KlyZoneSink sink;
     kly_zone_sink_init(&sink, b->gen_tiles);
-    uint32_t n;
-    const KlyIVec3 *cells = kly_world_zone_cells(z->world, z->key, &n);
-    bool ok = true;
-    for (uint32_t i = 0; i < n && ok; ++i) {
-        const char *wk = kly_world_key(z->world);
-        KlyZoneGenId id = kly_zone_generator_find(rt->zonegen, wk, cells[i].x, cells[i].y, cells[i].z);
-        const KlyZoneGenDesc *gd = id ? kly_zone_generator_desc(rt->zonegen, id) : NULL;
-        if (!gd) continue; /* no generator here (yet): keep the authored content */
-        KlyZoneGenRequest req = {
-            .world_key = wk, .world_seed = kly_world_seed(z->world), .zone_key = z->key, .cell = cells[i],
-            .tiles = tiled ? cell_tile_box(per, cells[i]) : kly_cell_box(0, 0, 0, 0, 0, 0),
-            .seams = tiled ? &lat : NULL, .params = generator_params(z->world, gd->name) };
-        ok = kly_zone_generate(rt->zonegen, &req, &sink, NULL);
-    }
+    bool ok = generate_cells(rt, z->world, z->key, &sink, NULL, NULL);
     kly_world_read_unlock(z->world);
     kly_vec_foreach(KlyZoneSpawn, sp, &sink.spawns)
         kly_vec_push(&b->spawns, (RtSpawn){ sp->id, kly_strdup(sp->type ? sp->type : ""), sp->pos, sp->rot });
@@ -842,22 +862,35 @@ static bool ld_bake_hlod(void *user, KlyHlodKey node, uint64_t seed) { /* [job] 
             RtWorld *rw = rt_world(rt, node.world);
             KlyTerrainHlod th;
             memset(&th, 0, sizeof th);
-            RtMeshPart parts[KLY_TERRAIN_MAX_LAYERS + KLY_TERRAIN_MAX_FOLIAGE];
+            RtMeshPart *parts = NULL;
+            uint8_t *images[KLY_PROC_TEX_COUNT] = { 0 };
+            uint32_t image_w[KLY_PROC_TEX_COUNT] = { 0 }, image_h[KLY_PROC_TEX_COUNT] = { 0 };
             uint32_t np = 0;
             bool terrain = rw && rw->terrain &&
                            kly_terrain_hlod_zone(node.world, kly_terrain_settings(rw->terrain), rt->project_path, zk,
                                                  text, len, kly_terrain_offsets(rw->terrain), &th);
             kly_world_read_unlock(node.world);
             if (terrain) {
-                for (uint32_t m = 0; m < th.material_count; ++m) {
-                    bool fol = m >= kly_terrain_settings(rw->terrain)->layer_count;
-                    const KlyTerrainMesh *tm = fol ? &th.foliage : &th.terrain;
-                    uint32_t k = fol ? m - kly_terrain_settings(rw->terrain)->layer_count : m;
-                    uint32_t first = fol ? th.foliage_ranges[k] : tm->first_index[k];
-                    uint32_t end = fol ? th.foliage_ranges[k + 1] : tm->first_index[k + 1];
+                uint32_t L = kly_terrain_settings(rw->terrain)->layer_count;
+                parts = KLY_NEW_ARRAY(RtMeshPart, L + th.foliage_parts.len + 1);
+                for (uint32_t m = 0; m < L; ++m) {
+                    const KlyTerrainMesh *tm = &th.terrain;
+                    uint32_t first = tm->first_index[m], end = tm->first_index[m + 1];
                     if (end > first)
                         parts[np++] = (RtMeshPart){ tm->positions.data, tm->normals.data, tm->uvs.data, tm->positions.len,
                                                     tm->indices.data + first, end - first, th.colors[m] };
+                }
+                /* foliage by surface: cards with their painterly textures */
+                kly_vec_foreach(KlyTerrainHlodPart, fp, &th.foliage_parts) {
+                    RtMeshPart part = { th.foliage.positions.data, th.foliage.normals.data, th.foliage.uvs.data,
+                                        th.foliage.positions.len, th.foliage.indices.data + fp->first, fp->count, fp->color };
+                    if (fp->texture >= 0 && fp->texture < KLY_PROC_TEX_COUNT) {
+                        uint32_t ti = (uint32_t)fp->texture;
+                        if (!images[ti]) kly_terrain_hlod_part_image(fp, &images[ti], &image_w[ti], &image_h[ti]);
+                        if (images[ti]) part.base = (KlyAtlasImage){ image_w[ti], image_h[ti], images[ti], 0 };
+                        part.cutout = fp->cutout && images[ti];
+                    }
+                    parts[np++] = part;
                 }
             }
             /* foliage drawn from models: the model's meshes placed by its nodes */
@@ -874,11 +907,22 @@ static bool ld_bake_hlod(void *user, KlyHlodKey node, uint64_t seed) { /* [job] 
                         if (!ok) memset(&mf, 0, sizeof mf);
                     }
                     if (!ok) continue;
+                    /* the instance's variant (as the renderer picks it), its first level */
+                    int32_t roots[KLY_FOLIAGE_VARIANTS];
+                    uint32_t nvar = kly_cooked_foliage_variants(&mv, roots, KLY_FOLIAGE_VARIANTS);
+                    int32_t vroot = nvar ? roots[hm->pick % nvar] : -1;
+                    KlyMat4 to_root = kly_mat4_identity();
+                    if (vroot >= 0) {
+                        KlyMat4 vw = kly_cooked_node_world(&mv, vroot);
+                        to_root = kly_mat4_translate(kly_v3(-vw.m[12], -vw.m[13], -vw.m[14]));
+                    }
                     bool nodes = false;
                     for (uint32_t n = 0; n < mv.node_count; ++n)
-                        if (mv.nodes[n].mesh >= 0) {
+                        if (mv.nodes[n].mesh >= 0 && kly_cooked_node_lod(&mv, (int32_t)n) == 0 &&
+                            (vroot < 0 || kly_cooked_node_under(&mv, (int32_t)n, vroot))) {
+                            KlyMat4 nw = kly_mat4_mul(to_root, kly_cooked_node_world(&mv, (int32_t)n));
                             kly_vec_push(&inst, (RtStaticInstance){ .model = hm->model, .mesh = (uint32_t)mv.nodes[n].mesh,
-                                                                    .transform = kly_mat4_mul(hm->transform, kly_cooked_node_world(&mv, (int32_t)n)) });
+                                                                    .transform = kly_mat4_mul(hm->transform, nw) });
                             nodes = true;
                         }
                     for (uint32_t m = 0; !nodes && m < mv.mesh_count; ++m)
@@ -888,6 +932,8 @@ static bool ld_bake_hlod(void *user, KlyHlodKey node, uint64_t seed) { /* [job] 
             }
             if (inst.len || np) mesh = rt_render_hlod_bake_parts(rt->render, inst.data, inst.len, parts, np);
             kly_terrain_hlod_free(&th);
+            kly_free(parts);
+            for (uint32_t i = 0; i < KLY_PROC_TEX_COUNT; ++i) kly_free(images[i]);
             kly_vec_free(&inst);
             kly_free(text);
         }

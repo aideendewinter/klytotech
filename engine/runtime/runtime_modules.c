@@ -106,6 +106,8 @@ void rt_game_api_init(KlyRuntime *rt) {
         .animator_set = api_animator_set, .animator_get = api_animator_get, .view_follow_camera = api_view_follow_camera,
         .director_play = api_director_play, .director_skip = api_director_skip, .timeline_signal = api_timeline_signal,
         .view_camera_rot = kly_runtime_view_camera_rot,
+        .celestial = kly_runtime_celestial, .celestial_date = kly_runtime_celestial_date,
+        .celestial_state = kly_runtime_celestial_state, .tide = kly_runtime_tide,
     };
     rt_scripts_api_init(&rt->game_api);
     rt_water_api_init(&rt->game_api);

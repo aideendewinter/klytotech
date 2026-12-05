@@ -292,7 +292,8 @@ KlyPipeline kly_renderer_foliage_depth_pipeline(KlyRenderer *r, uint32_t handle,
 KlyPipeline kly_renderer_foliage_velocity_pipeline(KlyRenderer *r, uint32_t handle) {
     if (!r || !handle || handle > r->mat_shaders.len) return (KlyPipeline){ 0 };
     RenderMatShader *s = &r->mat_shaders.data[handle - 1];
-    if (!s->spirv || s->failed || !(s->flags & KLY_MATERIAL_SHADER_ANIMATED_OFFSET)) return (KlyPipeline){ 0 };
+    /* every material's foliage sways in the terrain's wind */
+    if (!s->spirv || s->failed) return (KlyPipeline){ 0 };
     if (!s->foliage_velocity.id) {
         char name[96];
         snprintf(name, sizeof name, "%s:foliage velocity", s->name);
@@ -556,6 +557,17 @@ KlyRenderer *kly_renderer_create(KlyRhi *rhi, const KlyRendererDesc *desc) {
     r->rcas = fullscreen(r, "post.vs_fullscreen", "upscale.fs_rcas", r->color_format, KLY_BLEND_OPAQUE, false, "rcas");
     r->bilinear = fullscreen(r, "post.vs_fullscreen", "upscale.fs_bilinear", r->color_format, KLY_BLEND_OPAQUE, false, "upscale");
     r->temporal = fullscreen(r, "post.vs_fullscreen", "upscale.fs_temporal", RENDER_HDR_FORMAT, KLY_BLEND_OPAQUE, false, "temporal upscale");
+    r->expose = fullscreen(r, "post.vs_fullscreen", "post.fs_expose", RENDER_HDR_FORMAT, KLY_BLEND_OPAQUE, false, "expose");
+    r->shift_hdr = kly_rhi_graphics_pipeline_create(rhi, &(KlyGraphicsPipelineDesc){
+        .vs = kly_shader_embedded("shift.vs_fullscreen"), .fs = kly_shader_embedded("shift.fs_composite"),
+        .color_count = 1, .color_formats = { RENDER_HDR_FORMAT }, .name = "shift composite (linear)" });
+    r->probe_project = kly_rhi_compute_pipeline_create(
+        rhi, &(KlyComputePipelineDesc){ .cs = kly_shader_embedded("probes.cs_project"), .name = "probe project" });
+    r->probe_octa = fullscreen(r, "probes.vs_fullscreen", "probes.fs_octa", RENDER_HDR_FORMAT, KLY_BLEND_OPAQUE, false, "probe octahedral");
+    r->probe_blur = fullscreen(r, "probes.vs_fullscreen", "probes.fs_blur", RENDER_HDR_FORMAT, KLY_BLEND_OPAQUE, false, "probe blur");
+    r->shift_velocity = kly_rhi_graphics_pipeline_create(rhi, &(KlyGraphicsPipelineDesc){
+        .vs = kly_shader_embedded("shift.vs_fullscreen"), .fs = kly_shader_embedded("shift.fs_velocity"),
+        .color_count = 1, .color_formats = { RENDER_VELOCITY_FORMAT }, .name = "shift velocity" });
     r->linear = material_sampler(r);
     KlySamplerDesc clamp = { .address_u = KLY_ADDRESS_CLAMP, .address_v = KLY_ADDRESS_CLAMP, .address_w = KLY_ADDRESS_CLAMP,
                              .name = "linear clamp" };
@@ -565,7 +577,9 @@ KlyRenderer *kly_renderer_create(KlyRhi *rhi, const KlyRendererDesc *desc) {
     r->point_clamp = kly_rhi_sampler_create(rhi, &clamp);
     bool ok = r->cull.id && r->hiz.id && r->clusters.id && r->shift.id && r->sky.id && r->taa.id && r->bloom_down.id &&
               r->bloom_up.id && r->tonemap.id && r->fxaa.id && r->outline.id && r->linear.id && r->linear_clamp.id && r->point_clamp.id &&
-              r->easu.id && r->rcas.id && r->bilinear.id && r->temporal.id && r->cull_compact.id && r->cull_count.id;
+              r->easu.id && r->rcas.id && r->bilinear.id && r->temporal.id && r->cull_compact.id && r->cull_count.id &&
+              r->expose.id && r->shift_hdr.id && r->shift_velocity.id && r->probe_project.id && r->probe_octa.id &&
+              r->probe_blur.id;
     ok = render_effects_create(r) && ok;
     ok = material_samplers_create(r) && ok;
     /* The common variants up front, so a broken shader fails here. */
@@ -593,17 +607,22 @@ void kly_renderer_destroy(KlyRenderer *r) {
     kly_vec_foreach(struct TableStaging, st, &r->table_stagings) kly_rhi_buffer_destroy(rhi, st->buffer);
     kly_vec_free(&r->table_stagings);
     KlyPipeline ps[] = { r->cull, r->hiz, r->clusters, r->shift, r->sky, r->taa, r->bloom_down, r->bloom_up, r->tonemap, r->fxaa,
-                         r->outline, r->easu, r->rcas, r->bilinear, r->temporal };
+                         r->outline, r->easu, r->rcas, r->bilinear, r->temporal, r->expose, r->shift_hdr, r->shift_velocity,
+                         r->probe_project, r->probe_octa, r->probe_blur };
     for (size_t i = 0; i < KLY_ARRAY_COUNT(ps); i++) kly_rhi_pipeline_destroy(rhi, ps[i]);
     kly_rhi_pipeline_destroy(rhi, r->cull_compact);
     kly_rhi_pipeline_destroy(rhi, r->cull_count);
     render_effects_destroy(r);
+    render_celestial_destroy(r);
     render_material_shaders_destroy(r);
     for (uint32_t i = 1; i < KLY_MATERIAL_SAMPLER_COUNT; i++) kly_rhi_sampler_destroy(rhi, r->mat_samplers[i]);
     kly_rhi_buffer_destroy(rhi, r->sampler_table);
     for (uint32_t k = 0; k < RP_COUNT; k++)
         for (uint32_t v = 0; v < PK_COUNT; v++) kly_rhi_pipeline_destroy(rhi, r->mesh[k][v]);
-    kly_vec_foreach(RenderShiftShader, s, &r->shift_shaders) kly_rhi_pipeline_destroy(rhi, s->pipeline);
+    kly_vec_foreach(RenderShiftShader, s, &r->shift_shaders) {
+        kly_rhi_pipeline_destroy(rhi, s->pipeline);
+        kly_rhi_pipeline_destroy(rhi, s->hdr);
+    }
     kly_vec_free(&r->shift_shaders);
     kly_rhi_sampler_destroy(rhi, r->linear);
     kly_rhi_sampler_destroy(rhi, r->linear_clamp);
@@ -1650,24 +1669,80 @@ static void exec_shift(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
 KlyRgTexture kly_render_add_shift_composite(KlyRenderGraph *g, KlyRenderer *r, const KlyShiftComposite *c) {
     const KlyRgTextureDesc *fd = kly_rg_texture_desc(g, c->from_color);
     if (!fd) return (KlyRgTexture){ 0 };
-    ShiftData d = { .r = r, .c = *c, .pipeline = r->shift, .width = fd->width, .height = fd->height };
+    bool linear = fd->format == RENDER_HDR_FORMAT; /* KLY_VIEW_LINEAR views */
+    KlyFormat format = linear ? RENDER_HDR_FORMAT : r->color_format;
+    ShiftData d = { .r = r, .c = *c, .pipeline = linear ? r->shift_hdr : r->shift, .width = fd->width, .height = fd->height };
     d.c.custom = NULL; /* not kept past the call */
     if (c->custom) {
         uint64_t h = kly_hash_str(kly_str(c->custom));
         bool found = false;
-        kly_vec_foreach(RenderShiftShader, s, &r->shift_shaders) if (s->name_hash == h) d.pipeline = s->pipeline, found = true;
+        kly_vec_foreach(RenderShiftShader, s, &r->shift_shaders) if (s->name_hash == h) d.pipeline = linear ? s->hdr : s->pipeline,
+                                                                                        found = true;
         if (!found) {
             if (!r->warned_shift) kly_log_warn("render: shift composite \"%s\" is not compiled; drawing a crossfade", c->custom);
             r->warned_shift = true;
             d.c.effect = KLY_SHIFT_CROSSFADE;
         }
     }
-    KlyRgTexture out = kly_rg_texture(g, "shift", &(KlyRgTextureDesc){ .format = r->color_format, .width = fd->width, .height = fd->height });
+    KlyRgTexture out = kly_rg_texture(g, "shift", &(KlyRgTextureDesc){ .format = format, .width = fd->width, .height = fd->height });
     KlyRgPass p = kly_rg_add_pass(g, "shift composite", KLY_QUEUE_GRAPHICS, exec_shift, &d, sizeof d);
     kly_rg_use_texture(g, p, c->from_color, KLY_RHI_ACCESS_SHADER_READ);
     kly_rg_use_texture(g, p, c->to_color, KLY_RHI_ACCESS_SHADER_READ);
     if (c->from_depth.id) kly_rg_use_texture(g, p, c->from_depth, KLY_RHI_ACCESS_SHADER_READ);
     if (c->to_depth.id) kly_rg_use_texture(g, p, c->to_depth, KLY_RHI_ACCESS_SHADER_READ);
+    kly_rg_color(g, p, 0, out, KLY_LOAD_DONT_CARE, NULL);
+    return out;
+}
+
+/* shaders/shift.slang ShiftVelocityPush */
+typedef struct ShiftVelocityPush {
+    uint32_t from_depth, to_depth, to_velocity, view;
+    uint32_t effect;
+    float t;
+    float center[2];
+    uint32_t width, height, pad[2];
+} ShiftVelocityPush;
+_Static_assert(sizeof(ShiftVelocityPush) == 48, "layout shared with shaders/shift.slang");
+
+typedef struct ShiftVelocityData {
+    KlyPipeline pipeline;
+    ShiftVelocityPush push;
+    KlyRgTexture from_depth, to_depth, to_velocity;
+    KlyRgBuffer view;
+} ShiftVelocityData;
+
+static void exec_shift_velocity(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
+    const ShiftVelocityData *d = data;
+    KlyRhi *rhi = kly_rg_rhi(ctx);
+    ShiftVelocityPush pc = d->push;
+    pc.from_depth = d->from_depth.id ? kly_rhi_texture_bindless(rhi, kly_rg_get_texture(ctx, d->from_depth)) : KLY_BINDLESS_NONE;
+    pc.to_depth = d->to_depth.id ? kly_rhi_texture_bindless(rhi, kly_rg_get_texture(ctx, d->to_depth)) : KLY_BINDLESS_NONE;
+    pc.to_velocity = d->to_velocity.id ? kly_rhi_texture_bindless(rhi, kly_rg_get_texture(ctx, d->to_velocity)) : KLY_BINDLESS_NONE;
+    pc.view = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->view));
+    kly_cmd_bind_pipeline(cmd, d->pipeline);
+    kly_cmd_push_constants(cmd, &pc, sizeof pc, 0);
+    kly_cmd_draw(cmd, 3, 1, 0, 0);
+}
+
+KlyRgTexture kly_render_add_shift_velocity(KlyRenderGraph *g, KlyRenderer *r, const KlyShiftComposite *c) {
+    const KlyRgTextureDesc *fd = kly_rg_texture_desc(g, c->from_color);
+    if (!fd || !c->view_constants.id) return (KlyRgTexture){ 0 };
+    uint32_t w = fd->width, h = fd->height;
+    fd = NULL;
+    /* custom composites move like the cross-fade */
+    KlyShiftEffect e = c->custom && kly_renderer_has_shift_shader(r, c->custom) ? KLY_SHIFT_CROSSFADE : c->effect;
+    ShiftVelocityData d = { .pipeline = r->shift_velocity,
+                            .push = { .effect = (uint32_t)e, .t = c->t, .center = { c->center.x, c->center.y }, .width = w,
+                                      .height = h },
+                            .from_depth = c->from_depth, .to_depth = c->to_depth, .to_velocity = c->to_velocity,
+                            .view = c->view_constants };
+    KlyRgTexture out = kly_rg_texture(g, "shift velocity", &(KlyRgTextureDesc){ .format = RENDER_VELOCITY_FORMAT, .width = w,
+                                                                               .height = h });
+    KlyRgPass p = kly_rg_add_pass(g, "shift velocity", KLY_QUEUE_GRAPHICS, exec_shift_velocity, &d, sizeof d);
+    if (c->from_depth.id) kly_rg_use_texture(g, p, c->from_depth, KLY_RHI_ACCESS_SHADER_READ);
+    if (c->to_depth.id) kly_rg_use_texture(g, p, c->to_depth, KLY_RHI_ACCESS_SHADER_READ);
+    if (c->to_velocity.id) kly_rg_use_texture(g, p, c->to_velocity, KLY_RHI_ACCESS_SHADER_READ);
+    kly_rg_use_buffer(g, p, c->view_constants, KLY_RHI_ACCESS_SHADER_READ);
     kly_rg_color(g, p, 0, out, KLY_LOAD_DONT_CARE, NULL);
     return out;
 }
@@ -1757,18 +1832,26 @@ bool kly_renderer_shift_shader(KlyRenderer *r, const char *name, const uint32_t 
     KlyPipeline p = kly_rhi_graphics_pipeline_create(r->rhi, &(KlyGraphicsPipelineDesc){
         .vs = kly_shader_embedded("shift.vs_fullscreen"), .fs = { spirv, size, NULL } /* slangc names the entry point main */,
         .color_count = 1, .color_formats = { r->color_format }, .name = name });
-    if (!p.id) {
+    /* and for linear views (temporal upscaling) */
+    KlyPipeline hp = p.id ? kly_rhi_graphics_pipeline_create(r->rhi, &(KlyGraphicsPipelineDesc){
+                                .vs = kly_shader_embedded("shift.vs_fullscreen"), .fs = { spirv, size, NULL },
+                                .color_count = 1, .color_formats = { RENDER_HDR_FORMAT }, .name = name })
+                          : (KlyPipeline){ 0 };
+    if (!p.id || !hp.id) {
         kly_log_error("render: shift composite \"%s\": pipeline creation failed", name);
+        kly_rhi_pipeline_destroy(r->rhi, p);
         return false;
     }
     uint64_t h = kly_hash_str(kly_str(name));
     kly_vec_foreach(RenderShiftShader, s, &r->shift_shaders) {
         if (s->name_hash != h) continue;
         kly_rhi_pipeline_destroy(r->rhi, s->pipeline); /* deferred: frames in flight keep it */
+        kly_rhi_pipeline_destroy(r->rhi, s->hdr);
         s->pipeline = p;
+        s->hdr = hp;
         return true;
     }
-    kly_vec_push(&r->shift_shaders, ((RenderShiftShader){ h, p }));
+    kly_vec_push(&r->shift_shaders, ((RenderShiftShader){ h, p, hp }));
     return true;
 }
 

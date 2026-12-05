@@ -242,10 +242,30 @@ In the game the same rules apply around the player:
 - Zones are loaded at fixed moments, the same in every run, so the game
   plays out the same however fast the disk is.
 
+How far ahead the game looks, how far LOD zones reach, how many zones
+load at once and how much memory each tier may use are in **Project
+Settings > Streaming**.
+
 Where a new game starts is the **Start zone** in **Project Settings**:
 pick a zone there, or go to a zone and press **Use active zone**. **Play
 from here** starts the game in the active zone, which is the quickest way
 to try a world you are building.
+
+## Zones of several cells
+
+A zone can span several cells (a great hall bigger than one cell). On the
+**Zone Map**, turn on **Edit cells** (the grid button): click a free cell
+next to the active zone to add it, or one of its cells to take it out (it
+must be empty and leave the zone in one piece); Shift+click a neighbouring
+zone to merge it into the active one. Its entities and foliage move with
+it, and its location ID stays an alias, so references to it keep working.
+
+To split a zone, turn on **Split** (the scissors), click the cells to split
+off, and press **Split off** in **Zone Settings**. The new zone is named
+after its lowest cell; the cell that names the zone's own ID stays.
+**Merge into this zone** in Zone Settings merges a neighbour too. Each is
+one undo step, and the next save writes the zones and deletes the file of
+a zone that went away.
 
 ## Troubleshooting
 
@@ -257,14 +277,6 @@ to try a world you are building.
 | *"NAME" belongs to zone ... Entities from other zones are locked.* | Press **Make this zone active**, or double-click its cell on the Zone Map. |
 | *Placement blocked at the ... face* | Make the neighbouring zone active to place things further out. |
 | *The active cell has no zone yet: create it first* | Press **Create zone** in Zone Settings before using it as the start zone. |
-
-:::note
-**Zones of several cells.** The editor makes one-cell zones. Giving a zone
-more cells (a great hall bigger than one cell) or merging two zones can't
-be done in the editor yet: it means editing the world file by hand with
-the project closed (the `zone` node in [File formats](reference/formats)).
-A one-cell zone with generous overlaps covers most needs.
-:::
 
 ## Next
 

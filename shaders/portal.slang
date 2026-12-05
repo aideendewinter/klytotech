@@ -11,10 +11,10 @@ struct CompositePush {
     uint box;           // 0 = quad (6 indices), 1 = open box (30 indices)
     uint texture;       // portal target, 0xffffffff = fallback colour
     uint sampler;
-    uint pad0;
+    uint depth;         // fs_velocity: the portal view's depth (R32F copy)
     float2 origin;      // pixel origin of the portal rectangle in this target
     float2 uv_scale;    // resolution scale / portal target size
-    uint pad1, pad2;
+    float2 screen;      // fs_velocity: the target's size in pixels
     float4 color;       // fallback colour
 };
 [[vk::push_constant]] ConstantBuffer<CompositePush> pc;
@@ -47,8 +47,31 @@ float4 fs_composite(VsOut i) : SV_Target {
     return tex(pc.texture).SampleLevel(smp(pc.sampler), uv, 0);
 }
 
+// The motion seen through a portal (temporal upscaling): the portal view's
+// depth under this pixel, through the matrix after the surface's corners
+// (its NDC and depth to the main camera's last-frame clip space), against
+// this pixel's NDC; previous - current, as the views' motion vectors.
+[shader("fragment")]
+float4 fs_velocity(VsOut i) : SV_Target {
+    float2 tpx = (i.pos.xy - pc.origin) * pc.uv_scale; // uv in the target
+    uint2 size;
+    tex(pc.depth).GetDimensions(size.x, size.y);
+    float2 vpx = tpx * float2(size);                  // pixel position in the portal view
+    float d = tex(pc.depth).Load(int3(clamp(int2(vpx), int2(0, 0), int2(size) - 1), 0)).r;
+    RWByteAddressBuffer b = buf(pc.verts);
+    uint m = (pc.first + 8) * 16;
+    float4x4 cols = float4x4(asfloat(b.Load4(m)), asfloat(b.Load4(m + 16)), asfloat(b.Load4(m + 32)), asfloat(b.Load4(m + 48)));
+    float2 ndc_view = vpx / float2(size) * 2.0 - 1.0;
+    float4 p = float4(ndc_view, d, 1.0);
+    float4 prev = cols[0] * p.x + cols[1] * p.y + cols[2] * p.z + cols[3];
+    float2 ndc = i.pos.xy / pc.screen * 2.0 - 1.0;
+    if (prev.w <= 1e-6) return float4(0, 0, 0, 0);
+    return float4(prev.xy / prev.w - ndc, 0, 0);
+}
+
 struct BlitPush {
     uint src;
+    uint depth;
 };
 [[vk::push_constant]] ConstantBuffer<BlitPush> bp;
 
@@ -63,4 +86,18 @@ VsOut vs_blit(uint vid: SV_VulkanVertexID) {
 [shader("fragment")]
 float4 fs_blit(VsOut i) : SV_Target {
     return tex(bp.src).Load(int3(int2(i.pos.xy), 0));
+}
+
+// Linear portal views with motion: the image and its depth (R32F).
+struct BlitOut {
+    float4 color : SV_Target0;
+    float4 depth : SV_Target1;
+};
+
+[shader("fragment")]
+BlitOut fs_blit_depth(VsOut i) {
+    BlitOut o;
+    o.color = tex(bp.src).Load(int3(int2(i.pos.xy), 0));
+    o.depth = float4(tex(bp.depth).Load(int3(int2(i.pos.xy), 0)).r, 0, 0, 0);
+    return o;
 }

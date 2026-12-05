@@ -31,7 +31,7 @@ typedef struct RtFoliageMesh {
     const KlyTerrain *terrain;
     uint32_t type;
     uint64_t key;
-    uint64_t tex_keys[KLY_FOLIAGE_MESH_SLOTS];
+    uint64_t tex_keys[KLY_FOLIAGE_MESH_SLOTS * 4]; /* per slot: base colour, normal, metal-roughness, emission */
 } RtFoliageMesh;
 
 /* A terrain layer's shader-graph material, resolved for drawing. */
@@ -65,6 +65,7 @@ struct RtRender {
     uint64_t readback_size;
     /* main camera history */
     KlyViewHistory *history;
+    KlyProbeSystem *probes;   /* the camera's world's light probes */
     KlyDVec3 prev_camera;
     KlyWorld *prev_world;
     bool have_prev_camera;
@@ -83,6 +84,8 @@ struct RtRender {
     bool wait_next;          /* rt_render_wait_resident: the next frame waits for its own uploads */
     KlyAssetDb *assets;      /* grading LUTs are image assets */
     KlyMap luts;             /* image GUID -> (cells per side << 32 | bindless LUT) + 1 */
+    KlyMap moon_textures;    /* image GUID -> bindless + 1 (texture keys in moon_texture_keys) */
+    KlyVec(uint64_t) moon_texture_keys;
     KlyVec(void *) frame_allocs; /* what the frame's views point at, freed at the next */
     KlyEnvironmentDesc default_env; /* for a world without a collected environment */
     KlySkyModel default_sky;
@@ -224,6 +227,57 @@ static void view_lights(RtRender *r, KlyRenderView *v, const RtFrame *f, const K
     v->light_count = n;
 }
 
+/* A moon's albedo texture (an image asset), NONE without. */
+static uint32_t moon_texture(RtRender *r, uint64_t guid) {
+    if (!guid || !r->scene) return KLY_BINDLESS_NONE;
+    uint64_t at = kly_map_get_or(&r->moon_textures, guid, 0);
+    if (!at) {
+        uint64_t key = 0;
+        uint32_t idx = kly_scene_assets_texture(r->scene, r->renderer, guid, false, &key);
+        if (key) {
+            kly_vec_push(&r->moon_texture_keys, key);
+            kly_renderer_texture_set_need_floor(r->renderer, key, 1024.0f); /* no zone draws it */
+        }
+        if (idx == KLY_BINDLESS_NONE) kly_log_warn("runtime: moon texture %016llx can't be loaded", (unsigned long long)guid);
+        at = (uint64_t)idx + 1;
+        kly_map_set(&r->moon_textures, guid, at);
+    }
+    return (uint32_t)(at - 1);
+}
+
+/* A celestial sky seen from `cam`: the sky model, bodies and lights of the
+ * world's suns and moons at the frame's tick. */
+static void celestial_view(RtRender *r, KlyRenderView *v, const RtFrame *f, const KlyEnvironmentDesc *d, KlyDVec3 cam) {
+    const KlyCelestialDesc *cd = &d->celestial;
+    double whole = floor(f->tick);
+    double rate = cd->rate > 0 ? (double)cd->rate : 1.0;
+    double t = kly_celestial_time(cd, (uint64_t)KLY_MAX(whole, 0.0), f->tick_seconds) + (f->tick - whole) * f->tick_seconds * rate;
+    KlyCelestialState *st = kly_alloc(sizeof *st);
+    kly_celestial_eval(cd, t, cam, st);
+    KlySkyModel *model = frame_alloc(r, sizeof *model);
+    KlySkyCelestial *cel = frame_alloc(r, sizeof *cel);
+    KlyRenderSun *suns = frame_alloc(r, sizeof(KlyRenderSun) * KLY_RENDER_MAX_SUNS);
+    v->sun_count = kly_sky_celestial(&d->sky, cd, st, model, cel, &v->sun_direction, &v->sun_color, suns);
+    v->suns = suns;
+    v->sky = model;
+    v->celestial = cel;
+    /* moons' textures and shapes */
+    for (uint32_t i = 0; i < cel->body_count; ++i) {
+        KlySkyBody *b = &cel->bodies[i];
+        if (b->kind != KLY_SKY_BODY_MOON) continue;
+        /* bodies keep the state's order: find the moon by direction */
+        for (uint32_t k = st->sun_count; k < st->body_count; ++k) {
+            const KlyCelestialBody *cb = &st->bodies[k];
+            if (cb->index >= cd->moon_count || kly_v3_dot(cb->direction, b->direction) < 0.999999f || cb->seed != b->seed) continue;
+            const KlyCelestialMoon *m = &cd->moons[cb->index];
+            b->texture = moon_texture(r, m->texture);
+            b->shape = kly_sky_moon_shape(r->renderer, r->assets, m);
+            break;
+        }
+    }
+    kly_free(st);
+}
+
 /* Sky, sun, ambient, fog, exposure, grade, lights and the settings' view
  * flags (auto exposure) of a view into world `w` from a camera at `cam`
  * (absolute): the world's environment (runtime_frame.c). */
@@ -241,6 +295,13 @@ static void environment(RtRender *r, KlyRenderView *v, const RtFrame *f, const K
     v->sky = sky;
     v->sun_direction = sky->sun_direction;
     v->sun_color = sky->sun_radiance;
+    v->suns = NULL;
+    v->sun_count = 0;
+    v->celestial = NULL;
+    if (d->celestial.enabled && r->renderer) {
+        celestial_view(r, v, f, d, cam);
+        sky = v->sky;
+    }
     v->ambient = kly_sky_ambient(sky, kly_v3(0, 1, 0));
     v->ground_ambient = kly_sky_ambient(sky, kly_v3(0, -1, 0));
     v->fog = d->fog;
@@ -424,7 +485,7 @@ static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookConte
 }
 
 static void foliage_mesh_release(RtRender *r, RtFoliageMesh *m) {
-    for (uint32_t k = 0; k < KLY_FOLIAGE_MESH_SLOTS; ++k)
+    for (uint32_t k = 0; k < KLY_FOLIAGE_MESH_SLOTS * 4; ++k)
         if (m->tex_keys[k]) kly_renderer_texture_release(r->renderer, m->tex_keys[k]);
     memset(m->tex_keys, 0, sizeof m->tex_keys);
 }
@@ -434,30 +495,38 @@ typedef KlyVec(KlyVec2) RtV2Vec;
 typedef KlyVec(uint8_t) RtU8Vec;
 typedef KlyVec(uint32_t) RtU32Vec;
 
+/* The materials met so far, a slot each (shared by every variant and level). */
+typedef struct FoliageMats {
+    int32_t mats[KLY_FOLIAGE_MESH_SLOTS];
+    uint32_t count;
+} FoliageMats;
+
+/* One variant's level of a foliage model, collected. */
 typedef struct FoliageModel {
     const KlyModelView *v;
+    FoliageMats *mt;
     RtV3Vec pos, nrm;
     RtV2Vec uv;
     RtU8Vec slot;
     RtU32Vec idx;
-    int32_t mats[KLY_FOLIAGE_MESH_SLOTS];
-    uint32_t mat_count;
 } FoliageModel;
 
 /* A mesh's submeshes placed by xf, each under the slot of its material
- * (the first four materials met get one each; any more share the last). */
+ * (the first KLY_FOLIAGE_MESH_SLOTS materials met get one each; any more
+ * share the last). */
 static void foliage_model_place(FoliageModel *fm, uint32_t mesh, KlyMat4 xf) {
     const KlyModelView *v = fm->v;
     const KlyCookedMesh *cm = &v->meshes[mesh];
     for (uint32_t si = 0; si < cm->submesh_count; ++si) {
         const KlyCookedSubmesh *sm = &v->submeshes[cm->first_submesh + si];
         if (sm->flags & KLY_SUBMESH_PORTAL) continue;
+        FoliageMats *mt = fm->mt;
         uint32_t slot = KLY_FOLIAGE_MESH_SLOTS;
-        for (uint32_t k = 0; k < fm->mat_count; ++k)
-            if (fm->mats[k] == sm->material) slot = k;
+        for (uint32_t k = 0; k < mt->count; ++k)
+            if (mt->mats[k] == sm->material) slot = k;
         if (slot == KLY_FOLIAGE_MESH_SLOTS) {
-            slot = fm->mat_count < KLY_FOLIAGE_MESH_SLOTS ? fm->mat_count++ : KLY_FOLIAGE_MESH_SLOTS - 1;
-            fm->mats[slot] = sm->material;
+            slot = mt->count < KLY_FOLIAGE_MESH_SLOTS ? mt->count++ : KLY_FOLIAGE_MESH_SLOTS - 1;
+            mt->mats[slot] = sm->material;
         }
         uint32_t base = fm->pos.len;
         for (uint32_t i = 0; i < sm->vertex_count; ++i) {
@@ -476,9 +545,20 @@ static void foliage_model_place(FoliageModel *fm, uint32_t mesh, KlyMat4 xf) {
     }
 }
 
-/* A foliage type's model (main thread): the cooked model's meshes placed
- * by its nodes, simplified into levels of detail, its materials' base
- * colours and colour textures. False when the model can't be read. */
+static void foliage_model_free(FoliageModel *fm) {
+    kly_vec_free(&fm->pos);
+    kly_vec_free(&fm->nrm);
+    kly_vec_free(&fm->uv);
+    kly_vec_free(&fm->slot);
+    kly_vec_free(&fm->idx);
+}
+
+/* A foliage type's model (main thread): its variants (top-level nodes
+ * named "variant...", else the whole model), each variant's meshes placed
+ * by its nodes, its levels of detail authored (nodes named "..._LOD1",
+ * "..._LOD2") or else simplified, its materials (base colour, normal,
+ * metal-roughness and emission, kly_cooked_foliage_variants). False when
+ * the model can't be read. */
 static bool foliage_mesh_build(RtRender *r, const KlyTerrain *t, uint32_t type, uint64_t model, uint64_t key, RtFoliageMesh *out) {
     KlyMappedFile f;
     if (!r->assets || !kly_assets_map(r->assets, model, &f)) return false;
@@ -487,60 +567,102 @@ static bool foliage_mesh_build(RtRender *r, const KlyTerrain *t, uint32_t type, 
         kly_cooked_unmap(&f);
         return false;
     }
-    FoliageModel fm = { .v = &v };
-    bool any = false;
-    for (uint32_t n = 0; n < v.node_count; ++n)
-        if (v.nodes[n].mesh >= 0 && (uint32_t)v.nodes[n].mesh < v.mesh_count) {
-            foliage_model_place(&fm, (uint32_t)v.nodes[n].mesh, kly_cooked_node_world(&v, (int32_t)n));
-            any = true;
+    int32_t roots[KLY_FOLIAGE_VARIANTS];
+    uint32_t nvar = kly_cooked_foliage_variants(&v, roots, KLY_FOLIAGE_VARIANTS);
+    bool whole = nvar == 0;
+    if (whole) nvar = 1;
+    FoliageMats mt = { .count = 0 };
+    FoliageModel fms[KLY_FOLIAGE_VARIANTS][KLY_FOLIAGE_LODS];
+    memset(fms, 0, sizeof fms);
+    RtU32Vec simp[KLY_FOLIAGE_VARIANTS][KLY_FOLIAGE_LODS];
+    memset(simp, 0, sizeof simp);
+    KlyFoliageMesh desc = { .key = key, .variant_count = nvar };
+    for (uint32_t vi = 0; vi < nvar; ++vi) {
+        for (uint32_t l = 0; l < KLY_FOLIAGE_LODS; ++l) {
+            FoliageModel *fm = &fms[vi][l];
+            fm->v = &v;
+            fm->mt = &mt;
+            for (uint32_t n = 0; n < v.node_count; ++n) {
+                if (v.nodes[n].mesh < 0 || (uint32_t)v.nodes[n].mesh >= v.mesh_count) continue;
+                if (!whole && !kly_cooked_node_under(&v, (int32_t)n, roots[vi])) continue;
+                if (kly_cooked_node_lod(&v, (int32_t)n) != l) continue;
+                /* a variant's nodes relative to its root: every variant stands at the origin */
+                KlyMat4 xf = kly_cooked_node_world(&v, (int32_t)n);
+                if (!whole) {
+                    KlyMat4 rw = kly_cooked_node_world(&v, roots[vi]);
+                    xf = kly_mat4_mul(kly_mat4_translate(kly_v3(-rw.m[12], -rw.m[13], -rw.m[14])), xf);
+                }
+                foliage_model_place(fm, (uint32_t)v.nodes[n].mesh, xf);
+            }
+            if (whole && l == 0 && !fm->idx.len) /* no nodes: the meshes as they are */
+                for (uint32_t m = 0; m < v.mesh_count; ++m) foliage_model_place(fm, m, kly_mat4_identity());
         }
-    if (!any)
-        for (uint32_t m = 0; m < v.mesh_count; ++m) foliage_model_place(&fm, m, kly_mat4_identity());
-    KlyFoliageMesh desc = { .key = key };
-    RtU32Vec lods[KLY_FOLIAGE_LODS] = { { 0 } };
-    if (fm.idx.len) {
-        desc.lods[0] = (KlyFoliageMeshLod){ fm.pos.data, fm.nrm.data, fm.uv.data, fm.slot.data, fm.pos.len, fm.idx.data, fm.idx.len };
-        desc.lod_count = 1;
+        FoliageModel *l0 = &fms[vi][0];
+        KlyFoliageMeshLod *dl = vi ? desc.more[vi - 1].lods : desc.lods;
+        uint32_t *dn = vi ? &desc.more[vi - 1].lod_count : &desc.lod_count;
+        if (!l0->idx.len) continue;
+        dl[0] = (KlyFoliageMeshLod){ l0->pos.data, l0->nrm.data, l0->uv.data, l0->slot.data, l0->pos.len, l0->idx.data, l0->idx.len };
+        *dn = 1;
+        bool authored = fms[vi][1].idx.len > 0;
+        if (authored) { /* the model's own levels, in order while they last */
+            for (uint32_t l = 1; l < KLY_FOLIAGE_LODS && fms[vi][l].idx.len; ++l) {
+                FoliageModel *fl = &fms[vi][l];
+                dl[l] = (KlyFoliageMeshLod){ fl->pos.data, fl->nrm.data, fl->uv.data, fl->slot.data, fl->pos.len, fl->idx.data, fl->idx.len };
+                *dn = l + 1;
+            }
+            continue;
+        }
         /* simplified levels: about a half and a sixth of the triangles */
         static const uint32_t div[KLY_FOLIAGE_LODS] = { 1, 2, 6 };
-        uint32_t prev = fm.idx.len;
+        uint32_t prev = l0->idx.len;
         for (uint32_t l = 1; l < KLY_FOLIAGE_LODS; ++l) {
-            kly_vec_resize(&lods[l], fm.idx.len);
-            uint32_t n = kly_mesh_simplify(fm.pos.data, fm.pos.len, fm.idx.data, fm.idx.len, fm.idx.len / div[l] / 3 * 3, l == 2,
-                                           lods[l].data);
+            kly_vec_resize(&simp[vi][l], l0->idx.len);
+            uint32_t n = kly_mesh_simplify(l0->pos.data, l0->pos.len, l0->idx.data, l0->idx.len, l0->idx.len / div[l] / 3 * 3, l == 2,
+                                           simp[vi][l].data);
             if (!n || n > prev * 85u / 100u) break;
-            desc.lods[l] = desc.lods[0];
-            desc.lods[l].indices = lods[l].data;
-            desc.lods[l].index_count = n;
-            desc.lod_count = l + 1;
+            dl[l] = dl[0];
+            dl[l].indices = simp[vi][l].data;
+            dl[l].index_count = n;
+            *dn = l + 1;
             prev = n;
         }
     }
-    desc.slot_count = KLY_MAX(fm.mat_count, 1u);
+    desc.slot_count = KLY_MAX(mt.count, 1u);
     for (uint32_t k = 0; k < desc.slot_count; ++k) {
-        desc.slots[k] = (KlyFoliageMeshSlot){ KLY_BINDLESS_NONE, kly_v4(1, 1, 1, 1) };
-        int32_t mi = k < fm.mat_count ? fm.mats[k] : -1;
+        KlyFoliageMeshSlot *sl = &desc.slots[k];
+        *sl = (KlyFoliageMeshSlot){ .texture = KLY_BINDLESS_NONE, .color = kly_v4(1, 1, 1, 1), .normal_texture = KLY_BINDLESS_NONE,
+                                    .metal_rough_texture = KLY_BINDLESS_NONE, .emissive_texture = KLY_BINDLESS_NONE };
+        int32_t mi = k < mt.count ? mt.mats[k] : -1;
         if (mi < 0 || (uint32_t)mi >= v.material_count) continue;
         const KlyCookedMaterial *cm = &v.materials[mi];
-        desc.slots[k].color = kly_v4(cm->base_color[0], cm->base_color[1], cm->base_color[2], cm->base_color[3]);
-        if (cm->base_color_tex.image_guid && r->scene) {
-            desc.slots[k].texture = kly_scene_assets_texture(r->scene, r->renderer, cm->base_color_tex.image_guid, false,
-                                                              &out->tex_keys[k]);
+        sl->color = kly_v4(cm->base_color[0], cm->base_color[1], cm->base_color[2], cm->base_color[3]);
+        sl->flags = KLY_FOLIAGE_SLOT_PBR;
+        sl->roughness = cm->roughness;
+        sl->metallic = cm->metallic;
+        sl->normal_scale = 1.0f;
+        sl->emissive = kly_v3(cm->emissive[0], cm->emissive[1], cm->emissive[2]);
+        if (!r->scene) continue;
+        const KlyCookedTexRef *refs[4] = { &cm->base_color_tex, &cm->normal_tex, &cm->metallic_roughness_tex, &cm->emissive_tex };
+        uint32_t *dst[4] = { &sl->texture, &sl->normal_texture, &sl->metal_rough_texture, &sl->emissive_texture };
+        static const bool linear[4] = { false, true, true, false };
+        for (int j = 0; j < 4; ++j) {
+            if (!refs[j]->image_guid) continue;
+            uint64_t *tk = &out->tex_keys[k * 4 + j];
+            *dst[j] = kly_scene_assets_texture(r->scene, r->renderer, refs[j]->image_guid, linear[j], tk);
             /* no zone draws it, so no view gives it a need: without one it
              * would stay at its smallest mips (a palette atlas, as packs'
              * low-poly models use, blurs into one colour there) */
-            if (out->tex_keys[k]) kly_renderer_texture_set_need_floor(r->renderer, out->tex_keys[k], 1024.0f);
+            if (*tk) kly_renderer_texture_set_need_floor(r->renderer, *tk, 1024.0f);
         }
     }
-    kly_terrain_renderer_set_foliage_mesh(r->terrain, t, type, &desc);
-    for (uint32_t l = 0; l < KLY_FOLIAGE_LODS; ++l) kly_vec_free(&lods[l]);
-    kly_vec_free(&fm.pos);
-    kly_vec_free(&fm.nrm);
-    kly_vec_free(&fm.uv);
-    kly_vec_free(&fm.slot);
-    kly_vec_free(&fm.idx);
+    if (desc.lod_count) kly_terrain_renderer_set_foliage_mesh(r->terrain, t, type, &desc);
+    for (uint32_t vi = 0; vi < KLY_FOLIAGE_VARIANTS; ++vi)
+        for (uint32_t l = 0; l < KLY_FOLIAGE_LODS; ++l) {
+            kly_vec_free(&simp[vi][l]);
+            foliage_model_free(&fms[vi][l]);
+        }
     kly_cooked_unmap(&f);
-    return true;
+    return desc.lod_count != 0;
 }
 
 /* Keeps the terrain renderer's foliage models in step with the settings
@@ -646,6 +768,7 @@ RtRender *rt_render_create(KlyAssetDb *assets, KlyWindow *window) {
      * what was loaded before them wait for it (kly_runtime_wait_resident) */
     kly_renderer_set_async_uploads(r->renderer, true);
     r->history = kly_view_history_create(r->renderer);
+    r->probes = kly_probe_system_create(r->renderer);
     r->skin = kly_skin_gpu_create(r->renderer);
     r->scene = kly_scene_assets_create(assets);
     r->ui = kly_ui_renderer_create(rhi);
@@ -663,9 +786,14 @@ void rt_render_destroy(RtRender *r) {
     kly_rg_destroy(r->graph);
     kly_portal_renderer_destroy(r->portals);
     if (r->renderer) kly_view_history_destroy(r->renderer, r->history);
+    kly_probe_system_destroy(r->probes);
     frame_allocs_free(r);
     kly_vec_free(&r->frame_allocs);
     kly_map_free(&r->luts); /* the renderer destroys the textures */
+    if (r->renderer)
+        kly_vec_foreach(uint64_t, k, &r->moon_texture_keys) kly_renderer_texture_release(r->renderer, *k);
+    kly_vec_free(&r->moon_texture_keys);
+    kly_map_free(&r->moon_textures);
     kly_vec_foreach(RtTerrainMat, m, &r->terrain_mats) terrain_mat_free(r, m);
     kly_vec_free(&r->terrain_mats);
     kly_vec_foreach(RtFoliageMesh, m, &r->foliage_meshes) foliage_mesh_release(r, m);
@@ -836,6 +964,49 @@ static void camera_motion(RtRender *r, const RtFrame *f, KlyRenderView *view) {
  * their composite, the world-shift composite while one blends, the game
  * UI, and a copy into the readback buffer (or into `target`, a texture in
  * TRANSFER_WRITE that stays there). */
+static int probe_near_cmp(const void *a, const void *b) {
+    float x = ((const float *)a)[0], y = ((const float *)b)[0];
+    if (x != y) return x < y ? -1 : 1;
+    return ((const float *)a)[1] < ((const float *)b)[1] ? -1 : 1;
+}
+
+/* The light probes of the camera's world, camera-relative: the nearest
+ * KLY_PROBE_MAX_GRIDS grids and KLY_PROBE_MAX_REFLECTIONS reflection probes. */
+static const KlyRenderProbes *frame_probes(RtRender *r, const RtFrame *f, KlyDVec3 cam) {
+    if (!r->probes) return NULL;
+    KlyProbeDesc *d = f->probe_count ? frame_alloc(r, sizeof(KlyProbeDesc) * f->probe_count) : NULL;
+    float (*near)[2] = f->probe_count ? frame_alloc(r, sizeof(float[2]) * f->probe_count) : NULL;
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < f->probe_count; ++i) {
+        const RtProbe *p = &f->probes[i];
+        if (p->world != f->world) continue;
+        double dx = p->pos.x - cam.x, dy = p->pos.y - cam.y, dz = p->pos.z - cam.z;
+        near[n][0] = (float)sqrt(dx * dx + dy * dy + dz * dz);
+        near[n][1] = (float)i;
+        n++;
+    }
+    if (n > 1) qsort(near, n, sizeof near[0], probe_near_cmp);
+    uint32_t count = 0, grids = 0, refls = 0;
+    for (uint32_t k = 0; k < n; ++k) {
+        const RtProbe *p = &f->probes[(uint32_t)near[k][1]];
+        bool grid = p->type == 0;
+        if (grid ? grids >= KLY_PROBE_MAX_GRIDS : refls >= KLY_PROBE_MAX_REFLECTIONS) continue;
+        grids += grid;
+        refls += !grid;
+        KlyVec3 size = p->size;
+        KlyProbeDesc *o = &d[count++];
+        *o = (KlyProbeDesc){ .id = p->guid, .kind = grid ? KLY_PROBE_GRID : KLY_PROBE_REFLECTION,
+                             .center = kly_v3((float)(p->pos.x - cam.x), (float)(p->pos.y - cam.y), (float)(p->pos.z - cam.z)),
+                             .half_extents = kly_v3(0.5f * size.x, 0.5f * size.y, 0.5f * size.z), .spacing = p->spacing };
+        /* moved or resized: captured again (millimetres) */
+        int64_t key[7] = { llround(p->pos.x * 1000.0), llround(p->pos.y * 1000.0), llround(p->pos.z * 1000.0),
+                           lrintf(size.x * 1000.0f), lrintf(size.y * 1000.0f), lrintf(size.z * 1000.0f),
+                           lrintf(p->spacing * 1000.0f) };
+        o->revision = (uint32_t)kly_hash_bytes(key, sizeof key, p->type);
+    }
+    return kly_probe_system_prepare(r->probes, r->graph, d, count);
+}
+
 static bool build_frame(RtRender *r, const RtFrame *f, KlyTexture target) {
     if (!f->width || !f->height || (!target.id && !ensure_readback(r, (uint64_t)f->width * f->height * 4))) return false;
     r->frame = f;
@@ -862,6 +1033,7 @@ static bool build_frame(RtRender *r, const RtFrame *f, KlyTexture target) {
     camera_motion(r, f, &view);
     environment(r, &view, f, f->world, view.camera_position);
     view.focus = f->focus;
+    view.probes = frame_probes(r, f, view.camera_position);
     view.cull_flags |= KLY_CULL_HIZ; /* two-phase occlusion with the main view's history */
     view.history = r->history;
     float morph_t = f->shifting ? KLY_CLAMP(f->blend.t, 0.0f, 1.0f) : 0.0f;
@@ -879,10 +1051,19 @@ static bool build_frame(RtRender *r, const RtFrame *f, KlyTexture target) {
     }
     KlyViewOutputs vo = kly_render_add_view(r->graph, r->renderer, &view, "main");
     r->main_shadows = vo.sun_shadows;
+    /* light probes: a few recaptured per frame from the main view's scene
+     * (the terrain hook's geometry is not in them) */
+    if (view.probes && (view.probes->grid_count || view.probes->reflection_count))
+        kly_probe_system_capture(r->probes, r->graph, &view, &r->main_shadows, kly_probe_lighting_hash(&view),
+                                 f->probe_budget);
     KlyRgTexture color = vo.color;
+    /* temporal upscaling: the composites' own motion (portals write theirs
+     * into the view's, a shift makes its own) */
+    KlyViewOutputs up = vo;
     if (r->portals && f->portal_count) {
         if (f->settings) kly_portal_renderer_apply_settings(r->portals, f->settings);
-        KlyPortalCamera cam = { f->world, f->camera_cell, f->camera_local, f->rot, f->proj, f->near_m, iw, ih };
+        KlyPortalCamera cam = { f->world, f->camera_cell, f->camera_local, f->rot, f->proj, f->near_m, iw, ih,
+                                vo.temporal ? vo.velocity : (KlyRgTexture){ 0 }, vo.prev_view_proj };
         color = kly_portal_render(r->graph, r->portals, f->portals, f->portal_count, &cam, vo.color, vo.depth);
     }
     if (f->shifting) {
@@ -890,17 +1071,20 @@ static bool build_frame(RtRender *r, const RtFrame *f, KlyTexture target) {
         KlyRenderView from_view = view;
         from_view.history = NULL;
         from_view.hook = NULL; /* the terrain belongs to the camera's world */
+        from_view.probes = NULL; /* so do the probes */
         from_view.cull_flags &= ~(uint32_t)KLY_CULL_HIZ;
         from_view.zone_count = scene_zones(r, f, f->blend.from, f->camera_cell, f->camera_local, morph_t, false);
         from_view.zones = r->scene_zones.data;
-        from_view.flags = 0;
+        from_view.flags = vo.linear ? (uint32_t)KLY_VIEW_LINEAR : 0u; /* composited with the main view's image */
         environment(r, &from_view, f, f->blend.from, view.camera_position);
         KlyViewOutputs from = kly_render_add_view(r->graph, r->renderer, &from_view, "shift_from");
         KlyViewOutputs to = vo;
         to.color = color;
-        color = kly_shift_render(r->graph, r->renderer, &f->blend, from, to, kly_v2(0.5f, 0.5f), f->shift_simplified);
+        KlyShiftComposite sc = kly_shift_composite_desc(&f->blend, from, to, kly_v2(0.5f, 0.5f), f->shift_simplified);
+        color = kly_render_add_shift_composite(r->graph, r->renderer, &sc);
+        if (vo.temporal) up.velocity = kly_render_add_shift_velocity(r->graph, r->renderer, &sc);
     }
-    color = kly_render_add_view_upscale(r->graph, r->renderer, color, &vo, r->history, f->width, f->height);
+    color = kly_render_add_view_upscale(r->graph, r->renderer, color, &up, r->history, f->width, f->height);
     KlyUiDraw ui = { 0 };
     if (f->ui && r->ui && f->ui(f->ui_user, r->ui, &ui)) kly_render_add_ui(r->graph, r->ui, &ui, 0, color, false);
     r->main_shadows = (KlyRenderSharedShadows){ 0 };

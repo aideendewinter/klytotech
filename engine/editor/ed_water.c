@@ -4,9 +4,9 @@
  *
  * Like the environment, every change writes the whole node back (the
  * viewport draws the ocean from it every frame) and a drag is one undo
- * step (the world's settings before it, ed_settings.c). "Preview time"
- * moves the viewport's waves and tide along without playing: the tide is
- * the celestial system's at its start plus that many hours. */
+ * step (the world's settings before it, ed_settings.c). The sky section's
+ * preview time (ed->vp.sky_preview, ed_celestial.c) moves the viewport's
+ * waves and tide along with the sky, without playing. */
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "kly/celestial.h"
@@ -76,8 +76,8 @@ void ed_world_read_water(KlyWorld *w, bool *has_wind, KlyWindDesc *wind, bool *h
     kly_world_read_unlock(w);
 }
 
-/* The tide at the ocean's measuring point, `seconds` after the celestial
- * system's start (0 without one, or with tides off). */
+/* The tide at the ocean's measuring point, `seconds` (celestial) after the
+ * celestial system's start (0 without one, or with tides off). */
 double ed_water_tide(KlyWorld *w, const KlyOceanDesc *ocean, double seconds) {
     if (!ocean->tides) return 0;
     kly_world_read_lock(w);
@@ -87,16 +87,28 @@ double ed_water_tide(KlyWorld *w, const KlyOceanDesc *ocean, double seconds) {
     if (cn) kly_celestial_read(cn, &cel);
     kly_world_read_unlock(w);
     if (!cn || !cel.enabled) return 0;
-    double dt = 1.0 / 60.0;
-    uint64_t ticks = (uint64_t)llround(seconds / dt);
     KlyTide tide;
-    kly_celestial_tide(&cel, kly_celestial_time(&cel, ticks, dt), kly_dv3(ocean->tide_x, 0, ocean->tide_z), &tide);
+    kly_celestial_tide(&cel, cel.start + seconds, kly_dv3(ocean->tide_x, 0, ocean->tide_z), &tide);
     return tide.height;
 }
 
 /* ---- the viewport's water (ed_viewport.c) ---- */
 
-double ed_water_preview_seconds(const KlyEditor *ed) { return ed->vp.water_hours * 3600.0; }
+/* Game seconds the sky's preview time is after the start (the waves' and
+ * the wind's clock): celestial seconds over the system's rate. */
+static double preview_game_seconds(const KlyEditor *ed, KlyWorld *w) {
+    double rate = 1.0;
+    kly_world_read_lock(w);
+    const KlyKdlNode *env = kly_kdl_child(&kly_world_extras(w)->root, "environment");
+    const KlyKdlNode *cn = env ? kly_kdl_child(env, "celestial") : NULL;
+    if (cn) {
+        KlyCelestialDesc cel;
+        kly_celestial_read(cn, &cel);
+        if (cel.rate > 0) rate = (double)cel.rate;
+    }
+    kly_world_read_unlock(w);
+    return ed->vp.sky_preview / rate;
+}
 
 bool ed_water_view(KlyEditor *ed, KlyWorld *w, KlyDVec3 camera, KlyWaterView *out, bool *has_wind_out, KlyVec3 *wind_out) {
     memset(out, 0, sizeof *out);
@@ -107,7 +119,7 @@ bool ed_water_view(KlyEditor *ed, KlyWorld *w, KlyDVec3 camera, KlyWaterView *ou
     KlyWindDesc wind;
     KlyOceanDesc ocean;
     ed_world_read_water(w, &has_wind, &wind, &has_ocean, &ocean);
-    double t = ed_water_preview_seconds(ed);
+    double t = preview_game_seconds(ed, w);
     if (wind_out && has_wind) *wind_out = kly_wind_at(&wind, t, camera.x, camera.z);
     if (has_wind_out) *has_wind_out = has_wind;
     out->camera = camera;
@@ -117,7 +129,7 @@ bool ed_water_view(KlyEditor *ed, KlyWorld *w, KlyDVec3 camera, KlyWaterView *ou
     if (ocean.enabled) {
         kly_ocean_waves(&ocean, &wind, &out->waves);
         out->ocean_look = ocean.look;
-        out->ocean_level = ocean.level + ed_water_tide(w, &ocean, t);
+        out->ocean_level = ocean.level + ed_water_tide(w, &ocean, ed->vp.sky_preview);
     }
     return out->ocean;
 }
@@ -213,14 +225,10 @@ void ed_water_sections(KlyEditor *ed, KlyWorld *w) {
             KlyWaveSet ws;
             kly_ocean_waves(&ocean, &wind, &ws);
             char line[160];
-            double t = ed_water_preview_seconds(ed);
-            double tide = ed_water_tide(w, &ocean, t);
+            double tide = ed_water_tide(w, &ocean, ed->vp.sky_preview);
             snprintf(line, sizeof line, "Waves %.2f m high (significant), crests up to %.2f m; tide %+.2f m at the preview time",
                      ws.height, ws.max_height, tide);
             kui_text_dim("%s", line);
-            double hours = ed->vp.water_hours;
-            if (kui_prop_float("Preview time", &hours, 0.01, 0.0, 24.0 * 30.0, "h")) ed->vp.water_hours = hours;
-            ed_kui_anchor("Preview time");
             if (kui_button("Remove ocean")) {
                 if (!ed_world_edit_active(ed)) ed_world_edit_begin(ed, w);
                 ed_world_put_ocean(w, NULL);

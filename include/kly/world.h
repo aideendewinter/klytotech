@@ -138,6 +138,28 @@ typedef struct KlyProjectContent {
 void kly_project_set_content(KlyProject *p, KlyProjectContent c);
 KlyProjectContent kly_project_content(const KlyProject *p);
 
+/* How the game streams its zones (`streaming prediction=1.5 ...` in
+ * project.kproj, written only with values that differ from the engine's
+ * defaults). Zero means the engine's default for each field
+ * (KlyStreamDesc): 2 s of look-ahead, 2048 m of LOD distance, 1 m of HLOD
+ * error at level 0, 2 px of screen error, a 0.25 s cross-fade, 4 loads in
+ * flight, no byte budgets. A negative prediction turns look-ahead off and a
+ * negative fade makes transitions instant. */
+typedef struct KlyProjectStreaming {
+    float prediction_s;
+    float view_distance_m;
+    float hlod_error_m;
+    float sse_threshold_px;
+    float fade_s;
+    uint32_t max_inflight;
+    uint32_t budget_full_mb, budget_prefetch_mb, budget_lod_mb; /* MiB per tier, 0 = unlimited */
+} KlyProjectStreaming;
+/* False (nothing changed) when a value is out of range: prediction up to
+ * 30 s, distances up to 1e6 m, error 0.01..1000 m, 0.1..100 px, fade up to
+ * 10 s, up to 64 loads, budgets up to 1 TiB. */
+bool kly_project_set_streaming(KlyProject *p, const KlyProjectStreaming *s);
+KlyProjectStreaming kly_project_streaming(const KlyProject *p);
+
 /* Start zone (the editor's initial active zone). 0 = none. */
 void kly_project_set_start_zone(KlyProject *p, KlyZoneKey zone);
 KlyZoneKey kly_project_start_zone(const KlyProject *p);
@@ -263,6 +285,26 @@ void kly_project_set_merge_hook(KlyProject *p, KlyZoneMergeFn fn, void *user);
  * aliases of the survivor; its authored and portal edges move over, with
  * the survivor's own taking precedence. */
 bool kly_world_zone_merge(KlyWorld *w, KlyZoneKey survivor, KlyZoneKey absorbed);
+/* Moves `cells` out of the zone into a new zone (both parts non-empty and
+ * face-connected). The new zone's anchor is its lowest cell, so the cell
+ * that names the zone's own ID can't move; when that location ID is an
+ * alias of the zone (a zone merged into it), the alias is released and
+ * the new zone takes the ID back. Zone-local data (entities, foliage) is
+ * the caller's to move. */
+bool kly_world_zone_split(KlyWorld *w, KlyZoneKey zone, const KlyIVec3 *cells, uint32_t count, const char *display_name,
+                          KlyZoneKey *out_key);
+
+/* Copies of zone records (cells, aliases, name, overlaps, edges, generator
+ * state, kept sections, place in the creation order) to put back with
+ * kly_world_zones_restore: the undo of cell edits, merges and splits. */
+typedef struct KlyZoneSnapshot KlyZoneSnapshot;
+KlyZoneSnapshot *kly_world_zones_snapshot(KlyWorld *w, const KlyZoneKey *zones, uint32_t count);
+/* Destroys the zones in `drop` (made since the snapshot; move their
+ * entities out first: their zone entities are deleted), then puts every
+ * zone of the snapshot back as it was, making again the ones that no
+ * longer exist (with their zone entity when an ECS is bound). */
+void kly_world_zones_restore(KlyWorld *w, const KlyZoneSnapshot *s, const KlyZoneKey *drop, uint32_t drop_count);
+void kly_zone_snapshot_free(KlyZoneSnapshot *s);
 
 uint32_t kly_world_zone_count(const KlyWorld *w);
 KlyZoneKey kly_world_zone_at(const KlyWorld *w, uint32_t i); /* creation order */

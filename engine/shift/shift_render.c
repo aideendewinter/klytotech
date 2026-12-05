@@ -25,6 +25,8 @@ KlyShiftComposite kly_shift_composite_desc(const KlyShiftBlend *b, KlyViewOutput
     const char *custom = !simplified && b->composite == KLY_FX_CUSTOM && b->shader && b->shader[0] ? b->shader : NULL;
     KlyShiftComposite c = { from.color, from.depth, to.color, to.depth, b->t, e, center_uv,
                             { b->params[0], b->params[1], b->params[2], b->params[3] }, custom };
+    c.to_velocity = to.velocity;
+    c.view_constants = to.view_constants;
     /* each world's post, scaled by the blend: the source's by 1 - t, the
      * destination's by t (simplified: none) */
     if (!simplified && (b->from_post || b->to_post)) {

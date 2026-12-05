@@ -16,6 +16,11 @@
 
 #include "kly/log.h"
 #include "kly/procgen.h"
+
+/* The painterly textures' seed and the foliage cards' size (the renderer
+ * and HLOD bakes paint the same ones). */
+#define TERRAIN_TEX_SEED 0x5eedu
+#define TERRAIN_FOLIAGE_TEX_SIZE 128u
 #include "kly/terrain.h"
 #include "kly/thread.h"
 

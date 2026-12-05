@@ -46,6 +46,13 @@
  * panel's preview renders a sphere, plane or cube with the graph's shader
  * and default parameters through the same FULL path.
  *
+ * Portals. Linked portals of the active world's loaded zones (the scene's
+ * surfaces, ed_portal_surfaces) are drawn by the runtime's portal renderer
+ * (kly/portal_render.h): the same planning, budgets, oblique views and
+ * composite, each view showing the zones the viewport drew this frame
+ * from the virtual camera, lit like the viewport. A portal into another
+ * world shows the fallback colour (the editor loads one world).
+ *
  * Thumbnails (Assets panel): a model is rendered on its own through the
  * same FULL path into a small view; an image is uploaded through the
  * renderer's texture cache. ed_gpu.c copies either into the tile. Their
@@ -57,9 +64,11 @@
 #include "kly/character.h"
 #include "kly/log.h"
 #include "kly/material.h"
+#include "kly/portal_render.h"
 #include "kly/render.h"
 #include "kly/render_assets.h"
 #include "kly/terrain_render.h"
+#include "kly/world.h"
 #include "kly/water_render.h"
 
 #include <math.h>
@@ -129,12 +138,25 @@ typedef struct EdLut {
     bool dead;           /* replaced by a newer cook */
 } EdLut;
 
+/* A zone drawn this frame, its origin relative to the active zone. */
+typedef struct DrawnZone {
+    KlyRenderZone *zone;
+    KlyVec3 offset;
+} DrawnZone;
+
 struct EdSceneGpu {
     /* the active world's environment as last read, and its sky model */
     KlyEnvironmentDesc env;
     KlySkyModel sky;
     KlyRenderGrade grade;
     bool have_env;
+    /* a celestial sky (env.celestial enabled): its bodies and lights now */
+    KlySkyCelestial cel;
+    KlyRenderSun suns[KLY_RENDER_MAX_SUNS];
+    uint32_t sun_count;
+    bool celestial;
+    KlyVec3 sun_direction, sun_color;
+    KlyVec(struct EdMoonTex { uint64_t guid; uint64_t key; uint32_t index; }) moon_textures;
     /* grading LUTs loaded from image assets, like the runtime's; replaced
      * ones are destroyed with the asset library */
     KlyVec(EdLut) luts;
@@ -143,6 +165,8 @@ struct EdSceneGpu {
     KlyRhi *rhi;
     KlyRenderer *renderer;
     KlyViewHistory *history;
+    KlyProbeSystem *probes;   /* the scene's light probes */
+    KlyVec(KlyProbeDesc) view_probes;
     KlyTerrainRenderer *terrain;
     KlyWaterRenderer *water;
     KlyVec(CachedZone) zones;
@@ -188,6 +212,13 @@ struct EdSceneGpu {
     float preview_time;
     bool wait_next; /* ed_scene_gpu_wait_resident: the next frame waits for its uploads */
     KlyVec(EdTerrainMat) terrain_mats;
+    /* portal views: the renderer, this frame's zones and main view */
+    KlyPortalRenderer *portals;
+    KlyVec(DrawnZone) drawn;
+    KlyVec(KlyViewZone) portal_zones;
+    KlyVec(KlyRenderLight) portal_lights;
+    const EdScene *portal_scene;
+    const KlyRenderView *portal_main;
     /* unit cube centred on the origin */
     KlyVec3 pos[24], nrm[24];
     KlyVec2 uv[24];
@@ -213,16 +244,48 @@ static void make_cube(EdSceneGpu *s) {
     }
 }
 
+/* A portal view's scene: the zones drawn this frame around the virtual
+ * camera, lit like the viewport (runtime_render.c's portal_scene). */
+static bool portal_scene(void *user, const KlyPortalSceneRequest *req, KlyRenderView *view) {
+    EdSceneGpu *s = user;
+    const EdScene *scene = s->portal_scene;
+    if (!scene || !s->portal_main || req->world != scene->world) return false;
+    KlyIVec3 cs = kly_world_cell_size(scene->world);
+    KlyVec3 cam = kly_v3_add(kly_portal_rebase(cs, req->camera_cell, scene->anchor), req->camera_local);
+    *view = *s->portal_main;
+    view->history = NULL;
+    view->hook = NULL; /* the terrain draws in the viewport only */
+    view->cull_flags &= ~(uint32_t)KLY_CULL_HIZ;
+    view->camera_motion = kly_v3(0, 0, 0);
+    if (req->reduced) view->flags |= KLY_VIEW_REDUCED;
+    kly_vec_clear(&s->portal_zones);
+    kly_vec_foreach(DrawnZone, d, &s->drawn) kly_vec_push(&s->portal_zones, ((KlyViewZone){ d->zone, kly_v3_sub(d->offset, cam) }));
+    view->zones = s->portal_zones.data;
+    view->zone_count = s->portal_zones.len;
+    kly_vec_clear(&s->portal_lights);
+    for (uint32_t i = 0; i < scene->lights.len && s->portal_lights.len < 64; i++) {
+        KlyRenderLight l = scene->lights.data[i].light;
+        if (kly_v3_dist(l.position, cam) - l.range > 250.0f) continue;
+        l.position = kly_v3_sub(l.position, cam);
+        kly_vec_push(&s->portal_lights, l);
+    }
+    view->lights = s->portal_lights.data;
+    view->light_count = s->portal_lights.len;
+    return true;
+}
+
 EdSceneGpu *ed_scene_gpu_create(KlyRhi *rhi) {
     EdSceneGpu *s = KLY_NEW(EdSceneGpu);
     s->rhi = rhi;
     s->renderer = kly_renderer_create(rhi, NULL);
     if (!s->renderer) kly_log_warn("editor: renderer unavailable, the viewport stays empty");
     else s->history = kly_view_history_create(s->renderer);
+    if (s->renderer) s->probes = kly_probe_system_create(s->renderer);
     /* viewport zones and skinned meshes upload on their own submission
      * (drawn once resident); kly_editor_wait_resident for captures */
     if (s->renderer) kly_renderer_set_async_uploads(s->renderer, true);
     if (s->renderer) s->terrain = kly_terrain_renderer_create(rhi, KLY_RENDER_HDR_FORMAT, 0);
+    if (s->renderer) s->portals = kly_portal_renderer_create(rhi, s->renderer, &(KlyPortalRendererDesc){ .scene = portal_scene, .user = s });
     if (s->renderer) s->water = kly_water_renderer_create(rhi, KLY_RENDER_HDR_FORMAT, 0);
     make_cube(s);
     return s;
@@ -300,6 +363,9 @@ static void assets_close(EdSceneGpu *s) {
     kly_vec_clear(&s->zones);
     selection_free(s);
     retired_flush(s, true);
+    if (s->renderer)
+        kly_vec_foreach(struct EdMoonTex, t, &s->moon_textures) if (t->key) kly_renderer_texture_release(s->renderer, t->key);
+    kly_vec_clear(&s->moon_textures);
     kly_scene_assets_destroy(s->lib);
     s->lib = NULL;
     s->db = NULL;
@@ -329,6 +395,7 @@ void ed_scene_gpu_set_assets(EdSceneGpu *s, KlyAssetDb *db, uint64_t generation)
 void ed_scene_gpu_destroy(EdSceneGpu *s) {
     if (!s) return;
     assets_close(s);
+    kly_vec_free(&s->moon_textures);
     if (s->renderer) {
         for (uint32_t i = 0; i < ED_MATERIAL_PREVIEWS; i++) {
             kly_renderer_zone_destroy(s->renderer, s->previews[i].zone);
@@ -338,6 +405,10 @@ void ed_scene_gpu_destroy(EdSceneGpu *s) {
         for (uint32_t i = 0; i < s->node_zones.len; i++) kly_renderer_zone_destroy(s->renderer, s->node_zones.data[i].zone);
     }
     kly_vec_free(&s->node_zones);
+    if (s->portals) kly_portal_renderer_destroy(s->portals);
+    kly_vec_free(&s->drawn);
+    kly_vec_free(&s->portal_zones);
+    kly_vec_free(&s->portal_lights);
     for (uint32_t i = 0; i < ED_MATERIAL_PREVIEWS; i++) kly_vec_free(&s->previews[i].tex_refs);
     if (s->renderer) kly_vec_foreach(PendingThumb, p, &s->pending_thumbs) kly_renderer_zone_destroy(s->renderer, p->zone);
     kly_vec_free(&s->pending_thumbs);
@@ -355,6 +426,8 @@ void ed_scene_gpu_destroy(EdSceneGpu *s) {
     kly_vec_free(&s->panel_skins);
     kly_vec_free(&s->luts);
     kly_vec_free(&s->view_lights);
+    kly_vec_free(&s->view_probes);
+    kly_probe_system_destroy(s->probes);
     kly_skin_gpu_destroy(s->skin);
     if (s->renderer) {
         if (s->panel_history) kly_view_history_destroy(s->renderer, s->panel_history);
@@ -930,14 +1003,56 @@ static uint32_t grade_lut(EdSceneGpu *s, uint64_t guid, uint32_t *size) {
 /* The world's environment (sky model and grade), remade when it changed:
  * the scene's (its world's node with its KlyEnvironment over it), else the
  * node's copy. */
+/* A moon's albedo texture, loaded once (NONE without). */
+static uint32_t moon_texture(EdSceneGpu *s, uint64_t guid) {
+    if (!guid || !s->lib) return KLY_BINDLESS_NONE;
+    kly_vec_foreach(struct EdMoonTex, t, &s->moon_textures) if (t->guid == guid) return t->index;
+    uint64_t key = 0;
+    uint32_t idx = kly_scene_assets_texture(s->lib, s->renderer, guid, false, &key);
+    if (key) kly_renderer_texture_set_need_floor(s->renderer, key, 1024.0f);
+    kly_vec_push(&s->moon_textures, ((struct EdMoonTex){ guid, key, idx }));
+    return idx;
+}
+
+/* The celestial sky at the scene's preview time, seen from its camera
+ * (runtime_render.c celestial_view). */
+static void scene_celestial(EdSceneGpu *s, const EdScene *scene) {
+    const KlyCelestialDesc *cd = &s->env.celestial;
+    KlyCelestialState *st = kly_alloc(sizeof *st);
+    kly_celestial_eval(cd, scene->sky_time, scene->cam_world, st);
+    s->sun_count = kly_sky_celestial(&s->env.sky, cd, st, &s->sky, &s->cel, &s->sun_direction, &s->sun_color, s->suns);
+    for (uint32_t i = 0; i < s->cel.body_count; i++) {
+        KlySkyBody *b = &s->cel.bodies[i];
+        if (b->kind != KLY_SKY_BODY_MOON) continue;
+        for (uint32_t k = st->sun_count; k < st->body_count; k++) {
+            const KlyCelestialBody *cb = &st->bodies[k];
+            if (cb->index >= cd->moon_count || kly_v3_dot(cb->direction, b->direction) < 0.999999f || cb->seed != b->seed) continue;
+            b->texture = moon_texture(s, cd->moons[cb->index].texture);
+            b->shape = kly_sky_moon_shape(s->renderer, s->db, &cd->moons[cb->index]);
+            break;
+        }
+    }
+    kly_free(st);
+}
+
 static void scene_environment(EdSceneGpu *s, const EdScene *scene) {
     KlyEnvironmentDesc d = scene->env_set ? scene->env : scene->environment;
-    if (s->have_env && memcmp(&d.sky, &s->env.sky, sizeof d.sky) == 0) {
+    s->celestial = d.celestial.enabled;
+    if (s->celestial) {
+        s->env = d;
+        scene_celestial(s, scene);
+        s->have_env = false; /* the plain model is made again when the system goes */
+    } else if (s->have_env && memcmp(&d.sky, &s->env.sky, sizeof d.sky) == 0) {
         s->env = d;
     } else {
         s->env = d;
         kly_sky_model(&d.sky, &s->sky);
         s->have_env = true;
+    }
+    if (!s->celestial) {
+        s->sun_direction = s->sky.sun_direction;
+        s->sun_color = s->sky.sun_radiance;
+        s->sun_count = 0;
     }
     s->grade = d.grade;
     s->grade.lut = grade_lut(s, d.grade_lut, &s->grade.lut_size);
@@ -1011,6 +1126,7 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
         s->stats.proxies += boxes.len;
     }
     if (s->wait_next) kly_renderer_wait_resident(s->renderer); /* a capture: this frame's cooks draw in it */
+    kly_vec_clear(&s->drawn);
     for (uint32_t i = 0; i < scene->zones.len; i++) {
         const EdSceneZone *z = &scene->zones.data[i];
         CachedZone *c = NULL;
@@ -1026,6 +1142,8 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
         KlyVec3 offset = kly_v3_sub(z->offset, scene->cam_pos);
         if (dm) kly_vec_push(&vz, ((KlyViewZone){ dm, offset }));
         if (db) kly_vec_push(&vz, ((KlyViewZone){ db, offset }));
+        if (dm) kly_vec_push(&s->drawn, ((DrawnZone){ dm, z->offset }));
+        if (db) kly_vec_push(&s->drawn, ((DrawnZone){ db, z->offset }));
     }
     kly_vec_free(&inst);
     kly_vec_free(&boxes);
@@ -1057,13 +1175,24 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
     scene_lights(s, scene, scene->cam_pos);
     KlyRenderView rv = {
         .view = view, .proj = scene->proj, .width = scene->width, .height = scene->height,
-        .clear_color = rgba_v4(scene->clear), .sun_direction = s->sky.sun_direction, .sun_color = s->sky.sun_radiance,
+        .clear_color = rgba_v4(scene->clear), .sun_direction = s->sun_direction, .sun_color = s->sun_color,
         .ambient = kly_sky_ambient(&s->sky, kly_v3(0, 1, 0)), .ground_ambient = kly_sky_ambient(&s->sky, kly_v3(0, -1, 0)),
+        .suns = s->suns, .sun_count = s->sun_count, .celestial = s->celestial ? &s->cel : NULL,
         .zones = vz.data, .zone_count = vz.len, .cull_flags = KLY_CULL_FRUSTUM | KLY_CULL_CONE | KLY_CULL_HIZ,
         .path = KLY_RENDER_PATH_FULL, .flags = scene->sky ? 0u : (uint32_t)KLY_VIEW_NO_SKY, .history = s->history,
         .camera_motion = motion, .sky = &s->sky, .grade = s->env.grading ? &s->grade : NULL, .exposure = s->env.exposure,
         .fog = s->env.fog, .lights = s->view_lights.data, .light_count = s->view_lights.len,
     };
+    /* light probes, camera-relative, like the game's (runtime_render.c) */
+    kly_vec_clear(&s->view_probes);
+    for (uint32_t i = 0; i < scene->probes.len; i++) {
+        KlyProbeDesc d = scene->probes.data[i].desc;
+        d.center = kly_v3_sub(d.center, scene->cam_pos);
+        uint32_t kind_count = 0;
+        kly_vec_foreach(KlyProbeDesc, q, &s->view_probes) kind_count += q->kind == d.kind;
+        if (kind_count < (d.kind == KLY_PROBE_GRID ? KLY_PROBE_MAX_GRIDS : KLY_PROBE_MAX_REFLECTIONS)) kly_vec_push(&s->view_probes, d);
+    }
+    if (s->probes) rv.probes = kly_probe_system_prepare(s->probes, g, s->view_probes.data, s->view_probes.len);
     EdTerrainDraw td = { s, scene, &rv };
     if (scene->terrain && s->terrain) {
         rv.hook = terrain_hook;
@@ -1074,6 +1203,22 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
         rv.hook_user = &td;
     }
     KlyViewOutputs vo = kly_render_add_view(g, s->renderer, &rv, "editor/scene");
+    if (rv.probes && s->view_probes.len) {
+        kly_probe_system_capture(s->probes, g, &rv, &vo.sun_shadows, kly_probe_lighting_hash(&rv),
+                                 scene->bake_probes ? KLY_PROBE_BAKE : 8u);
+    }
+    s->stats.probes = s->probes ? kly_probe_system_stats(s->probes) : (KlyProbeStats){ 0 };
+    s->stats.portal_views = 0;
+    if (s->portals && scene->portals.len && scene->world) {
+        s->portal_scene = scene;
+        s->portal_main = &rv;
+        KlyPortalCamera cam = { scene->world, scene->anchor, scene->cam_pos, scene->cam_rot, scene->proj, scene->near_m,
+                                scene->width, scene->height };
+        vo.color = kly_portal_render(g, s->portals, scene->portals.data, scene->portals.len, &cam, vo.color, vo.depth);
+        s->portal_scene = NULL;
+        s->portal_main = NULL;
+        s->stats.portal_views = kly_portal_render_stats(s->portals).rendered;
+    }
     kly_vec_free(&vz);
     if (scene->fx_preview) {
         /* Effects preview: the scene is the world left, the empty sky the

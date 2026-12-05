@@ -94,6 +94,7 @@
 #include "agents.h"
 #include "assets.h"
 #include "audio.h"
+#include "celestial.h"
 #include "ecs.h"
 #include "graph.h"
 #include "module.h"
@@ -303,6 +304,21 @@ KLY_COMPONENT(KlyEnvironment, KLY_ENVIRONMENT_FIELDS)
 KLY_COMPONENT(KlyLight, KLY_LIGHT_FIELDS)
 #define KLY_RUNTIME_MAX_LIGHTS 64u
 
+/* Light probes at the entity (render.h, kly_probe_system_*): type Grid
+ * fills a box of `size` metres (entity-centred, world axes) with probes
+ * about `spacing` metres apart (0 = 2) that light the surfaces inside with
+ * what they see (rooms are dark where the sky doesn't reach); type
+ * Reflection captures its surroundings for the surfaces in its box to
+ * reflect, blending in over `spacing` metres (0 = 0.5). Probes recapture
+ * a few per frame (render.probes.budget) when the light changes; the
+ * camera's world's probes nearest it first, up to 16 of each type.
+ * Presentation only. */
+#define KLY_LIGHT_PROBE_FIELDS(F)                            \
+    F(uint32_t, type, KLY_ENUM("Grid Reflection"))           \
+    F(KlyVec3, size, KLY_UNITS("m"))                         \
+    F(float, spacing, KLY_RANGE(0.0, 50.0) KLY_UNITS("m"))
+KLY_COMPONENT(KlyLightProbe, KLY_LIGHT_PROBE_FIELDS)
+
 /* What views draw (render.h), shared by the runtime and the editor's
  * viewport: `d` (a world file's environment) with a KlyEnvironment over it,
  * and a KlyLight with its defaults filled in, at the origin pointing along
@@ -431,6 +447,12 @@ KlyRenderer *kly_runtime_renderer(const KlyRuntime *rt);       /* NULL without a
 KlyRhi *kly_runtime_rhi(const KlyRuntime *rt);
 KlyModuleHost *kly_runtime_modules(const KlyRuntime *rt);
 KlyZoneGenRegistry *kly_runtime_zone_generators(const KlyRuntime *rt);
+/* Runs the generators registered for a zone's cells, now, into `out`
+ * (what streaming would make of it; the editor bakes zones with it).
+ * *version receives the generator's version. False when a generator
+ * fails or none covers the zone. */
+struct KlyZoneSink;
+bool kly_runtime_generate_zone(KlyRuntime *rt, KlyWorld *world, KlyZoneKey zone, struct KlyZoneSink *out, uint32_t *version);
 KlyJobSystem *kly_runtime_jobs(const KlyRuntime *rt);          /* NULL with NO_THREADS */
 /* Animation (kly/anim.h): the library holds the project's animated cooked
  * models (skeletons, meshes, clips) and .kanim files under assets/; KlyAnim
@@ -587,6 +609,29 @@ KlyTileGrid *kly_runtime_tiles(const KlyRuntime *rt, const KlyWorld *w);
  * in the main view. NULL if the world's terrain settings are invalid. */
 KlyTerrain *kly_runtime_terrain(const KlyRuntime *rt, const KlyWorld *w);
 
+/* ---- sky, time and tides (kly/celestial.h) --------------------------------------
+ * A world's celestial system is the `celestial` node of its environment
+ * (the world file's, as reloaded when it changes; KlyEnvironment components
+ * never change it). Its time follows the simulation: start + tick * dt *
+ * rate, so everything below is a pure function of the tick. */
+
+/* The world's celestial system; false (and a disabled default) without one. */
+bool kly_runtime_celestial(KlyRuntime *rt, const KlyWorld *w, KlyCelestialDesc *out);
+/* Celestial seconds since its epoch at a tick (fractional ticks: between
+ * two, for presentation); 0 without a system. */
+double kly_runtime_celestial_time(KlyRuntime *rt, const KlyWorld *w, double tick);
+/* The sky now (at the current tick) seen from `at` (world metres). */
+bool kly_runtime_celestial_state(KlyRuntime *rt, const KlyWorld *w, KlyDVec3 at, KlyCelestialState *out);
+/* The sea level of world w at `at` (world metres): height above the
+ * plane / datum and its rate of change (m per simulated second), at the
+ * current tick or at a (fractional) tick. The one source of the sea level:
+ * water, buoyancy and flooding read it. Without a celestial system the
+ * height is 0, the rate 0 and the result false. */
+bool kly_runtime_tide(KlyRuntime *rt, const KlyWorld *w, KlyDVec3 at, KlyTide *out);
+bool kly_runtime_tide_at(KlyRuntime *rt, const KlyWorld *w, KlyDVec3 at, double tick, KlyTide *out);
+/* The calendar date at the current tick. */
+bool kly_runtime_celestial_date(KlyRuntime *rt, const KlyWorld *w, KlyCalendarDate *out);
+
 /* Loads a game module library now (kly_module_host_open); 0 on failure. */
 uint32_t kly_runtime_load_module(KlyRuntime *rt, const char *name, const char *lib_path);
 
@@ -726,6 +771,15 @@ typedef struct KlyGameApi {
     bool (*char_set_look)(KlyRuntime *rt, KlyEntity e, uint64_t kchar_asset);
     bool (*char_copy_look)(KlyRuntime *rt, KlyEntity dst, KlyEntity src);
     bool (*char_creator)(KlyRuntime *rt, KlyEntity e);
+    /* ---- sky and sea (kly/celestial.h) ----
+     * World w's celestial system, the calendar date now, the sky now seen
+     * from `at` and the sea level at `at` (absolute world metres, as
+     * entity_world_pos gives them): kly_runtime_celestial, _state and
+     * kly_runtime_tide. False without a celestial system. */
+    bool (*celestial)(KlyRuntime *rt, const KlyWorld *w, KlyCelestialDesc *out);
+    bool (*celestial_date)(KlyRuntime *rt, const KlyWorld *w, KlyCalendarDate *out);
+    bool (*celestial_state)(KlyRuntime *rt, const KlyWorld *w, KlyDVec3 at, KlyCelestialState *out);
+    bool (*tide)(KlyRuntime *rt, const KlyWorld *w, KlyDVec3 at, KlyTide *out);
     /* ---- water and wind (kly/water.h; kly/script.h's kly_water_at,
      * kly_in_water, kly_wind, kly_sea_level, kly_add_force) ----
      * Points are world metres (entity_world_pos). add_force: a force at the

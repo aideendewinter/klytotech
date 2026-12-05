@@ -59,6 +59,9 @@ typedef struct EdModule {
 } EdModule;
 
 /* A component to add once its script's module has loaded (New Script). */
+/* the module host (generator names for World Settings) */
+const KlyModuleHost *ed_modules_host(const KlyEditor *ed);
+
 typedef struct PendingAttach {
     uint64_t guid;
     char name[64];
@@ -713,3 +716,5 @@ void ed_problems_panel(KlyEditor *ed, void *user) {
         }
     }
 }
+
+const KlyModuleHost *ed_modules_host(const KlyEditor *ed) { return ed->modules ? ed->modules->host : NULL; }

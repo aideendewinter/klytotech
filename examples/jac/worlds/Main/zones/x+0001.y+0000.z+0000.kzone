@@ -9,40 +9,88 @@ entity 5350631499571923202 {
     KlyTransform { pos 5.50 0.200 12.20; rot 0.0 0.70710678 0.0 0.70710678; scale 1.000 1.000 1.000; }
     KlyStaticMesh asset=15957082666524045763 mesh=0
 }
+entity 5350631499571923266 {
+    KlyName name="screen collider"
+    KlyTransform { pos 5.500 2.000 12.200; rot 0.0 0.70710678 0.0 0.70710678; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 1.065 1.800 0.100; }
+}
 entity 5350631499571923203 {
     KlyName name="screen"
     KlyTransform { pos 5.50 0.200 14.20; rot 0.0 0.70710678 0.0 0.70710678; scale 1.000 1.000 1.000; }
     KlyStaticMesh asset=15957082666524045763 mesh=0
+}
+entity 5350631499571923267 {
+    KlyName name="screen collider"
+    KlyTransform { pos 5.500 2.000 14.200; rot 0.0 0.70710678 0.0 0.70710678; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 1.065 1.800 0.100; }
 }
 entity 5350631499571923206 {
     KlyName name="screen"
     KlyTransform { pos 5.50 0.200 19.80; rot 0.0 0.70710678 0.0 0.70710678; scale 1.000 1.000 1.000; }
     KlyStaticMesh asset=15957082666524045763 mesh=0
 }
+entity 5350631499571923270 {
+    KlyName name="screen collider"
+    KlyTransform { pos 5.500 2.000 19.800; rot 0.0 0.70710678 0.0 0.70710678; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 1.065 1.800 0.100; }
+}
 entity 5350631499571923207 {
     KlyName name="screen"
     KlyTransform { pos 5.50 0.200 21.80; rot 0.0 0.70710678 0.0 0.70710678; scale 1.000 1.000 1.000; }
     KlyStaticMesh asset=15957082666524045763 mesh=0
+}
+entity 5350631499571923271 {
+    KlyName name="screen collider"
+    KlyTransform { pos 5.500 2.000 21.800; rot 0.0 0.70710678 0.0 0.70710678; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 1.065 1.800 0.100; }
 }
 entity 5350631499571923209 {
     KlyName name="plinth"
     KlyTransform { pos 2.00 0.200 13.60; rot 0.0 0.00000000 0.0 1.00000000; scale 1.000 1.000 1.000; }
     KlyStaticMesh asset=15935606598913477169 mesh=0
 }
+entity 5350631499571923273 {
+    KlyName name="plinth collider"
+    KlyTransform { pos 2.000 0.700 13.600; rot 0.0 0.00000000 0.0 1.00000000; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 0.320 0.500 0.320; }
+}
 entity 5350631499571923210 {
     KlyName name="plinth"
     KlyTransform { pos 9.00 0.200 13.60; rot 0.0 0.00000000 0.0 1.00000000; scale 1.000 1.000 1.000; }
     KlyStaticMesh asset=15935606598913477169 mesh=0
+}
+entity 5350631499571923274 {
+    KlyName name="plinth collider"
+    KlyTransform { pos 9.000 0.700 13.600; rot 0.0 0.00000000 0.0 1.00000000; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 0.320 0.500 0.320; }
 }
 entity 5350631499571923212 {
     KlyName name="plinth"
     KlyTransform { pos 2.00 0.200 20.40; rot 0.0 0.00000000 0.0 1.00000000; scale 1.000 1.000 1.000; }
     KlyStaticMesh asset=15935606598913477169 mesh=0
 }
+entity 5350631499571923276 {
+    KlyName name="plinth collider"
+    KlyTransform { pos 2.000 0.700 20.400; rot 0.0 0.00000000 0.0 1.00000000; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 0.320 0.500 0.320; }
+}
 entity 5350631499571923213 {
     KlyName name="plinth"
     KlyTransform { pos 9.00 0.200 20.40; rot 0.0 0.00000000 0.0 1.00000000; scale 1.000 1.000 1.000; }
     KlyStaticMesh asset=15935606598913477169 mesh=0
+}
+entity 5350631499571923277 {
+    KlyName name="plinth collider"
+    KlyTransform { pos 9.000 0.700 20.400; rot 0.0 0.00000000 0.0 1.00000000; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 0.320 0.500 0.320; }
 }
 entity 5350631499571923215 {
     KlyName name="pictureframe_standing_A"
@@ -69,6 +117,12 @@ entity 5350631499571923221 {
     KlyTransform { pos 8.50 0.200 19.00; rot 0.0 1.00000000 0.0 0.00000000; scale 1.000 1.000 1.000; }
     KlyStaticMesh asset=4719415025796635641 mesh=0
 }
+entity 5350631499571923285 {
+    KlyName name="bench collider"
+    KlyTransform { pos 8.500 0.450 19.000; rot 0.0 1.00000000 0.0 0.00000000; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 1.000 0.250 0.220; }
+}
 entity 5350631499571923222 {
     KlyName name="rug_rectangle_stripes_A"
     KlyTransform { pos 2.00 0.180 17.00; rot 0.0 0.70710678 0.0 0.70710678; scale 1.600 0.400 1.600; }
@@ -79,10 +133,22 @@ entity 5350631499571923225 {
     KlyTransform { pos 12.10 0.200 12.60; rot 0.0 0.70710678 0.0 -0.70710678; scale 0.850 0.850 0.850; }
     KlyStaticMesh asset=15118428234224505487 mesh=0
 }
+entity 5350631499571923289 {
+    KlyName name="cabinet_small_decorated collider"
+    KlyTransform { pos 12.057 0.889 12.583; rot 0.0 0.70710678 0.0 -0.70710678; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 0.442 0.689 0.468; }
+}
 entity 5350631499571923226 {
     KlyName name="cabinet_small_decorated"
     KlyTransform { pos 12.10 0.200 21.40; rot 0.0 0.70710678 0.0 -0.70710678; scale 0.850 0.850 0.850; }
     KlyStaticMesh asset=15118428234224505487 mesh=0
+}
+entity 5350631499571923290 {
+    KlyName name="cabinet_small_decorated collider"
+    KlyTransform { pos 12.057 0.889 21.383; rot 0.0 0.70710678 0.0 -0.70710678; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 0.442 0.689 0.468; }
 }
 entity 5350631499571923329 {
     KlyName name="painting_sea"
@@ -121,6 +187,12 @@ entity 5350631499571923712 {
     KlyTransform { pos 18.00 0.200 15.60; rot 0.0 0.00000000 0.0 1.00000000; scale 1.000 1.000 1.000; }
     KlyStaticMesh asset=4719415025796635641 mesh=0
 }
+entity 5350631499571923776 {
+    KlyName name="bench collider"
+    KlyTransform { pos 18.000 0.450 15.600; rot 0.0 0.00000000 0.0 1.00000000; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 1.000 0.250 0.220; }
+}
 entity 5350631499571923713 {
     KlyName name="cactus_medium_A"
     KlyTransform { pos 25.00 0.200 15.70; rot 0.0 0.70710678 0.0 0.70710678; scale 0.800 0.800 0.800; }
@@ -140,6 +212,12 @@ entity 5350631499571923726 {
     KlyName name="plinth"
     KlyTransform { pos 30.20 0.200 12.20; rot 0.0 0.00000000 0.0 1.00000000; scale 1.000 1.000 1.000; }
     KlyStaticMesh asset=15935606598913477169 mesh=0
+}
+entity 5350631499571923790 {
+    KlyName name="plinth collider"
+    KlyTransform { pos 30.200 0.700 12.200; rot 0.0 0.00000000 0.0 1.00000000; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 0.320 0.500 0.320; }
 }
 entity 5350631499571923727 {
     KlyName name="cactus_medium_A"

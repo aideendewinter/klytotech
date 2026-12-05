@@ -1,5 +1,5 @@
 /* The runtime's water: each world's wind and ocean (its .kworld's `wind`
- * and `ocean` nodes, the tide from its environment's `celestial` node),
+ * and `ocean` nodes; the tide is its celestial system's, kly_runtime_tide_at),
  * the sea level measured once a tick, the KlyWater volumes, buoyancy and
  * the queries characters and scripts make.
  *
@@ -28,13 +28,6 @@ void rt_water_world_load(KlyRuntime *rt, RtWorld *rw) {
     kly_wind_read(wind, &ww->wind);
     kly_ocean_read(kly_kdl_child(root, "ocean"), &ww->ocean);
     kly_ocean_waves(&ww->ocean, &ww->wind, &ww->waves);
-    const KlyKdlNode *env = kly_kdl_child(root, "environment");
-    const KlyKdlNode *cel = env ? kly_kdl_child(env, "celestial") : NULL;
-    ww->has_celestial = false;
-    if (cel) {
-        kly_celestial_read(cel, &ww->celestial);
-        ww->has_celestial = ww->celestial.enabled;
-    }
     ww->level_tick = 0;
     ww->volumes_tick = 0;
 }
@@ -51,12 +44,10 @@ double rt_water_level(KlyRuntime *rt, RtWorld *rw) {
     if (!ww) return 0;
     if (ww->level_tick == rt->tick + 1) return ww->level;
     double level = ww->ocean.level;
-    if (ww->ocean.enabled && ww->ocean.tides && ww->has_celestial) {
-        KlyTide tide;
-        kly_celestial_tide(&ww->celestial, kly_celestial_time(&ww->celestial, rt->tick, (double)rt->dt),
-                           kly_dv3(ww->ocean.tide_x, 0, ww->ocean.tide_z), &tide);
+    KlyTide tide; /* the celestial system's, measured at the ocean's point (kly_runtime_tide_at) */
+    if (ww->ocean.enabled && ww->ocean.tides &&
+        kly_runtime_tide_at(rt, rw->world, kly_dv3(ww->ocean.tide_x, 0, ww->ocean.tide_z), (double)rt->tick, &tide))
         level += (double)tide.height;
-    }
     ww->level = level;
     ww->level_tick = rt->tick + 1;
     return level;

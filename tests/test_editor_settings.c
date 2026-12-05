@@ -11,6 +11,8 @@
 #include "kly/ecs.h"
 #include "kly/platform.h"
 #include "kly/render.h"
+#include "kly/runtime.h"
+#include "kly/stream.h"
 #include "kly/terrain.h"
 #include "kly/world.h"
 
@@ -108,7 +110,7 @@ static void head(const char *text, uint32_t lines, char *out, size_t cap) {
 static KlyEnvironmentDesc outdoors_env(void) {
     KlyEnvironmentDesc e;
     kly_environment_default(&e);
-    e.exposure = 1.45f;
+    e.exposure = 1.0f;
     e.fog = (KlyRenderFog){ .density = 0.002f, .height_falloff = 0.05f, .base_height = 0.0f, .anisotropy = 0.6f, .distance = 160.0f,
                           .albedo = e.fog.albedo, .color = e.fog.color };
     e.sky.time_of_day = 16.0f;
@@ -242,6 +244,53 @@ KLY_TEST(editor_settings_project_keeps_unknown_nodes) {
     edt_fini(&t);
 }
 
+/* Streaming settings: one undo step, written to project.kproj only where
+ * they differ from the defaults, and what the game's streamer uses. */
+KLY_TEST(editor_settings_project_streaming) {
+    EdT t;
+    edt_init(&t, "settings_streaming", 1280, 800, true);
+    char root[600];
+    new_project(&t, "Stream", root, sizeof root);
+    KlyProject *p = kly_editor_project(t.ed);
+    KlyProjectStreaming st = kly_project_streaming(p);
+    KLY_EXPECT_EQ_INT(st.max_inflight, 0);
+    st.prediction_s = 1.5f;
+    st.view_distance_m = 1024.0f;
+    st.fade_s = -1.0f; /* instant */
+    st.max_inflight = 2;
+    st.budget_full_mb = 256;
+    KLY_EXPECT(kly_editor_set_project_streaming(t.ed, &st));
+    KlyProjectStreaming bad = st;
+    bad.hlod_error_m = -3.0f;
+    KLY_EXPECT(!kly_editor_set_project_streaming(t.ed, &bad));
+    KLY_EXPECT(kly_editor_settings_error(t.ed)[0] != 0);
+    KLY_EXPECT_EQ_INT(kly_project_streaming(p).max_inflight, 2);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_project_streaming(p).max_inflight, 0);
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    KLY_EXPECT(kly_editor_save(t.ed));
+    KLY_EXPECT(file_has(root, "project.kproj",
+                        "streaming prediction=1.5 view-distance=1024.0 fade=-1.0 max-loads=2 budget-full=256\n"));
+    /* the panel shows them */
+    kly_editor_show_panel(t.ed, "Project Settings", true);
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "Look-ahead", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "Full budget", NULL));
+    /* reopened, and in a game */
+    reopen(&t, root);
+    st = kly_project_streaming(kly_editor_project(t.ed));
+    KLY_EXPECT(st.prediction_s == 1.5f && st.fade_s == -1.0f && st.budget_full_mb == 256);
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .settings_path = "" });
+    KLY_REQUIRE(rt != NULL);
+    const KlyStreamDesc *sd = kly_stream_desc(kly_runtime_streamer(rt));
+    KLY_EXPECT(sd->prediction_s == 1.5f && sd->view_distance_m == 1024.0f && sd->fade_s == -1.0f);
+    KLY_EXPECT_EQ_INT(sd->max_inflight, 2);
+    KLY_EXPECT_EQ_U64(sd->budget_full, 256ull << 20);
+    KLY_EXPECT(sd->hlod_error_m == 1.0 && sd->sse_threshold_px == 2.0f); /* defaults */
+    kly_runtime_destroy(rt);
+    edt_fini(&t);
+}
+
 /* ---- worlds ---- */
 
 KLY_TEST(editor_settings_world_settings_write_the_world_file) {
@@ -314,7 +363,7 @@ KLY_TEST(editor_settings_new_world_then_paint_a_zone) {
     KLY_EXPECT(kly_editor_set_environment(t.ed, "Outdoors", &env));
     KlyEnvironmentDesc back;
     KLY_EXPECT(kly_editor_environment(t.ed, "Outdoors", &back));
-    KLY_EXPECT_NEAR(back.exposure, 1.45, 1e-6);
+    KLY_EXPECT_NEAR(back.exposure, 1.0, 1e-6);
     edt_frames(&t, 2);
     /* a terrain stroke in the empty cell creates the Meadow's zone */
     KlyTerrainBrush raise = { .tool = KLY_TERRAIN_RAISE, .falloff = KLY_FALLOFF_SMOOTH, .radius = 8, .strength = 1, .hardness = 0.3f };

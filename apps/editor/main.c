@@ -5,6 +5,7 @@
  *   klyto-editor --screenshot OUT.png [--project DIR] [--frames N]
  *                     renders offscreen (no window) and writes a PNG
  *   klyto-editor --play-child SHM   the play-mode child (started by the editor)
+ *   klyto-editor --generate-child REQUEST   runs a zone generator for the editor
  *   klyto-editor --build-game PROJECT [klyto-build options]
  *                     builds a game (kly/gamebuild.h; the Build Game panel
  *                     runs this in a child process)
@@ -199,6 +200,7 @@ int main(int argc, char **argv) {
         /* the rest are klyto-build's arguments (argv[i] stands in for its name) */
         if (strcmp(argv[i], "--build-game") == 0) return kly_game_build_main(argc - i, argv + i);
         if (strcmp(argv[i], "--play-child") == 0 && i + 1 < argc) a.play_child = argv[++i];
+        else if (strcmp(argv[i], "--generate-child") == 0 && i + 1 < argc) return kly_editor_gen_child_main(argv[++i]);
         else if (strcmp(argv[i], "--project") == 0 && i + 1 < argc) a.project = argv[++i];
         else if (strcmp(argv[i], "--theme") == 0 && i + 1 < argc) a.theme = argv[++i];
         else if (strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) a.screenshot = argv[++i];
