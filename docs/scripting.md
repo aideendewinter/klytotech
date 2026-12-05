@@ -1,204 +1,255 @@
 # Scripting
 
-Gameplay in Klytotech is written as **component scripts**: one C file per
-component in the project's `scripts/` folder. A script declares its fields
-(the Inspector shows and edits them, zone files and saves store them) and
-the engine callbacks it implements. Everything in `scripts/` builds into one
-hot-reloadable game module, with the glue generated: there is no module,
-system or registration code to write.
+Gameplay in Klytotech is written as **component scripts**, in C. A script
+is one file in your project's `scripts/` folder that adds one component:
+its **fields**, which the Inspector shows and your levels and saves store,
+and the **callbacks** it wants, such as `on_start` and `on_update`. If
+you've written a `MonoBehaviour` in Unity or a node script in Godot, it's
+the same idea. There's no registration code to write: the editor builds
+every file in `scripts/` for you, and reloads it when you save.
 
-The header is `include/kly/script.h`; its opening comment is the reference
-this page summarises.
+The full reference is the comment at the top of `kly/script.h`; in the
+Code panel, hover over a name for its documentation, or press **F12** to
+open its declaration.
 
-## A script
+## Your first script
+
+1. Select an entity, press **Add Component** in the Inspector and choose
+   **New Script...**. Type a name, say `Door`, and press **Enter**.
+2. The editor writes `scripts/Door.c` with every common callback ready to
+   fill in, opens it in the **Code** panel, builds it and adds the
+   component to the entity.
+3. Write your code and press **Ctrl+S**. The script rebuilds and reloads,
+   even while the game is playing, and every entity keeps its values.
+4. Press **F5** to play.
+
+Here's a door that slides open when the player comes close:
 
 ```c
 /* scripts/Door.c */
 #include "kly/script.h"
 
+/* The fields: shown in the Inspector, saved with the level. */
 #define DOOR_FIELDS(F)                                       \
     F(float, radius, KLY_RANGE(0, 100) KLY_UNITS("m"))       \
     F(float, open_height, KLY_UNITS("m"))                    \
     F(float, openness, KLY_READ_ONLY)
-KLY_SCRIPT(Door, DOOR_FIELDS, on_update)
+KLY_SCRIPT(Door, DOOR_FIELDS, on_update)          /* the callbacks it uses */
 KLY_DEFAULTS(Door, .radius = 3, .open_height = 2.5f)
 
 static void Door_on_update(KlyScript *s, Door *self, float dt) {
     bool near = kly_distance(s, kly_self(s), kly_player(s)) < self->radius;
+    /* 0 is closed, 1 is open: open over one second, close the same way */
     self->openness = near ? fminf(self->openness + dt, 1) : fmaxf(self->openness - dt, 0);
 }
 ```
 
-- `KLY_SCRIPT(T, FIELDS, callbacks...)` declares `struct T` (your fields,
-  then `bool enabled` and a hidden `script_flags`), registers it and hooks up
-  the callbacks listed. Each callback is a `static` function named
-  `T_<callback>`. A listed callback that isn't defined is a compile error; one
-  defined but not listed never runs (the compiler warns that it's unused).
-- `KLY_DEFAULTS(T, ...)` (optional): the values a new component starts with,
-  in the editor's Add Component too.
-- `KLY_SCRIPT_OPTIONS(T, .order = -10, .player = true)` (optional): `order`
-  runs lower first (default 0, then by name); `player` adds the script to the
-  player when it appears.
-- A script other scripts read (`kly_get(s, e, Door)`) puts its type in a
-  header with `KLY_SCRIPT_TYPE(Door, DOOR_FIELDS)` and uses
-  `KLY_SCRIPT_DEFINE` (same arguments as `KLY_SCRIPT`) in its `.c` file.
+## The parts of a script
 
-Field annotations are the reflection ones (`KLY_RANGE`, `KLY_UNITS`,
-`KLY_READ_ONLY`, `KLY_HIDDEN`, `KLY_TRANSIENT`, `KLY_ENTITY_GUID`, ...;
-`kly/reflect.h`). An integer field with `KLY_ENUM("Idle Patrol Chase")`
-shows those names in the Inspector instead of a number (0, 1, 2; a name
-may set its value, `"Idle Alert=10 Chase"`); it is still saved as the
-number.
+- **`#define DOOR_FIELDS(F)`** lists the fields, one `F(type, name,
+  options)` per line, each line but the last ending in `\`.
+- **`KLY_SCRIPT(Door, DOOR_FIELDS, on_update)`** makes the component
+  `Door` and names the callbacks it uses. Each callback is a `static`
+  function called `Door_<callback>`. Forget to write one you listed and
+  it's a compile error; write one you didn't list and it never runs (the
+  compiler warns you).
+- **`KLY_DEFAULTS(Door, ...)`** (optional) sets the values a new `Door`
+  starts with, in the editor too.
+- **`KLY_SCRIPT_OPTIONS(Door, .order = -10, .player = true)`** (optional):
+  `order` runs this script before others (lower first; the default is 0,
+  then by name), and `player` adds it to the player automatically when the
+  player appears, as the example does for its controller.
+
+Every script also gets an **`enabled`** checkbox, like Unity's: clear it
+(in the Inspector, or `self->enabled = false` in code) and the script
+stops getting updates and contacts until it's enabled again.
+
+## Fields
+
+| Field | In the Inspector |
+| --- | --- |
+| `F(float, speed, KLY_NONE)` | A number you drag. `int32_t`, `uint32_t` and `double` work too. |
+| `F(bool, locked, KLY_NONE)` | A checkbox. |
+| `F(KlyString, message, KLY_NONE)` | A line of text. |
+| `F(KlyVec3, offset, KLY_UNITS("m"))` | X, Y and Z. |
+| `F(KlyVec4, tint, KLY_COLOR)` | A colour picker. |
+| `F(uint32_t, mode, KLY_ENUM("Idle Patrol Chase"))` | A list to pick from (saved as 0, 1, 2). A name can set its number: `"Idle Alert=10 Chase"`. |
+| `F(uint64_t, target, KLY_ENTITY_REF)` | Pick another entity, in the viewport or the Outliner. |
+| `F(uint64_t, sound, KLY_ASSET_REF_OF("audio"))` | Pick an asset of that kind, or drop one from the Assets panel (`"model"`, `"image"`, `"kmat"`, `"kfx"`, ...). |
+| `F(uint64_t, zone, KLY_ZONE_REF)` | Pick a zone, from a list or on the Zone Map. |
+| `F(KlyVec3, spot, KLY_POINT)` | A position you click in the viewport. |
+| `F(KlyVec3, size, KLY_HALF_EXTENTS)` | A box around the entity with handles you drag in the viewport. |
+
+Options combine with spaces: `KLY_RANGE(0, 10) KLY_UNITS("m/s")`.
+
+| Option | Effect |
+| --- | --- |
+| `KLY_RANGE(lo, hi)` | Limits the value in the Inspector. |
+| `KLY_UNITS("m")` | Shows the unit. |
+| `KLY_READ_ONLY` | Shown, but not editable: good for state you want to watch. |
+| `KLY_HIDDEN` | Not shown: state only the script needs. It's still saved. |
+| `KLY_TRANSIENT` | Not saved either (use with `KLY_HIDDEN`). |
+
+`enabled` and `script_flags` are taken: don't use them as field names.
 
 ## Callbacks
 
-| Callback | Signature | When |
-|---|---|---|
-| `on_awake` | `(s, self)` | first sight, once (also while disabled) |
-| `on_enable` | `(s, self)` | enabled: after `on_awake`, and on re-enable |
-| `on_start` | `(s, self)` | once, before its first update |
-| `on_fixed_update` | `(s, self, dt)` | every physics step (one per tick), before `on_update` |
-| `on_update` | `(s, self, dt)` | every tick |
-| `on_late_update` | `(s, self, dt)` | every tick, after every `on_update` |
-| `on_disable` | `(s, self)` | `enabled` cleared, or before `on_destroy` |
-| `on_destroy` | `(s, self)` | the component or its entity goes away |
-| `on_trigger_enter/stay/exit` | `(s, self, KlyEntity other)` | a sensor touches this entity, or this sensor is touched |
-| `on_collision_enter/stay/exit` | `(s, self, const KlyCollision *c)` | solid contact: `c->other`, `point` (zone-local), `normal` (pointing away from this entity), `penetration` |
-| `on_shift` | `(s, self, const KlyShiftEvent *ev)` | world shift events (kly/shift.h) |
+| Callback | Signature | When it runs |
+| --- | --- | --- |
+| `on_awake` | `(s, self)` | The first time the entity is seen, once (even if disabled). |
+| `on_enable` | `(s, self)` | When it's enabled: after `on_awake`, and each time it's re-enabled. |
+| `on_start` | `(s, self)` | Once, before its first update. |
+| `on_fixed_update` | `(s, self, dt)` | Every physics step, before `on_update`. |
+| `on_update` | `(s, self, dt)` | Every tick (60 a second). |
+| `on_late_update` | `(s, self, dt)` | Every tick, after every script's `on_update`. |
+| `on_disable` | `(s, self)` | When it's disabled, and before `on_destroy`. |
+| `on_destroy` | `(s, self)` | When the component or its entity goes away, or its zone unloads. |
+| `on_trigger_enter`, `_stay`, `_exit` | `(s, self, KlyEntity other)` | A trigger (sensor) touches this entity, or this trigger is touched. |
+| `on_collision_enter`, `_stay`, `_exit` | `(s, self, const KlyCollision *c)` | Solid contact: `c->other`, `c->point`, `c->normal` (pointing away from this entity), `c->penetration`. |
+| `on_shift` | `(s, self, const KlyShiftEvent *ev)` | A world shift starts or finishes. |
 
-`s` is the call's context (`s->entity`, `s->dt`, `s->time`, `s->tick`, and
-the low-level `s->ctx`, `s->game`, `s->ecs`); `self` is this entity's
-component, live: write to it directly.
+`self` is this entity's component: read and write its fields directly.
+`s` holds the rest: `s->entity` (this entity), `s->dt` (the length of a
+tick in seconds), `s->time` (seconds since the game started) and
+`s->tick` (ticks so far).
 
-Clearing `enabled` (Inspector or code) stops the updates and contact
-callbacks and calls `on_disable`; setting it again calls `on_enable` (not
-`on_start`).
+There's one update per tick, at a fixed 60 a second, so `dt` is always
+the same; Klytotech has no variable-rate `Update`.
 
-## Order and determinism
+## The script API
 
-Every callback runs on the main thread, in the same order in every run,
-whatever the worker count. Within one tick:
+| To... | Use |
+| --- | --- |
+| Move this entity | `kly_transform(s)->pos`, `->rot`, `->scale` (position within its zone, in metres); another entity's: `kly_transform_of(s, e)` |
+| Read another component | `kly_get(s, e, Door)` (read only), `kly_get_mut(s, e, Door)` (to change it), `kly_has(s, e, Door)` |
+| Add or remove one | `kly_add(s, e, Door)`, `kly_ensure`, `kly_set(s, e, Door, { .radius = 5 })`, `kly_remove(s, e, Door)` |
+| Find entities | `kly_find(s, "name")`, `kly_find_with(s, Door)`, `kly_find_all_with(s, Door, out, max)`, `kly_player(s)`, `kly_name(s, e)`, `kly_alive(s, e)` |
+| Spawn and destroy | `kly_spawn(s, original, pos)` (a copy of an entity, like Instantiate, placed in this entity's zone; `original` 0 makes an empty one), `kly_destroy(s, e)` |
+| Measure | `kly_distance(s, a, b)` (works across zones), `kly_world_pos(s, e, &world, &pos)` |
+| Read input | `kly_action(s, "move_x")` (an axis, -1 to 1), `kly_action_down(s, "jump")` (held), `kly_action_pressed(s, "jump")` (pressed this tick). Actions are set up in the **Input Map** panel. |
+| Roll random numbers | `kly_random(s)` (0 to 1), `kly_random_range(s, lo, hi)`, `kly_random_int(s, lo, hi)` (both ends included), `kly_random_chance(s, p)`, `kly_random_u32(s)`: the same every run (seeded from the world seed, the entity, the script, the tick and the callback); never `rand()` |
+| Ask physics | `kly_raycast(s, origin, dir, max_distance, &hit)`, `kly_overlap_sphere(s, center, radius, out, max)` |
+| Change worlds | `kly_shift_to(s, e, zone, pos, effect, seconds)`, then `kly_shift_done(s, shift)`; `kly_zone_world`, `kly_world_name` |
+| Play a cutscene | `kly_play(s, director)`, `kly_skip`, `kly_playing` |
+| Drive an animation graph | `kly_anim_set(s, e, "speed", v)`, `kly_anim_get` |
+| Switch cameras | `kly_follow_camera(s, 0, "camera name")` |
+| Find an asset | `kly_asset_of(s, "characters/jac.kchar")` |
+| Log | `kly_print(s, ...)`, `kly_warn`, `kly_error`: shown in the **Console**, labelled with the script's name |
 
-1. **PreUpdate**: scripts with `.player` are added to the player.
-2. **Update**: `on_shift` (last tick's shift events), then for every script
-   `on_awake` / `on_enable` / `on_disable`, then `on_start`, then
-   `on_fixed_update`, then `on_update`.
-3. **PostUpdate**: `on_late_update`.
-4. **PhysicsSync**, after every world has stepped: contacts, world by world,
-   each pair in the physics' sorted order (the first entity's scripts, then
-   the second's), then character controllers by entity GUID.
+`kly_get` and friends work with your scripts and with the engine's
+components (`KlyTransform`, `KlyRigidBody`, `KlyCollider`, `KlyCamera`,
+...: the list is `KLY_SCRIPT_ENGINE_COMPONENTS` in `kly/script.h`).
 
-Each pass goes script by script (by `order`, then by name) and, within a
-script, entity by entity in GUID order. `on_destroy` runs when the component
-is removed (its entity deleted, its zone unloaded), never at shutdown.
+A script with no fields works as a **tag**:
+`KLY_SCRIPT(Enemy, KLY_NO_FIELDS)` on every enemy, then
+`kly_find_all_with(s, Enemy, out, max)` finds them.
 
-Callbacks run inside ECS systems, which are deferred: structural changes
-(`kly_add`, `kly_remove`, `kly_set`, `kly_spawn`, `kly_destroy`) land at the
-end of the phase, and reads see the state from before.
+**Scripts that use each other.** To read another script's fields
+(`kly_get(s, e, Door)` from another file), put its fields in a header with
+`KLY_SCRIPT_TYPE(Door, DOOR_FIELDS)`, include that header from both files,
+and use `KLY_SCRIPT_DEFINE` instead of `KLY_SCRIPT` in `Door.c` (same
+arguments). The example's `scripts/jac.h` does this for `JacVitals`.
 
-**State lives in fields.** A hot reload keeps every component and its values
-(migrated by field name) and saves store them; a `static` variable is lost on
-reload and breaks determinism. Fields only the script needs: `KLY_HIDDEN`
-(`KLY_TRANSIENT` also keeps them out of saves).
+## Rules your scripts follow
 
-## API
+Klytotech plays the same game every time from the same input. That's
+what gives you exact replays, small saves, and hot reloads that keep the
+game going. Your scripts keep it that way by following four rules:
 
-Scripts link no engine symbols: they use `kly/script.h` (which calls through
-the game API, `KlyGameApi` in kly/runtime.h). The low-level module API
-(`kly/module.h`, `s->ctx->api`) is still there for systems of your own.
+- **Keep state in fields.** Not in `static` or global variables: fields
+  are saved, replayed and kept across a hot reload, globals are lost.
+  Use `KLY_HIDDEN` for fields only the script needs.
+- **Use the game's time**: `dt`, `s->time` and `s->tick`, never the
+  computer's clock.
+- **No `rand()`.** If you need randomness, seed it from something the
+  game controls (such as `kly_guid(s, kly_self(s))`) and keep the
+  generator's state in a field.
+- **No threads of your own.** Callbacks run one at a time, always in the
+  same order: script by script (by `order`, then by name), and entity by
+  entity in a fixed order within each script.
 
-| Area | Functions |
-|---|---|
-| Self | `kly_self(s)`, `kly_transform(s)`, `kly_transform_of(s, e)` |
-| Components | `kly_get(s, e, T)`, `kly_get_mut`, `kly_has`, `kly_add`, `kly_ensure`, `kly_set(s, e, T, {...})`, `kly_remove`: any script or engine component (`KLY_SCRIPT_ENGINE_COMPONENTS`) |
-| Entities | `kly_alive`, `kly_name`, `kly_guid`, `kly_by_guid`, `kly_find(s, name)`, `kly_find_with(s, T)`, `kly_find_all_with(s, T, out, cap)`, `kly_player(s)` |
-| Spawn / destroy | `kly_spawn(s, original, pos)` (a copy with a GUID of its own, in the original's zone), `kly_destroy(s, e)` |
-| Space | `kly_world_pos(s, e, &world, &pos)`, `kly_distance(s, a, b)` (across zones) |
-| Input | `kly_action(s, "move_x")`, `kly_action_down`, `kly_action_pressed` |
-| Time | `s->dt`, `s->time`, `s->tick` |
-| Random | `kly_random(s)` (0..1), `kly_random_range(s, lo, hi)`, `kly_random_int(s, lo, hi)` (both included), `kly_random_chance(s, p)`, `kly_random_u32`: deterministic, seeded per callback from the world seed, the entity, the script and the tick (never `rand()`) |
-| Physics | `kly_raycast(s, origin, dir, max, &hit)`, `kly_overlap_sphere(s, center, r, out, cap)` (zone-local to `s->entity`) |
-| Worlds | `kly_shift_to(s, e, zone, pos, effect, seconds)`, `kly_shift_done`, `kly_zone_world`, `kly_world_name` |
-| Timelines | `kly_play(s, director)`, `kly_skip`, `kly_playing` |
-| Animation | `kly_anim_set(s, e, "param", v)`, `kly_anim_get` |
-| Cameras | `kly_follow_camera(s, view, "camera name")` |
-| Assets | `kly_asset_of(s, "characters/jac.kchar")` |
-| Log | `kly_print`, `kly_warn`, `kly_error` (prefixed `[ScriptName]`) |
+Two things work differently from Unity:
 
-Tags: an empty script works as a tag (`KLY_SCRIPT(Enemy, KLY_NO_FIELDS)`,
-then `kly_find_with(s, Enemy)`).
+- **Adding, removing and spawning land at the end of the step.** A
+  component you add with `kly_add`, or an entity you spawn, exists from
+  the next group of callbacks, not on the next line.
+- **Positions are per zone.** `kly_transform(s)->pos` is relative to the
+  entity's zone; `kly_world_pos` and `kly_distance` work across zones.
 
 ## In the editor
 
-- **Add Component > New Script...**: type a name, press Enter. The editor
-  writes `scripts/<Name>.c` from a template with every common callback
-  stubbed, opens it in the **Code** panel, builds the scripts module and adds
-  the component to the selected entity once it has loaded (undoable).
-- Scripts are listed first in Add Component (under *Scripts*) and as tiles at
-  the top of the **Assets** panel; double-click one, or press **Edit Script**
-  on its component in the Inspector, to open it in the Code panel.
-- The Code panel: tabs, line numbers, C highlighting, undo/redo, find and
-  replace (Ctrl+F, Ctrl+H; match case, whole word), go to line (Ctrl+G),
-  Tab/Shift+Tab indent a selection, Ctrl+/ comments it, Ctrl+Space completes
-  `kly_*` names and, after `self->`, the script's fields; the signature of
-  the call you are typing shows above it, hovering a name shows its
-  documentation, F12 opens its declaration in `kly/script.h`. **API Docs**
-  opens this page. Ctrl+S saves; closing a tab with unsaved text asks first,
-  and a file changed elsewhere reloads (or asks, when both changed).
-- To use another editor, the gear in the Code panel takes a command, e.g.
-  `code -g {file}:{line}` (`{file}`, `{line}`, `{column}` are filled in);
-  it is kept in the editor's settings. `KlyEditorHost.open_file` or
-  `kly_editor_set_source_opener` take over from both.
-- Saving a script rebuilds and reloads it; adding or removing a file in
-  `scripts/` does too. Values in the editor are kept. The Code panel's header
-  shows the build's state.
-- Compile errors and warnings go to the **Problems** panel as `file:line`
-  and are marked in the Code panel (a squiggle, a dot in the gutter, the
-  message on hover); click a problem to open it there. A failed build keeps
-  the version that is loaded.
-- **Play** builds and runs the same module.
+- **Add Component > New Script...** makes a script and adds it to the
+  selected entity (undoable). Your scripts are listed first in **Add
+  Component**, under *Scripts*, and as tiles at the top of the **Assets**
+  panel; double-click one, or press **Edit Script** on its component in
+  the Inspector, to open it.
+- The **Code** panel has tabs, find and replace (**Ctrl+F**, **Ctrl+H**),
+  go to line (**Ctrl+G**), **Ctrl+/** to comment lines, **Tab** and
+  **Shift+Tab** to indent, and **Ctrl+Space** to complete `kly_*` names
+  and, after `self->`, your fields. The function you're calling shows its
+  parameters as you type; hover a name for its documentation; **F12** opens
+  its declaration. **API Docs** opens this page. **Ctrl+S** saves.
+- **Your own editor**: the gear in the Code panel takes a command, for
+  example `code -g {file}:{line}` (`{file}`, `{line}` and `{column}` are
+  filled in). From then on, **Edit Script** and clicking a problem open
+  your editor instead.
+- **Saving rebuilds.** Saving a script, or adding or removing a file in
+  `scripts/`, rebuilds and reloads every script; values in the editor are
+  kept. The Code panel's header shows how the build is going.
+- **Errors** go to the **Problems** panel and are underlined in the Code
+  panel (hover for the message). Click a problem to jump to its line. If a
+  build fails, the last working version stays loaded.
+- **Play** (**F5**) builds and runs the same scripts.
 
 ## Unity to Klytotech
 
 | Unity | Klytotech |
-|---|---|
+| --- | --- |
 | `class Door : MonoBehaviour` | `KLY_SCRIPT(Door, DOOR_FIELDS, ...)` in `scripts/Door.c` |
-| `public float radius = 3;` | `F(float, radius, KLY_NONE)` + `KLY_DEFAULTS(Door, .radius = 3)` |
+| `public float radius = 3;` | `F(float, radius, KLY_NONE)` and `KLY_DEFAULTS(Door, .radius = 3)` |
 | `[HideInInspector]`, `[Range(0, 10)]` | `KLY_HIDDEN`, `KLY_RANGE(0, 10)` |
-| `public Mode mode;` (a C# enum) | `F(uint32_t, mode, KLY_ENUM("Walk Run Swim"))` |
+| `public Mode mode;` (an enum) | `F(uint32_t, mode, KLY_ENUM("Walk Run Swim"))` |
+| `public GameObject target;` | `F(uint64_t, target, KLY_ENTITY_REF)` |
 | `Awake`, `OnEnable`, `Start` | `on_awake`, `on_enable`, `on_start` |
 | `Update`, `FixedUpdate`, `LateUpdate` | `on_update`, `on_fixed_update`, `on_late_update` |
 | `OnDisable`, `OnDestroy` | `on_disable`, `on_destroy` |
 | `OnTriggerEnter(Collider other)` | `on_trigger_enter(s, self, KlyEntity other)` |
 | `OnCollisionEnter(Collision c)` | `on_collision_enter(s, self, const KlyCollision *c)` |
 | `enabled = false` | `self->enabled = false` |
-| `transform.position` | `kly_transform(s)->pos` (zone-local) |
+| `transform.position` | `kly_transform(s)->pos` (within the zone) |
 | `GetComponent<Door>()` | `kly_get_mut(s, kly_self(s), Door)` |
 | `AddComponent<Door>()` / `Destroy(component)` | `kly_add(s, e, Door)` / `kly_remove(s, e, Door)` |
 | `GameObject.Find("name")` | `kly_find(s, "name")` |
-| `FindObjectsOfType<Door>()` | `kly_find_all_with(s, Door, out, cap)` |
-| `Instantiate(prefab, pos, rot)` | `kly_spawn(s, original, pos)` |
+| `FindObjectsOfType<Door>()` | `kly_find_all_with(s, Door, out, max)` |
+| `Instantiate(original, pos, rot)` | `kly_spawn(s, original, pos)` |
 | `Destroy(gameObject)` | `kly_destroy(s, e)` |
 | `Input.GetAxis("Horizontal")` | `kly_action(s, "move_x")` |
 | `Input.GetButtonDown("Jump")` | `kly_action_pressed(s, "jump")` |
 | `Time.deltaTime`, `Time.time` | `dt` (or `s->dt`), `s->time` |
 | `Random.value`, `Random.Range(a, b)` | `kly_random(s)`, `kly_random_range(s, a, b)` / `kly_random_int(s, a, b)` |
 | `Physics.Raycast` | `kly_raycast(s, origin, dir, max, &hit)` |
-| `Physics.OverlapSphere` | `kly_overlap_sphere(s, center, r, out, cap)` |
-| `SceneManager.LoadScene` | `kly_shift_to(s, e, zone, pos, effect, seconds)` (world shift) |
+| `Physics.OverlapSphere` | `kly_overlap_sphere(s, center, r, out, max)` |
+| `SceneManager.LoadScene` | `kly_shift_to(s, e, zone, pos, effect, seconds)` (a world shift) |
 | `PlayableDirector.Play()` | `kly_play(s, director)` |
 | `animator.SetFloat("speed", v)` | `kly_anim_set(s, e, "speed", v)` |
 | `Debug.Log` | `kly_print(s, ...)` |
-| Script Execution Order | `KLY_SCRIPT_OPTIONS(T, .order = -10)` |
+| Script Execution Order | `KLY_SCRIPT_OPTIONS(Door, .order = -10)` |
 
-Differences worth knowing: callbacks are deferred (an added component exists
-from the next phase), there is one update per fixed tick (no variable-rate
-`Update`), and positions are zone-local (`kly_world_pos` for global ones).
+## The example's scripts
 
-## Example
+`examples/jac/scripts/` is the example game's gameplay, one script per
+file: `JacController` (the player's movement and facing), `JacVitals`
+(health, deaths, coming back to life), `JacGreeter` (tells the greeter's
+animation graph how close Jac is), `JacDoor` (a door that slides open)
+and `JacDeathZone` (a box that kills Jac and shifts Jac to the spirit
+world). Open the example with **Open the Example** on the welcome screen
+and read them in the Code panel.
 
-`examples/jac/scripts/` is the example game's gameplay, one script per file:
-`JacController` (the player's movement and facing), `JacVitals` (health,
-deaths, revival), `JacGreeter` (an animator parameter when Jac is near),
-`JacDoor` (a door that slides open) and `JacDeathZone` (a box that kills and
-shifts Jac to the spirit world).
+## Going further: game modules
+
+Everything in `scripts/` is built into one game module for you. For
+things scripts can't do, such as an ECS system of your own or a zone
+generator, you can write a game module by hand in your project's `src/`
+folder (**Project Settings > Game modules > Add module**), against the
+lower-level `kly/module.h`. Scripts reach the same API through `s->ctx`
+and `s->game`. Most games never need it.

@@ -1,253 +1,166 @@
 ---
 title: Deterministic replays
-summary: Record a play session, replay it headless with verification, break determinism on purpose and read the divergence report, and give a module its own deterministic random numbers.
-time: 30 minutes
-needs: Your first game module (gameplay/first-module)
+summary: What determinism gives your game, the rules your scripts follow to keep it, a script with random numbers that replays exactly, and how to record and verify a session.
+time: 25 minutes
+needs: Scripts and components (gameplay/components)
 ---
 
-The simulation is deterministic: the same project, the same build and the
-same input give the same state, tick after tick, on any number of worker
-threads. A recorded session is therefore just the input, plus a digest of
-the state of every tick to check against. In this guide you:
+Klytotech games are **deterministic**: the same project and the same player
+input give the same game, tick for tick, every time, on any machine of the
+same platform. That gives you:
 
-- write a `wander` module whose entities walk to random points, using a
-  random generator the module keeps in a component;
-- record a session in a window and verify it headless;
-- break determinism on purpose and read which entity and component
-  diverged, and at which tick;
-- learn the rules that keep module code deterministic.
+- **Replays for free.** A recording is only the player's input. Played
+  back, it reproduces the whole session: every enemy, every physics crate,
+  every random roll.
+- **Bug reports you can reproduce.** A tester's recording replays the bug
+  on your machine, and a check tells you the exact tick, entity and
+  component where two runs first differ.
+- **Small saves.** The world is rebuilt from your zones, so a save keeps
+  only what changed ([Saves](gameplay/saves)).
 
-## What a session holds
+The engine keeps its own side deterministic. Your scripts keep theirs by
+following a few rules.
 
-`klyto-player --record FILE` writes two files:
+## Rules for scripts {#rules}
 
-- `FILE`: the tick rate, a hash of the input map, the project name and the
-  input actions of every tick;
-- `FILE.khash`: the state digest of every tick.
+1. **Time comes from the game.** Use `dt`, `s->time` and `s->tick`, never
+   the computer's clock (`time()`, `clock()` and friends).
+2. **Random numbers come from a field.** Don't use `rand()`. Keep a small
+   generator's state in a `KLY_HIDDEN` field and seed it from something
+   that is the same every run, such as the entity's GUID (below).
+3. **Keep state in fields.** `static` variables aren't saved, aren't
+   checked by replays and reset on every hot reload.
+4. **No threads of your own.** Callbacks already run in a fixed order.
+5. **Don't depend on memory addresses.** Don't sort or pick by pointer
+   values; sort by GUID or name.
+6. **Don't hot reload while recording.** When a reload happens depends on
+   when you saved.
 
-The digest has one cell per (entity GUID, component), hashed from the
-component's reflected fields, plus `(Relation)` cells for pairs and cells
-for state outside components: `#agents`, `#physics/<world>`, `#input`,
-`#residency`, `#guid`, `#rng`, `#time`. Entities without a GUID share one
-`#anonymous` group. `KLY_TRANSIENT` fields are left out, so caches may
-differ without failing a replay.
+Floating-point maths gives the same bits for the same build on the same
+platform; a replay recorded on Windows may not verify on Linux. The full
+list is in [Determinism rules](reference/determinism).
 
-`--replay FILE` feeds the recorded actions back instead of the keyboard;
-with `--verify`, the runtime digests each tick and compares it with the
-recording, stopping at the first difference.
+## Random numbers that replay
 
-## A module that uses random numbers
-
-The engine's generators (`kly/rng.h`: `kly_rng_stream`, `kly_rng_below`,
-...) are engine functions, which a module can't call (see
-[Components and systems](gameplay/components)). The way to get random
-numbers in a module is to keep the generator's state **in a component**:
-it is then saved with the game, restored on load, and covered by the
-digest.
+:::note
+**Scripts have no random-number functions yet.** The engine's own
+generators can't be called from a script. Until they can, use a few lines
+of your own, as here.
+:::
 
 :::steps
-### Declare the module
-Add `module "wander"` to `~/jac-bobber/project.kproj` and create
-`~/jac-bobber/src/wander/wander.c`.
+### Write the script
+Make a script named `Wander` (**Add Component > New Script...**) and
+replace it with:
 
-### The head and the component
-:::snippet snippets/gameplay-wander.c#head
+:::snippet snippets/gameplay-wander.c#script
 :::
 
-:::snippet snippets/gameplay-wander.c#component
+:::snippet snippets/gameplay-wander.c#random
 :::
 
-`rng` is 64 bits of generator state. It is `KLY_HIDDEN`, not
-`KLY_TRANSIENT`: it must be saved and digested, or a loaded game would draw
-other numbers than the one that saved.
-
-### The generator
-:::snippet snippets/gameplay-wander.c#rng
+:::snippet snippets/gameplay-wander.c#callbacks
 :::
 
-SplitMix64 is a small, well-known generator; this is the module's own
-code, not engine code. The stream for each entity is seeded from a name
-and the entity's GUID, so it doesn't depend on the order entities were
-created or loaded in.
-
-### The system and load
-:::snippet snippets/gameplay-wander.c#system
-:::
-
-:::snippet snippets/gameplay-wander.c#load
-:::
-
-The system reads `KlyGuid` (looked up like any engine component) to seed
-each stream. Every entity loaded from a zone file has one.
+The generator's whole state is the `rng` field. Because it is a field, a
+save keeps it (a loaded game draws the same numbers the saved one would
+have), a replay checks it, and a hot reload keeps it. Seeding from the
+entity's GUID gives every wanderer its own sequence, the same in every
+run, whatever order the entities were loaded in.
 
 ### Add two wanderers
-At the end of the hall's zone file,
-`~/jac-bobber/worlds/Main/zones/x+0000.y+0000.z+0000.kzone`:
+Drag two crates from the Assets panel's `kit` folder into the hall, set
+their **scale** to `0.4`, add **KlyDynamic** and the `Wander` script to
+each. Give one a **radius** of `4`.
 
-```kdl
-entity 7310000000000000020 {
-    KlyName name="wanderer_a"
-    KlyTransform { pos 12.0 0.5 20.0; rot 0.0 0.0 0.0 1.0; scale 0.4 0.4 0.4; }
-    KlyStaticMesh asset=8614101272992829041 mesh=0
-    KlyDynamic
-    Wander radius=3.0 speed=1.5
-}
-entity 7310000000000000021 {
-    KlyName name="wanderer_b"
-    KlyTransform { pos 22.0 0.5 22.0; rot 0.0 0.0 0.0 1.0; scale 0.4 0.4 0.4; }
-    KlyStaticMesh asset=8614101272992829041 mesh=0
-    KlyDynamic
-    Wander radius=4.0 speed=1.0
-}
-```
+### Play
+Press **F5**. The two crates walk to random points around where they
+started, the same points every time you play.
 :::
 
-## Record and verify
+## Record and verify a session
+
+:::warn
+**Recording and replaying are outside the editor for now.** Play mode has no
+record or replay button; your built game does it from its command line.
+See [Known issues](reference/known-issues).
+:::
 
 :::steps
-### Record a session in a window
-```sh
-KLY_INCLUDE_DIR=$PWD/include zig-out/bin/klyto-player ~/jac-bobber --modules --record /tmp/walk.rec
+### Build the game
+**File > Build Game...**, then **Build** (see
+[Package your game](ship/package)), and open the output folder.
+
+### Record
+From a terminal in that folder (the executable is named after your game):
+
+```powershell
+.\Jacs-First-Session.exe --record walk.rec
 ```
 
-Walk Jac around for twenty seconds or so; push the crate if you like. The
-two small crates wander. Close the window. The player prints the tick count
-and leaves `/tmp/walk.rec` and `/tmp/walk.rec.khash`:
+Walk around for a while, push the crate, then close the window. The game
+writes `walk.rec` (your input) and `walk.rec.khash` (a fingerprint of the
+game's state for every tick).
 
-```text
-1342 ticks
+### Replay and verify
+```powershell
+.\Jacs-First-Session.exe --replay walk.rec --verify --headless
 ```
 
-### Replay and verify, headless
-```sh
-KLY_INCLUDE_DIR=$PWD/include zig-out/bin/klyto-player ~/jac-bobber --modules --replay /tmp/walk.rec --verify --headless
-```
-
-Headless replays run to the end of the recording, as fast as they can:
+The replay runs without a window, as fast as it can, and compares every
+tick with the recording:
 
 ```text
 replay verified: 1342 ticks
-1342 ticks
 ```
 
-The exit code is 0.
-
-### Verify with another thread count
-```sh
-KLY_INCLUDE_DIR=$PWD/include zig-out/bin/klyto-player ~/jac-bobber --modules --replay /tmp/walk.rec --verify --headless --workers 0
-```
-
-`--workers 0` runs every system inline on the main thread. The replay
-still verifies: the scheduler's results never depend on threads.
+Leave out `--headless` to watch it.
 :::
-
-The file name is yours to choose; the engine's own docs use `.rec`.
 
 ## Break it on purpose
 
 :::steps
 ### Seed from the clock
-In `wander.c`, add `#include <time.h>` and change the seed line in
-`wander_system` to:
+In `Wander.c`, change the seed line in `Wander_on_start` to use the clock,
+which breaks rule 1:
 
 ```c
-w[i].rng = stream_seed("wander", guid[i].value) ^ (uint64_t)time(NULL);
+self->rng = kly_guid(s, kly_self(s)) ^ (uint64_t)time(NULL);
 ```
 
-### Replay the old session
-Run the same verify command. The module builds again, and the replay stops
-at the first tick whose state differs:
+Add `#include <time.h>` at the top, save, and build the game again.
+
+### Record and replay
+Record a short session and replay it as above. This time the replay stops
+at the first tick that differs and names what differed:
 
 ```text
-klyto-player: replay diverged at tick 1: KlyTransform of entity 657256451c1b0014 (expected 3f0c..., got 91a2...)
+klyto-player: replay diverged at tick 1: Wander of entity 657256451c1b0014 (expected 3f0c..., got 91a2...)
 ```
 
-The exit code is 2. The tick number, the component (the first differing
-cell in the order of the digest, so `KlyTransform` or `Wander`) and the
-hashes depend on your run.
+The tick, the component and the entity's GUID tell you where to look. The
+Inspector shows each entity's **GUID** at the top.
 
-### Find the entity
-The GUID prints in hexadecimal, zone files use decimal. Convert it:
-
-```sh
-printf '%d\n' 0x657256451c1b0014
-```
-
-```text
-7310000000000000020
-```
-
-That is `wanderer_a`.
-
-### Undo the change
-Remove the `time(NULL)` term. Record a new session if you changed
-anything else: a session verifies only against the code that recorded it.
+### Put it back
+Remove the clock from the seed. A recording verifies only against the game
+that recorded it, so record again after any change to your scripts.
 :::
-
-## Rules for deterministic module code {#rules}
-
-The engine keeps its own code deterministic and checks it
-(`tools/lint-determinism.sh` scans `engine/`, not your project). For your
-module, the rules are:
-
-1. **Time comes from the tick.** Use `it->dt` and `g->tick(rt)`, never
-   `time()`, `clock()`, `gettimeofday` or a frame time.
-2. **Random numbers come from saved state.** No `rand()`, no addresses, no
-   `/dev/urandom`. Seed from GUIDs and names, keep the state in a component.
-3. **Iterate in a defined order.** Query order is the ECS's and is
-   deterministic. Don't order by pointer values or by a hash of pointers.
-4. **Declare what you write.** Two systems in the same level that write the
-   same data without declaring it race. Put every component a system
-   writes in its query with `KLY_ACCESS_WRITE`, or in `.extra_writes`.
-5. **No threads of your own.** Let the scheduler split work
-   (`.multi_threaded`).
-6. **Keep state in components.** Static variables aren't saved, aren't
-   digested and reset on hot reload.
-7. **Mind the floating point.** Modules build with `-ffp-contract=off` and
-   `-fno-fast-math`, so the same build on the same platform gives the same
-   bits. `sinf`, `cosf` and the other libm functions may give different
-   bits on another platform or C library: the guarantee is the same
-   platform and build. See [Determinism rules](reference/determinism).
-8. **Don't hot reload while recording.** When a reload happens depends on
-   when you saved the file.
 
 ## Troubleshooting
 
-**`klyto-player: --verify needs --replay`** and
-**`klyto-player: --record and --replay are exclusive`.** As they say.
+**`replay diverged` at an early tick, every time.** Something in a script
+breaks a rule above: the clock, `rand()`, a `static` variable, or the order
+of a loop over pointers.
 
-**`runtime: missing or invalid digest stream for /tmp/walk.rec`.** The
-`.khash` file is missing or isn't a digest stream. Keep both files
-together.
+**The replay warns that the input map differs.** You changed the Input Map
+since recording; actions are matched by name, so renamed actions don't
+replay.
 
-**`runtime: digest stream is corrupt at tick 812`.** The `.khash` file was
-cut short or damaged; the replay reports a `#corrupt` divergence there.
-
-**`runtime: session was recorded at 30 Hz, the runtime ticks at 60 Hz`.**
-The session was made with another tick rate; it can't replay.
-
-**`runtime: session input map differs; actions are matched by name`.** The
-project's `input.kdl` changed since the recording. Actions that kept their
-name still replay; if none did, the log says
-`runtime: no recorded action matches the input map`.
-
-**`runtime: session was recorded with project "..."`.** A warning: the
-session comes from another project.
-
-**`replay diverged` at an early tick, every time, without changes.** The
-recording ran with modules that the replay lacks, or the other way round:
-pass `--modules` to both. A module that failed to build in one run
-diverges too.
-
-**`replay diverged at tick N: #anonymous of entity 0000000000000000`.** The difference is in an entity without a GUID, typically one
-a module spawned at run time. Entities without a GUID are hashed together,
-so the report can't say which.
+**A replay started from a save.** Pass the same `--load` file to the replay
+as to the recording.
 
 ## Next
 
-- [Saves](gameplay/saves): save and load state, and replay from a save
-  with `--load`.
-- [Determinism rules](reference/determinism): the full list.
-- [Command line](reference/cli): every player option.
-- [Components and systems](gameplay/components): access modes and
-  levels.
+- [Saves](gameplay/saves): what a save keeps.
+- [Determinism rules](reference/determinism): every rule, in full.
+- [Command line](reference/cli): every option of the game executable.

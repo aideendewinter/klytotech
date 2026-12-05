@@ -1,16 +1,20 @@
 ---
 title: Editor extensions
-summary: Extend the editor with a hot-reloaded C library - a panel, an undoable command with a hotkey, and a node graph type with validation - and learn what the extension API can't do yet.
+summary: Add your own tools to the editor - a panel, an undoable command with a hotkey, and a node graph type with validation - and learn what extensions can't do yet.
 time: 45 minutes
-needs: A built checkout (zig build), Zig 0.17.1 on PATH
+needs: Your first script (gameplay/first-module); comfortable with C and a terminal
 ---
 
-The editor loads **extensions**: shared libraries that add panels, menu
-commands, inspectors, field widgets, asset types, viewport tools and node
-graph types. Like game modules, they link nothing from the engine. They
-reach the editor through a table of function pointers, `KlyEditorApi`
-(`include/kly/editor_ext.h`), and they reload when you rebuild them while
-the editor runs.
+Scripts make your game; **extensions** make your tools. An extension is a
+C library the editor loads at startup that adds panels, menu commands,
+custom Inspector drawing, asset types, viewport tools and node-graph types:
+a quest editor, a dialogue graph, a level checklist. They are the editor's
+equivalent of Unity's editor scripts or a Godot editor plugin, and they
+reload when you rebuild them while the editor runs.
+
+This is the advanced end of Klytotech: extensions are built outside the
+editor, with the C compiler that comes with it, and they talk to the editor
+through `KlyEditorApi` (`kly/editor_ext.h`, see [C API](reference/api)).
 
 In this guide you first look at the example extension that ships with the
 engine, then write your own, `notes`:
@@ -33,17 +37,11 @@ your game, aren't affected. See [The license, explained](ship/license).
 ## The example extension
 
 :::steps
-### Build and start the editor
-```sh
-zig build
-zig-out/bin/klyto-editor --project examples/jac
-```
-
-`zig build` also builds `apps/editor/extensions/example_ext.c` into
-`zig-out/extensions/libkly_ext_example.so` (`kly_ext_example.dll` on
-Windows). At startup the editor loads every `.so` or `.dll` in the
-`extensions` folder next to its `bin` folder, and a toast says
-`Extension libkly_ext_example loaded`.
+### Start the editor
+Klytotech comes with an example extension. Open the example project
+(**Open the Example** on the welcome screen). At startup the editor loads
+every library in the `extensions` folder of its install, and a toast says
+`Extension kly_ext_example loaded` (`libkly_ext_example` on Linux).
 
 ### Open the Extensions panel
 Open **View > Extensions**. It lists each extension with its generation
@@ -51,7 +49,7 @@ and path, then the asset types extensions registered.
 
 :::shot gameplay-extensions-panel
 The Extensions panel listing libkly_ext_example at generation 1 with its path, and under Asset types a Quest entry for .kquest files
-caption: The example extension, loaded from zig-out/extensions.
+caption: The example extension, loaded from the install's extensions folder.
 :::
 
 ### Try what it adds
@@ -91,8 +89,8 @@ panel has focus. Selecting a node shows its properties in the
 
 :::steps
 ### Create the source file
-Create `notes_ext.c` anywhere outside `zig-out` (it is rebuilt into
-`zig-out/extensions`). Start with the includes and the ABI stamp:
+Create `notes_ext.c` in a folder of your own, with any text editor. Start
+with the includes and the ABI stamp:
 
 :::snippet snippets/gameplay-notes-ext.c#head
 :::
@@ -152,50 +150,59 @@ of the editor's menus (File, Edit, View, Zone, Play, Tools, Help), and
 the extension's name in brackets.
 
 ### Build it into the extensions folder
-```sh
-zig cc -shared -fPIC -std=c17 -Wall -Wextra -Iinclude notes_ext.c -o zig-out/extensions/libkly_ext_notes.so
-```
+Compile it with the Zig compiler that comes with the editor, against the
+editor's headers, into its `extensions` folder. With the Windows installer
+the install is `%LOCALAPPDATA%\Programs\Klytotech`; from the `.zip`, the
+folder you unzipped. In PowerShell:
 
 ```powershell
-zig cc -shared -std=c17 -Wall -Wextra -Iinclude notes_ext.c -o zig-out\extensions\kly_ext_notes.dll
+$k = "$env:LOCALAPPDATA\Programs\Klytotech"
+& "$k\toolchain\zig\zig.exe" cc -shared -std=c17 -Wall -Wextra -I "$k\include" notes_ext.c -o "$k\extensions\kly_ext_notes.dll"
 ```
 
-To have `zig build` build it instead, add it to the `extensions` list in
-`engine/editor/module.zig`, next to `kly_ext_example`.
+On Linux, with the install extracted from the AppImage
+(`--appimage-extract`; the AppImage itself is read-only, so it can't take
+new extensions):
+
+```sh
+k=squashfs-root/usr
+$k/toolchain/zig/zig cc -shared -fPIC -std=c17 -Wall -Wextra -I $k/include notes_ext.c -o $k/extensions/libkly_ext_notes.so
+```
+
+Then start the editor with `squashfs-root/AppRun`. In a source checkout,
+`zig build` builds the extensions listed in
+`engine/editor/module.zig`; add yours there.
 
 ### Restart the editor
 New libraries are found only at startup. Start the editor again; a toast
-says `Extension libkly_ext_notes loaded` and the Console shows:
+says `Extension kly_ext_notes loaded` and the Console shows:
 
 ```text
-[libkly_ext_notes] notes extension loaded
+[kly_ext_notes] notes extension loaded
 ```
 
 Open **View > Level Notes**, type a note, press **Add note**, then Ctrl+Z:
 the note goes away; Ctrl+Y brings it back.
 
 ### Edit and rebuild while the editor runs
-Change the heading text in `notes_panel` and run the same `zig cc` command.
+Change the heading text in `notes_panel` and run the same compile command.
 Within a moment the toast says
-`Extension libkly_ext_notes reloaded (generation 2)`, and the panel shows
+`Extension kly_ext_notes reloaded (generation 2)`, and the panel shows
 the new heading and `generation 2`.
 :::
 
 ### What just happened
 
-The editor copied the library to
-`<config>/ext-cache/libkly_ext_notes.<id>.<generation>.so` and loaded the
-copy, so the original file could be overwritten by the compiler. It checks
-the original's modification time every 20 frames. On a change it calls
-`kly_editor_ext_unload`, removes every panel, command, inspector, widget,
-asset type, viewport tool, graph type and undo entry the extension
-registered, and loads a fresh copy. `<config>` is
-`$XDG_CONFIG_HOME/klytotech` or `~/.config/klytotech` on Linux, and
-`%APPDATA%\Klytotech` on Windows.
+The editor loads a copy of your library, so the compiler can overwrite the
+original while it runs, and checks the original every few frames. When it
+changes, the editor unloads the extension, removes everything it
+registered (panels, commands, graph types, its undo entries) and loads the
+new build, which registers them again. Anything the extension keeps in
+`static` variables starts over, as with scripts.
 
 ## What extensions can't do yet {#gaps}
 
-These are limits of the current editor, found in its source:
+These are limits of the current editor:
 
 - **Extension graphs can't be saved.** The Graph panel has no save for
   graphs of extension types, and the API gives an extension no access to
@@ -244,7 +251,7 @@ it that way.
 
 ## Next
 
-- [Your first game module](gameplay/first-module): gameplay code, built
+- [Your first script](gameplay/first-module): gameplay code, built
   and reloaded the same way.
 - [A tour of the editor](start/editor-tour): the panels extensions add to.
 - [The license, explained](ship/license): games, tools and the linking

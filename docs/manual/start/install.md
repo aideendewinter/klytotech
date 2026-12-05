@@ -1,340 +1,219 @@
 ---
 title: Install and run the example
-summary: Build Klytotech from source on Linux, Windows or WSL, play the example project, and record and verify a deterministic session.
-time: 30 to 60 minutes (mostly the first build)
-needs: Git, about 6 GB of free disk, a Vulkan 1.3 driver to see anything
-platforms: Linux x86_64, Windows x86_64 (macOS and arm64 untested)
+summary: Install the Klytotech editor on Windows or Linux, open the example game and play it.
+time: 10 minutes
+needs: Windows 10 or 11, or a 64-bit Linux desktop; a graphics card with a Vulkan 1.3 driver
+platforms: Windows x86_64, Linux x86_64
 ---
 
-In this guide you build the engine, the editor and the player from source,
-open the example project `examples/jac` in the editor, play it in a
-window, and record a session that you then replay and verify tick by tick.
-At the end you will have a working `zig-out/bin/` and know the commands
-the rest of the manual uses.
-
-Klytotech has no installer: you build it with Zig, which is both the build
-system and the C/C++ compiler. `zig build` downloads and compiles
-everything else (SDL3, Jolt Physics, Dear ImGui, FreeType, HarfBuzz,
-Slang, fonts), so you need no system compiler, CMake, Python or Vulkan
-SDK, and no admin rights.
-
-| Host | Status |
-| --- | --- |
-| Linux x86_64 | Supported, tested in CI |
-| Windows x86_64 | Supported, tested in CI |
-| macOS | Untested: there is no prebuilt Slang for macOS, so `zig build` stops unless `slangc` from [Slang's releases](https://github.com/shader-slang/slang/releases) is on `PATH` |
-| Linux or Windows on arm64 | Untested: needs `slangc` on `PATH` the same way |
-
-## Install Zig
-
-Klytotech needs Zig 0.17.x: exactly that minor version, because Zig's
-build API changes between minor versions (`build.zig.zon` asks for at
-least 0.17.1).
-
-### Linux
-
-:::steps
-### Download and unpack Zig
-Any directory works; this guide uses `~/.local/zig`:
-
-```sh
-mkdir -p ~/.local/zig && cd ~/.local/zig
-curl -LO https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
-tar -xf zig-x86_64-linux-0.17.1.tar.xz
-```
-
-You now have `~/.local/zig/zig-x86_64-linux-0.17.1/zig`.
-
-### Put it on PATH
-```sh
-export PATH="$HOME/.local/zig/zig-x86_64-linux-0.17.1:$PATH"
-zig version
-```
-
-You should see `0.17.1`. Add the `export` line to `~/.profile` to keep it
-for new shells.
-
-### Install the Vulkan loader and a driver
-To render, and for the GPU tests, you need the Vulkan loader and a
-driver: your GPU vendor's, or Mesa's. On Debian or Ubuntu:
-
-```sh
-sudo apt install libvulkan1 mesa-vulkan-drivers
-```
-
-Mesa's `lavapipe` renders on the CPU, so it works without a GPU, in
-containers and over SSH (slowly). Without any driver everything still
-builds and the headless commands still run; only windows and GPU tests
-are missing.
-:::
-
-### Windows
-
-:::steps
-### Download and unpack Zig
-In PowerShell (no admin rights needed):
-
-```powershell
-mkdir $env:LOCALAPPDATA\zig-0.17.1; cd $env:LOCALAPPDATA\zig-0.17.1
-$ProgressPreference = 'SilentlyContinue'  # much faster downloads in Windows PowerShell
-Invoke-WebRequest https://ziglang.org/download/0.17.1/zig-x86_64-windows-0.17.1.zip -OutFile zig.zip
-tar -xf zig.zip
-```
-
-### Put it on PATH
-```powershell
-$env:Path = "$env:LOCALAPPDATA\zig-0.17.1\zig-x86_64-windows-0.17.1;$env:Path"
-zig version
-```
-
-You should see `0.17.1`. This lasts for the session; to keep it, add the
-folder to your user `Path` (Start menu: *Edit environment variables for
-your account*).
-
-### Check the Vulkan runtime
-`vulkan-1.dll` comes with current NVIDIA, AMD and Intel graphics
-drivers; nothing else is needed. Run all the commands below from
-PowerShell or cmd in the checkout. The executables are
-`zig-out\bin\klyto-player.exe` and so on; forward slashes work too.
-:::
-
-## Build the engine
-
-:::steps
-### Clone the repository
-```sh
-git clone https://github.com/aideendewinter/klytotech
-cd klytotech
-```
-
-### Run the first build
-```sh
-zig build
-```
-
-The first build downloads the dependencies (about 700 MB unpacked into
-`zig-pkg/` in the checkout, 200 MB more in Zig's global cache), compiles
-Jolt Physics and the rest, and compiles the engine's shaders with Slang.
-Expect several minutes on a fast machine, longer on a small one. Later
-builds are incremental.
-
-When it finishes, `zig-out/bin/` holds `klyto-player`, `klyto-editor`,
-`klyto-example-jac` and `klyto-charbase`, and `zig-out/extensions/` the
-example editor extension.
-
-### Optional: an optimised build
-```sh
-zig build -Doptimize=ReleaseFast
-```
-
-The default is a Debug build: assertions on, slower. For playing and
-benchmarking, ReleaseFast is the one to use. Both install into the same
-`zig-out/`, the last one built wins.
-
-### Optional: run the tests
-```sh
-zig build test
-```
-
-The first test run takes from several minutes on a fast machine to most
-of an hour on four cores. Suites that need a GPU skip their GPU cases
-when there is no Vulkan driver. With the build cache (`.zig-cache/`,
-about 4 GB after a Debug build and a test run), plan for 5 GB of free
-disk.
-:::
-
-### WSL: a checkout on a Windows drive {#wsl}
-
-In WSL, with the checkout on a Windows drive (`/mnt/c/...`), Zig's cache
-can't live in the checkout: directory renames fail on those mounts. Keep
-it on the Linux filesystem with `--cache-dir`:
-
-```sh
-zig build --cache-dir ~/.cache/klytotech-zig
-zig build test --cache-dir ~/.cache/klytotech-zig
-```
-
-The scripts in `tools/` (`tools/test.sh` and the others) do this for you.
-A checkout on the Linux filesystem (`~/...`), native Windows and native
-Linux need nothing of the kind.
-
-## Get the example's art (optional)
-
-`examples/jac` is the project the whole manual uses: an interior world
-built from a tileset (the Entrance Hall, the Gallery and the Library), an
-outdoor world (the Meadow), a portal between them, and a world shift to a
-Spirit world. Its rooms and the Meadow are dressed with furniture and
-props from CC0 art packs that aren't in the repository. One command
-fetches them into `examples/jac/assets/thirdparty/` (ignored by git):
-
-```sh
-zig build example-assets -Dfetch-art
-```
-
-Without them the example runs the same, with its generated architecture,
-lamps, paintings, screens, bookcases, terrain and plants only. Without
-`-Dfetch-art` the step refuses: `the example's art packs are fetched only
-when asked: zig build example-assets -Dfetch-art`. The packs are credited
-in `CREDITS.md`.
-
-## Open the example in the editor
-
-:::steps
-### Start the editor on the project
-```sh
-zig-out/bin/klyto-editor --project examples/jac
-```
-
-The editor window opens on the Entrance Hall. The first time, the asset
-database cooks the example's models and textures in the background; meshes
-appear in the viewport as they finish.
-
-### Look around
-Hold the right mouse button in the viewport and move the mouse to look;
-while holding it, **W A S D** move, **E** and **Q** go up and down, and
-**Shift** moves faster. The mouse wheel moves forward and back, the middle
-button pans.
+In this guide you install the editor, open *Jac's First Session* (the
+example game the rest of the manual builds on) and play it. Everything
+comes in one download: the editor, the compiler that builds your scripts,
+the shader compiler, the players your finished game runs on, the example
+and some starter art. You don't need Visual Studio, a Vulkan SDK or
+administrator rights.
 
 :::shot editor
-The editor in the Entrance Hall: viewport, outliner, inspector with the greeter selected, Zone Map and the Build panel
-caption: The editor on `examples/jac`. The orange box in the viewport is the active zone.
+The editor on the example project: the Entrance Hall in the viewport, the Outliner on the left, the Inspector on the right and the Build panel below
+caption: The example open in the editor.
 :::
 
-### Close it
-Close the window or choose **File > Quit** (**Ctrl+Q**). The editor saves
-the dock layout into `examples/jac/.klyto/editor_layout.kdl`.
-:::
+## Before you start
 
-[A tour of the editor](start/editor-tour) explains every panel.
+- **Windows 10 or 11** (64-bit), or **Linux** x86_64: Ubuntu 22.04,
+  Debian 12, Fedora 36 or later.
+- **A graphics card with a Vulkan 1.3 driver**: NVIDIA (driver 525 or
+  later), AMD (Adrenalin 23 or later on Windows, Mesa RADV 23 or later on
+  Linux) or Intel (Arc, or Iris Xe with a current driver). Update your
+  graphics driver first: an old driver is the usual reason the editor
+  says it found no Vulkan device. On Linux, install your distribution's
+  Vulkan driver package (`mesa-vulkan-drivers` on Debian and Ubuntu,
+  `vulkan-radeon` or `vulkan-intel` on Arch) or NVIDIA's driver.
+- About 1.5 GB of free disk for the editor, plus room for your projects.
 
-## Play the example
+Downloads are on the
+[releases page](https://github.com/aideendewinter/klytotech/releases) and
+at [klytotech.dev](https://klytotech.dev/download).
+
+## Install on Windows
+
+You can use the installer (recommended) or a portable `.zip`.
+
+### The installer
 
 :::steps
-### Play in a window
+### Download the installer
+Download `Klytotech-1.0.0-windows-x64-setup.exe`. If your browser says the
+file "isn't commonly downloaded", choose **Keep**.
+
+### Run it
+Double-click the file. Windows SmartScreen shows *"Windows protected your
+PC"*, because Klytotech is signed with its own certificate rather than one
+bought from a certificate authority. Click **More info**, check that the
+publisher is *Klytotech*, then click **Run anyway**. (You can check the
+download first: see [Check your download](start/install#check).)
+
+### Follow the installer
+It installs for your user only, so it never asks for administrator rights.
+It adds Klytotech to the Start menu, offers a desktop shortcut, and makes
+`.kproj` project files open in the editor.
+
+### Start Klytotech
+Start it from the Start menu. You should see the welcome screen.
+:::
+
+To uninstall, use **Settings > Apps > Installed apps > Klytotech**. Your
+projects (in `Documents\Klytotech Projects`) and your preferences stay.
+
+### The portable .zip
+
+Unzip `Klytotech-1.0.0-windows-x64.zip` into any folder you can write to
+(not `C:\Program Files`) and run `bin\klyto-editor.exe`. Nothing is
+installed: delete the folder to remove it. SmartScreen may warn the first
+time; click **More info**, then **Run anyway**, as above. If Windows marks
+the unzipped files as blocked, right-click the `.zip`, choose
+**Properties**, tick **Unblock**, and unzip it again.
+
+## Install on Linux
+
+:::steps
+### Download the AppImage
+Download `Klytotech-1.0.0-x86_64.AppImage`.
+
+### Make it executable
+In your file manager, open the file's properties and tick *Allow
+executing file as program*. Or, in a terminal:
+
 ```sh
-zig-out/bin/klyto-player examples/jac
+chmod +x Klytotech-1.0.0-x86_64.AppImage
 ```
 
-A window titled *Klytotech* opens in the Entrance Hall. Without game
-code, you'll see the hall and walk with **W A S D**, but the doors, the
-greeter and the death zone do nothing yet. Press **Esc** for the options
-screen; close the window to quit. The terminal prints the tick count when
-the run ends.
+### Run it
+Double-click it (or run `./Klytotech-1.0.0-x86_64.AppImage`). You should
+see the welcome screen.
+:::
 
-### Look at the warnings
-The log in the terminal has lines like:
+AppImages need FUSE 2. If the AppImage says `libfuse.so.2` is missing,
+install `libfuse2` (Ubuntu 22.04, Debian) or `libfuse2t64` (Ubuntu 24.04).
+For a menu entry, use an AppImage tool such as Gear Lever or
+AppImageLauncher. Your projects go to `~/Documents/Klytotech Projects`.
 
-```text
-[warn] world_zone_file.c:267: .../x+0000.y+0000.z+0000.kzone:22: skipping unknown component "JacGreeter"
-```
+## Open the example
 
-`JacGreeter`, `JacDoor` and `JacDeathZone` are components defined by the
-example's game code (`examples/jac/src/jac_game/jac_game.c`), which the
-player only builds when you ask it to.
+:::steps
+### Press Open the Example
+On the welcome screen, press **Open the Example**. The editor copies *Jac's
+First Session* into your projects folder (as `Jacs-First-Session`) and
+opens the copy, so you can change anything: the installed original is
+never touched.
 
-### Play with the game code
-On Linux:
+### Look around
+The editor opens in the Entrance Hall, the first room of Jac's house.
+Hold the **right mouse button** in the viewport and move the mouse to
+look around; while you hold it, **W A S D** fly, **E** and **Q** go up
+and down, and **Shift** goes faster. Click an object to select it: the
+**Inspector** on the right shows its components.
 
-```sh
-KLY_INCLUDE_DIR=include zig-out/bin/klyto-player examples/jac --modules
-```
+### Find the other worlds
+Click the world name in the toolbar's breadcrumb (*Jac's First Session ›
+Main › Entrance Hall*): the example has three worlds, *Main* (the house),
+*Outdoors* (the Meadow) and *Spirit* (the house as a ghost sees it).
+:::
 
-On Windows (PowerShell):
+[A tour of the editor](start/editor-tour) goes through every panel.
 
-```powershell
-$env:KLY_INCLUDE_DIR = "include"; zig-out\bin\klyto-player.exe examples\jac --modules
-```
+## Play it
 
-`--modules` compiles `examples/jac/src` with `zig cc` (the `zig` on
-`PATH`, or `$ZIG`) into `examples/jac/.klyto/bin/` and loads it.
-`KLY_INCLUDE_DIR` tells it where the engine headers are. Now the doors,
-the greeter and the death zone work, and the `skipping unknown component`
-warnings are gone. The portal into the Meadow is the engine's own and
-works either way.
+:::steps
+### Press Play
+Press **F5** (or the play button in the toolbar). The **Play** panel
+shows *Preparing* while the editor saves, builds the example's scripts
+and gets its art ready, then *Starting*, then *Running*. The first time
+takes longest; later starts reuse what was built.
+
+### Walk around
+Move the mouse over the viewport, then walk with **W A S D** and jump
+with **Space**. A short intro cutscene plays first. Walk through the
+portal at the back of the hall into the Meadow.
+
+### Stop
+Press **Shift+F5** (or the stop button). Your scene is exactly as you
+left it: the game ran separately, so nothing it did is kept.
+:::
 
 :::shot meadow
-The Meadow's portal up close, with the Entrance Hall seen through it
-caption: The portal in the Meadow, looking back into the Entrance Hall.
+The Meadow: grass and flowers, trees, and the house's portal frame
+caption: The Meadow, in the Outdoors world.
 :::
 
-### Run it headless
-```sh
-zig-out/bin/klyto-player examples/jac --headless --ticks 600
+If your game code crashes during Play, only the game stops: the editor
+stays open and the **Play** panel shows what went wrong, with a
+**Restart** button.
+
+## Check your download (optional) {#check}
+
+Every release lists the SHA-256 checksum of each file in
+`SHA256SUMS.txt`, and the Windows files are signed with the Klytotech
+code-signing certificate.
+
+**Checksum on Windows** (PowerShell):
+
+```powershell
+Get-FileHash .\Klytotech-1.0.0-windows-x64-setup.exe -Algorithm SHA256
 ```
 
-No window: it runs 600 ticks (10 seconds of game time at 60 Hz) as fast
-as it can and prints `600 ticks`. Add `--bench` to print the time per
-tick instead.
-:::
+Compare the `Hash` it prints with that file's line in `SHA256SUMS.txt`
+(upper or lower case doesn't matter).
 
-## Record and verify a session
+**Checksum on Linux:**
 
-The simulation is deterministic: the same content and the same input give
-the same state every tick. A recording stores the input; replaying it with
-`--verify` recomputes the whole state each tick and compares it with the
-recording.
-
-:::steps
-### Record
 ```sh
-zig-out/bin/klyto-player examples/jac --headless --ticks 600 --record session.rec
+sha256sum -c SHA256SUMS.txt --ignore-missing
 ```
 
-It writes two files: `session.rec` (the input actions of every tick) and
-`session.rec.khash` (a digest of the simulation state for every tick).
+**Signature on Windows** (PowerShell):
 
-### Replay and verify
-```sh
-zig-out/bin/klyto-player examples/jac --headless --replay session.rec --verify
+```powershell
+$sig = Get-AuthenticodeSignature .\Klytotech-1.0.0-windows-x64-setup.exe
+$sig.SignerCertificate.Subject
+$sig.SignerCertificate.Thumbprint
 ```
 
-It prints `replay verified: 600 ticks` and exits with code 0.
+The subject must be `CN=Klytotech, O=Klytotech` and the thumbprint must
+be:
 
-### Verify on another number of threads
-```sh
-zig-out/bin/klyto-player examples/jac --headless --replay session.rec --verify --workers 0
+```text
+1B0D72C0C03994D96CF1E773544A462936C348F2
 ```
 
-`--workers 0` runs everything on one thread. The result is the same:
-the engine merges parallel work in a fixed order, never in the order
-threads finish.
-:::
-
-**What just happened.** Recording stored, per tick, which input actions
-were held and a hash of every component of every entity, the physics
-state, the agent table and the runtime's own state. Replaying fed the same
-actions back and compared hashes tick by tick. Had anything diverged (game
-code reading the clock, say), the player would have stopped with exit
-code 2 and named the first tick, component and entity that differed.
-
-A replay must start the way its recording did: a new game, or the same
-`--load SAVE`. A recording made with `--modules` must be replayed with
-`--modules`, since the game code is part of the simulation.
+The thumbprint is also published with each release and on klytotech.dev;
+the certificate is valid until December 2031. `$sig.Status` says
+`UnknownError` (or "not trusted"): that is expected for a certificate
+Klytotech signs itself, because no certificate authority vouches for it.
+The thumbprint is what tells you the file was signed with Klytotech's key.
 
 ## Troubleshooting
 
 | You see | What to do |
 | --- | --- |
-| `invalid HTTP response: HttpConnectionClosing`, `unable to create fetch stream` | GitHub dropped a connection. Run the same command again: what was fetched is kept. |
-| `no prebuilt Slang for this host and slangc is not on PATH` | You are on macOS or arm64. Put `slangc` from Slang's releases on `PATH`. |
-| `klyto-player: no window; use --headless` | No display, or no Vulkan driver for a window. Check the driver (above), or run headless. |
-| `rhi: no Vulkan devices` or `rhi: no device supports the Vulkan 1.3 baseline` | Install a Vulkan 1.3 driver (Mesa's lavapipe works without a GPU). |
-| `klyto-editor: no swapchain for '...'; running without presenting` | The editor started but can't present to this window system. Check the Vulkan driver. |
-| `runtime: no engine include directory for module builds (set KLY_INCLUDE_DIR)` | Set `KLY_INCLUDE_DIR=include` (or `zig-out/include`) when using `--modules`. |
-| `runtime: game module 'jac_game' failed to build:` followed by compiler output | Usually a `zig` that isn't 0.17.x on `PATH`. Set `ZIG=/path/to/zig`. |
-| `skipping unknown component "JacGreeter"` | Expected without `--modules`. |
-| `klyto-player: replay diverged at tick ...` | The replay didn't start like the recording (different `--load`, `--modules` on one run only), or game code broke a [determinism rule](reference/determinism). |
-| `runtime: session was recorded at N Hz, the runtime ticks at M Hz` | Record and replay with the same tick rate. |
-| Rename errors inside `.zig-cache` on WSL | The checkout is on a Windows drive: use `--cache-dir` ([above](start/install#wsl)). |
+| *No Vulkan device* | Update your graphics driver. On a laptop with two graphics cards, make sure the dedicated card's driver is installed. |
+| *Windows protected your PC* | Click **More info**, check the publisher is *Klytotech*, then **Run anyway**. |
+| `libfuse.so.2` is missing (Linux) | Install `libfuse2` (or `libfuse2t64` on Ubuntu 24.04). |
+| *Play could not start* | The **Play** panel says why; **Retry** tries again. Script errors are listed in the **Problems** panel. |
+| No **Open the Example** button | The editor can't find its installed example: reinstall, or run the editor from the folder the download unpacked to. |
 
-If the problem is in the example rather than your setup, check
-[Known issues](reference/known-issues): for example, the furniture from
-the art packs has no colliders, so Jac walks through the couch.
+More rough edges are listed in [Known issues](reference/known-issues).
+
+## Build Klytotech from source instead {#wsl}
+
+You don't need to build the engine to make games. To work on Klytotech
+itself, see `docs/getting-started.md` in the source repository and
+[Build steps](reference/build). On WSL with the source on a Windows
+drive, Zig's cache has to live on the Linux side (`--cache-dir`).
 
 ## Next
 
-- [A tour of the editor](start/editor-tour): every panel and what it is for.
-- [Make a new project](start/new-project): start your own game.
-- [Worlds, zones and determinism](start/concepts): the ideas the engine is built on.
-- [The full walkthrough](walkthrough/index): build the example yourself, step by step.
-- [Command line](reference/cli): every flag used above, and the rest.
+- [A tour of the editor](start/editor-tour): every panel, and what it's for.
+- [Make a new project](start/new-project): start a game of your own.
+- [Key ideas](start/concepts): zones, worlds and replays, explained for game developers.
+- [The full walkthrough](walkthrough/index): rebuild the example step by step.
