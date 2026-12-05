@@ -178,9 +178,10 @@ zone "x+0000.y+0000.z+0000" name="Entrance Hall" {
 | `cell-size X Y Z` | The grid cell in metres (default 128 x 64 x 128). |
 | `overlap M` | How far (metres) zones load into their neighbours (default 16). |
 | `hlod-levels N` | Levels of the distant-scenery hierarchy. |
-| `zone ID name= { cell X Y Z; alias ID; overlap ... }` | A zone: its anchor's location ID, display name, the cells it covers, old IDs it answers to, per-face overlap overrides. |
+| `zone ID name= { cell X Y Z; alias ID; overlap ...; generator ... }` | A zone: its anchor's location ID, display name, the cells it covers, old IDs it answers to, per-face overlap overrides, and `generator seed= version=` when the game generates it. |
 | `edge A B level="none"|"lod"|"full"` | An override of the neighbour graph inside the world. |
 | `tileset NAME` | The tileset the Build tools use here (`tilesets/NAME.ktiles`). |
+| `generator name= new-zones= ...` | The world's zone generator ([Write a zone generator](worlds/generators)): its registered name, whether the editor bakes new zones, and its parameters as the other properties. |
 | `environment { ... }` | Sky, fog, exposure and grade ([below](#environment)). |
 | `terrain ... { layer ...; foliage ... }` | Terrain settings, paint layers and foliage types ([below](#terrain-settings)). |
 | `portal ...` | Portal links within the world, as in [links.klinks](#klinks). |

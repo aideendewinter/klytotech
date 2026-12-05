@@ -1778,7 +1778,7 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
     if (rt->desc.audio) rt->audio = kly_audio_create(&(KlyAudioDesc){ 0 });
     rt_game_api_init(rt);
     rt->modules = kly_module_host_create(&(KlyModuleHostDesc){ .ecs = rt->ecs, .first_module_id = RT_GAME_MODULE_BASE,
-                                                               .user = &rt->game_api });
+                                                               .user = &rt->game_api, .zone_generators = rt->zonegen });
 
     rt->portals = kly_portal_system_create(&(KlyPortalSystemDesc){
         .project = rt->project, .physics = portal_physics, .resolve_face = rt->assets ? portal_face : NULL,

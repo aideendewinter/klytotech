@@ -235,6 +235,7 @@ KlyZoneKey ed_zones_materialize_active(KlyEditor *ed) {
     }
     ed_zones_refresh(ed);
     ed_toast(ed, "Created zone on first edit");
+    ed_gen_zone_created(ed, key);
     return key;
 }
 
@@ -557,6 +558,7 @@ KlyZoneKey ed_zones_edit_at(KlyEditor *ed, KlyDVec3 p, bool create) {
     char id[KLY_ZONE_ID_MAX];
     kly_zone_id_format(cell, id, sizeof id);
     ed_toast(ed, "Created zone %s for the tiles reaching into it", id);
+    ed_gen_zone_created(ed, z);
     return z;
 }
 

@@ -61,6 +61,7 @@ typedef struct ImDrawData ImDrawData;
 typedef struct EdGpu EdGpu;
 typedef struct EdPlay EdPlay;
 typedef struct EdModules EdModules;
+typedef struct EdGen EdGen;
 typedef struct EdExtHost EdExtHost;
 typedef struct EdBuild EdBuild;
 typedef struct EdTerrain EdTerrain;
@@ -977,6 +978,7 @@ struct KlyEditor {
     EdTerrain *terrain;
     EdPlay *play;
     EdModules *modules;             /* game modules hosted for their types (ed_modules.c) */
+    EdGen *gen;                     /* zone generators run in a child (ed_gen.c) */
     EdExtHost *ext;
     EdAssets *assets;
     EdAnim *anim;                   /* animation tools (ed_anim.h) */
@@ -1221,6 +1223,11 @@ bool ed_build_tool_active(const KlyEditor *ed);
  * Tileset panel and World Settings. */
 /* Tiles of a world's build in one of its cells (any layer, by tile centre). */
 uint32_t ed_build_tiles_in_cell(KlyEditor *ed, KlyWorld *w, KlyIVec3 cell);
+/* The world's compiled tileset (NULL without one); places every tile of a
+ * grid as a manual tile, one undo step (ed_gen.c's bakes). */
+struct KlyTileset;
+const struct KlyTileset *ed_build_tileset(KlyEditor *ed, KlyWorld *w);
+bool ed_build_place_grid(KlyEditor *ed, KlyWorld *w, const KlyTileGrid *grid);
 uint32_t ed_build_tileset_count(KlyEditor *ed);
 const KlyTileset *ed_build_tileset_at(KlyEditor *ed, uint32_t i, const char **rel);
 const KlyTileset *ed_build_tileset_named(KlyEditor *ed, const char *name, const char **rel);
@@ -1266,6 +1273,15 @@ void ed_terrain_heightmap_picked(KlyEditor *ed, const char *path);
 
 /* Game modules in the editor (ed_modules.c; kly/editor_modules.h). */
 EdModules *ed_modules_create(KlyEditor *ed);
+struct KlyModuleHost;
+const struct KlyModuleHost *ed_modules_host(const KlyEditor *ed);
+/* Zone generators (ed_gen.c): the child's result applied when it ends,
+ * World Settings' and Zone Settings' sections, a zone the editor created. */
+void ed_gen_update(KlyEditor *ed);
+void ed_gen_free(KlyEditor *ed);
+void ed_gen_world_settings(KlyEditor *ed, KlyWorld *w);
+void ed_gen_zone_settings(KlyEditor *ed);
+void ed_gen_zone_created(KlyEditor *ed, KlyZoneKey zone);
 void ed_modules_destroy(EdModules *m);
 void ed_modules_update(KlyEditor *ed);
 

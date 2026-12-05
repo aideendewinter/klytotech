@@ -119,6 +119,11 @@ typedef struct KlyEditorDesc {
     const char *play_child_exe;
     const char *const *play_child_args;
     uint32_t play_child_arg_count;
+    /* Arguments that make play_child_exe run a zone generator instead
+     * (the request file's path is in $KLY_GEN_REQUEST); none: this
+     * process's executable with "--generate-child REQUEST". */
+    const char *const *gen_child_args;
+    uint32_t gen_child_arg_count;
     /* Play start limits (kly/editor_play.h): cooking and module builds
      * (0 = 180 s), and the child reaching its first tick (0 = 90 s). */
     uint32_t play_build_timeout_ms;
@@ -728,6 +733,32 @@ bool kly_editor_about_shown(const KlyEditor *ed);
  * attaches to the editor's shared memory, loads the snapshot and runs the
  * ECS and game modules until told to stop. Returns the exit code. */
 int kly_editor_play_child_main(const char *shm_name);
+
+/* ---- zone generators (ed_gen.c) ----------------------------------------------- */
+
+/* The world's generator settings (its `generator` node): the registered
+ * generator's name ("" removes the node), its parameters as KDL
+ * properties ("pillars=12 size=32.0") and whether zones the editor
+ * creates are generated at once. One undo step; false when the
+ * parameters don't parse. */
+bool kly_editor_world_set_generator(KlyEditor *ed, const char *world_key, const char *name, const char *params, bool new_zones);
+/* Marks a zone of the active world as generated in the game (its
+ * `generator` entry in the world file), one undo step. */
+bool kly_editor_zone_set_generated(KlyEditor *ed, KlyZoneKey zone, bool generated);
+/* Saves, then runs the world's generator for a zone of the active world
+ * in a child process (game modules run only there); when it ends, what it
+ * made is baked into the zone as one undo step, replacing an earlier
+ * bake. False when it can't start. */
+bool kly_editor_zone_generate(KlyEditor *ed, KlyZoneKey zone);
+bool kly_editor_generate_busy(const KlyEditor *ed);
+/* Waits for the running generator and bakes its result; false on timeout
+ * or failure. */
+bool kly_editor_generate_wait(KlyEditor *ed, uint32_t timeout_ms);
+/* The generator child (klyto-editor --generate-child REQUEST). */
+int kly_editor_gen_child_main(const char *request_path);
+/* Modules linked into the executable, for the generator child (tests). */
+struct KlyStaticModule;
+void kly_editor_gen_child_static_modules(const struct KlyStaticModule *mods, uint32_t count);
 
 KLY_EXTERN_C_END
 

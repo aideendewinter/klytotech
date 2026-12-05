@@ -664,6 +664,7 @@ void ed_zone_settings_panel(KlyEditor *ed, void *user) {
         kui_props_end();
     }
     ed_zonecells_settings(ed);
+    ed_gen_zone_settings(ed);
     EdResident *r = ed_zones_find(ed, z);
     if (kui_button(KUI_ICON_CUBES " Rebake HLOD")) ed_zones_rebake(ed, z);
     igSameLine(0, -1);

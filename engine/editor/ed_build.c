@@ -692,6 +692,46 @@ static bool reach_zones(EdBuild *b, const KlyTileset *ts, KlyCellBox box, ZoneLi
     return true;
 }
 
+const KlyTileset *ed_build_tileset(KlyEditor *ed, KlyWorld *w) {
+    EdBuildWorld *s = ed->build ? world_state(ed->build, w) : NULL;
+    return s ? &s->ets->ts : NULL;
+}
+
+typedef struct PlaceCtx {
+    KlyTileBuild *build;
+    KlyTileChanges *ch;
+} PlaceCtx;
+
+static void place_one(void *user, int32_t x, int32_t y, int32_t z, uint32_t layer, KlyTileCell c) {
+    PlaceCtx *p = user;
+    if (c.tile != KLY_TILE_NONE) kly_tile_place(p->build, x, y, z, layer, c, p->ch);
+}
+
+bool ed_build_place_grid(KlyEditor *ed, KlyWorld *w, const KlyTileGrid *grid) {
+    EdBuild *b = ed->build;
+    EdBuildWorld *s = b ? world_state(b, w) : NULL;
+    KlyCellBox box;
+    if (!s || !kly_tile_grid_bounds(grid, &box)) return false;
+    KlyTileChanges ch = { 0 };
+    PlaceCtx pc = { s->build, &ch };
+    kly_tile_grid_visit(grid, box, place_one, &pc);
+    if (kly_tile_changes_empty(&ch)) {
+        kly_tile_changes_free(&ch);
+        return true;
+    }
+    ZoneList zones = { 0 };
+    changed_zones(w, &s->ets->ts, &ch, &zones);
+    mark_zones(b, &zones);
+    BuildCmd *cmd = KLY_NEW(BuildCmd);
+    cmd->b = b;
+    snprintf(cmd->world, sizeof cmd->world, "%s", s->key);
+    cmd->ch = ch;
+    cmd->zones = zones;
+    kly_undo_push(ed->undo, &(KlyUndoCommandDesc){ .label = "Build: Generated tiles", .redo = cmd_redo, .undo = cmd_undo,
+                                                   .free = cmd_free, .data = cmd });
+    return true;
+}
+
 bool kly_editor_build_apply(KlyEditor *ed, KlyEditorBuildTool tool, KlyIVec3 a, KlyIVec3 c) {
     EdBuild *b = ed->build;
     if (!b || !ed->project) return false;

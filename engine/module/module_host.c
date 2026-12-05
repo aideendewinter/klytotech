@@ -2,6 +2,7 @@
 #include "module_internal.h"
 
 #include "kly/thread.h"
+#include "kly/zonegen.h"
 
 /* ---- log capture during a swap ----
  * The ECS reports migration problems through kly_log_warn; a temporary sink
@@ -131,6 +132,31 @@ static KlyEntity api_entity_lookup(KlyModuleCtx *ctx, const char *name) {
     return best;
 }
 
+static uint32_t api_zone_generator_register(KlyModuleCtx *ctx, const struct KlyZoneGenDesc *desc) {
+    Module *m = mod_of(ctx);
+    if (!desc || !desc->name || !desc->name[0]) return 0;
+    uint32_t id = 1;
+    if (!m->host->types_only) {
+        if (!m->host->zonegen || !desc->generate) {
+            kly_log_warn("module '%s': zone generator '%s' refused (%s)", m->name, desc->name,
+                         m->host->zonegen ? "no generate function" : "this host runs no zone generators");
+            return 0;
+        }
+        id = kly_zone_generator_register(m->host->zonegen, desc);
+        if (!id) return 0;
+        kly_vec_push(&m->generators, id);
+    }
+    kly_vec_push(&m->generator_names, kly_strdup(desc->name));
+    return id;
+}
+
+static void generators_drop(Module *m) {
+    kly_vec_foreach(uint32_t, id, &m->generators) kly_zone_generator_unregister(m->host->zonegen, *id);
+    kly_vec_clear(&m->generators);
+    kly_vec_foreach(char *, n, &m->generator_names) kly_free(*n);
+    kly_vec_clear(&m->generator_names);
+}
+
 static void api_log(KlyModuleCtx *ctx, KlyLogLevel level, const char *msg) {
     kly_log_impl(level, ctx->name ? ctx->name : "module", 0, "%s", msg);
 }
@@ -162,6 +188,7 @@ static const KlyModuleApi g_api = {
     .query_next = kly_query_next,
     .query_count = kly_query_count,
     .log = api_log,
+    .zone_generator_register = api_zone_generator_register,
 };
 
 const KlyModuleApi *kly_module_api(void) { return &g_api; }
@@ -175,6 +202,7 @@ KlyModuleHost *kly_module_host_create(const KlyModuleHostDesc *desc) {
     h->user = desc->user;
     h->first_id = desc->first_module_id ? desc->first_module_id : 1;
     h->types_only = desc->types_only;
+    h->zonegen = desc->zone_generators;
     return h;
 }
 
@@ -189,6 +217,9 @@ static void system_infos_clear(ModSystemVec *v) {
 }
 
 static void module_free(Module *m) {
+    generators_drop(m);
+    kly_vec_free(&m->generators);
+    kly_vec_free(&m->generator_names);
     system_infos_clear(&m->systems);
     system_infos_clear(&m->loading_system_info);
     kly_vec_free(&m->systems);
@@ -259,6 +290,7 @@ static void run_load(Module *m, KlyModuleEntryFn load_fn, KlyModuleReport *r) {
     system_infos_clear(&m->loading_system_info);
     m->loading_systems = 0;
     m->loading_migrated = 0;
+    generators_drop(m);
     load_fn(&m->ctx);
     r->generation = m->ctx.generation;
     r->systems_registered = m->loading_systems;
@@ -285,6 +317,7 @@ static void run_load(Module *m, KlyModuleEntryFn load_fn, KlyModuleReport *r) {
 
 static void run_unload(Module *m, KlyModuleReport *r) {
     if (m->unload_fn) m->unload_fn(&m->ctx);
+    generators_drop(m);
     m->ctx.module_user = NULL;
     kly_systems_remove_module(m->ctx.ecs, m->ctx.module_id);
     r->systems_removed = m->system_count;
@@ -474,6 +507,21 @@ uint32_t kly_module_host_components(const KlyModuleHost *h, uint32_t id, const K
 }
 
 bool kly_module_host_types_only(const KlyModuleHost *h) { return h->types_only; }
+
+uint32_t kly_module_host_generator_count(const KlyModuleHost *h) {
+    uint32_t n = 0;
+    kly_vec_foreach(Module *, m, &h->modules) if (*m) n += (*m)->generator_names.len;
+    return n;
+}
+
+const char *kly_module_host_generator_name(const KlyModuleHost *h, uint32_t i) {
+    kly_vec_foreach(Module *, m, &h->modules) {
+        if (!*m) continue;
+        if (i < (*m)->generator_names.len) return (*m)->generator_names.data[i];
+        i -= (*m)->generator_names.len;
+    }
+    return NULL;
+}
 
 const KlyModuleReport *kly_module_host_reports(const KlyModuleHost *h, uint32_t *count) {
     if (count) *count = h->reports.len;

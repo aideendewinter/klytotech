@@ -30,6 +30,9 @@ typedef struct Module {
     ModIdVec loading_components;
     uint32_t loading_systems;
     uint32_t loading_migrated;
+    /* zone generators of the current load: registry ids and names */
+    KlyVec(uint32_t) generators;
+    KlyVec(char *) generator_names;
     /* queued reload */
     bool pending;
     char *pending_path;
@@ -45,6 +48,7 @@ struct KlyModuleHost {
     void *user;
     uint32_t first_id;
     bool types_only;
+    struct KlyZoneGenRegistry *zonegen;
     ModulePtrVec modules;       /* index = module_id - first_id; NULL when closed */
     ModReportVec reports;
     KlyQuery *name_query;       /* lazily created, for entity_lookup */

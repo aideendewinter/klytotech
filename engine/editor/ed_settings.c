@@ -1418,4 +1418,5 @@ void ed_world_settings_panel(KlyEditor *ed, void *user) {
         ed_toast(ed, "Cell size changed: zones keep their cells, which are now %d x %d x %d m", kly_world_cell_size(w).x,
                  kly_world_cell_size(w).y, kly_world_cell_size(w).z);
     ed_terrain_world_settings(ed, w); /* resolution, height range, wind (ed_terrain_edit.c) */
+    ed_gen_world_settings(ed, w);     /* the world's zone generator (ed_gen.c) */
 }

@@ -79,6 +79,8 @@ typedef enum KlyModuleCtxFlags {
 #define KLY_MODULE_NO_SYSTEM UINT32_MAX
 
 typedef struct KlyModuleCtx KlyModuleCtx;
+struct KlyZoneGenDesc;
+struct KlyZoneGenRegistry;
 
 typedef struct KlyModuleApi {
     uint32_t size;     /* sizeof(KlyModuleApi) of the host */
@@ -117,6 +119,14 @@ typedef struct KlyModuleApi {
 
     /* Logging through the engine's sinks (message already formatted). */
     void (*log)(KlyModuleCtx *ctx, KlyLogLevel level, const char *msg);
+
+    /* Appended (check `size`): a zone generator (kly/zonegen.h) for the
+     * game's streaming. The registration is the module's: unloading or
+     * reloading it unregisters the generator. Register generators with the
+     * types (before KLY_MODULE_TYPES_DONE): a types-only host records the
+     * name (the editor lists it) and never calls the functions. Returns the
+     * registry's id (0 when refused; 1 in a types-only host). */
+    uint32_t (*zone_generator_register)(KlyModuleCtx *ctx, const struct KlyZoneGenDesc *desc);
 } KlyModuleApi;
 
 struct KlyModuleCtx {
@@ -213,6 +223,9 @@ typedef struct KlyModuleHostDesc {
      * systems are recorded (kly_module_host_system_info) but never
      * registered with the ECS. */
     bool types_only;
+    /* Where modules' zone generators go (a runtime's); NULL refuses them
+     * unless types_only. */
+    struct KlyZoneGenRegistry *zone_generators;
 } KlyModuleHostDesc;
 
 typedef enum KlyModuleEvent {
@@ -289,6 +302,9 @@ bool kly_module_host_system_info(const KlyModuleHost *host, uint32_t module_id, 
 /* Components the module's current load registered, in order. */
 uint32_t kly_module_host_components(const KlyModuleHost *host, uint32_t module_id, const KlyId **ids);
 bool kly_module_host_types_only(const KlyModuleHost *host);
+/* Names of the zone generators the open modules registered (load order). */
+uint32_t kly_module_host_generator_count(const KlyModuleHost *host);
+const char *kly_module_host_generator_name(const KlyModuleHost *host, uint32_t i);
 
 /* Reports in the order they happened, since the last clear. */
 const KlyModuleReport *kly_module_host_reports(const KlyModuleHost *host, uint32_t *count);

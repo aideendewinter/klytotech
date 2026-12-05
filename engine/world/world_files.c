@@ -286,6 +286,12 @@ static void write_zone_node(KlyKdlDoc *d, const KlyWorld *w, const Zone *z) {
         for (int f = 0; f < KLY_FACE_COUNT; ++f)
             if (z->overlap_set & KLY_FACE_BIT(f)) kly_kdl_prop(d, on, k_faces[f], kly_kdl_float(z->overlap[f]));
     }
+    /* a generated zone, so a game knows before the zone streams in */
+    if (z->generator.generated) {
+        KlyKdlNode *gn = kly_kdl_add(d, n, "generator");
+        kly_kdl_prop(d, gn, "seed", kly_kdl_uint(z->generator.seed));
+        kly_kdl_prop(d, gn, "version", kly_kdl_int(z->generator.version));
+    }
 }
 
 void kly_world_write_kworld(const KlyWorld *w, KlyStrBuf *out) {
@@ -369,7 +375,7 @@ static void read_zone(KlyWorld *w, const KlyKdlNode *n, ReadCtx *rc) {
         return;
     }
     CellVec cells = { 0 }, aliases = { 0 };
-    const KlyKdlNode *overlap = NULL;
+    const KlyKdlNode *overlap = NULL, *generator = NULL;
     kly_kdl_foreach_child(n, c) {
         KlyIVec3 v;
         const char *s;
@@ -381,6 +387,8 @@ static void read_zone(KlyWorld *w, const KlyKdlNode *n, ReadCtx *rc) {
             else READ_FAIL(rc, c->line, "alias needs a location ID");
         } else if (strcmp(c->name, "overlap") == 0) {
             overlap = c;
+        } else if (strcmp(c->name, "generator") == 0) {
+            generator = c;
         } else {
             READ_FAIL(rc, c->line, "unknown zone entry \"%s\"", c->name);
         }
@@ -412,6 +420,9 @@ static void read_zone(KlyWorld *w, const KlyKdlNode *n, ReadCtx *rc) {
             if (!(ov >= 0.0f) || !kly_world_zone_set_overlap(w, z->key, (KlyFace)f, ov))
                 READ_FAIL(rc, overlap->line, "zone %s: overlap %s out of range", ids, k_faces[f]);
         }
+        if (generator)
+            z->generator = (KlyZoneGenerator){ true, kly_kdl_as_uint(kly_kdl_get_prop(generator, "seed"), 0),
+                                               (uint32_t)kly_kdl_as_int(kly_kdl_get_prop(generator, "version"), 0) };
     }
     kly_map_free(&set);
     kly_vec_free(&cells);
