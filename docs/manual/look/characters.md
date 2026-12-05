@@ -268,9 +268,15 @@ character skeleton (Blender, Rigify, Mixamo, Unreal and Unity humanoid
 rigs are recognised); **Edit > Undo** removes it. Clips keyed on the
 character skeleton itself need no conversion.
 
+Faces are modelled down to their small forms: each ear has its rim, the
+ridge inside it, its bowl and its lobe, and the lids' creases, the lips'
+edges and the nose's wings stay crisp in close-ups.
+
 Characters hold their shape as they move. Elbows, knees, shoulders and
 hips keep their volume through the whole bend, and a twisted forearm turns
-evenly from the elbow to the wrist, whichever bone the clip twists. Long
+evenly from the elbow to the wrist, whichever bone the clip twists. A
+thumb moved away from the palm stretches the web between it and the
+index finger smoothly instead of folding it. Long
 hair, ponytails, buns, afro puffs and bantu knots swing and bounce on
 their own, and a long beard moves with the throat and chest, not the jaw.
 

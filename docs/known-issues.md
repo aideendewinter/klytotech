@@ -157,21 +157,29 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   Changing the hair's colour repaints the cap's texture as well as the
   skin's (the sculpted hair takes its colour from its material).
 - Hands, feet and head (`char_cage.c`, `char_body.c`, `char_template.c`):
-  the thumb is adducted along the hand's side (it grows from the whole
-  side), so a thumb posed away from the palm stretches the web's few
-  rings; a few square millimetres of skin stay folded in the crease on
-  the palm's side of the web (`character_thumb_root_has_no_folds` allows
-  12). The thumb's smoothed root leaves about 1.5% of the template's
-  fitted vertices more than 1 mm off the field (the fit test allows
-  2.5%). The head's cage has 16 columns: the nose's wings and the lids'
-  crease and the lip line are a ring each (soft at a lineup's distance, a
-  little faceted in close ups of a half-closed lid), and the ears are one
-  ellipsoid's shell. The nostrils and toes are modelled (each nostril an
-  opening into a shallow pocket that follows the nose's tip, each toe a
-  tube of its own); the template's budget is now 36,000 triangles. Under
-  full cheeks (`cheek_fullness`, `fat_face`) the lower lid's lowest
-  vertices are moved out along the field's gradient onto the cheek
-  rather than lifted, which keeps the slight bump there smaller.
+  the thumb still grows from the whole side of the hand (adducted along
+  it); its web is a sheet in the field and two rings of the cage, so a
+  thumb posed away from the palm stretches it over more of them, but far
+  out it still thins. The smoothing at the thumb's root puts what it moved
+  back on the field wherever that turns no face by more than about 35
+  degrees; what stays off is most of the template's vertices more than
+  1 mm off it (the fit test allows 1%), and the folds test allows 4 square
+  millimetres folded by the root (it allowed 12; these limits are set from
+  the change, not yet measured). The ears are modelled in the field (the
+  helix's rim, the antihelix and its two crura, the concha's bowl, the
+  tragus, the antitragus and the lobe) over a finer patch of the head's
+  cage, but as relief on a flap blended into the skull: the helix doesn't
+  curl over the scapha and there is no hollow behind the ear. The lid's
+  crease and the lip line have a second loop just outside them and each
+  nose wing a column of its own by its crease; the rest of the head's cage
+  keeps its 16 columns. The nostrils and toes are modelled (each nostril
+  an opening into a shallow pocket that follows the nose's tip, each toe a
+  tube of its own); the template's budget is now 40,000 triangles (about
+  2,200 quads more for the ears, the face's second loops and the thumb's
+  web: some 13% more vertices for every per-vertex stage of a bake, not
+  measured). Under full cheeks (`cheek_fullness`, `fat_face`) the lower
+  lid's lowest vertices are moved out along the field's gradient onto the
+  cheek rather than lifted, which keeps the slight bump there smaller.
 - Changing a garment's colour repaints the clothes' texture (tens of milliseconds
   on the workers), as a skin edit repaints the skin's. Painting is most
   of a first bake: `character_bake_timings`' full bake (512 square
