@@ -103,7 +103,7 @@ KlyRgTexture render_add_post(KlyRenderGraph *g, KlyRenderer *r, const RenderPost
     }
 
     bool auto_exposure = in->exposure_buf.id != 0;
-    if (auto_exposure) render_add_exposure(g, r, color, w, h, in->exposure_buf, in->adapt_dt);
+    if (auto_exposure) render_add_exposure(g, r, color, in->depth, w, h, in->exposure_buf, in->adapt_dt);
 
     if (in->linear) { /* the view's exposure only: bloom and tonemapping follow the composites */
         KlyRgTexture ex = kly_rg_texture(g, "exposed", &(KlyRgTextureDesc){ .format = RENDER_HDR_FORMAT, .width = w, .height = h });

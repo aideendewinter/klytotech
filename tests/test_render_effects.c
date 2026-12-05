@@ -655,6 +655,58 @@ KLY_TEST(render_effects_auto_exposure_adapts_over_presentation_time) {
     gpu_done(rhi);
 }
 
+/* Auto exposure meters the scene, not the sky: a dim landscape under a
+ * bright sky gets about the exposure it gets with no sky in view (the sky
+ * barely counts in the histogram, the centre counts most). */
+KLY_TEST(render_effects_auto_exposure_meters_the_scene_not_the_sky) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 128, H = 80 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KLY_REQUIRE(r != NULL);
+    KlySettings *set = settings_plain();
+    apply(r, set);
+    KlyMaterialDesc mats[2] = { mat(0.6f, 0.6f, 0.55f, 0.9f), mat(0.7f, 0.3f, 0.2f, 0.6f) };
+    BoxDesc boxes[2] = { { { 0, -0.5f, -60 }, { 80, 0.5f, 80 }, 0, 0 }, { { 0, 1, -6 }, { 1, 1, 1 }, 1, 0 } };
+    Scene *sc = scene_create(r, boxes, 2, mats, 2);
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    Rgba8 *img = kly_alloc(W * H * 4);
+    float e[2], floor_lum[2], sky_lum = 0;
+    for (int i = 0; i < 2; i++) { /* 0: a third of the view is sky, 1: ground only */
+        Cam cam = cam_make(kly_v3(0, 1.6f, 0), i == 0 ? kly_v3(0, 1.0f, -6) : kly_v3(0, 0, -2), W, H, 60);
+        KlyViewZone vz;
+        KlyRenderView v = cam_view(&cam, &vz, sc);
+        v.clear_color = kly_v4(1, 1, 1, 1); /* a bright overcast sky */
+        v.sun_color = kly_v3(0.25f, 0.25f, 0.24f);
+        v.ambient = v.ground_ambient = kly_v3(0.04f, 0.04f, 0.045f);
+        KlyViewHistory *h = kly_view_history_create(r);
+        v.flags = KLY_VIEW_AUTO_EXPOSURE;
+        v.history = h;
+        e[i] = render_exposed(rhi, r, g, &v, img);
+        int fx, fy;
+        cam_pixel(&cam, kly_v3(-2.5f, 0, -4), &fx, &fy);
+        floor_lum[i] = lum_at(img, W, H, fx, fy, 1);
+        if (i == 0) {
+            int sx, sy;
+            cam_pixel(&cam, kly_v3(0, 15, -60), &sx, &sy);
+            sky_lum = lum_at(img, W, H, sx, sy, 1);
+            shot("effects_exposure_sky", img, W, H);
+        }
+        kly_view_history_destroy(r, h);
+    }
+    fprintf(stderr, "    exposure: with sky %.2f (floor %.0f, sky %.0f), ground only %.2f (floor %.0f)\n", (double)e[0],
+            (double)floor_lum[0], (double)sky_lum, (double)e[1], (double)floor_lum[1]);
+    KLY_EXPECT(sky_lum > floor_lum[0] + 40); /* the sky is in view, and brighter */
+    KLY_EXPECT(e[0] > e[1] * 0.6f);         /* but it barely darkens the ground */
+    KLY_EXPECT(floor_lum[0] > floor_lum[1] * 0.7f && floor_lum[0] > 50);
+    kly_free(img);
+    kly_rg_destroy(g);
+    scene_destroy(r, sc);
+    kly_renderer_destroy(r);
+    kly_settings_destroy(set);
+    gpu_done(rhi);
+}
+
 /* ---- Painted contour --------------------------------------------------------------------------- */
 
 /* A box seen face on in front of a wall: no surface turns away from the

@@ -603,9 +603,10 @@ KlyRgBuffer render_fog_buffer(KlyRenderGraph *g, const uint32_t dims[3]);
 void render_add_fog(KlyRenderGraph *g, KlyRenderer *r, const RenderFogInput *in, KlyRgBuffer integral);
 void render_add_fog_apply(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture hdr, KlyRgTexture depth, KlyRgBuffer view_buf,
                           KlyRgBuffer fog);
-/* Histogram of `hdr` and the adapted exposure into `state` (RenderExposure). */
-void render_add_exposure(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture hdr, uint32_t width, uint32_t height,
-                         KlyRgBuffer state, float dt);
+/* Histogram of `hdr` and the adapted exposure into `state` (RenderExposure);
+ * `depth` (0 = none) weights the pixels: the sky barely, the centre most. */
+void render_add_exposure(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture hdr, KlyRgTexture depth, uint32_t width,
+                         uint32_t height, KlyRgBuffer state, float dt);
 /* Froxel grid of a view for a fog quality (1 low, 2 high). */
 void render_fog_dims(uint32_t quality, uint32_t width, uint32_t height, uint32_t dims[4]);
 bool render_effects_create(KlyRenderer *r);

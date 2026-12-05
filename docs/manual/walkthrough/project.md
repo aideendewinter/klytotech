@@ -71,7 +71,6 @@ metres tall.
    bouncing up from below.
 3. Under **Clouds**, set **Cloud coverage** to `0.32`, **Cloud scale** to
    `0.75` and **Cloud speed** to `6`.
-4. Under **Fog and exposure**, set **Exposure** to `1.25`.
 
 Leave **Colour grade** as it is; its defaults are the look the example
 uses.
