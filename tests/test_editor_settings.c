@@ -259,11 +259,11 @@ KLY_TEST(editor_settings_default_player_settings) {
     KLY_EXPECT_NEAR(kly_setting_get_float(s, "display.fov"), 100.0, 1e-9);
     KLY_EXPECT(kly_editor_redo(t.ed));
     KLY_EXPECT_EQ_INT(kly_settings_preset(s), KLY_PRESET_LOW);
-    KLY_EXPECT(kly_editor_set_default_setting(t.ed, "render.shadows.quality", "high"));
-    KLY_EXPECT_STR(kly_setting_get_enum(s, "render.shadows.quality"), "high");
+    KLY_EXPECT(kly_editor_set_default_setting(t.ed, "render.shadows.quality", "medium"));
+    KLY_EXPECT_STR(kly_setting_get_enum(s, "render.shadows.quality"), "medium");
     KLY_EXPECT(kly_editor_save(t.ed));
     KLY_EXPECT(file_has(root, KLY_SETTINGS_DEFAULT_FILE, "preset=\"custom\""));
-    KLY_EXPECT(file_has(root, KLY_SETTINGS_DEFAULT_FILE, "render.shadows.quality \"high\""));
+    KLY_EXPECT(file_has(root, KLY_SETTINGS_DEFAULT_FILE, "render.shadows.quality \"medium\""));
     /* a node the editor doesn't know, written by hand */
     char *text = read_text(root, KLY_SETTINGS_DEFAULT_FILE);
     KLY_REQUIRE(text);
@@ -279,7 +279,7 @@ KLY_TEST(editor_settings_default_player_settings) {
     reopen(&t, root);
     s = kly_editor_default_settings(t.ed);
     KLY_EXPECT_NEAR(kly_setting_get_float(s, "display.fov"), 100.0, 1e-9);
-    KLY_EXPECT_STR(kly_setting_get_enum(s, "render.shadows.quality"), "high");
+    KLY_EXPECT_STR(kly_setting_get_enum(s, "render.shadows.quality"), "medium");
     KLY_EXPECT_EQ_INT(unsaved(&t), 0);
     KLY_EXPECT(kly_editor_set_default_setting(t.ed, "display.vsync", "false"));
     KLY_EXPECT(kly_editor_save(t.ed));
@@ -811,7 +811,7 @@ KLY_TEST(editor_settings_recreate_jac_terrain_and_foliage) {
     f[8].min_scale = 0.5f, f[8].max_scale = 1.2f;
     f[9] = jac_type("kaykit stone", KLY_FOLIAGE_ROCK, 2, 0.002f, 60, dry, 6.0f, 1, 1, 1, true);
     f[9].mesh = 15045886345244223577ull; /* the model picked in the asset field */
-    f[10] = jac_type("reed", KLY_FOLIAGE_GRASS, 4, 1.4f, 40, -0.5f, 1.2f, 0.36f, 0.43f, 0.15f, false);
+    f[10] = jac_type("reed", KLY_FOLIAGE_REED, 4, 1.4f, 40, -0.5f, 1.2f, 0.36f, 0.43f, 0.15f, false);
     f[10].max_height = -0.04f, f[10].min_scale = 0.6f;
     f[11] = jac_type("marsh marigold", KLY_FOLIAGE_FLOWER, 4, 0.12f, 40, -0.2f, 0.4f, 0.98f, 0.8f, 0.12f, false);
     f[11].max_height = 0.02f;
