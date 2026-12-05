@@ -114,6 +114,7 @@ The existing shots the walkthrough reuses: `hall`, `meadow`, `pond`,
 - Camera: viewport framing the greeter at (14, 0.2, 14) from about 4 m.
 - UI state: graph opened with the Anim Graphs panel's Edit button; preview
   advanced a second or so (transport playing) so the arm is raised.
+- Recapture after UI changes: named nodes show their name as the title with their kind dimmed beside it.
 - Captured: docs_walkthrough.c shot_anim_graph (Anim Graphs in the right dock; the Graph tab covers the viewport)
 
 ## walkthrough-cameras-panel
