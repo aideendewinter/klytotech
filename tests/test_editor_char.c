@@ -133,6 +133,47 @@ KLY_TEST(editor_char_panel_edits_with_undo) {
     edt_fini(&t);
 }
 
+/* A garment's fabric is in the Character panel: a combo beside its colour,
+ * one undo step. */
+KLY_TEST(editor_char_panel_garment_fabric) {
+    EdT t;
+    edt_init(&t, "char_fabric", 1400, 2400, true);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Chars", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    install_base(kly_editor_project_root(t.ed));
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyEntity e = kly_editor_create_entity(t.ed, "Villager", kly_v3(4, 0, 4));
+    KLY_REQUIRE(e);
+    kly_editor_select(t.ed, e);
+    KLY_REQUIRE(kly_editor_show_panel(t.ed, "Character", true));
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "Add character", false));
+    edt_frames(&t, 3);
+    KlyCharacter *m = kly_get_mut(ecs, e, KlyCharacter);
+    KLY_REQUIRE(m);
+    kly_vec_clear(&m->garments);
+    kly_char_add_garment(m, KLY_CHAR_GARMENT_TSHIRT, kly_v3(0.25f, 0.45f, 0.7f));
+    edt_frames(&t, 3);
+    char label[96];
+    snprintf(label, sizeof label, "%s fabric", kly_char_garment_label(KLY_CHAR_GARMENT_TSHIRT));
+    KLY_REQUIRE(edt_scroll_to(&t, label));
+    uint32_t depth = kly_undo_depth(kly_editor_undo_stack(t.ed));
+    KLY_REQUIRE(edt_click(&t, label, false));
+    edt_frames(&t, 4); /* past the popup's hidden first frame */
+    KlyEditorRect dr;
+    KLY_REQUIRE(kly_editor_ui_find(t.ed, "Denim", &dr));
+    fprintf(stderr, "    Denim at %.0f %.0f %.0f %.0f (window %u)\n", (double)dr.x, (double)dr.y, (double)dr.w, (double)dr.h, t.h);
+    KLY_REQUIRE(edt_click(&t, "Denim", false));
+    edt_frames(&t, 3);
+    const KlyCharacter *c = kly_get(ecs, e, KlyCharacter);
+    KLY_REQUIRE(c && c->garments.len == 1);
+    KLY_EXPECT_EQ_INT(c->garments.data[0].fabric, KLY_CHAR_FABRIC_DENIM);
+    KLY_EXPECT_EQ_INT(kly_undo_depth(kly_editor_undo_stack(t.ed)), depth + 1);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    c = kly_get(ecs, e, KlyCharacter);
+    KLY_EXPECT(c && c->garments.len == 1 && c->garments.data[0].fabric == KLY_CHAR_FABRIC_DEFAULT);
+    edt_fini(&t);
+}
+
 /* The viewport draws a character entity as its skinned mesh (no proxy
  * box) with its baked textures: baked through the runtime's path, re-baked by a skeletal edit,
  * only re-weighted by a live shape edit made in the panel. */
@@ -460,5 +501,89 @@ KLY_TEST(editor_char_asset_preview_and_asset_entities) {
     kly_vec_foreach(EdSceneSkin, s, &ed->scene.skins) skinned = skinned || s->mat_count;
     KLY_EXPECT(skinned);
     KLY_EXPECT(!kly_has(ecs, e, KlyCharacter)); /* the asset stays the source */
+    edt_fini(&t);
+}
+
+/* A .kchar opened on its own (a fresh editor, no world open, the viewport
+ * hidden, from the Assets panel's double-click) draws its figure in the
+ * Character panel's preview. */
+KLY_TEST(editor_char_asset_preview_alone) {
+    EdT t;
+    edt_init(&t, "char_alone", 1400, 1200, true);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Chars", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    install_base(kly_editor_project_root(t.ed));
+    kly_editor_assets_wait(t.ed);
+    KLY_REQUIRE(kly_editor_new_character(t.ed, "solo"));
+    char root[700];
+    snprintf(root, sizeof root, "%s", kly_editor_project_root(t.ed));
+    edt_fini(&t);
+    /* a fresh editor on the project; nothing but the panel */
+    edt_init(&t, "char_alone2", 1400, 1200, true);
+    KLY_REQUIRE(kly_editor_open_project(t.ed, root));
+    kly_editor_assets_wait(t.ed);
+    kly_editor_show_panel(t.ed, "Viewport", false);
+    edt_frames(&t, 2);
+    KLY_REQUIRE(ed_open_project_file(t.ed, "assets/characters/solo.kchar"));
+    KlyEditorRect r = { 0 };
+    for (int i = 0; i < 40; i++) { /* the bake lands within a few frames */
+        edt_frames(&t, 1);
+        if (kly_editor_ui_find(t.ed, "Character preview", &r) && t.px && edt_ink(&t, r.x, r.y, r.w, r.h, 12) > (uint32_t)(r.w * r.h * 0.03f)) break;
+    }
+    KLY_REQUIRE(kly_editor_ui_find(t.ed, "Character preview", &r));
+    if (t.px) {
+        uint32_t ink = edt_ink(&t, r.x, r.y, r.w, r.h, 12);
+        fprintf(stderr, "    preview %.0fx%.0f: %u figure pixels\n", (double)r.w, (double)r.h, ink);
+        KLY_EXPECT(ink > (uint32_t)(r.w * r.h * 0.03f));
+        edt_shot(&t, "character_asset_alone");
+    }
+    edt_fini(&t);
+}
+
+/* Retargeting in the Character panel: a model's clip becomes a project
+ * clip for the character's skeleton, one undo step. */
+KLY_TEST(editor_char_retarget_a_clip) {
+    EdT t;
+    edt_init(&t, "char_retarget", 1400, 2400, true);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Chars", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    install_base(kly_editor_project_root(t.ed));
+    KlyStr tests = kly_path_dirname(kly_str(__FILE__));
+    KlyStr repo = kly_path_dirname(tests);
+    char greeter[700];
+    snprintf(greeter, sizeof greeter, "%.*s%sexamples/jac/assets/kit/greeter.gltf", (int)repo.len, repo.ptr, repo.len ? "/" : "");
+    const char *one[1] = { greeter };
+    KLY_REQUIRE(kly_editor_import_assets(t.ed, one, 1, "kit") == 1);
+    kly_editor_assets_wait(t.ed);
+    KlyEntity e = kly_editor_create_entity(t.ed, "Villager", kly_v3(4, 0, 4));
+    KLY_REQUIRE(e);
+    kly_editor_select(t.ed, e);
+    KLY_REQUIRE(kly_editor_show_panel(t.ed, "Character", true));
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "Add character", false));
+    for (int i = 0; i < 40 && !ed_char_view_bake(t.ed, e, NULL, NULL, NULL); i++) edt_frames(&t, 1);
+    KLY_REQUIRE(ed_char_view_bake(t.ed, e, NULL, NULL, NULL));
+    edt_frames(&t, 2);
+    if (t.rhi) {
+        KLY_EXPECT(kly_editor_ui_find(t.ed, "char.retarget.clip", NULL));
+        KLY_EXPECT(kly_editor_ui_find(t.ed, "char.retarget", NULL));
+    }
+    uint64_t model = kly_assets_find(kly_editor_assets(t.ed), "kit/greeter/greeter.gltf");
+    KLY_REQUIRE(model);
+    KlyAnimLibrary *lib = kly_editor_anim_library(t.ed);
+    KLY_REQUIRE(lib);
+    for (int i = 0; i < 20 && !kly_anim_library_clip(lib, kly_anim_model_clip_id(model, 0)); i++) edt_frames(&t, 1);
+    KLY_REQUIRE(kly_anim_library_clip(lib, kly_anim_model_clip_id(model, 0)));
+    KLY_EXPECT(!kly_editor_character_retarget(t.ed, model, 99, "nope", 0)); /* no such clip */
+    uint32_t depth = kly_undo_depth(kly_editor_undo_stack(t.ed));
+    uint64_t id = kly_editor_character_retarget(t.ed, model, 0, "wave_villager",
+                                                KLY_EDITOR_RETARGET_LIMB_LENGTH | KLY_EDITOR_RETARGET_FEET);
+    KLY_REQUIRE(id);
+    KLY_EXPECT_EQ_INT(kly_undo_depth(kly_editor_undo_stack(t.ed)), depth + 1);
+    const KlyClip *c = kly_anim_library_clip(kly_editor_anim_library(t.ed), id);
+    KLY_REQUIRE(c);
+    KLY_EXPECT_STR(c->name, "wave_villager");
+    KLY_EXPECT(c->channels.len > 0);
+    KLY_EXPECT(!(c->flags & KLY_CLIP_READ_ONLY));
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT(kly_anim_library_clip(kly_editor_anim_library(t.ed), id) == NULL);
     edt_fini(&t);
 }

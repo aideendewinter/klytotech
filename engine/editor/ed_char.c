@@ -36,6 +36,7 @@
 #include "kly/job.h"
 #include "kly/world.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -788,6 +789,16 @@ static bool draw_garments(EdChar *c, KlyCharacter *ch) {
                 changed = true;
             }
             track(c);
+            /* the cloth it is painted as (Default: the garment's own) */
+            static const char *const fabrics[KLY_CHAR_FABRIC_COUNT] = { "Default", "Knit", "Weave", "Denim", "Leather", "Linen" };
+            static const int64_t fabric_values[KLY_CHAR_FABRIC_COUNT] = { 0, 1, 2, 3, 4, 5 };
+            snprintf(label, sizeof label, "%s fabric", kly_char_garment_label((KlyCharGarmentKind)k));
+            int64_t f = ch->garments.data[at].fabric;
+            if (kui_prop_enum(label, &f, fabrics, fabric_values, KLY_CHAR_FABRIC_COUNT)) {
+                ch->garments.data[at].fabric = (int32_t)f;
+                changed = true;
+            }
+            track(c);
         }
         igPopID();
     }
@@ -1037,6 +1048,101 @@ bool kly_editor_character_randomize(KlyEditor *ed) {
 
 /* ---- the panel ---- */
 
+/* ---- retargeting ---- */
+
+uint64_t kly_editor_character_retarget(KlyEditor *ed, uint64_t model, uint32_t anim, const char *name, uint32_t options) {
+    EdChar *c = ed->chr;
+    EdAnim *a = ed_anim(ed);
+    KlyEntity e = target(ed);
+    const KlyCharacter *ch = e ? kly_get(ed->ecs, e, KlyCharacter) : NULL;
+    if (!c || !a || !ch || !name || !name[0]) return 0;
+    /* the panel's bake: the viewport's (the GPU preview's), else the software preview's */
+    const KlyCharBake *b = ed_char_view_bake(ed, e, NULL, NULL, NULL);
+    if (!b && c->baker) b = kly_char_baker_result(c->baker);
+    const KlyClip *src = kly_anim_library_clip(a->lib, kly_anim_model_clip_id(model, anim));
+    const KlySkeleton *from = kly_anim_library_skeleton(a->lib, kly_anim_model_skeleton_id(model));
+    if (!b || !src) {
+        snprintf(c->status, sizeof c->status, !b ? "The preview isn't baked yet: try again in a moment" : "No such clip");
+        return 0;
+    }
+    KlySkeleton *to = kly_char_bake_skeleton_ex(b, ch->aligned_rest ? KLY_CHAR_REST_BONE_ALIGNED : KLY_CHAR_REST_IDENTITY);
+    KlyCharRetargetDesc d = { .source = from, .target = to,
+                              .limb_length = (options & KLY_EDITOR_RETARGET_LIMB_LENGTH) != 0,
+                              .foot_ik = (options & KLY_EDITOR_RETARGET_FEET) != 0,
+                              .hand_ik = (options & KLY_EDITOR_RETARGET_HANDS) != 0 };
+    KlyClip out;
+    KlyCharRetargetReport rep = { 0 };
+    bool ok = kly_char_retarget_clip(src, &d, &out, &rep);
+    uint64_t id = 0;
+    if (ok) {
+        out.flags &= ~(uint32_t)KLY_CLIP_READ_ONLY;
+        out.source = 0;
+        kly_free(out.name);
+        out.name = kly_strdup(name); /* the library's copy carries the new name */
+        id = ed_anim_add_clip(a, name, &out);
+        snprintf(c->status, sizeof c->status, "Retargeted %s: %u bones mapped, %u dropped", name, rep.bones_mapped, rep.bones_dropped);
+    } else {
+        snprintf(c->status, sizeof c->status, "Retargeting %s failed", src->name ? src->name : "the clip");
+    }
+    kly_clip_free(&out);
+    kly_skeleton_destroy(to);
+    return id;
+}
+
+/* Pick a skinned model's clip, options, a name, Retarget. */
+static void retarget_section(KlyEditor *ed, EdChar *c) {
+    EdAnim *a = ed_anim(ed);
+    if (!a || !kui_component_header("Retarget a clip", NULL, NULL)) return;
+    static uint64_t model;
+    static uint32_t anim;
+    static bool limbs = true, feet = true, hands;
+    static char name[64];
+    const KlyClip *cur = model ? kly_anim_library_clip(a->lib, kly_anim_model_clip_id(model, anim)) : NULL;
+    kui_text_dim("Plays a model's clip on this character: the bones are matched by name.");
+    igSetNextItemWidth(-FLT_MIN);
+    if (igBeginCombo("##retarget_src", cur && cur->name ? cur->name : "Pick a clip...", 0)) {
+        kly_vec_foreach(uint64_t, m, &a->models) {
+            if (!kly_anim_library_skeleton(a->lib, kly_anim_model_skeleton_id(*m))) continue;
+            for (uint32_t i = 0; i < 256; i++) {
+                const KlyClip *cl = kly_anim_library_clip(a->lib, kly_anim_model_clip_id(*m, i));
+                if (!cl) break;
+                char l[200];
+                snprintf(l, sizeof l, "%s##%llx.%u", cl->name ? cl->name : "clip", (unsigned long long)*m, i);
+                if (igSelectable_Bool(l, *m == model && i == anim, 0, ed_v2(0, 0))) {
+                    model = *m;
+                    anim = i;
+                    snprintf(name, sizeof name, "%s_retargeted", cl->name ? cl->name : "clip");
+                }
+                char an[160];
+                snprintf(an, sizeof an, "char.retarget.clip.%s", cl->name ? cl->name : "clip");
+                ed_kui_anchor(an);
+            }
+        }
+        igEndCombo();
+    }
+    ed_kui_anchor("char.retarget.clip");
+    igCheckbox("Fit limb lengths", &limbs);
+    ed_kui_anchor("char.retarget.limbs");
+    kui_same_line();
+    igCheckbox("Plant feet", &feet);
+    ed_kui_anchor("char.retarget.feet");
+    kui_same_line();
+    igCheckbox("Plant hands", &hands);
+    ed_kui_anchor("char.retarget.hands");
+    igSetNextItemWidth(200);
+    igInputTextWithHint("##retarget_name", "new clip name", name, sizeof name, 0, NULL, NULL);
+    ed_kui_anchor("char.retarget.name");
+    kui_same_line();
+    igBeginDisabled(!cur || !name[0]);
+    if (kui_button(KUI_ICON_PLUS " Retarget")) {
+        uint32_t o = (limbs ? KLY_EDITOR_RETARGET_LIMB_LENGTH : 0) | (feet ? KLY_EDITOR_RETARGET_FEET : 0) |
+                     (hands ? KLY_EDITOR_RETARGET_HANDS : 0);
+        if (kly_editor_character_retarget(ed, model, anim, name, o)) ed_toast(ed, "%s", c->status);
+    }
+    igEndDisabled();
+    ed_kui_anchor("char.retarget");
+}
+
 void ed_char_panel(KlyEditor *ed, void *user) {
     KLY_UNUSED(user);
     EdChar *c = state_of(ed);
@@ -1184,4 +1290,5 @@ void ed_char_panel(KlyEditor *ed, void *user) {
         if (kly_undo_commit(ed->undo, e, KLY_ID(KlyCharacter), "Edit character")) ed_zones_mark_dirty(ed, ed_entity_zone(ed, e));
     }
     kly_char_fini(&before);
+    retarget_section(ed, c);
 }

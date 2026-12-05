@@ -516,6 +516,18 @@ uint64_t kly_editor_character_asset(const KlyEditor *ed);
 /* The edited character's seed (where freckles and other small random
  * details fall); one undo step. */
 bool kly_editor_character_set_seed(KlyEditor *ed, uint64_t seed);
+/* Retarget a clip (the Character panel's Retarget section): animation
+ * `anim` of a skinned model asset, converted for the edited character's
+ * skeleton (kly_char_retarget_clip, with the model's skeleton as its rest)
+ * into a new project clip assets/anim/<name>.kanim; one undo step. Options
+ * as KlyCharRetargetDesc's. Returns the clip's id, 0 when refused (no such
+ * clip, no character or its preview not baked yet). */
+enum {
+    KLY_EDITOR_RETARGET_LIMB_LENGTH = 1u << 0,
+    KLY_EDITOR_RETARGET_FEET = 1u << 1,  /* foot planting */
+    KLY_EDITOR_RETARGET_HANDS = 1u << 2, /* hand planting */
+};
+uint64_t kly_editor_character_retarget(KlyEditor *ed, uint64_t model, uint32_t anim, const char *name, uint32_t options);
 
 /* ---- project settings, worlds, environment ------------------------------------------------
  * What the Project Settings, World Settings and Environment panels do, as

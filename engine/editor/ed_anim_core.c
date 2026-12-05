@@ -1803,6 +1803,19 @@ uint64_t ed_anim_make_editable(EdAnim *a) { return make_editable(a); }
 uint64_t ed_anim_new_clip(EdAnim *a, const char *name);
 uint64_t ed_anim_new_clip(EdAnim *a, const char *name) { return new_clip_for_entity(a, name); }
 
+uint64_t ed_anim_add_clip(EdAnim *a, const char *name, const KlyClip *content) {
+    if (!a || !content) return 0;
+    ed_anim_begin(a, "New clip");
+    EdAnimDoc *d = new_doc(a, name, content);
+    uint64_t id = d ? d->id : 0;
+    if (d) {
+        kly_free(d->data.name);
+        d->data.name = kly_strdup(name);
+    }
+    ed_anim_end(a);
+    return id;
+}
+
 bool kly_editor_anim_key_in_layer(const KlyEditor *ed, const char *path, uint32_t index, float time) {
     EdAnim *a = ed_anim(ed);
     return a && ed_anim_key_is_layer(a, ed_anim_chan_id(path, index), time);

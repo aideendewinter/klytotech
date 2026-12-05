@@ -97,7 +97,8 @@ In **Accessories**, pick **Glasses** (None, Round, Rectangular) and
 ### Dress the character
 **Clothing** lists the garments as checkboxes: T-shirt, Long sleeves,
 Shorts, Trousers, Skirt, Shoes and Coat. Tick one and a colour for it
-appears (**Trousers colour**). Garments fit any body.
+appears (**Trousers colour**) with its fabric beside it (**Trousers
+fabric**: Knit, Weave, Denim, Leather or Linen). Garments fit any body.
 
 ### Try Randomize
 Click **Randomize**. Body, face, skin, hair and clothing are redrawn, each
@@ -229,11 +230,9 @@ the script skips an entity that already has one.
 Press **Play** (F5). Each villager appears with one of the three looks.
 :::
 
-:::note
-**Looks are picked once.** The script gives a villager its look when it
-first appears. A script can't swap the look of a character that has
-already been built.
-:::
+A script can also change a look later: `kly_set_look(s, e, asset)` gives
+an entity a character asset's look, and `kly_copy_look(s, dst, src)`
+copies another character's. The entity is rebuilt by the next frame.
 
 ## Content settings
 
@@ -266,14 +265,13 @@ clip like any shape key, or blend clips of them in an
 character. Clips made for another rig (a Mixamo download, your own
 Blender armature) have different bone names and rest poses.
 
-:::warn
-**No editor tool converts clips to the character skeleton yet.** The
-engine can retarget clips from Blender, Rigify, Mixamo, Unreal and Unity
-humanoid rigs (bone names, T-pose to A-pose, foot planting), but only
-from C code outside scripts. Clips keyed on the character skeleton itself
-(in the **Animation** panel, or in Blender on a rig with the same bone
-names) need no conversion.
-:::
+To use such a clip, select the character and open **Retarget a clip** at
+the bottom of the **Character** panel. Pick the model's clip, tick
+**Fit limb lengths**, **Plant feet** or **Plant hands**, name the new clip
+and click **Retarget**. The editor makes a project clip for the
+character skeleton (Blender, Rigify, Mixamo, Unreal and Unity humanoid
+rigs are recognised); **Edit > Undo** removes it. Clips keyed on the
+character skeleton itself need no conversion.
 
 **Materials.** To draw parts of a character with your own
 [shader-graph materials](look/shader-graphs), add **Character
@@ -288,12 +286,10 @@ controls: tabs, sliders with both end labels, swatches, presets,
 **Randomize**, **Undo**, **Redo**, and a turning 3D preview with poses and
 expressions. It works with mouse, touch, keyboard and gamepad.
 
-:::warn
-**Scripts can't open the player creator yet.** It is part of the
-engine's [C API](reference/api) (`kly/char_creator.h`), and using it
-today means writing your own game executable in C instead of the
-standard player that **Build Game** ships.
-:::
+A script opens it for an entity with `kly_open_character_creator(s, e)`.
+The game's input goes to the creator until the player presses **Done**
+or **Cancel**; on **Done** the entity takes the new look, and
+`kly_character_created` is true for one tick. Replays record the result.
 
 ## The controls {#the-controls}
 
