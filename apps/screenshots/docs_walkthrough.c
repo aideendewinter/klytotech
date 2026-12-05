@@ -3,6 +3,7 @@
 #include "kly/anim.h"
 #include "kly/camera.h"
 #include "kly/editor_anim.h"
+#include "kly/editor_code.h"
 #include "kly/fs.h"
 #include "kly/render.h"
 #include "kly/mem.h"
@@ -11,6 +12,7 @@
 #include "editor/ed_anim.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -29,7 +31,7 @@ void wt_wheel(Ed *e, float x, float y, float steps);
 void wt_middle_drag(Ed *e, float ax, float ay, float dx, float dy);
 void wt_clear_props(Ed *e);
 
-/* jac_game's JacVitals (examples/jac/src/jac_game/jac_game.c) */
+/* The example's JacVitals (examples/jac/scripts/jac.h) */
 typedef struct WtVitals {
     float health, max_health;
     uint32_t deaths;
@@ -111,7 +113,7 @@ static void shot_hud(Ctx *c) {
     wt_place(rt, kly_v3(19.0f, 0.2f, 17.0f), -KLY_PI * 0.5f);
     WtVitals *v = wt_vitals(rt);
     if (!v) {
-        fprintf(stderr, "klyto-screenshots: no JacVitals on the player (jac_game not loaded?)\n");
+        fprintf(stderr, "klyto-screenshots: no JacVitals on the player (scripts not loaded?)\n");
         c->failed++;
     } else {
         v->deaths = 1;
@@ -339,6 +341,8 @@ static void shot_terrain_panel(Ctx *c) {
     editor_close(&e);
 }
 
+/* Jac in the Character panel: an entity given a character, the jac preset
+ * applied (the asset's own document entity has no preview to show). */
 static void shot_character_panel(Ctx *c) {
     Ed e;
     if (!wt_editor(c, &e, "wt-character", "Main")) return;
@@ -352,6 +356,62 @@ static void shot_character_panel(Ctx *c) {
     wt_aim(&e, kly_v3(17.0f, 1.3f, 11.0f), kly_v3(17.0f, 1.1f, 14.0f));
     wt_settle(&e, 200);
     editor_capture(c, &e, "walkthrough-character-panel");
+    editor_close(&e);
+}
+
+/* The welcome screen's New Project form as chapter 1 fills it: "jac", the
+ * Empty template, the architecture kit ticked under Starter content (an
+ * installed editor's pack, made here from the example's kit). */
+#define WT_WELCOME "/tmp/klyto-docs-walkthrough"
+static void shot_new_project(Ctx *c) {
+    Ed e;
+    memset(&e, 0, sizeof e);
+    e.w = 1600, e.h = 900;
+    kly_fs_remove_tree(WT_WELCOME);
+    char from[1200];
+    snprintf(from, sizeof from, "%s/assets/kit", c->example);
+    copy_tree(from, WT_WELCOME "/packs/kit/assets/kit");
+    snprintf(from, sizeof from, "%s/tilesets", c->example);
+    copy_tree(from, WT_WELCOME "/packs/kit/tilesets");
+    static const char meta[] = "pack \"kit\" title=\"Klytotech architecture kit\" author=\"The Klytotech authors\" {\n"
+                               "    description \"Walls, floors, doors, furniture and the portal frame, with the interior and terrain tilesets.\"\n"
+                               "}\n";
+    kly_fs_write(WT_WELCOME "/packs/kit/pack.kdl", meta, sizeof meta - 1);
+#if defined(_WIN32)
+    _putenv_s("KLY_PACKS_DIR", WT_WELCOME "/packs");
+#else
+    setenv("KLY_PACKS_DIR", WT_WELCOME "/packs", 1);
+#endif
+    snprintf(e.cfg, sizeof e.cfg, "%s", WT_WELCOME "/config");
+    kly_fs_mkdirs(e.cfg);
+    e.rhi = kly_editor_rhi_create(0, false);
+    if (e.rhi) e.ed = kly_editor_create(&(KlyEditorDesc){ .config_dir = e.cfg, .rhi = e.rhi, .projects_dir = WT_WELCOME "/projects" });
+    if (e.ed) {
+        editor_frames(&e, 4);
+        snprintf(e.ed->new_name, sizeof e.ed->new_name, "jac");
+        e.ed->new_template = KLY_EDITOR_TEMPLATE_EMPTY;
+        editor_frames(&e, 4);
+        editor_capture(c, &e, "walkthrough-new-project");
+    } else c->failed++;
+    editor_close(&e);
+#if defined(_WIN32)
+    _putenv_s("KLY_PACKS_DIR", "");
+#else
+    unsetenv("KLY_PACKS_DIR");
+#endif
+    kly_fs_remove_tree(WT_WELCOME);
+}
+
+/* The Code panel on JacDoor.c, as chapter 11 leaves it. */
+static void shot_code_panel(Ctx *c) {
+    Ed e;
+    if (!wt_editor(c, &e, "wt-code", "Main")) return;
+    char path[1200];
+    snprintf(path, sizeof path, "%s/scripts/JacDoor.c", c->example);
+    if (!kly_editor_code_open(e.ed, path, 1)) fprintf(stderr, "klyto-screenshots: can't open %s\n", path);
+    kly_editor_show_panel(e.ed, "Code", true);
+    editor_frames(&e, 6);
+    editor_capture(c, &e, "walkthrough-code-panel");
     editor_close(&e);
 }
 
@@ -402,6 +462,7 @@ static void shot_cameras_panel(Ctx *c) {
 }
 
 const Shot docs_walkthrough_shots[] = {
+    { "walkthrough-new-project", shot_new_project },
     { "walkthrough-zone-settings", shot_zone_settings },
     { "walkthrough-rooms-hall-top", shot_rooms_hall_top },
     { "walkthrough-terrain-panel", shot_terrain_panel },
@@ -411,6 +472,7 @@ const Shot docs_walkthrough_shots[] = {
     { "walkthrough-spirit-hall", shot_spirit_hall },
     { "walkthrough-portal-glow", shot_portal_glow },
     { "walkthrough-hud", shot_hud },
+    { "walkthrough-code-panel", shot_code_panel },
     { "walkthrough-jac-hall", shot_jac_hall },
     { NULL, NULL },
 };

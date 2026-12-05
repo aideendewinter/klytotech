@@ -7,13 +7,25 @@ editor API (`kly_editor_open_project`, `kly_editor_show_panel`,
 `kly_editor_set_active_zone`, selection, `kly_editor_run_command`), as in
 `apps/screenshots`. Runtime shots marked "with modules" need a runtime
 created with `.build_modules = true` and `.engine_include` set (as the
-editor's play child does), so that `jac_game` loads: it adds `JacVitals`
-(the HUD's values), Jac's character and the camera brain. Positions are
-zone-local metres.
+editor's play child does), so that the example's scripts load: they add
+`JacVitals` (the HUD's values) and Jac's character to the player, and
+make the view follow the camera brain. Positions are zone-local metres.
 
 The existing shots the walkthrough reuses: `hall`, `meadow`, `pond`,
 `characters` (index, rooms, outdoors, portal, character), `nature`
 (outdoors), `shader-graph` (glow) and `timeline` (cutscene).
+
+## walkthrough-new-project
+
+- Page: walkthrough/project
+- Shows: the Welcome screen's New Project form: Project name `jac`, the
+  **Empty** template picked, and "Klytotech architecture kit" ticked under
+  Starter content.
+- Panels: the Welcome screen (no project open).
+- Setup: a fresh config directory (no recent projects); `KLY_PACKS_DIR`
+  pointing at a pack made from the example's kit and tilesets, as an
+  installed editor ships it.
+- Captured: docs_walkthrough.c shot_new_project
 
 ## walkthrough-zone-settings
 
@@ -76,16 +88,14 @@ The existing shots the walkthrough reuses: `hall`, `meadow`, `pond`,
 ## walkthrough-character-panel
 
 - Page: walkthrough/character
-- Shows: the Character panel on a character entity with the `jac` preset
-  loaded: Randomize, the preset name field, Save as preset, the
-  "Presets:" row with its `jac` button, the front view of Jac (curly dark
-  hair, blue T-shirt, dark trousers, pale shoes) and the Body group open
-  (Height 1.70, Muscle 0.40).
-- Panels: Character open and in front; Viewport showing the same figure.
+- Shows: the Character panel with Jac's look: the front view of Jac (curly
+  dark hair, blue T-shirt, dark trousers, pale shoes) and the Body group
+  open (Height 1.70, Muscle 0.40); the viewport showing the same figure.
+- Panels: Character open and in front.
 - World / zone: Main, active zone `x+0000.y+0000.z+0000`.
-- Selection: a temporary entity created at (17, 0.2, 14) with "Add
-  character", then the `jac` preset button pressed (the shot must not save
-  the zone).
+- Setup: a temporary entity at (17, 0.2, 14) given a character with "Add
+  character", then the `jac` preset applied (the asset's own document has
+  no preview figure); nothing saved.
 - Camera: viewport framing the figure from 3 m in front at chest height.
 - Captured: docs_walkthrough.c shot_character_panel
 
@@ -145,6 +155,16 @@ The existing shots the walkthrough reuses: `hall`, `meadow`, `pond`,
 - Camera: the main camera (camera brain) behind Jac after the intro has
   finished (advance past 5 s).
 - Captured: docs_walkthrough.c shot_hud (deaths set to 1 on JacVitals)
+
+## walkthrough-code-panel
+
+- Page: walkthrough/gameplay
+- Shows: the Code panel with `scripts/JacDoor.c` open: its field list,
+  `KLY_SCRIPT`, `KLY_DEFAULTS`, the `on_start` and `on_update` callbacks,
+  and an empty Problems list.
+- Panels: Code open and in front.
+- World / zone: Main, active zone `x+0000.y+0000.z+0000`.
+- Captured: docs_walkthrough.c shot_code_panel
 
 ## walkthrough-jac-hall
 

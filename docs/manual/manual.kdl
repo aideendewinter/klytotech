@@ -23,7 +23,7 @@ section "walkthrough" myth="Jac's First Session" plain="The full walkthrough" {
     page "cutscene" "8. The intro cutscene"
     page "glow" "9. A glowing portal material"
     page "hud" "10. The HUD"
-    page "gameplay" "11. The gameplay module"
+    page "gameplay" "11. The gameplay scripts"
 }
 
 section "worlds" myth="Worldsmithing" plain="Worlds and zones" {
