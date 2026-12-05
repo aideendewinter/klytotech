@@ -28,9 +28,9 @@ Animator and Godot's AnimationTree use:
 ## Place the greeter
 
 1. Make the Entrance Hall active. Drag `kit/greeter.gltf` into the
-   viewport and set **pos** to `14`, `0.2`, `14`.
+   viewport and set **Pos** to `14`, `0.2`, `14`.
 2. Look at the Inspector: because the model is skinned, the entity got a
-   rig, a skinned mesh and a clip player (`KlyAnimPlayer`) playing the
+   rig, a skinned mesh and a clip player (**Anim Player**) playing the
    model's own `wave`.
 
 ## Key the idle clip
@@ -55,30 +55,28 @@ rotations in clips are in radians.
    `2`: the arm lifts.
 3. Key the Forearm's Z rotation at times `0`, `0.5`, `1`, `1.5`, `2` with
    the values `0`, `0.3`, `-0.2`, `0.3`, `0`: the hand waves twice.
-4. A graph will play the clips from now on, so swap the clip player for
-   an animator: in the Inspector, open the menu on `KlyAnimPlayer` and pick
-   **Remove component**, then **Add Component** `KlyAnimator`.
-5. Press `Ctrl+S`.
+4. Press `Ctrl+S`.
 
 ## Build the graph
 
 1. With the greeter selected, open **View > Anim Graphs**, name the graph
    `greeter` and click **New Animation Graph**. The **Graph** panel opens
-   on it, and the greeter's animator uses it.
+   on it, and the greeter plays it from now on: in the Inspector, its clip
+   player has made way for an **Animator** using the new graph.
 2. Right-click the canvas (or press `Space` over it) to add nodes. Select
    a node to set its fields in the **Inspector**. Add:
 
    | Node | Fields |
    |---|---|
-   | **Parameter** | **name** `near`, **type** `bool` |
-   | **Parameter** | **name** `distance`, **value** `10` |
-   | **Layer** | **name** `Base` |
-   | **State** | **name** `idle`, **is_default** ticked |
-   | **State** | **name** `wave` |
-   | **Clip** | **clip** `greeter_idle` |
-   | **Blend Tree 1D** | **param** `distance`, **thresholds** `2` and `6` |
-   | **Clip** | **clip** the greeter model's `wave` |
-   | **Clip** | **clip** `greeter_wave_small` |
+   | **Parameter** | **Name** `near`, **Type** `bool` |
+   | **Parameter** | **Name** `distance`, **Value** `10` |
+   | **Layer** | **Name** `Base` |
+   | **State** | **Name** `idle`, **Is Default** ticked |
+   | **State** | **Name** `wave` |
+   | **Clip** | **Clip** `greeter_idle` |
+   | **Blend Tree 1D** | **Param** `distance`, **Thresholds** `2` and `6` |
+   | **Clip** | **Clip** the greeter model's `wave` |
+   | **Clip** | **Clip** `greeter_wave_small` |
 
 3. Drag wires: the layer's **states** pin to both states' **parent** pins;
    the `greeter_idle` clip's **motion** to the `idle` state's **motion**;
@@ -87,11 +85,11 @@ rotations in clips are in radians.
    `wave` state's **motion**.
 4. Add a **Transition** from `idle` to `wave`: the `idle` state's **exit**
    to its **from**, its **to** to the `wave` state's **enter**. Set
-   **duration** `0.3`, tick **fixed_duration**, and set **conditions** to
+   **Duration** `0.3`, tick **Fixed Duration**, and set **Conditions** to
    `near`.
-5. Add a second **Transition** from `wave` back to `idle`: **duration**
-   `0.4`, **fixed_duration** and **has_exit_time** ticked, **exit_time**
-   `0.9`, **conditions** `!near`. When Jac walks off, the greeter finishes
+5. Add a second **Transition** from `wave` back to `idle`: **Duration**
+   `0.4`, **Fixed Duration** and **Has Exit Time** ticked, **Exit Time**
+   `0.9`, **Conditions** `!near`. When Jac walks off, the greeter finishes
    most of its wave before dropping its arm.
 6. Click **Compile** in the Anim Graphs panel. It lists any problems; there
    should be none. Press `Ctrl+S`.

@@ -24,17 +24,17 @@ code for what's awkward to wire up (here, the bands).
 
 1. Open **View > Shader Graph**, click **New** and name it `portal_glow`.
    Delete the starting colour parameter.
-2. Select the **PBR Output** node. Set **roughness** to `0.8` and **base
-   color** to `0.16`, `0.15`, `0.2`: a dark, matt stone.
+2. Select the **PBR Output** node. Set **Roughness** to `0.8` and **Base
+   Color** to `0.16`, `0.15`, `0.2`: a dark, matt stone.
 3. Add a **Color Parameter** named `glow` with the value `0.5`, `0.9`,
    `3`. Values above 1 make it glow brighter than white.
-4. Add a **Float Parameter** named `pulse_rate`, value `2`, **max** `10`.
-5. Add a **Time** node and a **Position** node with **space** `object`.
+4. Add a **Float Parameter** named `pulse_rate`, value `2`, **Max** `10`.
+5. Add a **Time** node and a **Position** node with **Space** `object`.
 
 ## The pulse
 
-1. Add a **Multiply**, a **Sin** and a **Remap**. On the Remap set **in
-   min** to `-1` and **out min** to `0.4`.
+1. Add a **Multiply**, a **Sin** and a **Remap**. On the Remap set **In
+   Min** to `-1` and **Out Min** to `0.4`.
 2. Wire **Time** and `pulse_rate` into the Multiply, the Multiply into the
    Sin, and the Sin into the Remap. The result swings smoothly between 0.4
    and 1.
@@ -45,12 +45,12 @@ code for what's awkward to wire up (here, the bands).
    came from. Select each input node and rename it in the Inspector: the
    one fed by **Time** to `t`, the other to `rate`.
 5. Go back up to the main graph. The pulse node's pins now read **t** and
-   **rate**: wire **Time** into **t** and `pulse_rate` into **rate** again.
+   **rate**, still wired to **Time** and `pulse_rate`.
 
 ## The bands
 
-1. Add a **Custom Slang** node. Set its **inputs** to `float3 pos, float t`
-   and its **outputs** to `float bands`.
+1. Add a **Custom Slang** node. Set its **Inputs** to `float3 pos, float t`
+   and its **Outputs** to `float bands`.
 2. Type its code:
 
    ```c

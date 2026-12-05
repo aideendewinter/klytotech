@@ -59,13 +59,11 @@ each zone gets one big static box under its floor.
 
 1. In the **Zone Map**, double-click the Entrance Hall's cell.
 2. Press `Ctrl+N` (**Edit > Create Entity**).
-3. In the **Inspector**, set the entity's **pos** to `16`, `-0.3`, `16`.
-4. Click **Add Component** and pick `KlyRigidBody`. Leave **motion** on
-   **Static**, set **friction** to `0.6` and **gravity_factor** to `1`,
-   and tick **allow_sleeping**. (A new rigid body starts with every field
-   at zero, so set these two on every body you add.)
-5. Click **Add Component** and pick `KlyCollider`. Set **type** to
-   **Box** and **half_extents** to `16`, `0.5`, `16`. That's a 32 metre
+3. In the **Inspector**, set the entity's **Pos** to `16`, `-0.3`, `16`.
+4. Click **Add Component** and pick **Rigid Body**. Leave **Motion** on
+   **Static** and set **Friction** to `0.6`.
+5. Click **Add Component** and pick **Collider**. Set **Type** to
+   **Box** and **Half Extents** to `16`, `0.5`, `16`. That's a 32 metre
    square, half a metre thick, with its top at 0.2 m where the floor tiles
    stand.
 6. Do the same in the Gallery and the Library. Positions in a zone are
@@ -76,14 +74,14 @@ each zone gets one big static box under its floor.
 Make the Entrance Hall active again for the rest of this chapter.
 
 1. Press `Ctrl+N`, type `player_start` into the Inspector's name field and
-   set **pos** to `17`, `0.2`, `17`. The game starts the player wherever an
+   set **Pos** to `17`, `0.2`, `17`. The game starts the player wherever an
    entity named `player_start` stands, like a spawn point.
 2. In the **Assets** panel, open `kit`. Drag `screen.gltf` into the
-   viewport three times, and set their **pos** to `18`, `0.2`, `20.6`, then
+   viewport three times, and set their **Pos** to `18`, `0.2`, `20.6`, then
    `20`, `0.2`, `20.6` and `22`, `0.2`, `20.6`.
 3. Drag in the rest and set them the same way:
 
-   | Model | pos | Turn (y) | Scale |
+   | Model | Pos | Rot (y) | Scale |
    |---|---|---|---|
    | `bookcase.gltf` | 15.7, 0.2, 26.78 | 180 | 1 |
    | `bench.gltf` | 8.6, 0.2, 26.2 | 180 | 1 |
@@ -96,27 +94,27 @@ Make the Entrance Hall active again for the rest of this chapter.
 
 ## A crate to push
 
-1. Drag `kit/crate.gltf` in and set **pos** to `10`, `0.7`, `10`.
-2. **Add Component** `KlyRigidBody`: **motion** **Dynamic**, **friction**
-   `0.5`, **linear_damping** and **angular_damping** `0.05`,
-   **gravity_factor** `1` (so it falls) and **allow_sleeping** ticked.
-3. **Add Component** `KlyCollider`: **type** **Box**, **half_extents**
+1. Drag `kit/crate.gltf` in and set **Pos** to `10`, `0.7`, `10`.
+2. **Add Component** **Rigid Body**: **Motion** **Dynamic**, **Friction**
+   `0.5`, **Linear Damping** and **Angular Damping** `0.05`. A new rigid
+   body already falls with gravity and may sleep when it comes to rest.
+3. **Add Component** **Collider**: **Type** **Box**, **Half Extents**
    `0.5`, `0.5`, `0.5`.
-4. **Add Component** `SaveProfile` and set **kind** to `ZoneLocal`, so the
+4. **Add Component** **Save Profile** and set **Kind** to `ZoneLocal`, so the
    crate stays where Jac leaves it when the zone is saved.
 
 ## Light the rooms
 
 Each lamp is the kit's `lamp.gltf` with a light on it.
 
-1. Drag `kit/lamp.gltf` in, name it `hall_lamp_0` and set **pos** to `9`,
+1. Drag `kit/lamp.gltf` in, name it `hall_lamp_0` and set **Pos** to `9`,
    `2.9`, `10`.
-2. **Add Component** `KlyLight`. Leave **type** on **Point**, set
-   **intensity** to `10`, **range** to `10` and **color** to `1`, `0.7`,
+2. **Add Component** **Light**. Leave **Type** on **Point**, set
+   **Intensity** to `10`, **Range** to `10` and **Color** to `1`, `0.7`,
    `0.42`, a warm bulb.
 3. Add the other lamps the same way, all with that colour:
 
-   | Zone | Name | pos | intensity | range |
+   | Zone | Name | Pos | Intensity | Range |
    |---|---|---|---|---|
    | Entrance Hall | `hall_lamp_1` | 17, 2.9, 9 | 9 | 9 |
    | Entrance Hall | `hall_lamp_2` | 19.5, 2.9, 23.6 | 14 | 10 |
@@ -127,7 +125,7 @@ Each lamp is the kit's `lamp.gltf` with a light on it.
    | Library | `library_lamp_0` | 2, 2.9, 15 | 10 | 10 |
    | Library | `library_lamp_1` | 10, 2.9, 19 | 10 | 10 |
 
-4. On `hall_lamp_2`, the sitting room's lamp, tick **shadows**. One
+4. On `hall_lamp_2`, the sitting room's lamp, tick **Shadows**. One
    shadowed lamp is enough for the look and keeps the game fast.
 5. Press `Ctrl+S`.
 

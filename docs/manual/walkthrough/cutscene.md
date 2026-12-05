@@ -27,16 +27,16 @@ The pieces work like Unity's Cinemachine and Timeline:
 ## The cameras
 
 1. Make the Entrance Hall active. Open **View > Cameras**, click
-   **Create** and pick **Camera brain (main camera)**. Set its **pos** to
+   **Create** and pick **Camera brain (main camera)**. Set its **Pos** to
    `17.4`, `1.95`, `21`.
 2. Click **Create** again and pick **Third-person camera**. It follows the
-   player. Set its **pos** to the same point, and in `KlyCamThirdPerson`
-   set **arm** `0.25`, **distance** `4`, tick **collide**, **radius**
-   `0.25`, **damping_out** `0.6`, **speed_x** `120`, **shoulder** `0.4`,
-   `1.5`, `0` and **damping** `0.1`, `0.25`, `0.1`.
+   player. Set its **Pos** to the same point, and in **Third Person
+   Camera** set **Arm** `0.25`, **Distance** `4`, tick **Collide**,
+   **Radius** `0.25`, **Damping Out** `0.6`, **Speed X** `120`,
+   **Shoulder** `0.4`, `1.5`, `0` and **Damping** `0.1`, `0.25`, `0.1`.
 3. Both cameras travel with Jac between worlds, so their state belongs to
-   the whole game, not one zone: on each, **Add Component** `SaveProfile`
-   and set **kind** to `Global`.
+   the whole game, not one zone: on each, **Add Component** **Save
+   Profile** and set **Kind** to `Global`.
 
 ## The dolly track
 
@@ -47,8 +47,8 @@ The pieces work like Unity's Cinemachine and Timeline:
    its **position**, or tick **Edit points in the viewport** and drag them.
 3. Select the greeter in the Outliner, then click **Create Dolly Camera**.
    The new camera rides the spline and looks at the greeter.
-4. Name it `intro_camera`, set its **pos** to `21`, `2.6`, `22`, and set
-   **fov_deg** in `KlyVirtualCamera` to `50`, a little narrower.
+4. Name it `intro_camera`, set its **Pos** to `21`, `2.6`, `22`, and set
+   **FOV Deg** in **Virtual Camera** to `50`, a little narrower.
 
 The dolly camera starts disabled; the timeline turns it on.
 

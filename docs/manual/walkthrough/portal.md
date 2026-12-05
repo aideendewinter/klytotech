@@ -22,12 +22,12 @@ through the opening.
 
 1. Make the Entrance Hall active. Choose **Edit > Add Portal...**, pick
    `kit/portal.gltf` and click **Add Portal**.
-2. Name the new entity `portal_to_meadow` and set **pos** to `10`, `0.2`,
+2. Name the new entity `portal_to_meadow` and set **Pos** to `10`, `0.2`,
    `20`: by the hall's west wall.
 3. Make the Meadow active (in the **Zone Map**, switch the world to
    **Outdoors** and double-click the Meadow).
 4. Add another portal the same way, name it `portal_to_hall`, and set
-   **pos** to `32`, `0`, `40`. If your ground isn't at 0 m there, set the
+   **Pos** to `32`, `0`, `40`. If your ground isn't at 0 m there, set the
    height to the ground's.
 
 The portal comes with its collider and a static body, so you don't need

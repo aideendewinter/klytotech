@@ -7,7 +7,7 @@ needs: The example project open in the editor (see Install and run the example)
 
 The sun comes from the world's sky (see [Sky, time of day and
 grading](look/sky)). Every other light is a **point** or **spot** light:
-a **KlyLight** component on an entity, the way a Light component sits on
+a **Light** component on an entity, the way a Light component sits on
 a GameObject in Unity. In this guide you look at how the example's warm
 pendant lamps are made, add a spot light with shadows, and make a lamp
 flicker with a script.
@@ -17,16 +17,18 @@ The Entrance Hall's sitting room lit by warm pendant lamps over the furniture
 caption: The Entrance Hall, lit by three pendant lamps; the one over the sitting room casts shadows.
 :::
 
-## The KlyLight component
+## The Light component
+
+The Inspector shows it as **Light**; in scripts it is `KlyLight`.
 
 | Field | What it does |
 | --- | --- |
-| `type` | **Point** shines in every direction; **Spot** shines in a cone along the entity's forward (-Z) axis |
-| `color` | The light's colour (black means white) |
-| `intensity` | Brightness at 1 metre; light falls off with the square of the distance |
-| `range` | Where the light has faded to nothing, in metres (0 means 10) |
-| `inner_angle`, `outer_angle` | A spot's cone: full brightness inside the inner angle, fading to nothing at the outer one (0 means 25 and 40 degrees) |
-| `shadows` | The light casts shadows |
+| **Type** | **Point** shines in every direction; **Spot** shines in a cone along the entity's forward (-Z) axis |
+| **Color** | The light's colour (black means white) |
+| **Intensity** | Brightness at 1 metre; light falls off with the square of the distance |
+| **Range** | Where the light has faded to nothing, in metres (0 means 10) |
+| **Inner Angle**, **Outer Angle** | A spot's cone: full brightness inside the inner angle, fading to nothing at the outer one (0 means 25 and 40 degrees) |
+| **Shadows** | The light casts shadows |
 
 Lights only change how the game looks, never how it plays, so changing
 them can't break a replay or a saved game.
@@ -46,8 +48,7 @@ hall.
 ### Select the sitting-room lamp
 Click `hall_lamp_2` in the **Outliner** and press **F** to frame it. The
 viewport draws the light's range as three circles (10 m), and the
-**Inspector** shows its **KlyTransform**, **KlyLight** and
-**KlyStaticMesh**.
+**Inspector** shows its **Transform**, **Light** and **Static Mesh**.
 
 ### Press Play to see it lit
 The editor's viewport is lit by the sun and sky only: it shows where
@@ -57,13 +58,13 @@ soft shadows from the furniture.
 
 ### Change the lamp
 Stop the game (**Play > Stop**, Shift+F5). In the Inspector, set the
-lamp's `intensity` to 30 and its `color` to a cooler white. Press F5
+lamp's **Intensity** to 30 and its **Color** to a cooler white. Press F5
 again: the sitting room is brighter and whiter. **Edit > Undo** (Ctrl+Z)
 takes each change back.
 :::
 
 :::shot look-lights-selected
-The Entrance Hall in the editor with the sitting-room lamp selected: its warm star and range circles in the viewport, and its KlyLight in the Inspector with type Point
+The Entrance Hall in the editor with the sitting-room lamp selected: its warm star and range circles in the viewport, and its Light in the Inspector with Type Point
 caption: A selected light shows its range in the viewport.
 :::
 
@@ -71,12 +72,12 @@ caption: A selected light shows its range in the viewport.
 
 Each lamp is one entity with a light and a mesh:
 
-- **KlyLight**: a warm **Point** light, 2.9 m up under the ceiling, with
-  `shadows` ticked on this one.
-- **KlyStaticMesh**: the kit's `kit/lamp.gltf`, built around the light: a
+- **Light**: a warm **Point** light, 2.9 m up under the ceiling, with
+  **Shadows** ticked on this one.
+- **Static Mesh**: the kit's `kit/lamp.gltf`, built around the light: a
   chain, an iron cap, a shade open below and a bulb. The bulb and the
   inside of the shade use a glowing (emissive) material, so they glow and
-  bloom. A glowing surface lights nothing by itself: the KlyLight does.
+  bloom. A glowing surface lights nothing by itself: the Light does.
 - The bulb sits just above the light, so a shadow-casting light isn't
   shut in by its own shade.
 
@@ -95,13 +96,13 @@ Entity** (Ctrl+N). A new entity named `Entity` appears in front of the
 camera, in the active zone, and is selected.
 
 ### Name and place it
-In the Inspector, set **KlyName**'s `name` to `reading_light`. Move it
-with the move gizmo (**W**) to about 2.6 m above the floor.
+In the Inspector, type `reading_light` into the name field at the top.
+Move it with the move gizmo (**W**) to about 2.6 m above the floor.
 
 ### Add the light
-Click **Add Component** and choose **KlyLight**. Set `type` to **Spot**,
-`intensity` to 25, `range` to 6, `inner_angle` to 20, `outer_angle` to
-35, pick a warm `color`, and tick `shadows`.
+Click **Add Component** and choose **Light**. Set **Type** to **Spot**,
+**Intensity** to 25, **Range** to 6, **Inner Angle** to 20, **Outer
+Angle** to 35, pick a warm **Color**, and tick **Shadows**.
 
 ### Point it down
 A selected spot light draws its cone in the viewport. It points along the
@@ -110,8 +111,8 @@ gizmo (**E**) and turn the entity until the cone points at the floor.
 
 ### Give it a lamp (optional)
 Drag `kit/lamp.gltf` from the **Assets** panel into the viewport and move
-it to the same place, or add a **KlyStaticMesh** to `reading_light` and
-pick the lamp in its `asset` field. Keep the light below the shade, or
+it to the same place, or add a **Static Mesh** to `reading_light` and
+pick the lamp in its **Asset** field. Keep the light below the shade, or
 the shade blocks it.
 
 ### Save and play
@@ -123,7 +124,7 @@ sharp shadows from what stands under it.
 
 - **The sun** casts shadows over the first 150 m from the camera (the
   player's shadow settings change the distance).
-- **Point and spot lights** with `shadows` ticked share a budget of 16
+- **Point and spot lights** with **Shadows** ticked share a budget of 16
   shadow slots. A spot light takes one, a point light six (one per
   direction). So at most two shadowed point lights fit beside four
   shadowed spots, or sixteen shadowed spots. Lights past the budget still
@@ -150,14 +151,13 @@ example works with that:
 
 To darken a world's rooms further, lower its **Ambient** in the
 **Environment** panel (see [Sky, time of day and grading](look/sky)) and
-raise the lamps' `intensity` to match.
+raise the lamps' **Intensity** to match.
 
 ## Make a lamp flicker
 
-A script can change a light every tick. This one varies the intensity in
-random-looking steps. The steps come from the tick number, not from a
-random generator, so the flicker is the same on every run and in a
-replay.
+A script can change a light every tick. This one dims the light by a
+random amount every few ticks. `kly_random` gives each lamp its own
+numbers, the same on every run and in a replay.
 
 :::steps
 ### Create the script
@@ -171,14 +171,14 @@ Replace the text with:
 :::snippet snippets/look-lights-flicker.c#script
 :::
 
-Press **Ctrl+S**. The editor builds the script and adds **LampFlicker**
-to the lamp.
+Press **Ctrl+S**. The editor builds the script and adds **Lamp
+Flicker** to the lamp.
 
 ### Tune it
-In the Inspector, **LampFlicker** starts with `depth` 0.4 (how far the
-light dims) and `ticks_per_step` 4 (60 ticks are one second). Leave
-`base_intensity` at 0 to flicker around the light's own intensity, and
-give each flickering lamp a different `seed`.
+In the Inspector, **Lamp Flicker** starts with **Depth** 0.4 (how far
+the light dims) and **Ticks Per Step** 4 (60 ticks are one second). Leave
+**Base Intensity** at 0 to flicker around the light's own intensity.
+Every flickering lamp flickers differently.
 
 ### Play
 Press F5. The lamp flickers.
@@ -189,7 +189,7 @@ Press F5. The lamp flickers.
 **The lamp doesn't light anything in the editor.** The viewport shows a
 light's marker, not its light. Press Play (F5) to see lights.
 
-**A light has no shadows.** Check, in order: `shadows` is ticked; the
+**A light has no shadows.** Check, in order: **Shadows** is ticked; the
 player's shadow quality is Medium or better; the shadow budget isn't
 already used up by other lights in view (six slots per shadowed point
 light, one per spot); the light isn't seen through a portal.

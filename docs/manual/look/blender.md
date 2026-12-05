@@ -16,7 +16,7 @@ model in a zone, play one of its actions on it, and then export a clip
 with the add-on.
 
 :::shot look-blender-animated-entity
-The Inspector with the swing_door entity selected in the Entrance Hall, showing its KlyAnimRig, KlyAnimPlayer and KlySkinnedMesh components
+The Inspector with the swing_door entity selected in the Entrance Hall, showing its Anim Rig, Anim Player and Skinned Mesh components
 caption: An animated entity: a rig, a skinned mesh and a clip player. The example's swinging door is set up this way.
 :::
 
@@ -72,23 +72,23 @@ In the **Assets** panel, open `lantern.blend.export` and drag
 `lantern.glb` onto the viewport. A new entity named `lantern` stands on
 the point you dropped it on, and is selected.
 
-Because the model has a skeleton, the editor gives the entity a
-`KlyAnimRig` (the skeleton), a `KlySkinnedMesh` (the mesh, bent by the
-skeleton) and a `KlyAnimator` (which plays an animation graph). The
+Because the model has a skeleton, the editor gives the entity an **Anim
+Rig** (the skeleton), a **Skinned Mesh** (the mesh, bent by the
+skeleton) and an **Animator** (which plays an animation graph). The
 animator gets the project's graph named after the model if there is one
 (`anim/lantern.kgraph`), or the project's only animation graph; otherwise
 a message says it needs a graph.
 
 ### Swap the animator for a clip player
 For a model that plays one clip, a clip player is simpler than a graph.
-In the **Inspector**, right-click the `KlyAnimator` header and choose
-**Remove component**. Then click **Add Component** and add
-`KlyAnimPlayer`.
+In the **Inspector**, right-click the **Animator** header and choose
+**Remove component**. Then click **Add Component** and add **Anim
+Player**.
 
 ### Pick the clip
-In `KlyAnimPlayer`, set **clip** to `swing` (the list shows every clip in
-the project by name). Tick **playing** and **loop**, and leave **speed**
-at 1.
+In **Anim Player**, set **Clip** to `swing` (the list shows every clip
+in the project by name). Tick **Playing** and **Loop**, and leave
+**Speed** at 1.
 
 ### Watch it
 Open **View > Animation** and press its play button (or **Alt+A**): the
@@ -96,15 +96,17 @@ model swings in the viewport. Press **Play** (F5) to see it in the game.
 Save the zone with **File > Save** (Ctrl+S).
 :::
 
-For a model with several clips (idle, walk, wave), keep the `KlyAnimator`
-and give it an [animation graph](look/anim-graphs) instead. Name the
+For a model with several clips (idle, walk, wave), keep the **Animator**
+and give it an [animation graph](look/anim-graphs) instead: select the
+entity and click **New Animation Graph** in the **Anim Graphs** panel. Name the
 graph after the model (`anim/lantern.kgraph` for `lantern.glb`) and every
 copy you place afterwards gets it automatically.
 
 **Other glTF models work the same way.** Import a `.glb` or `.gltf` with
 **File > Import Assets...** and drag it onto the viewport. A rigged glTF
-that carries its own animations gets a `KlyAnimPlayer` looping the first
-one; a model without a skeleton gets a plain `KlyStaticMesh`.
+that carries its own animations gets an **Anim Player** looping the
+first one (**New Animation Graph** swaps it for an animator); a model
+without a skeleton gets a plain **Static Mesh**.
 
 Clips also play in cutscenes, as timeline clips; see
 [Cutscenes and cameras](look/cutscenes).
