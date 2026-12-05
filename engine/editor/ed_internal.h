@@ -45,6 +45,7 @@
 #include "kly/kdl.h"
 #include "kly/math.h"
 #include "kly/mem.h"
+#include "kly/render.h"
 #include "kly/shift_fx.h"
 
 /* Forward declarations of engine types (see the note above). */
@@ -589,9 +590,11 @@ typedef struct EdScene {
     uint32_t tint_full;    /* Full neighbours' tint, 0xRRGGBBAA */
     KlyTerrain *terrain;   /* the active world's terrain (may be NULL) */
     KlyDVec3 cam_world;    /* camera position in that world, metres */
-    /* the active world's `environment` node (lighting, grade; NULL = the
-     * defaults) and whether its sky is drawn behind the scene */
-    const KlyKdlNode *environment;
+    /* the active world's environment (lighting, grade), read from its
+     * `environment` node when the scene was built (a copy: the world's
+     * extras are rewritten in place, e.g. by a terrain stroke, before the
+     * scene is drawn), and whether its sky is drawn behind the scene */
+    KlyEnvironmentDesc environment;
     bool sky;
     /* a panel's view of one of the viewport's skins (ed_scene_gpu_add_panel):
      * that skin's key, and the camera in the skin's object space (eye,

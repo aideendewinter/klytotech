@@ -854,9 +854,8 @@ static void add_skins(EdSceneGpu *s, const EdScene *scene, ViewZoneVec *vz, View
 }
 
 /* The world's environment (sky model and grade), remade when it changed. */
-static void scene_environment(EdSceneGpu *s, const KlyKdlNode *env) {
-    KlyEnvironmentDesc d;
-    kly_environment_read(env, &d);
+static void scene_environment(EdSceneGpu *s, const KlyEnvironmentDesc *env) {
+    KlyEnvironmentDesc d = *env;
     if (s->have_env && memcmp(&d.sky, &s->env.sky, sizeof d.sky) == 0) {
         s->env = d;
     } else {
@@ -948,7 +947,7 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
     s->have_prev = true;
     /* Lit like the runtime (runtime_render.c) by the world's environment;
      * the theme colour is the background unless the sky is previewed. */
-    scene_environment(s, scene->environment);
+    scene_environment(s, &scene->environment);
     KlyRenderView rv = {
         .view = view, .proj = scene->proj, .width = scene->width, .height = scene->height,
         .clear_color = rgba_v4(scene->clear), .sun_direction = s->sky.sun_direction, .sun_color = s->sky.sun_radiance,
