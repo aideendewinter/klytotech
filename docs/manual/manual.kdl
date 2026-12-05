@@ -30,6 +30,7 @@ section "worlds" myth="Worldsmithing" plain="Worlds and zones" {
     page "zones" "Make a world of zones"
     page "terrain" "Sculpt and paint terrain"
     page "foliage" "Scatter foliage"
+    page "water" "Water, waves and wind"
     page "rooms" "Build rooms with the tile tools"
     page "generators" "Write a zone generator"
     page "portals" "Link worlds with a portal"

@@ -29,6 +29,7 @@ ones gameplay touches most:
 | **Static Mesh** | `KlyStaticMesh` | Draws a model. Dragging a model from Assets onto the viewport adds it. |
 | **Dynamic** | `KlyDynamic` | Says the entity moves: it is drawn where it is each frame, and changes zone when it crosses a border. |
 | **Rigid Body** and **Collider** | `KlyRigidBody`, `KlyCollider` | Physics: a body (**Motion** Static, Kinematic or Dynamic; **Sensor** for a trigger) and its shape. A new Rigid Body falls with gravity. |
+| **Water** and **Buoyancy** | `KlyWater`, `KlyBuoyancy` | A pond or pool (a box of water up to its top) and floating: a dynamic body with Buoyancy floats or sinks by its weight. See [Water, waves and wind](worlds/water). |
 | **Light**, **Camera**, **Animator**, ... | `KlyLight`, `KlyCamera`, `KlyAnimator` | Lights, cameras and animation; see the Look and content guides. |
 | **Save Profile** | `SaveProfile` | Whether and how a save keeps the entity: see [Saves](gameplay/saves). |
 

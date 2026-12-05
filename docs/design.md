@@ -1330,6 +1330,114 @@ KLY_EXPORT void kly_module_unload(KlyModuleCtx *ctx);  // release non-ECS resour
 
 **Scripting surface.** The C API covers entity and component access, queries, events, zone and stream hints, portals, world shifts, physics (raycasts, shapes, character controller via Jolt), audio, input actions, `kgui`, and assets. A Lua binding layer, generated from the same reflection data, is an option for later if designers need a lighter language.
 
+## Ocean, tides and wind
+
+Module `water` (`include/kly/water.h`, `water_types.h`, `water_render.h`;
+`engine/water/`), after terrain in the module order, read by the runtime,
+the physics glue, the renderer and the editor.
+
+**Wind.** One field per world, the `wind` node of its `.kworld`
+(`KlyWindDesc`): a mean speed and direction, gusts (two octaves of seeded
+lattice noise over position, advected along the mean wind) and the weather
+(seeded noise over time with period `period`: the speed varies by
+`variation`, the direction veers by up to `veer`). `kly_wind_at(desc,
+time, x, z)` is a pure function of simulated seconds and world metres.
+Readers: foliage sway (the terrain's wind uniform, `KlyTerrainView.wind`,
+replacing the terrain settings' direction and scaling their strength by
+speed / 5 m/s), hair strands (`kly_char_secondary_set_wind`, a pull along
+the wind added to gravity in the chain step), scripts (`kly_wind`), and
+the waves (the mean wind only, so the sea never jumps when the weather
+turns). A world without the node has no wind: foliage keeps the terrain's
+own sway and hair sees exactly the old forces, which keeps existing
+projects' simulation output unchanged.
+
+**Ocean.** The `ocean` node (`KlyOceanDesc`): mean level, whether it
+follows the tide, where the tide is measured, wave scale, longest wave,
+choppiness, spread, wave count, seed, density and look. Waves are a sum of
+up to 12 Gerstner waves (`kly_ocean_waves`, a pure function of the ocean
+and the mean wind): the longest from the fully developed sea of the wind
+speed (peak length 2 pi U^2 / (0.877^2 g)), each next one shorter by a
+seeded ratio, amplitudes from a Pierson-Moskowitz-like spectrum scaled so
+the significant height is 0.0257 x peak length x `wave_scale`, steepness
+from choppiness (never folding), directions fanned around the wind by
+`spread`, deep-water dispersion (omega^2 = g k), seeded phases. The surface
+at (x, z) is found by four fixed-point iterations that undo the
+horizontal displacement (`kly_waves_sample`: height, normal, orbital
+velocity, crest fold). Sea level = `level` + the celestial tide
+(`kly_celestial_tide` at `tide_at`, which includes `tides.mean`) + waves.
+The tide is evaluated once per world per tick (it is three celestial
+evaluations) and cached by tick; waves are evaluated per query. Time is
+`tick / hz` in double; positions are world metres in double, so the sea
+is the same far from the origin.
+
+**Volumes.** `KlyWater` is a box (`half_extents`, turned by the entity's
+yaw, scaled by its transform) whose top is a still surface: ponds, pools,
+lakes. No tide, no waves (rendered ripples only), its own look and
+density. Points inside a volume's box answer from the volume (first by
+GUID); elsewhere from the ocean.
+
+**Queries.** `kly_runtime_water_at(rt, world, p)` gives kind (none, ocean,
+volume), surface height, depth, normal, water velocity, density and the
+volume's GUID; `kly_runtime_wind_at`, `kly_runtime_sea_level`. Scripts get
+them through appended `KlyGameApi` entries (`water_at`, `wind_at`,
+`sea_level`, `add_force`) and `kly/script.h` wrappers. No state is
+stored: everything is recomputed from the tick, so saves and replays need
+nothing new.
+
+**Buoyancy.** `KlyBuoyancy` on a dynamic body. A main-thread PostUpdate
+system (`Runtime.water.buoyancy`) visits the bodies in GUID order, reads
+each body's pose and velocities from Jolt, cuts its shape's bounds into a
+grid of cells (`resolution` along the longest side, default 4; spheres,
+capsules and cylinders keep the cells inside them) and calls
+`kly_buoyancy_compute`: per cell the submerged fraction of its vertical
+extent below the surface over its centre, buoyancy rho g V along -gravity,
+drag towards the water's orbital velocity, torque about the body origin,
+plus angular damping scaled by the submerged share. The total force (at
+the origin) and torque go to `kly_physics_body_add_force_at` /
+`add_torque` and act in the PhysicsSync step that follows. All math is
+in a fixed cell order on one thread, so 1 or N workers give the same
+bits. The default volume is the collider's (bounds for hulls and meshes).
+
+**Swimming.** In `chars_push` (PostUpdate, main thread) each character's
+feet are queried: deeper than 0.65 of its height, it swims. Stateless: the
+depth decides every tick. Swimming sets
+`kly_physics_character_set_swimming` (Jolt's CharacterVirtual takes the
+desired velocity in all three axes with no gravity and no stick-to-floor)
+and the move becomes 0.6 x the player's, plus half the water's flow, with
+a vertical spring towards floating at 0.75 of the height under the
+surface. Wading (shallower) is unchanged walking, which is what keeps the
+example's pond, where Jac dies before the water is that deep, identical.
+
+**Rendering.** `KlyWaterRenderer` adds passes to a FULL view's OPAQUE hook
+stage (after opaque geometry and terrain, before fog, transparents and
+post): a copy of the HDR image and depth; the ocean as a camera-centred
+polar grid (96 rings growing geometrically from 0.5 m to 92% of the far
+distance, a skirt beyond to the horizon held just inside the far plane so
+the sea meets the sky), its vertices displaced by the same Gerstner waves
+with phases folded with the camera position and time in double on the
+CPU, each wave fading out over 40 of its lengths; volumes as 32x32 grids;
+per-pixel wave normals plus noise ripples; light absorbed along the view
+ray through the water (Beer-Lambert from clarity and the shallow colour)
+with the deep colour scattered back; screen-space refraction; reflection
+of the sky plus a 16-step screen-space march; sun glint with the cascade
+shadow; crest foam and shore foam where the water above the bottom is
+shallow; haze into the horizon. Seen from below, Snell's window. When the
+camera is under a surface a fullscreen pass fogs the view with the water's
+colour. Water writes depth. The BASIC path and the velocity pass draw no
+water (TAA treats it as static). Presentation only: time is `tick + alpha`.
+
+**Editor.** The Environment panel's **Wind** and **Ocean** sections
+(`ed_water.c`) write the nodes; world undo snapshots include them; Play
+pushes them live (`ED_MSG_WATER`, `kly_runtime_set_world_water`; unlike the
+environment this changes the simulation from the next tick). The viewport
+draws the ocean and volumes at a preview time (tide from the celestial
+start plus the preview hours). KlyWater and KlyBuoyancy are ordinary
+components in Add Component (a new KlyWater is a 10 x 10 x 2 m pool).
+
+**Component ids.** KlyWater and KlyBuoyancy register after the player
+start and camera rig, so every earlier engine id is unchanged; game
+modules' ids shift by two, which only digests taken across versions see.
+
 ## File formats and project layout
 
 Source files are text and diff cleanly in version control. Runtime files are cooked binaries derived from them. One world file per world plus one file per zone keeps merge conflicts limited to the zones two people actually touched.

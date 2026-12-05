@@ -130,6 +130,8 @@ the same; Klytotech has no variable-rate `Update`.
 | Read input | `kly_action(s, "move_x")` (an axis, -1 to 1), `kly_action_down(s, "jump")` (held), `kly_action_pressed(s, "jump")` (pressed this tick). Actions are set up in the **Input Map** panel. |
 | Roll random numbers | `kly_random(s)` (0 to 1), `kly_random_range(s, lo, hi)`, `kly_random_int(s, lo, hi)` (both ends included), `kly_random_chance(s, p)`, `kly_random_u32(s)`: the same every run (seeded from the world seed, the entity, the script, the tick and the callback); never `rand()` |
 | Ask physics | `kly_raycast(s, origin, dir, max_distance, &hit)`, `kly_overlap_sphere(s, center, radius, out, max)` |
+| Push a body | `kly_add_force(s, e, force, torque)`: on a dynamic body for the next physics step |
+| Ask about water and wind | `kly_water_at(s, e, &info)` (the ocean or a Water volume at e: its surface, how deep e is, the water's flow), `kly_in_water(s, e)`, `kly_sea_level(s)` (with the tide), `kly_wind(s, e)` (m/s) |
 | Change worlds | `kly_shift_to(s, e, zone, pos, effect, seconds)`, then `kly_shift_done(s, shift)`; `kly_zone_world`, `kly_world_name` |
 | Play a cutscene | `kly_play(s, director)`, `kly_skip`, `kly_playing` |
 | React to a cutscene's signals | `kly_signal_fired(s, "name", director)` (fired this tick; director 0: from any), `kly_timeline_signal(s, i, &name, &director)` (the i-th fired this tick) |
@@ -235,6 +237,8 @@ Two things work differently from Unity:
 | `Random.value`, `Random.Range(a, b)` | `kly_random(s)`, `kly_random_range(s, a, b)` / `kly_random_int(s, a, b)` |
 | `Physics.Raycast` | `kly_raycast(s, origin, dir, max, &hit)` |
 | `Physics.OverlapSphere` | `kly_overlap_sphere(s, center, r, out, max)` |
+| `rigidbody.AddForce` / `AddTorque` | `kly_add_force(s, e, force, torque)` |
+| `WindZone` | `kly_wind(s, e)` |
 | `SceneManager.LoadScene` | `kly_shift_to(s, e, zone, pos, effect, seconds)` (a world shift) |
 | `PlayableDirector.Play()` | `kly_play(s, director)` |
 | `SignalReceiver` | `kly_signal_fired(s, "name", director)` |
