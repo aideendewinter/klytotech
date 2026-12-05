@@ -131,11 +131,54 @@ void graph_item_copy(const KlyGraph *g, Item *dst, const Item *src) {
     }
 }
 
+/* Whether node id of h is an instance of subgraph sub: the live node, else
+ * (deleted, its links waiting in an undo stack) the node as h's undo and
+ * redo stacks hold it. */
+static bool node_is_instance(const KlyGraph *h, const Node *n, KlyGraphId sub) {
+    return n && n->type == h->type->node_subgraph && n->props && ((const KlyGraphSubgraphRef *)n->props)->subgraph == sub;
+}
+
+static bool txns_instance(const KlyGraph *h, const TxnVec *v, KlyGraphId id, KlyGraphId sub, bool *found) {
+    kly_vec_foreach(const Txn, t, v) kly_vec_foreach(const Op, op, &t->ops) {
+        if (op->kind != ITEM_NODE || op->id != id) continue;
+        const Item *it = op->has_before ? &op->before : op->has_after ? &op->after : NULL;
+        if (!it) continue;
+        *found = true;
+        return node_is_instance(h, &it->node, sub);
+    }
+    return false;
+}
+
+static bool is_instance(const KlyGraph *h, KlyGraphId id, KlyGraphId sub) {
+    const Node *n = graph_node_ptr(h, id);
+    if (n) return node_is_instance(h, n, sub);
+    bool found = false;
+    bool r = txns_instance(h, &h->undo, id, sub, &found);
+    if (!found) r = txns_instance(h, &h->redo, id, sub, &found);
+    return r;
+}
+
+static void pin_follow(KlyGraph *h, Link *l, bool input, KlyGraphId sub, const char *from, const char *to) {
+    char **pin = input ? &l->to_pin : &l->from_pin;
+    if (!*pin || strcmp(*pin, from) != 0 || !is_instance(h, input ? l->to : l->from, sub)) return;
+    kly_free(*pin);
+    *pin = kly_strdup(to);
+}
+
+static void txns_follow(KlyGraph *h, TxnVec *v, bool input, KlyGraphId sub, const char *from, const char *to) {
+    kly_vec_foreach(Txn, t, v) kly_vec_foreach(Op, op, &t->ops) {
+        if (op->kind != ITEM_LINK) continue;
+        if (op->has_before) pin_follow(h, &op->before.link, input, sub, from, to);
+        if (op->has_after) pin_follow(h, &op->after.link, input, sub, from, to);
+    }
+}
+
 /* A subgraph port's name is the instances' pin name: when a port of g is
  * renamed (an edit, an undo or a redo), the links to and from the pin on
  * g's instances, in the root and every subgraph, follow it (pins keep
- * their wires by identity, not by name). Not recorded: it follows the
- * port both ways. */
+ * their wires by identity, not by name), and so do the links the undo and
+ * redo stacks hold (a deleted wire comes back on the pin's new name). Not
+ * recorded: it follows the port both ways. */
 static void port_renamed(const KlyGraph *g, const Node *port, const char *from, const char *to) {
     if (!g->sub_id || !from || !to || !strcmp(from, to)) return;
     bool input = port->type == g->type->node_input;
@@ -144,15 +187,13 @@ static void port_renamed(const KlyGraph *g, const Node *port, const char *from, 
     for (uint32_t k = 0; k <= root->subs.len; k++) {
         KlyGraph *h = k == 0 ? root : root->subs.data[k - 1].graph;
         if (!h) continue;
-        kly_vec_foreach(Link, l, &h->links) {
-            const Node *inst = graph_node_ptr(h, input ? l->to : l->from);
-            if (!inst || inst->type != g->type->node_subgraph || !inst->props) continue;
-            if (((const KlyGraphSubgraphRef *)inst->props)->subgraph != g->sub_id) continue;
-            char **pin = input ? &l->to_pin : &l->from_pin;
-            if (*pin && !strcmp(*pin, from)) {
-                kly_free(*pin);
-                *pin = kly_strdup(to);
-            }
+        kly_vec_foreach(Link, l, &h->links) pin_follow(h, l, input, g->sub_id, from, to);
+        txns_follow(h, &h->undo, input, g->sub_id, from, to);
+        txns_follow(h, &h->redo, input, g->sub_id, from, to);
+        kly_vec_foreach(Op, op, &h->open.ops) {
+            if (op->kind != ITEM_LINK) continue;
+            if (op->has_before) pin_follow(h, &op->before.link, input, g->sub_id, from, to);
+            if (op->has_after) pin_follow(h, &op->after.link, input, g->sub_id, from, to);
         }
     }
 }

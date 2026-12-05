@@ -761,6 +761,50 @@ KLY_TEST(graph_subgraph_port_rename_keeps_the_wires) {
     env_free(&e);
 }
 
+/* A wire deleted from an instance, then the port renamed, then the
+ * deletion undone: the wire comes back on the port's new name (the undo
+ * stack's copy follows the rename as the live wires do), and undoing the
+ * rename takes it back to the old one. */
+KLY_TEST(graph_subgraph_port_rename_follows_deleted_wires) {
+    Env e = env_make();
+    KlyGraph *g = kly_graph_create(e.math);
+    KlyGraphId sid = add_double_subgraph(g);
+    KlyGraph *s = kly_graph_subgraph(g, sid);
+    KlyGraphId p = kly_graph_add_node(g, "math.param", kly_v2(0, 0));
+    char xn[] = "x";
+    kly_graph_set_props(g, p, &(MathParam){ .name = xn });
+    KlyGraphId i1 = kly_graph_add_node(g, KLY_GRAPH_NODE_SUBGRAPH, kly_v2(100, 0));
+    kly_graph_set_props(g, i1, &(KlyGraphSubgraphRef){ sid });
+    KlyGraphId out = kly_graph_add_node(g, "math.output", kly_v2(300, 0));
+    KLY_REQUIRE(kly_graph_connect(g, p, "value", i1, "x", NULL) == KLY_GRAPH_CONNECTED);
+    KLY_REQUIRE(kly_graph_connect(g, i1, "y", out, "value", NULL) == KLY_GRAPH_CONNECTED);
+    KlyGraphId wire = 0;
+    for (uint32_t k = 0; k < kly_graph_link_count(g); ++k)
+        if (kly_graph_link_at(g, k).to == i1) wire = kly_graph_link_at(g, k).id;
+    KLY_REQUIRE(wire != 0);
+    KLY_REQUIRE(kly_graph_remove(g, wire));
+    KLY_EXPECT(pin_into(g, i1) == NULL);
+    char amount[] = "amount", ft[] = "f32";
+    KLY_REQUIRE(kly_graph_set_props(s, port_node(s, KLY_GRAPH_NODE_INPUT), &(KlyGraphPort){ amount, ft }));
+    KLY_REQUIRE(kly_graph_undo(g)); /* the deletion */
+    KLY_EXPECT_STR(pin_into(g, i1), "amount");
+    KlyGraphDiagList d = { 0 };
+    KLY_EXPECT_EQ_INT(kly_graph_validate(g, &d), 0);
+    KlyGraphCompiled c;
+    KLY_REQUIRE(kly_graph_compile(g, &c));
+    KLY_EXPECT_NEAR(math_eval(&c, "x", 3), 6, 0);
+    kly_graph_compiled_free(&c);
+    /* redo the deletion, undo the rename, undo the deletion: the old name */
+    KLY_REQUIRE(kly_graph_redo(g));
+    KLY_REQUIRE(kly_graph_undo(s));
+    KLY_REQUIRE(kly_graph_undo(g));
+    KLY_EXPECT_STR(pin_into(g, i1), "x");
+    KLY_EXPECT_EQ_INT(kly_graph_validate(g, &d), 0);
+    kly_vec_free(&d);
+    kly_graph_destroy(g);
+    env_free(&e);
+}
+
 /* Subgraph i instantiates subgraph i+1 `fanout` times. */
 static void add_subgraph_chain(KlyGraph *g, KlyGraphId *sids, uint32_t n, uint32_t fanout) {
     for (uint32_t i = 0; i < n; ++i) sids[i] = kly_graph_add_subgraph(g, "Level");
