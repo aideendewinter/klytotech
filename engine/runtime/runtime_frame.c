@@ -8,6 +8,42 @@
 
 #define RT_EYE_HEIGHT 1.6f
 
+/* Smooth noise in -1..1 over x from hashed integer points (axis picks the
+ * sequence): the same x always gives the same value. */
+static float shake_noise(double x, uint32_t axis) {
+    double f = floor(x);
+    int64_t i = (int64_t)f;
+    float u = (float)(x - f);
+    float v[2];
+    for (int k = 0; k < 2; ++k) {
+        uint64_t key[2] = { (uint64_t)(i + k), axis };
+        v[k] = (float)(kly_hash_bytes(key, sizeof key, 0x7368616b65ull) >> 40) / (float)(1u << 24) * 2.0f - 1.0f;
+    }
+    u = u * u * (3.0f - 2.0f * u);
+    return v[0] + (v[1] - v[0]) * u;
+}
+
+/* A world shift's camera curves (.kfx `camera { shake; fov }`): degrees
+ * added to the field of view, and a shake turning the view by up to
+ * RT_SHAKE_DEG per unit of shake, from noise over simulation time (the
+ * same tick always shakes the same way: replays and captures match). */
+#define RT_SHAKE_DEG 1.5f
+#define RT_SHAKE_HZ 14.0
+static void shift_camera(const KlyRuntime *rt, double *fov_deg, KlyQuat *rot) {
+    KlyShift sh = rt->shifts ? kly_shift_active(rt->shifts) : 0;
+    KlyShiftBlend b;
+    double now = kly_runtime_time(rt);
+    if (!sh || !kly_shift_blend(rt->shifts, sh, now, &b)) return;
+    *fov_deg = KLY_CLAMP(*fov_deg + b.fov_offset_deg, 1.0, 179.0);
+    if (b.shake == 0) return;
+    double x = now * RT_SHAKE_HZ;
+    float a = b.shake * RT_SHAKE_DEG * KLY_DEG2RAD;
+    float pitch = shake_noise(x, 0) * a, yaw = shake_noise(x, 1) * a, roll = shake_noise(x, 2) * a * 0.5f;
+    KlyQuat q = kly_quat_mul(kly_quat_axis_angle(kly_v3(0, 1, 0), yaw),
+                             kly_quat_mul(kly_quat_axis_angle(kly_v3(1, 0, 0), pitch), kly_quat_axis_angle(kly_v3(0, 0, 1), roll)));
+    *rot = kly_quat_norm(kly_quat_mul(*rot, q));
+}
+
 bool rt_view_camera(const KlyRuntime *rt, uint32_t view, uint32_t width, uint32_t height, bool present,
                     KlyRuntimeFrameView *out) {
     if (view >= KLY_RUNTIME_MAX_VIEWS || !rt->views[view].used) return false;
@@ -37,6 +73,7 @@ bool rt_view_camera(const KlyRuntime *rt, uint32_t view, uint32_t width, uint32_
         g.local.y += RT_EYE_HEIGHT;
     }
     if (!(fov_deg > 0)) fov_deg = 70;
+    if (present) shift_camera(rt, &fov_deg, &rot);
     out->world = w;
     out->camera = kly_world_pos_normalize(w, g);
     out->rot = rot;
@@ -93,6 +130,19 @@ void rt_poll_world_environments(KlyRuntime *rt) {
     }
 }
 
+bool kly_runtime_set_world_environment(KlyRuntime *rt, const char *world, const KlyKdlNode *env) {
+    KlyWorld *w = world ? kly_project_world(rt->project, world) : NULL;
+    if (!w) return false;
+    kly_world_extras_set(w, "environment", env, NULL, 0);
+    RtWorld *rw = rt_world(rt, w);
+    if (rw && rw->env_file) { /* the extras hold the newest now */
+        kly_kdl_free(rw->env_file);
+        kly_free(rw->env_file);
+        rw->env_file = NULL;
+    }
+    return true;
+}
+
 /* The world file's `environment` node (KlyEnvironmentDesc in render.h),
  * from the file as reloaded when it changed. */
 static void world_environment(KlyRuntime *rt, KlyWorld *w, RtEnvironment *out) {
@@ -103,9 +153,18 @@ static void world_environment(KlyRuntime *rt, KlyWorld *w, RtEnvironment *out) {
     kly_environment_read(kly_kdl_child(root, "environment"), &out->desc);
 }
 
+bool kly_runtime_world_environment(KlyRuntime *rt, const char *world, KlyEnvironmentDesc *out) {
+    KlyWorld *w = world ? kly_project_world(rt->project, world) : NULL;
+    if (!w) return false;
+    RtEnvironment e;
+    world_environment(rt, w, &e);
+    *out = e.desc;
+    return true;
+}
+
 /* A KlyEnvironment over the world file's environment: fog and exposure
  * replace it, the sky and grade fields override where they are not 0. */
-static void environment_override(KlyEnvironmentDesc *d, const KlyEnvironment *ev) {
+void kly_environment_override(KlyEnvironmentDesc *d, const KlyEnvironment *ev) {
     d->fog = (KlyRenderFog){ .density = ev->fog_density, .height_falloff = ev->fog_height_falloff,
                              .base_height = ev->fog_base_height, .anisotropy = ev->fog_anisotropy,
                              .albedo = ev->fog_albedo, .distance = ev->fog_distance, .color = d->fog.color };
@@ -183,7 +242,7 @@ static void collect_environments(KlyRuntime *rt, RtFrame *f) {
     }
     for (uint32_t k = 0; k < n; ++k) {
         RtEnvironment *e = &rt->s_envs.data[k];
-        if (win[k]) environment_override(&e->desc, win[k]);
+        if (win[k]) kly_environment_override(&e->desc, win[k]);
         sky_model(rt, &e->desc.sky, &e->sky);
     }
     kly_free(prio);
@@ -191,6 +250,20 @@ static void collect_environments(KlyRuntime *rt, RtFrame *f) {
     kly_free(win);
     f->environments = rt->s_envs.data;
     f->environment_count = rt->s_envs.len;
+}
+
+bool kly_light_render(const KlyLight *l, KlyQuat rot, KlyRenderLight *out) {
+    if (!(l->intensity > 0)) return false;
+    KlyQuat q = kly_quat_norm(rot);
+    KlyVec3 col = kly_v3_len2(l->color) > 0 ? l->color : kly_v3(1, 1, 1);
+    float inner = l->inner_angle > 0 ? l->inner_angle : 25.0f;
+    float outer = l->outer_angle > 0 ? l->outer_angle : 40.0f;
+    *out = (KlyRenderLight){ .type = l->type == 1 ? KLY_LIGHT_SPOT : KLY_LIGHT_POINT,
+                             .direction = kly_quat_rotate(q, kly_v3(0, 0, -1)), .color = col,
+                             .intensity = l->intensity, .range = l->range > 0 ? l->range : 10.0f,
+                             .inner_angle = KLY_MIN(inner, outer) * KLY_DEG2RAD, .outer_angle = outer * KLY_DEG2RAD,
+                             .shadows = l->shadows };
+    return true;
 }
 
 /* Every KlyLight of a resident world, by GUID (presentation only). */
@@ -207,21 +280,15 @@ static void collect_lights(KlyRuntime *rt, RtFrame *f) {
         for (uint32_t r = 0; r < it.count; ++r) {
             KlyWorld *w;
             KlyGlobalPos g;
+            KlyRenderLight rl;
             if (l[r].intensity <= 0 || !kly_runtime_entity_global(rt, it.entities[r], &w, &g)) continue;
             const KlyTransform *t = kly_get(rt->ecs, it.entities[r], KlyTransform);
-            KlyQuat q = t ? kly_quat_norm(t->rot) : kly_quat_identity();
-            KlyVec3 col = kly_v3_len2(l[r].color) > 0 ? l[r].color : kly_v3(1, 1, 1);
-            float inner = l[r].inner_angle > 0 ? l[r].inner_angle : 25.0f;
-            float outer = l[r].outer_angle > 0 ? l[r].outer_angle : 40.0f;
+            if (!kly_light_render(&l[r], t ? t->rot : kly_quat_identity(), &rl)) continue;
             RtLight *o = kly_vec_push_zero(&rt->s_lights);
             o->world = w;
             o->guid = kly_entity_guid(rt->ecs, it.entities[r]);
             o->pos = kly_world_pos_to_d(w, g);
-            o->light = (KlyRenderLight){ .type = l[r].type == 1 ? KLY_LIGHT_SPOT : KLY_LIGHT_POINT,
-                                         .direction = kly_quat_rotate(q, kly_v3(0, 0, -1)), .color = col,
-                                         .intensity = l[r].intensity, .range = l[r].range > 0 ? l[r].range : 10.0f,
-                                         .inner_angle = KLY_MIN(inner, outer) * KLY_DEG2RAD,
-                                         .outer_angle = outer * KLY_DEG2RAD, .shadows = l[r].shadows };
+            o->light = rl;
         }
     }
     if (rt->s_lights.len > 1) qsort(rt->s_lights.data, rt->s_lights.len, sizeof(RtLight), light_guid_cmp);

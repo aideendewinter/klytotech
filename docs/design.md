@@ -1340,7 +1340,6 @@ MyGame/
   links.klinks               portal links and explicit edges between worlds
   assets/                    source assets (.glb, .png, .wav) + .kmeta sidecars
   tilesets/                  tileset definitions and rules (.ktiles)
-  behaviors/                 agent activities and schedules
   worlds/
     Main/
       Main.kworld            cell size, overlap, seed, generators, zone list and cells, edge overrides
@@ -1350,7 +1349,6 @@ MyGame/
         x+0000.z+0000.kterr  heightfield, splat weights, holes for one column
     Spirit/ ...
   ui/                        .kui layouts, .kstyle sheets
-  fx/                        .kfx shift effects
   shaders/                   .slang (custom shift composites)
   scripts/                   component scripts (one game module, kly/script.h)
   src/                       game module C sources, including zone generators

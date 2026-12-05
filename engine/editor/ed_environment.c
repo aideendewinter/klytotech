@@ -7,7 +7,8 @@
  * drag as it happens. A drag is one undo step (the world's settings before
  * it, ed_settings.c). A world without the node uses the defaults; the
  * first edit adds it, "Use defaults" removes it. The grade's LUT is an
- * image asset, shown as a thumbnail (the viewport doesn't apply LUTs). */
+ * image asset, shown as a thumbnail and applied in the viewport like in
+ * the game, as are KlyEnvironment components over the node and KlyLights. */
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "kly/assets.h"
@@ -52,7 +53,7 @@ static void lut_preview(KlyEditor *ed, uint64_t guid) {
     KlyAssetInfo info;
     if (!guid || !db || !kly_assets_info(db, guid, &info)) return;
     uint64_t tex = info.cook_key ? ed_gpu_thumbnail(ed->gpu, guid, info.cook_key, 2) : 0;
-    kui_prop_label("LUT preview", "The look-up table image (the game applies it; the viewport doesn't)");
+    kui_prop_label("LUT preview", "The look-up table image (the viewport and the game apply it)");
     if (tex) {
         ImTextureRef_c ref = { NULL, tex };
         float wdt = fminf(igGetContentRegionAvail().x, 256.0f);
@@ -99,6 +100,8 @@ void ed_environment_panel(KlyEditor *ed, void *user) {
     if (kui_checkbox("Show the sky in the viewport", &ed->vp.show_sky)) {
     }
     ed_kui_anchor("Show the sky in the viewport");
+    kui_checkbox("Light the viewport with the scene's lights", &ed->vp.show_lights);
+    ed_kui_anchor("Light the viewport with the scene's lights");
     bool ch = false;
     if (kui_component_header("Sky", KUI_ICON_GLOBE, NULL) && kui_props_begin("env.sky")) {
         bool manual = !(e.sky.time_of_day >= 0.0f);

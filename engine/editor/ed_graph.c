@@ -390,6 +390,33 @@ bool ed_graph_undo(KlyEditor *ed, bool redo) {
     return redo ? kly_graph_redo(g) : kly_graph_undo(g);
 }
 
+/* A node's title: its props' `name` when it has one (a state, a layer, a
+ * parameter), with its type's title in *type_title; else that title. */
+void ed_graph_node_title(KlyEditor *ed, const KlyGraph *g, uint32_t id, char *out, size_t cap, const char **type_title) {
+    KlyGraphNode n;
+    *type_title = NULL;
+    out[0] = 0;
+    if (!kly_graph_node(g, id, &n)) return;
+    const KlyGraphType *gt = kly_graph_get_type(g);
+    KlyGraphNodeInfo info = { 0 };
+    const char *tt = n.type;
+    for (uint32_t k = 0; k < kly_graph_type_node_count(gt); k++)
+        if (kly_graph_type_node_info(gt, k, &info) && strcmp(info.name, n.type) == 0 && info.title) tt = info.title;
+    const KlyTypeDesc *t = n.props && n.props_type && ed->graph_types ? kly_types_get(ed->graph_types, n.props_type) : NULL;
+    const char *name = NULL;
+    for (uint32_t i = 0; t && t->kind == KLY_KIND_STRUCT && i < t->field_count; i++) {
+        const KlyFieldDesc *f = &t->fields[i];
+        if (f->count == 1 && f->type == KLY_TYPE_STRING && strcmp(f->name, "name") == 0)
+            name = *(char *const *)((const uint8_t *)n.props + f->offset);
+    }
+    if (name && name[0]) {
+        snprintf(out, cap, "%s", name);
+        *type_title = tt;
+    } else {
+        snprintf(out, cap, "%s", tt);
+    }
+}
+
 /* ---- geometry ---- */
 
 #define NODE_W 170.0f
@@ -659,11 +686,15 @@ void ed_graph_panel(KlyEditor *ed, void *user) {
                 ImDrawList_AddText_Vec2(dl, ed_v2(a.x + 8, b.y + 2), ed_rgba(th->colors[ED_COL_SUCCESS]), txt, NULL);
             }
         }
-        KlyGraphNodeInfo info = { 0 };
-        const char *title = n.type;
-        for (uint32_t k = 0; k < kly_graph_type_node_count(gt); k++)
-            if (kly_graph_type_node_info(gt, k, &info) && strcmp(info.name, n.type) == 0 && info.title) title = info.title;
-        ImDrawList_AddText_Vec2(dl, ed_v2(a.x + 8, a.y + 4 * v->zoom), ed_rgba(th->colors[ED_COL_TEXT]), title, NULL);
+        char title[160];
+        const char *type_title = NULL;
+        ed_graph_node_title(ed, v->cur, n.id, title, sizeof title, &type_title);
+        ImVec2 tpos = ed_v2(a.x + 8, a.y + 4 * v->zoom);
+        ImDrawList_AddText_Vec2(dl, tpos, ed_rgba(th->colors[ED_COL_TEXT]), title, NULL);
+        if (type_title) { /* a named node: its kind after the name, dimmed */
+            ImVec2 ts = igCalcTextSize(title, NULL, false, -1);
+            ImDrawList_AddText_Vec2(dl, ed_v2(tpos.x + ts.x + 6, tpos.y), ed_rgba(th->colors[ED_COL_TEXT_DIM]), type_title, NULL);
+        }
         char an[64];
         snprintf(an, sizeof an, "graph.node.%u", n.id);
         ed_kui_anchor_rect(an, a.x, a.y, b.x - a.x, hb.y - a.y);

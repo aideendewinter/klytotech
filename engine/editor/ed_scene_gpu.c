@@ -63,6 +63,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 /* A zone's upload: the geometry drawn, and the one replacing it, which
  * uploads asynchronously and takes over once it is on the GPU (an edit
@@ -121,12 +122,23 @@ typedef struct NodePreviewZone {
     KlyAabb bounds;
 } NodePreviewZone;
 
+typedef struct EdLut {
+    uint64_t guid, cook_key;
+    uint32_t lut, size;  /* KLY_BINDLESS_NONE: not a LUT */
+    bool dead;           /* replaced by a newer cook */
+} EdLut;
+
 struct EdSceneGpu {
     /* the active world's environment as last read, and its sky model */
     KlyEnvironmentDesc env;
     KlySkyModel sky;
     KlyRenderGrade grade;
     bool have_env;
+    /* grading LUTs loaded from image assets, like the runtime's; replaced
+     * ones are destroyed with the asset library */
+    KlyVec(EdLut) luts;
+    /* the view's lights this frame (nearest first within reach, GUID order) */
+    KlyVec(KlyRenderLight) view_lights;
     KlyRhi *rhi;
     KlyRenderer *renderer;
     KlyViewHistory *history;
@@ -288,6 +300,8 @@ static void assets_close(EdSceneGpu *s) {
     kly_scene_assets_destroy(s->lib);
     s->lib = NULL;
     s->db = NULL;
+    kly_vec_foreach(EdLut, l, &s->luts) if (l->lut != KLY_BINDLESS_NONE) kly_renderer_lut_destroy(s->renderer, l->lut);
+    kly_vec_clear(&s->luts);
     kly_map_clear(&s->path_models);
 }
 
@@ -335,6 +349,8 @@ void ed_scene_gpu_destroy(EdSceneGpu *s) {
     skins_free(s);
     kly_vec_free(&s->skins);
     kly_vec_free(&s->panel_skins);
+    kly_vec_free(&s->luts);
+    kly_vec_free(&s->view_lights);
     kly_skin_gpu_destroy(s->skin);
     if (s->renderer) {
         if (s->panel_history) kly_view_history_destroy(s->renderer, s->panel_history);
@@ -853,9 +869,55 @@ static void add_skins(EdSceneGpu *s, const EdScene *scene, ViewZoneVec *vz, View
     s->stats.skinned = add_skins_in(s, &s->skins, scene, vz, sel);
 }
 
-/* The world's environment (sky model and grade), remade when it changed. */
-static void scene_environment(EdSceneGpu *s, const KlyEnvironmentDesc *env) {
-    KlyEnvironmentDesc d = *env;
+static int light_near_cmp(const void *a, const void *b) {
+    const float *x = a, *y = b; /* distance, then the light's index (GUID order) */
+    if (x[0] != y[0]) return x[0] < y[0] ? -1 : 1;
+    return x[1] < y[1] ? -1 : x[1] > y[1];
+}
+
+static int light_index_cmp(const void *a, const void *b) {
+    const float *x = a, *y = b;
+    return x[1] < y[1] ? -1 : x[1] > y[1];
+}
+
+/* The grading LUT of an image asset (a 2D strip of RGBA8 display values,
+ * like the runtime's), loaded once per cook; NONE when it can't be. */
+static uint32_t grade_lut(EdSceneGpu *s, uint64_t guid, uint32_t *size) {
+    *size = 0;
+    KlyAssetInfo info;
+    if (!guid || !s->db || !kly_assets_info(s->db, guid, &info) || !info.cook_key) return KLY_BINDLESS_NONE;
+    EdLut *at = NULL;
+    kly_vec_foreach(EdLut, l, &s->luts) if (l->guid == guid && !l->dead) at = l;
+    if (at && at->cook_key != info.cook_key) {
+        at->dead = true; /* views in flight may still sample it */
+        at = NULL;
+    }
+    if (!at) {
+        uint32_t lut = KLY_BINDLESS_NONE, n = 0;
+        KlyMappedFile mf;
+        KlyImageView iv;
+        if (kly_assets_map(s->db, guid, &mf)) {
+            if (kly_cooked_image_view(mf.data, mf.size, &iv) && iv.info->mip_count &&
+                (iv.info->format == KLY_PIXEL_RGBA8_UNORM || iv.info->format == KLY_PIXEL_RGBA8_SRGB)) {
+                n = iv.info->height;
+                if (n >= 2 && iv.info->width == n * n && iv.mips[0].size >= (uint64_t)n * n * n * 4)
+                    lut = kly_renderer_lut_create(s->renderer, iv.pixels + iv.mips[0].offset, n);
+            }
+            kly_cooked_unmap(&mf);
+        }
+        if (lut == KLY_BINDLESS_NONE) n = 0;
+        kly_vec_push(&s->luts, ((EdLut){ guid, info.cook_key, lut, n, false }));
+        at = &s->luts.data[s->luts.len - 1];
+    }
+    *size = at->size;
+    return at->lut;
+}
+
+/* The world's environment (sky model and grade), remade when it changed:
+ * the scene's (its world's node with its KlyEnvironment over it), else the
+ * node's copy. */
+static void scene_environment(EdSceneGpu *s, const EdScene *scene) {
+    KlyEnvironmentDesc d = scene->env_set ? scene->env : scene->environment;
     if (s->have_env && memcmp(&d.sky, &s->env.sky, sizeof d.sky) == 0) {
         s->env = d;
     } else {
@@ -864,7 +926,37 @@ static void scene_environment(EdSceneGpu *s, const KlyEnvironmentDesc *env) {
         s->have_env = true;
     }
     s->grade = d.grade;
-    s->grade.lut = KLY_BINDLESS_NONE; /* the game's LUTs aren't previewed */
+    s->grade.lut = grade_lut(s, d.grade_lut, &s->grade.lut_size);
+    s->stats.lut = s->grade.lut != KLY_BINDLESS_NONE && d.grading;
+}
+
+/* The scene's lights a camera at `cam` sees (camera-relative), picked like
+ * the runtime's: those whose range reaches within 250 m, the nearest
+ * KLY_RUNTIME_MAX_LIGHTS (64), in GUID order. */
+static void scene_lights(EdSceneGpu *s, const EdScene *scene, KlyVec3 cam) {
+    kly_vec_clear(&s->view_lights);
+    float (*pick)[2] = scene->lights.len ? kly_alloc(sizeof(float[2]) * scene->lights.len) : NULL;
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < scene->lights.len; i++) {
+        const KlyRenderLight *l = &scene->lights.data[i].light;
+        float d = kly_v3_dist(l->position, cam);
+        if (d - l->range > 250.0f) continue;
+        pick[n][0] = d;
+        pick[n][1] = (float)i;
+        n++;
+    }
+    if (n > 64) {
+        qsort(pick, n, sizeof pick[0], light_near_cmp);
+        n = 64;
+        qsort(pick, n, sizeof pick[0], light_index_cmp);
+    }
+    for (uint32_t k = 0; k < n; k++) {
+        KlyRenderLight l = scene->lights.data[(uint32_t)pick[k][1]].light;
+        l.position = kly_v3_sub(l.position, cam);
+        kly_vec_push(&s->view_lights, l);
+    }
+    kly_free(pick);
+    s->stats.lights = n;
 }
 
 uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene) {
@@ -947,7 +1039,8 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
     s->have_prev = true;
     /* Lit like the runtime (runtime_render.c) by the world's environment;
      * the theme colour is the background unless the sky is previewed. */
-    scene_environment(s, &scene->environment);
+    scene_environment(s, scene);
+    scene_lights(s, scene, scene->cam_pos);
     KlyRenderView rv = {
         .view = view, .proj = scene->proj, .width = scene->width, .height = scene->height,
         .clear_color = rgba_v4(scene->clear), .sun_direction = s->sky.sun_direction, .sun_color = s->sky.sun_radiance,
@@ -955,6 +1048,7 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
         .zones = vz.data, .zone_count = vz.len, .cull_flags = KLY_CULL_FRUSTUM | KLY_CULL_CONE | KLY_CULL_HIZ,
         .path = KLY_RENDER_PATH_FULL, .flags = scene->sky ? 0u : (uint32_t)KLY_VIEW_NO_SKY, .history = s->history,
         .camera_motion = motion, .sky = &s->sky, .grade = s->env.grading ? &s->grade : NULL, .exposure = s->env.exposure,
+        .fog = s->env.fog, .lights = s->view_lights.data, .light_count = s->view_lights.len,
     };
     EdTerrainDraw td = { s, scene, &rv };
     if (scene->terrain && s->terrain) {

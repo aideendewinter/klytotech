@@ -33,6 +33,7 @@
 #include "kly/world.h"
 
 #include <float.h>
+#include <stdlib.h>
 #include <stdio.h>
 
 static const EdTheme *th(const KlyEditor *ed) { return ed->light ? &ed->theme_light : &ed->theme_dark; }
@@ -51,6 +52,7 @@ void ed_viewport_init(KlyEditor *ed) {
                                  .scale = false, .scale_step = 0.1f };
     vp->drag_axis = -1;
     vp->show_grid = true;
+    vp->show_lights = true;
 }
 
 static KlyVec3 cam_forward(const EdCamera *c) {
@@ -205,6 +207,34 @@ KlyAabb ed_entity_box(KlyEditor *ed, KlyEntity e, const KlyTransform *t) {
 typedef EdPickable Pickable;
 #define g_pick (ed->vp.pick)
 
+static int light_guid_cmp(const void *a, const void *b) {
+    uint64_t x = ((const EdSceneLight *)a)->guid, y = ((const EdSceneLight *)b)->guid;
+    return x < y ? -1 : x > y;
+}
+
+/* An entity's part in the viewport's lighting, like in the game: its
+ * KlyLight (when the viewport's lights are on) and its KlyEnvironment. */
+static void scene_light_env(KlyEditor *ed, KlyEntity e, KlyMat4 full, KlyVec3 offset, const KlyEnvironment **env_win,
+                            uint64_t *env_guid) {
+    const KlyEnvironment *ev = kly_get(ed->ecs, e, KlyEnvironment);
+    if (ev) {
+        uint64_t id = kly_entity_guid(ed->ecs, e);
+        if (!*env_win || ev->priority > (*env_win)->priority || (ev->priority == (*env_win)->priority && id < *env_guid)) {
+            *env_win = ev;
+            *env_guid = id;
+        }
+    }
+    const KlyLight *l = ed->vp.show_lights ? kly_get(ed->ecs, e, KlyLight) : NULL;
+    KlyRenderLight rl;
+    const KlyTransform *t = l ? kly_get(ed->ecs, e, KlyTransform) : NULL;
+    if (!l || !kly_light_render(l, t ? t->rot : kly_quat_identity(), &rl)) return;
+    /* the parents' rotation too: the direction in the zone */
+    KlyVec3 d = kly_v3(-full.m[8], -full.m[9], -full.m[10]);
+    if (kly_v3_len2(d) > 0) rl.direction = kly_v3_norm(d);
+    rl.position = kly_v3_add(offset, kly_v3(full.m[12], full.m[13], full.m[14]));
+    kly_vec_push(&ed->scene.lights, ((EdSceneLight){ kly_entity_guid(ed->ecs, e), rl }));
+}
+
 static void extract(KlyEditor *ed) {
     EdScene *s = &ed->scene;
     kly_vec_clear(&s->zones);
@@ -214,6 +244,8 @@ static void extract(KlyEditor *ed) {
     kly_vec_clear(&s->skins);
     kly_vec_clear(&s->skin_matrices);
     kly_vec_clear(&s->skin_weights);
+    kly_vec_clear(&s->lights);
+    s->env_set = false;
     s->view = ed_viewport_view(ed);
     s->proj = ed_viewport_proj(ed);
     s->cam_pos = ed->vp.cam.pos;
@@ -227,6 +259,8 @@ static void extract(KlyEditor *ed) {
     if (!w || !ed->ecs) return;
     ed_char_scene_begin(ed);
     uint32_t accent = th(ed)->colors[ED_COL_ACCENT];
+    const KlyEnvironment *env_win = NULL; /* highest priority, then lowest GUID (the game's rule) */
+    uint64_t env_guid = 0;
     kly_vec_foreach(EdResident, r, &ed->zones.resident) {
         KlyWorld *rw = NULL;
         if (!kly_project_zone_resolve(ed->project, r->key, &rw) || rw != w) continue;
@@ -262,6 +296,7 @@ static void extract(KlyEditor *ed) {
                         }
                         parent = kly_target(ed->ecs, parent, KLY_ID(ChildOf), 0);
                     }
+                    scene_light_env(ed, e, full, z.offset, &env_win, &env_guid);
                     /* tier tint and desaturation come from the GPU pass */
                     uint32_t c = entity_color(ed, e);
                     bool selected = e == ed->selected;
@@ -308,6 +343,10 @@ static void extract(KlyEditor *ed) {
     s->terrain = ed_terrain_current(ed);
     kly_environment_read(kly_kdl_child(&kly_world_extras(w)->root, "environment"), &s->environment);
     s->sky = ed->vp.show_sky;
+    s->env = s->environment;
+    if (env_win) kly_environment_override(&s->env, env_win);
+    s->env_set = true;
+    if (s->lights.len > 1) qsort(s->lights.data, s->lights.len, sizeof(EdSceneLight), light_guid_cmp);
     KlyDVec3 o = ed_active_origin(ed);
     s->cam_world = kly_dv3(o.x + s->cam_pos.x, o.y + s->cam_pos.y, o.z + s->cam_pos.z);
 }

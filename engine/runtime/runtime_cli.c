@@ -235,7 +235,7 @@ static int run(const PlayerArgs *a) {
             fprintf(stderr, "klyto-player: replay diverged at tick %llu: %s of entity %016llx (expected %016llx, got %016llx)\n",
                     (unsigned long long)res.tick, res.component, (unsigned long long)res.guid,
                     (unsigned long long)res.expected, (unsigned long long)res.actual);
-            status = 2;
+            status = KLY_PLAYER_EXIT_DIVERGED;
         } else if (a->verify && !a->quiet) {
             printf("replay verified: %llu ticks\n", (unsigned long long)res.verified);
         }
@@ -298,9 +298,9 @@ int kly_player_main(int argc, char **argv) {
         int bad = 0;
         if (a.modules) {
             kly_sb_append_c(&why, "--modules and --hot-reload need a source project: a cooked build's modules are prebuilt");
-            bad = 1;
+            bad = KLY_PLAYER_EXIT_ERROR;
         } else if (!kly_game_build_check(a.project, &why)) {
-            bad = 2;
+            bad = KLY_PLAYER_EXIT_BROKEN_BUILD;
         }
         if (bad) {
             fprintf(stderr, "klyto-player: %s\n", kly_sb_cstr(&why));

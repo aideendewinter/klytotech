@@ -195,6 +195,12 @@ RtUi *rt_ui_create(KlyRuntime *rt, const KlyRuntimeFont *fonts, uint32_t font_co
     ui->strings = kly_gui_strings_create("en", NULL);
     kly_gui_strings_set(ui->strings, "options.off", KLY_GUI_PLURAL_OTHER, "Off");
     kly_gui_strings_set(ui->strings, "options.on", KLY_GUI_PLURAL_OTHER, "On");
+    kly_gui_strings_set(ui->strings, "options.preset", KLY_GUI_PLURAL_OTHER, "Quality preset");
+    static const char *const presets[][2] = { { "options.preset.low", "Low" }, { "options.preset.medium", "Medium" },
+                                              { "options.preset.high", "High" }, { "options.preset.ultra", "Ultra" },
+                                              { "options.preset.custom", "Custom" } };
+    for (uint32_t i = 0; i < KLY_ARRAY_COUNT(presets); ++i)
+        kly_gui_strings_set(ui->strings, presets[i][0], KLY_GUI_PLURAL_OTHER, presets[i][1]);
     kly_gui_set_strings(ui->gui, ui->strings);
     ui->width = 1280;
     ui->height = 720;
@@ -231,11 +237,23 @@ static KlyGuiSettingType setting_type(KlySettingType t) {
     }
 }
 
-/* Every supported setting, by category in registration order. */
+/* The options screen's first row: the quality preset (Custom once a
+ * preset-controlled value is changed on its own). */
+#define RT_PRESET_KEY "@preset"
+static const char *const g_preset_labels[] = { "@options.preset.low", "@options.preset.medium", "@options.preset.high",
+                                               "@options.preset.ultra", "@options.preset.custom" };
+
+/* Every supported setting, by category in registration order, after the
+ * preset in the first category. */
 static void describe_settings(RtUi *ui) {
     KlySettings *s = ui->rt->settings;
     kly_vec_clear(&ui->descs);
     kly_vec_clear(&ui->enum_names);
+    if (kly_settings_category_count(s))
+        kly_vec_push(&ui->descs, ((KlyGuiSettingDesc){ .key = RT_PRESET_KEY, .label = "@options.preset",
+                                                       .category = kly_settings_category(s, 0), .type = KLY_GUI_SETTING_ENUM,
+                                                       .enum_names = g_preset_labels, .enum_count = 5,
+                                                       .value = (double)kly_settings_preset(s) }));
     /* enum names are referenced by pointer into enum_names: size it first */
     uint32_t names = 0;
     for (uint32_t i = 0; i < kly_settings_count(s); ++i) {
@@ -410,14 +428,45 @@ void kly_runtime_ui_update(KlyRuntime *rt, float dt, uint32_t width, uint32_t he
     ui->updates++;
 }
 
+/* The open options screen shows the settings as they are now (a preset
+ * changes many; a value of its own makes the preset Custom). */
+static void options_sync(RtUi *ui) {
+    KlySettings *s = ui->rt->settings;
+    KlyEcs *ge = kly_gui_ecs(ui->gui);
+    char id[192];
+    kly_vec_foreach(KlyGuiSettingDesc, d, &ui->descs) {
+        double v = d->value;
+        if (strcmp(d->key, RT_PRESET_KEY) == 0) v = (double)kly_settings_preset(s);
+        else kly_setting_get(s, d->key, &v);
+        snprintf(id, sizeof id, "opt.%s", d->key);
+        KlyEntity n = kly_gui_find(ui->gui, ui->options, id);
+        KlyGuiSetting *st = n ? kly_get_mut_id(ge, n, KlyGuiSetting__kly_type) : NULL;
+        if (!st || st->value == v) continue;
+        st->value = v;
+        if (d->type == KLY_GUI_SETTING_INT || d->type == KLY_GUI_SETTING_FLOAT) {
+            kly_gui_set_value(ui->gui, n, (float)v);
+        } else {
+            if (d->type == KLY_GUI_SETTING_BOOL) kly_gui_set_flags(ui->gui, n, KLY_GUI_CHECKED, v != 0);
+            for (uint32_t i = 0; i < kly_gui_child_count(ui->gui, n); ++i)
+                kly_gui_set_flags(ui->gui, kly_gui_child(ui->gui, n, i), KLY_GUI_HIDDEN, i != (uint32_t)v);
+        }
+    }
+}
+
 /* Frame boundary: the options the player changed since the last one. */
 void rt_ui_apply_settings(RtUi *ui) {
+    bool any = ui->pending.len != 0;
     kly_vec_foreach(RtSettingChange, c, &ui->pending) {
-        if (!kly_setting_set(ui->rt->settings, c->key, c->value))
+        if (strcmp(c->key, RT_PRESET_KEY) == 0) {
+            KlyPreset p = (KlyPreset)KLY_CLAMP((int)c->value, 0, (int)KLY_PRESET_CUSTOM);
+            kly_settings_apply_preset(ui->rt->settings, kly_preset_name(p));
+        } else if (!kly_setting_set(ui->rt->settings, c->key, c->value)) {
             kly_log_warn("runtime: setting %s refused %g", c->key, c->value);
+        }
         kly_free(c->key);
     }
     kly_vec_clear(&ui->pending);
+    if (any && ui->options) options_sync(ui);
 }
 
 void kly_runtime_ui_set_event_handler(KlyRuntime *rt, KlyRuntimeUiEventFn fn, void *user) {

@@ -302,7 +302,21 @@ KLY_COMPONENT(KlyEnvironment, KLY_ENVIRONMENT_FIELDS)
 KLY_COMPONENT(KlyLight, KLY_LIGHT_FIELDS)
 #define KLY_RUNTIME_MAX_LIGHTS 64u
 
+/* What views draw (render.h), shared by the runtime and the editor's
+ * viewport: `d` (a world file's environment) with a KlyEnvironment over it,
+ * and a KlyLight with its defaults filled in, at the origin pointing along
+ * the rotation's -Z (false: it gives no light). */
+struct KlyEnvironmentDesc;
+struct KlyRenderLight;
+void kly_environment_override(struct KlyEnvironmentDesc *d, const KlyEnvironment *ev);
+bool kly_light_render(const KlyLight *l, KlyQuat rot, struct KlyRenderLight *out);
+
 /* ---- creation ---------------------------------------------------------------- */
+
+/* A project's (and a built game's) default settings: settings.user's
+ * format, read before the player's settings.user. A game ships its chosen
+ * preset and values this way. */
+#define KLY_SETTINGS_DEFAULT_FILE "settings.default"
 
 /* KlyRuntimeDesc.workers: run every job inline on the calling thread. */
 #define KLY_RUNTIME_NO_THREADS UINT32_MAX
@@ -340,7 +354,10 @@ typedef struct KlyRuntimeDesc {
     uint32_t max_ticks_per_frame; /* 0 = 8; the accumulator drops time beyond it */
     const KlyRouteGraph *routes;  /* agent route graph (copied); NULL = empty */
     uint64_t world_seed;        /* designer RNG world seed; 0 = the start world's seed */
-    const char *settings_path;  /* NULL = <project>/settings.user; "" = none */
+    /* the player's settings, loaded at start over the project's
+     * KLY_SETTINGS_DEFAULT_FILE and saved whenever they change (at a frame
+     * boundary, and on destroy); NULL = <project>/settings.user, "" = none */
+    const char *settings_path;
     const char *input_path;     /* NULL = <project>/input.kdl (default map if missing); "" = default */
     bool assets;                /* open the asset database (implied by renderer, and by terrain
                                  * layer materials: physics follows their static vertex offsets) */
@@ -884,6 +901,14 @@ bool kly_runtime_environment(KlyRuntime *rt, uint32_t view, KlyRuntimeEnvironmen
 /* The same environment in full (sky and grade too; render.h). */
 struct KlyEnvironmentDesc;
 bool kly_runtime_environment_desc(KlyRuntime *rt, uint32_t view, struct KlyEnvironmentDesc *out);
+/* Replaces world `world`'s `environment` node (NULL: the defaults) while
+ * the game runs, as a saved .kworld's hot reload does: the editor's live
+ * Environment edits during Play. Presentation only. False: no such world. */
+struct KlyKdlNode;
+bool kly_runtime_set_world_environment(KlyRuntime *rt, const char *world, const struct KlyKdlNode *env);
+/* World `world`'s environment as the game holds it (its file's, hot
+ * reloaded or set live; no KlyEnvironment over it). False: no such world. */
+bool kly_runtime_world_environment(KlyRuntime *rt, const char *world, struct KlyEnvironmentDesc *out);
 
 /* Camera of a view (from its camera entity, else the focus): this tick's,
  * or for a camera brain its output interpolated by kly_runtime_alpha
@@ -1044,7 +1069,11 @@ void kly_runtime_ui_composite(const KlyRuntime *rt, uint8_t *pixels, uint32_t wi
  *   klyto-player [PROJECT] [--headless] [--ticks N] [--workers N]
  *                [--record FILE | --replay FILE [--verify]]
  *                [--load SAVE] [--save SAVE] [--bench] [--quiet]
- * Exit codes: 0 ok, 1 error, 2 replay divergence. */
+ * Exit codes: KLY_PLAYER_EXIT_*. */
+#define KLY_PLAYER_EXIT_OK 0
+#define KLY_PLAYER_EXIT_ERROR 1        /* bad arguments, no project, a file not read or written */
+#define KLY_PLAYER_EXIT_DIVERGED 2     /* --replay --verify: the replay diverged */
+#define KLY_PLAYER_EXIT_BROKEN_BUILD 3 /* a game build incomplete or for another system */
 int kly_player_main(int argc, char **argv);
 
 KLY_EXTERN_C_END

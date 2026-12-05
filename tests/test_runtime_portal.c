@@ -125,6 +125,84 @@ KLY_TEST(runtime_world_shift_moves_the_player_to_the_paired_world) {
     kly_runtime_destroy(rt);
 }
 
+/* A second of 16-bit mono silence-ish tone (a cue's sound). */
+static void write_wav(const char *root, const char *rel) {
+    enum { RATE = 22050, FRAMES = 4410 };
+    uint8_t *b = kly_alloc(44 + FRAMES * 2);
+    uint32_t h[11] = { 0, 36 + FRAMES * 2, 0, 0, 16, 1u | (1u << 16), RATE, RATE * 2, 2u | (16u << 16), 0, FRAMES * 2 };
+    memcpy(&h[0], "RIFF", 4);
+    memcpy(&h[2], "WAVE", 4);
+    memcpy(&h[3], "fmt ", 4);
+    memcpy(&h[9], "data", 4);
+    memcpy(b, h, 44);
+    for (uint32_t i = 0; i < FRAMES; ++i) {
+        int16_t v = (int16_t)((i % 50) * 400 - 10000);
+        memcpy(b + 44 + i * 2, &v, 2);
+    }
+    rf_write_n(root, rel, b, 44 + FRAMES * 2);
+    kly_free(b);
+}
+
+static bool same_quat(KlyQuat a, KlyQuat b) { return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w; }
+
+/* A shift effect's camera curves move the game's camera (shake from game
+ * time: the same tick shakes the same way in every run) and its cues play
+ * their sounds. */
+KLY_TEST(runtime_shift_effect_shakes_the_camera_and_plays_cues) {
+    char root[512];
+    two_world_project(rf_dir("shift-fx", root, sizeof root));
+    write_wav(root, "assets/sfx/whoosh.wav");
+    KlyShiftFx fx;
+    kly_shift_fx_builtin(KLY_FX_CROSSFADE, &fx);
+    KlyCurve shake = { .name = "shake", .key_count = 1, .keys = { { 0, 1, KLY_CURVE_LINEAR } } };
+    KlyCurve fov = { .name = "fov", .key_count = 1, .keys = { { 0, -10, KLY_CURVE_LINEAR } } };
+    KLY_REQUIRE(kly_shift_fx_set_curve(&fx, &shake) && kly_shift_fx_set_curve(&fx, &fov));
+    fx.cue_count = 2;
+    snprintf(fx.cues[0].name, sizeof fx.cues[0].name, "sfx/whoosh"); /* the asset, without its extension */
+    snprintf(fx.cues[1].name, sizeof fx.cues[1].name, "just-an-event");
+    KlyQuat rot[2][2];
+    float fovs[2][2];
+    for (int run = 0; run < 2; ++run) {
+        KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "",
+                                                               .assets = true, .cook_assets = true, .audio = true });
+        KLY_REQUIRE(rt != NULL);
+        kly_shift_register_effect(kly_runtime_shifts(rt), 0xf00d, &fx);
+        KlyEntity p = kly_runtime_new_game(rt);
+        KLY_REQUIRE(p);
+        kly_runtime_run_ticks(rt, 3);
+        KlyRuntimeFrameView before;
+        KLY_REQUIRE(kly_runtime_camera(rt, 0, 1280, 720, &before));
+        KlyAudio *au = kly_runtime_audio(rt);
+        KLY_REQUIRE(au != NULL);
+        uint32_t voices = kly_audio_active_voices(au);
+        KlyShift s = kly_world_shift(p, (KlyShiftDesc){ .to_world = kly_runtime_world(rt, "Outdoors"), .effect = 0xf00d,
+                                                        .position = KLY_SHIFT_SAME_POSITION, .duration_s = 1.0f,
+                                                        .on_ready = KLY_SHIFT_FORCE });
+        KLY_REQUIRE(s != 0);
+        for (int t = 0; t < 120 && kly_world_shift_state(s) != KLY_SHIFT_BLENDING; ++t) kly_runtime_tick(rt);
+        KLY_REQUIRE(kly_world_shift_state(s) == KLY_SHIFT_BLENDING);
+        KLY_EXPECT_EQ_INT(kly_audio_active_voices(au), voices + 1); /* the whoosh; the event name plays nothing */
+        for (int k = 0; k < 2; ++k) {
+            kly_runtime_run_ticks(rt, 5);
+            KlyRuntimeFrameView cv;
+            KLY_REQUIRE(kly_runtime_camera(rt, 0, 1280, 720, &cv));
+            rot[run][k] = cv.rot;
+            fovs[run][k] = cv.fov_y_rad;
+            KLY_EXPECT_NEAR(cv.fov_y_rad, before.fov_y_rad - 10.0f * KLY_DEG2RAD, 1e-4);
+        }
+        KLY_EXPECT(!same_quat(rot[run][0], rot[run][1])); /* it shakes */
+        for (int t = 0; t < 120 && kly_world_shift_state(s) != KLY_SHIFT_DONE; ++t) kly_runtime_tick(rt);
+        KlyRuntimeFrameView after;
+        KLY_REQUIRE(kly_runtime_camera(rt, 0, 1280, 720, &after));
+        KLY_EXPECT_NEAR(after.fov_y_rad, before.fov_y_rad, 1e-6); /* over with the blend */
+        kly_runtime_destroy(rt);
+    }
+    for (int k = 0; k < 2; ++k) {
+        KLY_EXPECT(same_quat(rot[0][k], rot[1][k]));
+        KLY_EXPECT(fovs[0][k] == fovs[1][k]);
+    }
+}
+
 KLY_TEST(runtime_renders_portal_views_and_shift_blends) {
     char root[512];
     two_world_project(rf_dir("portal-render", root, sizeof root));

@@ -333,8 +333,13 @@ static void new_popup(KlyEditor *ed, EdAnim *a) {
     ed_kui_anchor("tl.new.name");
     kui_checkbox("With a director entity playing it", &s->new_director);
     ed_kui_anchor("tl.new.director");
+    if (!s->new_director) igBeginDisabled(true);
+    bool autoplay = !s->new_no_autoplay;
+    if (kui_checkbox("Play on start (else a script starts it with kly_play)", &autoplay)) s->new_no_autoplay = !autoplay;
+    ed_kui_anchor("tl.new.autoplay");
+    if (!s->new_director) igEndDisabled();
     if (kui_button_primary("Create")) {
-        kly_editor_timeline_new(ed, s->new_name, s->new_director);
+        kly_editor_timeline_create(ed, s->new_name, s->new_director, !s->new_no_autoplay);
         igCloseCurrentPopup();
     }
     ed_kui_anchor("tl.new.create");
@@ -1065,6 +1070,10 @@ bool ed_write_kmeta(const char *abs_path, uint64_t guid);
 uint64_t ed_fresh_asset_guid(KlyEditor *ed);
 
 uint64_t kly_editor_timeline_new(KlyEditor *ed, const char *name, bool director) {
+    return kly_editor_timeline_create(ed, name, director, true);
+}
+
+uint64_t kly_editor_timeline_create(KlyEditor *ed, const char *name, bool director, bool play_on_start) {
     EdAnim *a = ed_anim(ed);
     if (!a || !ed->project) return 0;
     const char *nm = name && name[0] ? name : "cutscene";
@@ -1112,7 +1121,7 @@ uint64_t kly_editor_timeline_new(KlyEditor *ed, const char *name, bool director)
             KlyDirector *dc = kly_ensure(ecs, e, KlyDirector);
             dc->timeline = guid;
             dc->speed = 1.0f;
-            dc->playing = true;
+            dc->playing = play_on_start;
             dc->wrap = KLY_WRAP_NONE;
             kly_save_set_profile(ecs, e, KLY_SAVE_ZONE_LOCAL);
             kly_add_id(ecs, e, kly_pair(KLY_ID(InZone), kly_world_zone_entity(ed->zones.world, z)));

@@ -212,6 +212,7 @@ static void change(KlySettings *s, uint32_t idx, double v, bool by_user) {
     if (by_user) s->touched = true;
     if (v == st->value) return;
     st->value = v;
+    s->revision++;
     if (by_user && st->d.has_presets && s->preset != KLY_PRESET_CUSTOM) {
         double target;
         if (!constrain(s, st, preset_target(st, s->preset), &target) || target != v) s->preset = KLY_PRESET_CUSTOM;
@@ -465,9 +466,12 @@ bool kly_settings_apply_preset(KlySettings *s, const char *name) {
             change(s, i, v, false);
         }
     }
+    if (s->preset != p) s->revision++;
     s->preset = p;
     return true;
 }
+
+uint64_t kly_settings_revision(const KlySettings *s) { return s->revision; }
 
 KlyPreset kly_settings_preset(const KlySettings *s) { return s->preset; }
 

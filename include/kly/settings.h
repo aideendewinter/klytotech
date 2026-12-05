@@ -133,6 +133,9 @@ void kly_settings_reset(KlySettings *s);
  * preset to Custom. */
 bool kly_settings_apply_preset(KlySettings *s, const char *name);
 KlyPreset kly_settings_preset(const KlySettings *s);
+/* Changes whenever a chosen value or the preset changes (what
+ * settings.user stores): a host saves when it moved. */
+uint64_t kly_settings_revision(const KlySettings *s);
 
 /* ---- change callbacks and pending changes ---- */
 

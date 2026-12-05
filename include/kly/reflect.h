@@ -256,7 +256,12 @@ uint32_t kly_prim_size(KlyTypeId t);
  *
  * Names are separated by spaces; each is the previous value plus one (the
  * first 0) unless it says `=value`. A hint like the ones above: the field
- * keeps its integer type, layout hash and saved form (the number). */
+ * keeps its integer type, layout hash and saved form (the number). On a
+ * string field (KlyString) the names are the strings to pick from, saved
+ * as they are (empty: the field's default, listed as "(default)"):
+ *
+ *   F(KlyString, blend, KLY_ENUM("override additive"))
+ */
 #define KLY_ENUM(names) .enum_names = (names),
 /* The Inspector's label for a field, when its name humanised
  * ("jump_height" -> "Jump Height") isn't the right one:

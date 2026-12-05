@@ -1405,3 +1405,59 @@ KLY_TEST(editor_anim_camera_gizmos_deoccluder_and_group) {
     KLY_EXPECT_EQ_INT(a->cam.deo_probes, 0);
     edt_fini(&t);
 }
+
+/* New Timeline's director plays from the game's start, or with Play on
+ * start off waits for a script's kly_play. */
+KLY_TEST(editor_anim_timeline_new_play_on_start) {
+    EdT t;
+    edt_init(&t, "tl_autoplay", 1280, 720, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Autoplay", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    edt_frames(&t, 1);
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KLY_REQUIRE(kly_editor_timeline_create(t.ed, "waits", true, false) != 0);
+    KlyEntity d = kly_editor_selected(t.ed);
+    KLY_REQUIRE(d && kly_has(ecs, d, KlyDirector));
+    KLY_EXPECT(!kly_get(ecs, d, KlyDirector)->playing);
+    KLY_REQUIRE(kly_editor_timeline_new(t.ed, "plays", true) != 0);
+    d = kly_editor_selected(t.ed);
+    KLY_REQUIRE(d && kly_has(ecs, d, KlyDirector));
+    KLY_EXPECT(kly_get(ecs, d, KlyDirector)->playing);
+    edt_fini(&t);
+}
+
+/* The Anim Graphs panel lists animation graphs only (no shader graphs),
+ * and the Graph panel's canvas titles a named node by its name, its
+ * kind after it ("idle" State), and an unnamed one by its kind. */
+KLY_TEST(editor_anim_graphs_list_and_node_titles) {
+    EdT t;
+    edt_init(&t, "anim_graph_titles", 1600, 1000, false);
+    char root[700];
+    jac_root(&t, root, sizeof root);
+    open_jac(&t, root);
+    open_panels(&t, "Anim Graphs", NULL);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "agraph.edit.anim/greeter.kgraph", NULL));
+    KLY_EXPECT(!kly_editor_ui_find(t.ed, "agraph.edit.materials/pond_water.kgraph", NULL));
+    KLY_REQUIRE(kly_editor_anim_graph_open(t.ed, "anim/greeter.kgraph"));
+    KlyGraph *g = kly_editor_open_graph(t.ed);
+    KLY_REQUIRE(g);
+    char title[160];
+    const char *type_title = NULL;
+    ed_graph_node_title(t.ed, g, 4, title, sizeof title, &type_title); /* node 4: the state "idle" */
+    KLY_EXPECT_STR(title, "idle");
+    KLY_EXPECT(type_title && strcmp(type_title, "State") == 0);
+    ed_graph_node_title(t.ed, g, 6, title, sizeof title, &type_title); /* node 6: a clip, no name */
+    KLY_EXPECT(type_title == NULL);
+    KLY_EXPECT(strcmp(title, "idle") != 0 && title[0]);
+    /* a layer's blend is picked from its names, not typed */
+    kly_editor_show_panel(t.ed, "Graph", true);
+    edt_frames(&t, 3);
+    KlyGraphId layer = 3;
+    kly_editor_graph_select(t.ed, &layer, 1);
+    t.ed->graph_sel_frame = t.ed->frame_index + 1;
+    kly_editor_show_panel(t.ed, "Inspector", true);
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "inspector.graph_node", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "inspector.field.KlyAnimNodeLayer.blend", NULL) ||
+               kly_editor_ui_find(t.ed, "inspector.field.KlyAnimNodeLayer.Blend", NULL));
+    edt_fini(&t);
+}

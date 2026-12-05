@@ -37,14 +37,19 @@ Jacs-First-Session-0.1.0-x86_64-windows/
   data/                     your levels and art, ready to load
   modules/                  your scripts, compiled
   licenses/                 Klytotech's licence and linking exception,
-                            third-party notices, your CREDITS / LICENSE files
+                            third-party notices, your CREDITS / LICENSE /
+                            NOTICE files
 ```
 
 The name comes from your game's **Title** and the version from its
 **Version**, both in **File > Project Settings...**. Source files (your
 `.c` scripts, shader graphs) are never copied. Put your own credits and
-licence in `CREDITS.md` and `LICENSE` at the root of your project: they
-go into `licenses/project/`. Starter content you added is credited in
+licence in `CREDITS.md` and `LICENSE` at the root of your project, and
+any notices you must pass on in `NOTICE` files: every top-level file whose
+name starts with `CREDITS`, `LICENSE` or `NOTICE` goes into
+`licenses/project/`. `licenses/third-party/` holds the notices of what the
+engine includes: each library's licence, FreeType's licence (FTL), msdfgen's
+and the mingw-w64 runtime's (linked into Windows builds). Starter content you added is credited in
 `CREDITS.md` already.
 
 Players start the executable. If something is missing or damaged (a file
@@ -55,7 +60,11 @@ Players' machines need a graphics card with a Vulkan 1.3 driver, and
 Windows 10 or later, or a desktop Linux (glibc 2.28 or later). Your game
 keeps each player's settings in their own folder
 (`%APPDATA%\<Game>\settings.user`, `~/.config/<Game>/settings.user`),
-never next to the game.
+never next to the game, saved whenever they change. To give your game its
+own defaults (a preset, a field of view), put a `settings.default` at the
+root of your project, in the same format: copy a `settings.user` the game
+wrote while you chose them. It ships with the build; your own
+`settings.user` never does.
 
 A built game plays exactly like your project in the editor: a session
 recorded in one replays the same in the other.

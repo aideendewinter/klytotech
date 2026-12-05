@@ -18,10 +18,11 @@
 #include "fixtures/scripts/Probe.c"
 #include "fixtures/scripts/ProbeClock.c"
 #include "fixtures/scripts/ProbeFirst.c"
+#include "fixtures/scripts/SignalProbe.c"
 #include "fixtures/scripts/Touch.c"
 
 static const KlyScriptDef *const test_scripts[] = { &PlayerTag__kly_script, &Probe__kly_script, &ProbeClock__kly_script,
-                                                    &ProbeFirst__kly_script, &Touch__kly_script };
+                                                    &ProbeFirst__kly_script, &SignalProbe__kly_script, &Touch__kly_script };
 static void scripts_load(KlyModuleCtx *ctx) { kly_scripts_load(ctx, test_scripts, KLY_ARRAY_COUNT(test_scripts)); }
 static void scripts_unload(KlyModuleCtx *ctx) { kly_scripts_unload(ctx); }
 static const KlyStaticModule scripts_module = { KLY_SCRIPTS_MODULE, scripts_load, scripts_unload };
@@ -149,6 +150,37 @@ KLY_TEST(script_callbacks_run_once_per_tick_in_a_fixed_order) {
     kly_runtime_run_ticks(rt, 2);
     clock = GET(rt, CLOCK_GUID, ProbeClock);
     KLY_EXPECT_EQ_INT(clock->destroyed, 2);
+    kly_runtime_destroy(rt);
+}
+
+/* Scripts see timeline signals (kly_timeline_signal, kly_signal_fired):
+ * each once, from the director that played it. */
+KLY_TEST(script_sees_timeline_signals) {
+    char root[512];
+    script_project(rf_dir("script-signals", root, sizeof root));
+    rf_write(root, "assets/pings.ktimeline",
+             "ktimeline version=1 name=\"pings\" guid=0x7e58 duration=2.0 fps=30.0 {\n"
+             "    track \"Story\" type=\"signal\" {\n        signal 0.25 \"ping\"\n        signal 0.5 \"other\"\n"
+             "        signal 1.0 \"ping\"\n    }\n}\n");
+    const char *rel = "worlds/Main/zones/x+0000.y+0000.z+0000.kzone";
+    size_t n;
+    char *text = rf_read_rel(root, rel, &n);
+    KLY_REQUIRE(text != NULL);
+    KlyStrBuf z = { 0 };
+    kly_sb_append_c(&z, text);
+    kly_free(text);
+    kly_sb_append_c(&z, "entity 5400 {\n    KlyName name=\"pinger\"\n    KlyTransform\n"
+                        "    KlyDirector timeline=32344 playing=#true wrap=0\n    SignalProbe\n}\n");
+    rf_write(root, rel, kly_sb_cstr(&z));
+    kly_sb_free(&z);
+    KlyRuntime *rt = script_runtime(root, 2);
+    KLY_REQUIRE(rt != NULL);
+    kly_runtime_run_ticks(rt, 90); /* 1.5 s */
+    SignalProbe *p = GET(rt, 5400, SignalProbe);
+    KLY_REQUIRE(p != NULL);
+    KLY_EXPECT_EQ_INT(p->pings, 2);
+    KLY_EXPECT_EQ_INT(p->seen, 3);
+    KLY_EXPECT_EQ_INT(p->fired_ticks, 2);
     kly_runtime_destroy(rt);
 }
 

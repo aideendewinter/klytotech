@@ -636,6 +636,34 @@ static inline void kly_error(KlyScript *s, const char *fmt, ...) {
     va_end(ap);
 }
 
+/* ---- timeline signals ---- */
+
+/* The i-th timeline signal fired in the last timeline step (signal tracks:
+ * kly/timeline.h), with the director that played it; false past the last:
+ *
+ *     const char *name;
+ *     KlyEntity dir;
+ *     for (uint32_t i = 0; kly_timeline_signal(s, i, &name, &dir); i++) ...
+ *
+ * A signal is seen in one tick's callbacks. */
+static inline bool kly_timeline_signal(KlyScript *s, uint32_t i, const char **name, KlyEntity *director) {
+    const char *n = NULL;
+    KlyEntity d = 0;
+    if (!s->game->timeline_signal(s->game->rt, i, &n, &d)) return false;
+    if (name) *name = n ? n : "";
+    if (director) *director = d;
+    return true;
+}
+/* Whether a signal named `name` fired (from `director`, or from any when
+ * it is 0). */
+static inline bool kly_signal_fired(KlyScript *s, const char *name, KlyEntity director) {
+    const char *n;
+    KlyEntity d;
+    for (uint32_t i = 0; kly_timeline_signal(s, i, &n, &d); i++)
+        if ((!director || d == director) && strcmp(n, name) == 0) return true;
+    return false;
+}
+
 KLY_EXTERN_C_END
 
 #endif

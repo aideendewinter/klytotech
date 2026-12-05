@@ -243,6 +243,7 @@ struct KlyRuntime {
     KlyVec(RtSound) tl_sounds;  /* timeline audio: sounds by asset */
     KlyVec(RtVoice) tl_voices;  /* and the voices playing */
     char *settings_path;
+    uint64_t settings_saved;   /* kly_settings_revision last saved (or loaded) */
 
     RtWorldVec worlds;
     RtTilesetVec tilesets;
@@ -493,6 +494,9 @@ void rt_cine_crossed(KlyRuntime *rt, const KlyPortalCrossing *c);
 bool rt_cine_frame_xf(void *user, KlyEntity from, KlyEntity to, KlyPortalXf *out);
 /* After a tick: plays / stops that tick's timeline audio cues (presentation). */
 void rt_cine_audio(KlyRuntime *rt);
+/* Frame boundary: the sounds of the shift cues raised from event `first`
+ * on (kly_shift_events). */
+void rt_shift_audio(KlyRuntime *rt, uint32_t first);
 
 /* runtime_frame.c: a view's camera; with `present`, a camera brain's output
  * is interpolated between ticks (rendering), else it is this tick's
