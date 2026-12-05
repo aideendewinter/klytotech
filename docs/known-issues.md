@@ -221,8 +221,7 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 
 **Example project** (`examples/jac`)
 - The Meadow's pond is a transparent sheet over a basin in the terrain:
-  no refraction, depth tint or foam at the shore; its reeds are the
-  built-in grass clump drawn tall.
+  no refraction, depth tint or foam at the shore.
 
 **Platforms**
 - macOS (MoltenVK) builds but is untested. CI runs the macOS test jobs

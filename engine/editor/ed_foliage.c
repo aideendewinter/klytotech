@@ -285,8 +285,8 @@ void ed_foliage_overlay(KlyEditor *ed, void *draw_list) {
 /* ---- the panel ---- */
 
 static const char *const k_shapes[KLY_FOLIAGE_SHAPE_COUNT] = { "Grass", "Bush", "Tree (broadleaf)", "Rock", "Flower",
-                                                               "Pine", "Birch", "Round tree", "Spruce", "Dead tree" };
-static const int64_t k_shape_vals[KLY_FOLIAGE_SHAPE_COUNT] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
+                                                               "Pine", "Birch", "Round tree", "Spruce", "Dead tree", "Reed" };
+static const int64_t k_shape_vals[KLY_FOLIAGE_SHAPE_COUNT] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 };
 
 static bool f32(const char *label, float *v, double speed, double lo, double hi, const char *units) {
     double d = *v;

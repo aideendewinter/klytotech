@@ -153,12 +153,13 @@ typedef enum KlyProcPlant {
     KLY_PROC_ROUND_TREE,      /* a small bushy tree: short trunk, wide rounded crown */
     KLY_PROC_SPRUCE,          /* a dense conical conifer: overlapping skirts of needle sprays */
     KLY_PROC_DEAD_TREE,       /* a bare tree: trunk, forked limbs and twigs */
+    KLY_PROC_REED,            /* a reed clump: tall narrow leaves round stalks with brown seed heads */
     KLY_PROC_PLANT_COUNT,
 } KlyProcPlant;
 
 #define KLY_PROCGEN_LODS 3u
 
-/* Levels of detail a plant has (1..KLY_PROCGEN_LODS; grass and flowers 2). */
+/* Levels of detail a plant has (1..KLY_PROCGEN_LODS; grass, flowers and reeds 2). */
 uint32_t kly_procgen_plant_lods(KlyProcPlant kind);
 /* A plant at a level of detail (0 = full, higher = fewer triangles; the
  * last level of trees, bushes and rocks is closed solid shapes without
@@ -173,7 +174,7 @@ void kly_procgen_plant(KlyProcPlant kind, uint32_t seed, uint32_t lod, KlyProcMe
 void kly_procgen_plant_aged(KlyProcPlant kind, uint32_t seed, float age, uint32_t lod, KlyProcMesh *out);
 /* Trees: the kinds that take an age (broadleaves, conifers, the dead tree). */
 static inline bool kly_procgen_plant_is_tree(KlyProcPlant kind) {
-    return kind == KLY_PROC_TREE || kind == KLY_PROC_PINE || kind >= KLY_PROC_BIRCH;
+    return kind == KLY_PROC_TREE || kind == KLY_PROC_PINE || (kind >= KLY_PROC_BIRCH && kind <= KLY_PROC_DEAD_TREE);
 }
 const char *kly_procgen_plant_name(KlyProcPlant kind);
 
