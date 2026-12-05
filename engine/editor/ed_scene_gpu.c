@@ -142,6 +142,8 @@ struct EdSceneGpu {
     KlyRhi *rhi;
     KlyRenderer *renderer;
     KlyViewHistory *history;
+    KlyProbeSystem *probes;   /* the scene's light probes */
+    KlyVec(KlyProbeDesc) view_probes;
     KlyTerrainRenderer *terrain;
     KlyVec(CachedZone) zones;
     /* project assets (owned by the editor) */
@@ -217,6 +219,7 @@ EdSceneGpu *ed_scene_gpu_create(KlyRhi *rhi) {
     s->renderer = kly_renderer_create(rhi, NULL);
     if (!s->renderer) kly_log_warn("editor: renderer unavailable, the viewport stays empty");
     else s->history = kly_view_history_create(s->renderer);
+    if (s->renderer) s->probes = kly_probe_system_create(s->renderer);
     /* viewport zones and skinned meshes upload on their own submission
      * (drawn once resident); kly_editor_wait_resident for captures */
     if (s->renderer) kly_renderer_set_async_uploads(s->renderer, true);
@@ -351,6 +354,8 @@ void ed_scene_gpu_destroy(EdSceneGpu *s) {
     kly_vec_free(&s->panel_skins);
     kly_vec_free(&s->luts);
     kly_vec_free(&s->view_lights);
+    kly_vec_free(&s->view_probes);
+    kly_probe_system_destroy(s->probes);
     kly_skin_gpu_destroy(s->skin);
     if (s->renderer) {
         if (s->panel_history) kly_view_history_destroy(s->renderer, s->panel_history);
@@ -1050,6 +1055,16 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
         .camera_motion = motion, .sky = &s->sky, .grade = s->env.grading ? &s->grade : NULL, .exposure = s->env.exposure,
         .fog = s->env.fog, .lights = s->view_lights.data, .light_count = s->view_lights.len,
     };
+    /* light probes, camera-relative, like the game's (runtime_render.c) */
+    kly_vec_clear(&s->view_probes);
+    for (uint32_t i = 0; i < scene->probes.len; i++) {
+        KlyProbeDesc d = scene->probes.data[i].desc;
+        d.center = kly_v3_sub(d.center, scene->cam_pos);
+        uint32_t kind_count = 0;
+        kly_vec_foreach(KlyProbeDesc, q, &s->view_probes) kind_count += q->kind == d.kind;
+        if (kind_count < (d.kind == KLY_PROBE_GRID ? KLY_PROBE_MAX_GRIDS : KLY_PROBE_MAX_REFLECTIONS)) kly_vec_push(&s->view_probes, d);
+    }
+    if (s->probes) rv.probes = kly_probe_system_prepare(s->probes, g, s->view_probes.data, s->view_probes.len);
     EdTerrainDraw td = { s, scene, &rv };
     if (scene->terrain && s->terrain) {
         rv.hook = terrain_hook;
@@ -1057,6 +1072,11 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
         rv.hook_motion = terrain_animates(s, scene->terrain);
     }
     KlyViewOutputs vo = kly_render_add_view(g, s->renderer, &rv, "editor/scene");
+    if (rv.probes && s->view_probes.len) {
+        kly_probe_system_capture(s->probes, g, &rv, &vo.sun_shadows, kly_probe_lighting_hash(&rv),
+                                 scene->bake_probes ? KLY_PROBE_BAKE : 8u);
+    }
+    s->stats.probes = s->probes ? kly_probe_system_stats(s->probes) : (KlyProbeStats){ 0 };
     kly_vec_free(&vz);
     if (scene->fx_preview) {
         /* Effects preview: the scene is the world left, the empty sky the

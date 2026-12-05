@@ -21,8 +21,7 @@ caption: The Meadow, sculpted, painted and planted.
    size** to `64`, `32`, `64`. Set **World overlap** to `16` and the
    tileset to `terrain`. Click **Create World**.
 3. Open **View > Environment**. Set the same sky as Main (chapter 1), but
-   **Ground** `0.16`, `0.21`, `0.1`, a grassy green, and **Exposure**
-   `1.45`.
+   **Ground** `0.16`, `0.21`, `0.1`, a grassy green.
 4. Under **Fog and exposure**, tick **Fog** and set **Fog density** to
    `0.002`, **Fog height falloff** to `0.05` and **Fog distance** to `160`.
    The hills now fade into a soft haze.

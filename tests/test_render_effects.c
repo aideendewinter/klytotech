@@ -14,6 +14,7 @@
 #include "kly/mem.h"
 #include "kly/render.h"
 #include "kly/settings.h"
+#include "kly/thread.h"
 #include "kly/terrain.h"
 #include "kly/terrain_render.h"
 
@@ -655,6 +656,238 @@ KLY_TEST(render_effects_auto_exposure_adapts_over_presentation_time) {
     gpu_done(rhi);
 }
 
+/* Auto exposure meters the scene, not the sky: a dim landscape under a
+ * bright sky gets about the exposure it gets with no sky in view (the sky
+ * barely counts in the histogram, the centre counts most). */
+KLY_TEST(render_effects_auto_exposure_meters_the_scene_not_the_sky) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 128, H = 80 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KLY_REQUIRE(r != NULL);
+    KlySettings *set = settings_plain();
+    apply(r, set);
+    KlyMaterialDesc mats[2] = { mat(0.6f, 0.6f, 0.55f, 0.9f), mat(0.7f, 0.3f, 0.2f, 0.6f) };
+    BoxDesc boxes[2] = { { { 0, -0.5f, -60 }, { 80, 0.5f, 80 }, 0, 0 }, { { 0, 1, -6 }, { 1, 1, 1 }, 1, 0 } };
+    Scene *sc = scene_create(r, boxes, 2, mats, 2);
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    Rgba8 *img = kly_alloc(W * H * 4);
+    float e[2], floor_lum[2], sky_lum = 0;
+    for (int i = 0; i < 2; i++) { /* 0: a third of the view is sky, 1: ground only */
+        Cam cam = cam_make(kly_v3(0, 1.6f, 0), i == 0 ? kly_v3(0, 1.0f, -6) : kly_v3(0, 0, -2), W, H, 60);
+        KlyViewZone vz;
+        KlyRenderView v = cam_view(&cam, &vz, sc);
+        v.clear_color = kly_v4(1, 1, 1, 1); /* a bright overcast sky */
+        v.sun_color = kly_v3(0.25f, 0.25f, 0.24f);
+        v.ambient = v.ground_ambient = kly_v3(0.04f, 0.04f, 0.045f);
+        KlyViewHistory *h = kly_view_history_create(r);
+        v.flags = KLY_VIEW_AUTO_EXPOSURE;
+        v.history = h;
+        e[i] = render_exposed(rhi, r, g, &v, img);
+        int fx, fy;
+        cam_pixel(&cam, kly_v3(-2.5f, 0, -4), &fx, &fy);
+        floor_lum[i] = lum_at(img, W, H, fx, fy, 1);
+        if (i == 0) {
+            int sx, sy;
+            cam_pixel(&cam, kly_v3(0, 15, -60), &sx, &sy);
+            sky_lum = lum_at(img, W, H, sx, sy, 1);
+            shot("effects_exposure_sky", img, W, H);
+        }
+        kly_view_history_destroy(r, h);
+    }
+    fprintf(stderr, "    exposure: with sky %.2f (floor %.0f, sky %.0f), ground only %.2f (floor %.0f)\n", (double)e[0],
+            (double)floor_lum[0], (double)sky_lum, (double)e[1], (double)floor_lum[1]);
+    KLY_EXPECT(sky_lum > floor_lum[0] + 40); /* the sky is in view, and brighter */
+    KLY_EXPECT(e[0] > e[1] * 0.6f);         /* but it barely darkens the ground */
+    KLY_EXPECT(floor_lum[0] > floor_lum[1] * 0.7f && floor_lum[0] > 50);
+    kly_free(img);
+    kly_rg_destroy(g);
+    scene_destroy(r, sc);
+    kly_renderer_destroy(r);
+    kly_settings_destroy(set);
+    gpu_done(rhi);
+}
+
+/* ---- Light probes ----------------------------------------------------------------------------- */
+
+/* One frame with probes: the view lit by them, then `budget` captures. */
+static void render_probed(KlyRhi *rhi, KlyRenderer *r, KlyRenderGraph *g, KlyProbeSystem *ps, KlyRenderView v,
+                          const KlyProbeDesc *probes, uint32_t n, uint32_t budget, Rgba8 *out) {
+    KlyBuffer px = cached_host(rhi, 0, (uint64_t)v.width * v.height * 4);
+    kly_rhi_frame_begin(rhi);
+    kly_rg_reset(g);
+    v.probes = ps ? kly_probe_system_prepare(ps, g, probes, n) : NULL;
+    KlyViewOutputs vo = kly_render_add_view(g, r, &v, "main");
+    if (ps) kly_probe_system_capture(ps, g, &v, &vo.sun_shadows, kly_probe_lighting_hash(&v), budget);
+    readback_tex(g, vo.color, px);
+    run_graph(rhi, g);
+    memcpy(out, kly_rhi_buffer_map(rhi, px), (size_t)v.width * v.height * 4);
+}
+
+KLY_TEST(render_effects_light_probes_darken_a_closed_room) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 128, H = 80 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KLY_REQUIRE(r != NULL);
+    KlySettings *set = settings_plain();
+    apply(r, set);
+    /* a room 6 x 3 x 6 m with a doorway in its +X wall, a box outside */
+    KlyMaterialDesc mats[2] = { mat(0.6f, 0.6f, 0.55f, 0.9f), mat(0.95f, 0.95f, 0.95f, 0.05f) };
+    BoxDesc boxes[] = {
+        { { 0, -0.1f, 0 }, { 3.2f, 0.1f, 3.2f }, 0, 0 },    /* floor */
+        { { 0, 3.1f, 0 }, { 3.2f, 0.1f, 3.2f }, 0, 0 },     /* ceiling */
+        { { 0, 1.5f, -3.1f }, { 3.2f, 1.5f, 0.1f }, 0, 0 }, /* back wall */
+        { { 0, 1.5f, 3.1f }, { 3.2f, 1.5f, 0.1f }, 0, 0 },  /* front wall */
+        { { -3.1f, 1.5f, 0 }, { 0.1f, 1.5f, 3.2f }, 0, 0 }, /* left wall */
+        { { 3.1f, 1.5f, -2.0f }, { 0.1f, 1.5f, 1.2f }, 0, 0 }, /* right wall, a doorway 1.6 m wide */
+        { { 3.1f, 1.5f, 2.0f }, { 0.1f, 1.5f, 1.2f }, 0, 0 },
+        { { 3.1f, 2.6f, 0 }, { 0.1f, 0.4f, 0.8f }, 0, 0 },
+        { { 0, -0.5f, 0 }, { 40, 0.4f, 40 }, 0, 0 },        /* the ground outside */
+        { { 0, 0.8f, -9 }, { 0.8f, 0.8f, 0.8f }, 1, 0 },    /* a glossy box outside */
+    };
+    Scene *sc = scene_create(r, boxes, KLY_ARRAY_COUNT(boxes), mats, 2);
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    Rgba8 *plain = kly_alloc(W * H * 4), *probed = kly_alloc(W * H * 4), *again = kly_alloc(W * H * 4);
+    Cam cam = cam_make(kly_v3(1.5f, 1.6f, 2.5f), kly_v3(-1.0f, 1.0f, -2.5f), W, H, 70);
+    KlyViewZone vz;
+    KlyRenderView v = cam_view(&cam, &vz, sc);
+    v.clear_color = kly_v4(1.2f, 1.3f, 1.5f, 1);
+    v.ambient = v.ground_ambient = kly_v3(0.6f, 0.65f, 0.7f); /* a bright sky */
+    KlyVec3 room = kly_v3_sub(kly_v3(0, 1.5f, 0), cam.eye);
+    KlyProbeDesc probes[2] = {
+        { .id = 1, .kind = KLY_PROBE_GRID, .center = room, .half_extents = { 2.95f, 1.45f, 2.95f }, .spacing = 1.5f },
+        { .id = 2, .kind = KLY_PROBE_REFLECTION, .center = kly_v3_sub(kly_v3(0, 1.6f, 0), cam.eye),
+          .half_extents = { 2.95f, 1.45f, 2.95f } },
+    };
+    render_probed(rhi, r, g, NULL, v, NULL, 0, 0, plain);
+    /* three bakes (each a bounce more), twice, from scratch: the same image */
+    double bake_ms = 0, budget_gpu_ms = 0;
+    for (int run = 0; run < 2; run++) {
+        KlyProbeSystem *ps = kly_probe_system_create(r);
+        KLY_REQUIRE(ps != NULL);
+        for (int b = 0; b < 3; b++) {
+            uint64_t t0 = kly_time_ns();
+            render_probed(rhi, r, g, ps, v, probes, 2, KLY_PROBE_BAKE, run ? again : probed);
+            if (run == 0 && b == 0) bake_ms = (double)(kly_time_ns() - t0) * 1e-6;
+
+        }
+        KlyProbeStats st = kly_probe_system_stats(ps);
+        KLY_EXPECT_EQ_INT(st.grids, 1);
+        KLY_EXPECT_EQ_INT(st.reflections, 1);
+        KLY_EXPECT_EQ_INT(st.probes, 5 * 3 * 5);
+        KLY_EXPECT_EQ_INT(st.pending, 0);
+        /* the light is unchanged: nothing to recapture */
+        render_probed(rhi, r, g, ps, v, probes, 2, 8, run ? again : probed);
+        KLY_EXPECT_EQ_INT(kly_probe_system_stats(ps).captured, 0);
+        kly_probe_system_destroy(ps);
+    }
+    KLY_EXPECT(memcmp(probed, again, (size_t)W * H * 4) == 0);
+    { /* a frame's updates at the default budget (8: the reflection probe, four grid probes): their GPU time */
+        KlyProbeSystem *ps = kly_probe_system_create(r);
+        render_probed(rhi, r, g, ps, v, probes, 2, 8, again);
+        KlyGpuScope gs[512];
+        uint32_t ns = kly_rhi_gpu_scopes(rhi, gs, 512);
+        for (uint32_t k = 0; k < ns; k++)
+            if (!strncmp(gs[k].name, "probes", 6)) budget_gpu_ms += gs[k].ms;
+        kly_probe_system_destroy(ps);
+    }
+    shot("effects_probes_off", plain, W, H);
+    shot("effects_probes_on", probed, W, H);
+    /* the back wall deep in the room, and the floor by the doorway */
+    int bx, by, dx, dy;
+    cam_pixel(&cam, kly_v3(-2.0f, 1.5f, -3.0f), &bx, &by);
+    cam_pixel(&cam, kly_v3(2.2f, 0.0f, -0.3f), &dx, &dy);
+    float back0 = lum_at(plain, W, H, bx, by, 2), back1 = lum_at(probed, W, H, bx, by, 2);
+    float door0 = lum_at(plain, W, H, dx, dy, 2), door1 = lum_at(probed, W, H, dx, dy, 2);
+    fprintf(stderr, "    probes: back wall %.0f -> %.0f, floor by the door %.0f -> %.0f; first bake %.1f ms (CPU + GPU),"
+                    " updates at budget 8: %.3f ms GPU\n",
+            (double)back0, (double)back1, (double)door0, (double)door1, bake_ms, budget_gpu_ms);
+    KLY_EXPECT(back1 < back0 * 0.6f);  /* the walls shut the sky out */
+    KLY_EXPECT(door1 > back1 * 1.15f); /* the doorway lets some in */
+    /* outside, the probes change nothing: the glossy box seen through the door */
+    Cam out = cam_make(kly_v3(0, 1.6f, -14), kly_v3(0, 0.8f, -9), W, H, 60);
+    KlyViewZone ovz;
+    KlyRenderView ov = cam_view(&out, &ovz, sc);
+    ov.clear_color = v.clear_color;
+    ov.ambient = ov.ground_ambient = v.ambient;
+    KlyProbeDesc oprobes[2] = { probes[0], probes[1] };
+    for (int i = 0; i < 2; i++) oprobes[i].center = kly_v3_add(oprobes[i].center, kly_v3_sub(cam.eye, out.eye));
+    KlyProbeSystem *ps = kly_probe_system_create(r);
+    render_probed(rhi, r, g, NULL, ov, NULL, 0, 0, plain);
+    render_probed(rhi, r, g, ps, ov, oprobes, 2, KLY_PROBE_BAKE, probed);
+    render_probed(rhi, r, g, ps, ov, oprobes, 2, KLY_PROBE_BAKE, probed);
+    int ox, oy;
+    cam_pixel(&out, kly_v3(0, 1.2f, -9.8f), &ox, &oy);
+    KLY_EXPECT_NEAR(lum_at(probed, W, H, ox, oy, 2), lum_at(plain, W, H, ox, oy, 2), 2.0f);
+    kly_probe_system_destroy(ps);
+    kly_free(plain);
+    kly_free(probed);
+    kly_free(again);
+    kly_rg_destroy(g);
+    scene_destroy(r, sc);
+    kly_renderer_destroy(r);
+    kly_settings_destroy(set);
+    gpu_done(rhi);
+}
+
+/* ---- Painted contour --------------------------------------------------------------------------- */
+
+/* A box seen face on in front of a wall: no surface turns away from the
+ * eye at its edge, so only the depth gap draws the line; on both paths. */
+KLY_TEST(render_effects_painted_contour_at_depth_edges) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 320, H = 240 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KLY_REQUIRE(r != NULL);
+    KlySettings *set = settings_plain();
+    apply(r, set);
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    Rgba8 *img = kly_alloc(W * H * 4);
+    for (int path = 0; path < 2; path++) {
+        float edge[2], inner[2];
+        double lit_ms[2] = { 0, 0 };
+        for (int lined = 0; lined < 2; lined++) {
+            KlyMaterialDesc mats[1] = { mat(0.7f, 0.6f, 0.5f, 0.8f) };
+            if (lined) {
+                mats[0].contour_width = 2.5f;
+                mats[0].contour_color = kly_v3(0.25f, 0.2f, 0.2f);
+            }
+            /* at a face's scale (contours fade out where a pixel spans centimetres) */
+            BoxDesc boxes[2] = { { { 0, 0, -1 }, { 0.8f, 0.8f, 0.02f }, 0, 0 }, { { 0, 0, -0.5f }, { 0.1f, 0.1f, 0.1f }, 0, 0 } };
+            Scene *sc = scene_create(r, boxes, 2, mats, 1);
+            Cam cam = cam_make(kly_v3(0, 0, 0), kly_v3(0, 0, -0.5f), W, H, 50);
+            KlyViewZone vz;
+            KlyRenderView v = cam_view(&cam, &vz, sc);
+            v.path = path ? KLY_RENDER_PATH_FULL : KLY_RENDER_PATH_BASIC;
+            v.sun_direction = kly_v3(0, 0, 1); /* face on: flat light */
+            v.sun_color = kly_v3(0.5f, 0.5f, 0.5f);
+            render(rhi, r, g, &v, img);
+            KlyGpuScope gs[128];
+            uint32_t ns = kly_rhi_gpu_scopes(rhi, gs, 128);
+            for (uint32_t k = 0; k < ns; k++)
+                if (strstr(gs[k].name, "lit") || strstr(gs[k].name, "forward")) lit_ms[lined] += gs[k].ms;
+            int ex, ey, ix, iy;
+            cam_pixel(&cam, kly_v3(0.0985f, 0, -0.4f), &ex, &ey); /* a pixel inside the box's right edge */
+            cam_pixel(&cam, kly_v3(0.05f, 0, -0.4f), &ix, &iy);
+            edge[lined] = lum_at(img, W, H, ex, ey, 0);
+            inner[lined] = lum_at(img, W, H, ix, iy, 0);
+            if (lined) shot(path ? "effects_contour_full" : "effects_contour_basic", img, W, H);
+            scene_destroy(r, sc);
+        }
+        fprintf(stderr, "    contour (%s): edge %.0f -> %.0f, inside %.0f -> %.0f; lit pass GPU %.3f -> %.3f ms\n",
+                path ? "full" : "basic", (double)edge[0], (double)edge[1], (double)inner[0], (double)inner[1], lit_ms[0], lit_ms[1]);
+        KLY_EXPECT(edge[1] < edge[0] * 0.85f);              /* the line at the edge */
+        KLY_EXPECT_NEAR(inner[1], inner[0], 3.0f);          /* not across the face */
+    }
+    kly_free(img);
+    kly_rg_destroy(g);
+    kly_renderer_destroy(r);
+    kly_settings_destroy(set);
+    gpu_done(rhi);
+}
+
 /* ---- Reduced portal quality -------------------------------------------------------------------- */
 
 static bool has_pass(KlyRenderGraph *g, const char *name) { return kly_rg_find_pass(g, name).id != 0; }
@@ -1272,6 +1505,167 @@ KLY_TEST(render_effects_temporal_upscaler) {
     kly_renderer_set_upscaler_plugin(r, NULL);
     KLY_EXPECT(!kly_renderer_has_upscaler_plugin(r));
     scene_destroy(r, sc);
+    kly_renderer_destroy(r);
+    kly_settings_destroy(set);
+    gpu_done(rhi);
+}
+
+/* The temporal upscaler resolves detail the spatial one can't: a fine
+ * checker floor at half resolution, after the jitter sequence, is closer
+ * to the native image (TAA at the output size) than FSR's upscale of the
+ * same frames, and its fine detail is closer too. The view hands over linear
+ * HDR (bloom and tonemapping run at the output size). */
+KLY_TEST(render_effects_temporal_upscaler_resolves_detail) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { OW = 160, OH = 96, FRAMES = 24 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KLY_REQUIRE(r != NULL);
+    KlySettings *set = settings_plain();
+    apply(r, set);
+    Stage st = stage_make(r);
+    Rgba8 *out[3];
+    double ms[3] = { 0, 0, 0 };
+    for (int mode = 0; mode < 3; mode++) { /* native (TAA), temporal, spatial */
+        out[mode] = kly_alloc(OW * OH * 4);
+        KlyRenderSettings rs = *kly_renderer_settings(r);
+        rs.aa = mode == 0 ? KLY_AA_TAA : KLY_AA_OFF;
+        rs.render_scale = mode == 0 ? 1.0f : 0.5f;
+        rs.upscaler = mode == 1 ? KLY_UPSCALER_TEMPORAL : KLY_UPSCALER_FSR;
+        rs.sharpening = 0;
+        kly_renderer_set_settings(r, &rs);
+        uint32_t iw, ih;
+        kly_render_internal_size(r, OW, OH, &iw, &ih);
+        Cam cam = cam_make(kly_v3(0.4f, 2.0f, 4.5f), kly_v3(0, 0.3f, -3), iw, ih, 55);
+        KlyViewHistory *h = kly_view_history_create(r);
+        KlyRenderGraph *g = kly_rg_create(rhi);
+        KlyBuffer px = cached_host(rhi, 0, OW * OH * 4);
+        for (int f = 0; f < FRAMES; f++) {
+            KlyViewZone vz;
+            KlyRenderView v = cam_view(&cam, &vz, st.scene);
+            v.history = h;
+            kly_rhi_frame_begin(rhi);
+            kly_rg_reset(g);
+            KlyViewOutputs vo = kly_render_add_view(g, r, &v, "main");
+            KLY_EXPECT(vo.linear == (mode == 1));
+            KlyRgTexture up = kly_render_add_view_upscale(g, r, vo.color, &vo, h, OW, OH);
+            readback_tex(g, up, px);
+            run_graph(rhi, g);
+            if (f == FRAMES - 1) {
+                KlyGpuScope sc[128];
+                uint32_t ns = kly_rhi_gpu_scopes(rhi, sc, 128);
+                for (uint32_t i = 0; i < ns; i++)
+                    if (!strcmp(sc[i].name, "temporal upscale") || !strcmp(sc[i].name, "easu") || !strcmp(sc[i].name, "rcas"))
+                        ms[mode] += sc[i].ms;
+            }
+        }
+        memcpy(out[mode], kly_rhi_buffer_map(rhi, px), OW * OH * 4);
+        kly_rg_destroy(g);
+        kly_view_history_destroy(r, h);
+    }
+    shot("temporal_detail_native", out[0], OW, OH);
+    shot("temporal_detail_temporal", out[1], OW, OH);
+    shot("temporal_detail_spatial", out[2], OW, OH);
+    float err[3] = { 0, 0, 0 };
+    for (int mode = 1; mode < 3; mode++)
+        for (int i = 0; i < OW * OH; i++) err[mode] += fabsf(lum(out[mode][i]) - lum(out[0][i]));
+    float det[3];
+    for (int mode = 0; mode < 3; mode++) det[mode] = detail(out[mode], OW, 2, 2, OW - 2, OH - 2);
+    /* the fine detail itself (each pixel against its 3x3 mean): the native
+     * image's, not edges sharpened or aliasing that only adds contrast */
+    float hf[3] = { 0, 0, 0 };
+    for (int mode = 1; mode < 3; mode++)
+        for (int y = 1; y < OH - 1; y++)
+            for (int x = 1; x < OW - 1; x++) {
+                float m0 = 0, m1 = 0;
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dx = -1; dx <= 1; dx++) {
+                        m0 += lum(out[0][(y + dy) * OW + x + dx]) / 9.0f;
+                        m1 += lum(out[mode][(y + dy) * OW + x + dx]) / 9.0f;
+                    }
+                hf[mode] += fabsf((lum(out[mode][y * OW + x]) - m1) - (lum(out[0][y * OW + x]) - m0));
+            }
+    fprintf(stderr, "    temporal detail: error vs native temporal %.2f spatial %.2f; fine detail error temporal %.2f spatial %.2f;"
+                    " contrast native %.0f temporal %.0f spatial %.0f; upscale GPU ms temporal %.3f spatial %.3f\n",
+            (double)err[1] / (OW * OH), (double)err[2] / (OW * OH), (double)hf[1] / (OW * OH), (double)hf[2] / (OW * OH),
+            (double)det[0], (double)det[1], (double)det[2], ms[1], ms[2]);
+    KLY_EXPECT(err[1] < err[2] * 0.85f); /* closer to the native image */
+    KLY_EXPECT(hf[1] < hf[2] * 0.85f);   /* its fine detail too */
+    KLY_EXPECT(det[1] > det[0] * 0.6f);  /* with most of its contrast */
+    for (int mode = 0; mode < 3; mode++) kly_free(out[mode]);
+    scene_destroy(r, st.scene);
+    kly_renderer_destroy(r);
+    kly_settings_destroy(set);
+    gpu_done(rhi);
+}
+
+/* A world shift's composite moves with each view's own depth: where the
+ * source world shows a box in front of the destination's far floor, the
+ * composite's motion vectors follow the box (its depth, the camera's
+ * motion), not the floor behind it. */
+KLY_TEST(render_effects_shift_velocity_follows_each_view) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 96, H = 64 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KLY_REQUIRE(r != NULL);
+    KlySettings *set = settings_plain();
+    apply(r, set);
+    KlyRenderSettings rs = *kly_renderer_settings(r);
+    rs.render_scale = 0.5f;
+    rs.upscaler = KLY_UPSCALER_TEMPORAL;
+    kly_renderer_set_settings(r, &rs);
+    KlyMaterialDesc mats[1] = { mat(0.6f, 0.6f, 0.6f, 0.8f) };
+    BoxDesc near_box[1] = { { { 0, 1, 0 }, { 1, 1, 1 }, 0, 0 } };
+    BoxDesc far_floor[1] = { { { 0, -0.5f, -30 }, { 60, 0.5f, 40 }, 0, 0 } };
+    Scene *from_sc = scene_create(r, near_box, 1, mats, 1), *to_sc = scene_create(r, far_floor, 1, mats, 1);
+    KlyViewHistory *h = kly_view_history_create(r);
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    KlyBuffer vel = cached_host(rhi, 1, W * H * 4);
+    Cam cam = { 0 };
+    for (int f = 0; f < 2; f++) {
+        KlyVec3 eye = kly_v3(f == 0 ? -0.2f : 0.0f, 1.2f, 5);
+        cam = cam_make(eye, kly_v3_add(eye, kly_v3(0, -0.1f, -5)), W, H, 60);
+        KlyViewZone fz, tz;
+        KlyRenderView to = cam_view(&cam, &tz, to_sc), from = cam_view(&cam, &fz, from_sc);
+        to.history = h;
+        to.camera_motion = f == 1 ? kly_v3(0.2f, 0, 0) : kly_v3(0, 0, 0);
+        kly_rhi_frame_begin(rhi);
+        kly_rg_reset(g);
+        KlyViewOutputs tv = kly_render_add_view(g, r, &to, "to");
+        from.flags = KLY_VIEW_LINEAR;
+        KlyViewOutputs fv = kly_render_add_view(g, r, &from, "from");
+        KLY_EXPECT(tv.temporal && tv.linear && fv.linear);
+        KlyShiftComposite c = { .from_color = fv.color, .from_depth = fv.depth, .to_color = tv.color, .to_depth = tv.depth,
+                                .t = 0.25f, .effect = KLY_SHIFT_CROSSFADE, .center = { 0.5f, 0.5f },
+                                .to_velocity = tv.velocity, .view_constants = tv.view_constants };
+        KlyRgTexture comp = kly_render_add_shift_composite(g, r, &c);
+        KlyRgTexture mv = kly_render_add_shift_velocity(g, r, &c);
+        KLY_EXPECT(comp.id && mv.id && kly_rg_texture_desc(g, comp)->format == KLY_RENDER_HDR_FORMAT);
+        if (mv.id) readback_tex(g, mv, vel);
+        run_graph(rhi, g);
+    }
+    /* the box's centre this frame and where it was on screen last frame */
+    int bx, by;
+    cam_pixel(&cam, kly_v3(0, 1, 1), &bx, &by);
+    Cam last = cam_make(kly_v3(-0.2f, 1.2f, 5), kly_v3(-0.2f, 1.1f, 0), W, H, 60);
+    KlyVec4 q0 = kly_mat4_mul_v4(kly_mat4_mul(cam.proj, cam.view), kly_v4(0 - cam.eye.x, 1 - cam.eye.y, 1 - cam.eye.z, 1));
+    KlyVec4 q1 = kly_mat4_mul_v4(kly_mat4_mul(last.proj, last.view), kly_v4(0 - last.eye.x, 1 - last.eye.y, 1 - last.eye.z, 1));
+    float want = q1.x / q1.w - q0.x / q0.w;
+    const uint16_t *m = kly_rhi_buffer_map(rhi, vel);
+    float got = half_to_float(m[(by * W + bx) * 2]);
+    /* the floor far behind barely moves on screen for the same camera step */
+    KlyVec4 f0 = kly_mat4_mul_v4(kly_mat4_mul(cam.proj, cam.view), kly_v4(0 - cam.eye.x, 0 - cam.eye.y, -40 - cam.eye.z, 1));
+    KlyVec4 f1 = kly_mat4_mul_v4(kly_mat4_mul(last.proj, last.view), kly_v4(0 - last.eye.x, 0 - last.eye.y, -40 - last.eye.z, 1));
+    float floor_motion = f1.x / f1.w - f0.x / f0.w;
+    fprintf(stderr, "    shift velocity: box %.4f (expected %.4f), the floor's would be %.4f\n", (double)got, (double)want,
+            (double)floor_motion);
+    KLY_EXPECT(fabsf(got - want) < 0.15f * fabsf(want) + 0.002f);
+    KLY_EXPECT(fabsf(want - floor_motion) > 0.02f);
+    kly_rg_destroy(g);
+    kly_view_history_destroy(r, h);
+    scene_destroy(r, from_sc);
+    scene_destroy(r, to_sc);
     kly_renderer_destroy(r);
     kly_settings_destroy(set);
     gpu_done(rhi);

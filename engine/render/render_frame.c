@@ -689,15 +689,26 @@ static bool history_exposure(KlyRenderer *r, KlyViewHistory *h) {
     return true;
 }
 
+static void exec_nothing(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
+    (void)cmd, (void)ctx, (void)data; /* the attachment's clear is the work */
+}
+
 /* Calls the view's hook (and declares nothing itself: the hook's passes do). */
 static void call_hook(const KlyRenderView *v, KlyRenderGraph *g, const KlyRenderHookContext *ctx) {
     if (v->hook) v->hook(v->hook_user, g, ctx);
 }
 
-/* Reads of the textures the view's materials sample (world-space panels). */
+/* Reads of the textures the view's materials sample (world-space panels)
+ * and of the light probes' data. */
 static void use_material_textures(KlyRenderGraph *g, KlyRgPass p, const KlyRenderView *v) {
     for (uint32_t i = 0; i < v->material_texture_count; i++)
         if (v->material_textures[i].id) kly_rg_use_texture(g, p, v->material_textures[i], KLY_RHI_ACCESS_SHADER_READ);
+    if (v->probes && v->path == KLY_RENDER_PATH_FULL) {
+        for (uint32_t i = 0; i < v->probes->buffer_count; i++)
+            if (v->probes->buffers[i].id) kly_rg_use_buffer(g, p, v->probes->buffers[i], KLY_RHI_ACCESS_SHADER_READ);
+        for (uint32_t i = 0; i < v->probes->texture_count; i++)
+            if (v->probes->textures[i].id) kly_rg_use_texture(g, p, v->probes->textures[i], KLY_RHI_ACCESS_SHADER_READ);
+    }
 }
 
 KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyRenderView *v, const char *scope) {
@@ -801,6 +812,10 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
     gv->sky[2] = srgb_to_linear(v->clear_color.z) * 1.4f;
     memcpy(gv->clear, &v->clear_color, sizeof gv->clear);
     render_view_sky(gv, v, rs, ground);
+    gv->probes[0] = full && v->probes ? v->probes->table : KLY_BINDLESS_NONE;
+    gv->probes[1] = full && v->probes ? KLY_MIN(v->probes->grid_count, KLY_PROBE_MAX_GRIDS) : 0;
+    gv->probes[2] = full && v->probes ? KLY_MIN(v->probes->reflection_count, KLY_PROBE_MAX_REFLECTIONS) : 0;
+    if (full && v->probes) memcpy(gv->probe_origin, &v->probes->origin, sizeof v->probes->origin);
     KlyVec3 eye = kly_mat4_mul_point(kly_mat4_inverse(v->view), kly_v3(0, 0, 0));
     memcpy(gv->eye, &eye, sizeof eye);
     render_view_time(gv, v, frame);
@@ -1076,7 +1091,7 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
         }
         /* the hook's geometry (terrain) draws its own animated offsets' */
         bool hook_motion = v->hook && v->hook_motion;
-        if (nm || hook_motion) {
+        if (nm || hook_motion || temporal_up) { /* temporal upscaling: composites write theirs into it */
             out.velocity = kly_rg_texture(g, "velocity", &(KlyRgTextureDesc){ .format = RENDER_VELOCITY_FORMAT, .width = w,
                                                                               .height = hh });
             MeshDesc vd = { .kind = RP_VELOCITY, .which = MP_OPAQUE, .view_buf = view_buf, .frame = frame, .depth = out.depth };
@@ -1099,6 +1114,12 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
             }
         }
         kly_free(moving);
+    } else if (full && temporal_up) { /* no last frame: nothing moved yet, but composites write their motion */
+        out.velocity = kly_rg_texture(g, "velocity", &(KlyRgTextureDesc){ .format = RENDER_VELOCITY_FORMAT, .width = w, .height = hh });
+        uint8_t unused = 0;
+        KlyRgPass vp_pass = kly_rg_add_pass(g, "velocity clear", KLY_QUEUE_GRAPHICS, exec_nothing, &unused, sizeof unused);
+        float none[4] = { RENDER_VELOCITY_NONE, RENDER_VELOCITY_NONE, 0, 0 };
+        kly_rg_color(g, vp_pass, 0, out.velocity, KLY_LOAD_CLEAR, none);
     }
 
     SortedGroup *sorted = NULL;
@@ -1109,10 +1130,11 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
         out.color = kly_rg_texture(g, "color", &(KlyRgTextureDesc){ .format = r->color_format, .width = w, .height = hh });
         MeshDesc lm = { .kind = RP_BASIC, .which = MP_OPAQUE | MP_BLEND, .culled = culled, .phases = phases,
                         .cull = { cull[0], cull[1] }, .view_buf = view_buf, .frame = frame, .sorted = sorted,
-                        .sorted_count = nsorted };
+                        .sorted_count = nsorted, .depth = out.depth /* painted contours read it */ };
         KlyRgPass lp = add_mesh_pass(g, r, "lit", zones, n, &lm);
         kly_rg_color(g, lp, 0, out.color, KLY_LOAD_CLEAR, clear);
         kly_rg_depth(g, lp, out.depth, KLY_LOAD_LOAD, 0, false);
+        kly_rg_use_texture(g, lp, out.depth, KLY_RHI_ACCESS_SHADER_READ); /* (read-only attachment: one layout) */
         use_material_textures(g, lp, v);
         if (v->hook) { /* no lighting resources on the BASIC path */
             hook.stage = KLY_RENDER_HOOK_OPAQUE;
@@ -1223,10 +1245,11 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
             MeshDesc lm = { .kind = RP_PBR, .which = blend ? MP_BLEND : MP_OPAQUE, .culled = culled, .phases = phases,
                             .cull = { cull[0], cull[1] }, .view_buf = view_buf, .frame = frame,
                             .sky = !blend && !(v->flags & KLY_VIEW_NO_SKY), .sorted = sorted,
-                            .sorted_count = blend ? nsorted : 0 };
+                            .sorted_count = blend ? nsorted : 0, .depth = out.depth /* painted contours read it */ };
             KlyRgPass lp = add_mesh_pass(g, r, blend ? "transparent" : "lit", zones, n, &lm);
             kly_rg_color(g, lp, 0, out.hdr, blend ? KLY_LOAD_LOAD : KLY_LOAD_CLEAR, hdr_clear);
             kly_rg_depth(g, lp, out.depth, KLY_LOAD_LOAD, 0, false);
+            kly_rg_use_texture(g, lp, out.depth, KLY_RHI_ACCESS_SHADER_READ); /* (read-only attachment: one layout) */
             if (setup->sun_atlas.id) kly_rg_use_texture(g, lp, setup->sun_atlas, KLY_RHI_ACCESS_SHADER_READ);
             if (setup->local_atlas.id) kly_rg_use_texture(g, lp, setup->local_atlas, KLY_RHI_ACCESS_SHADER_READ);
             if (setup->ao.id && !blend) kly_rg_use_texture(g, lp, setup->ao, KLY_RHI_ACCESS_SHADER_READ);
@@ -1248,10 +1271,13 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
             .exposure = exposure, .frame = frame, .time_s = v->time_s,
             .clear_background = (v->flags & KLY_VIEW_NO_SKY) != 0,
             .exposure_buf = setup->exposure, .adapt_dt = adapt_dt,
+            .linear = temporal_up || (v->flags & KLY_VIEW_LINEAR) != 0,
         };
         if (rs->depth_of_field && !reduced) pin.focus = v->focus;
         out.color = render_add_post(g, r, &pin);
         out.exposure = setup->exposure;
+        out.linear = pin.linear;
+        out.bloom = pin.bloom;
     }
 
     /* ---- history for the next frame ---- */
@@ -1270,8 +1296,10 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
     out.view_constants = view_buf;
     out.jitter_px = jit_px;
     out.temporal = temporal_up;
+    out.frame = frame;
     out.view = v->view;
     out.proj = v->proj;
+    out.prev_view_proj = prev_unjit;
     kly_free(sorted);
     kly_free(tile_masks);
     kly_free(setup);

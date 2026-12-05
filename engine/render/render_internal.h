@@ -11,7 +11,8 @@
  *   render_effects.c   ambient occlusion, volumetric fog, auto exposure
  *   render_post.c      TAA, depth of field, motion blur, bloom, tonemapping, FXAA
  *   render_ui.c        game UI pass (batched quads, MSDF text), world-space panels
- *   render_assets.c    cooked models/images -> batches, materials, textures */
+ *   render_assets.c    cooked models/images -> batches, materials, textures
+ *   render_probes.c    light and reflection probes: captures, the probe table */
 #ifndef KLY_RENDER_INTERNAL_H
 #define KLY_RENDER_INTERNAL_H
 
@@ -117,6 +118,8 @@ typedef struct RenderGpuView {
     float grade_gamma[4];   /* 1 / gamma rgb, contrast */
     float grade_gain[4];    /* rgb, LUT strength */
     uint32_t grade_lut[4];  /* LUT texture (bindless, NONE = none), cells per side, 0, 0 */
+    uint32_t probes[4];     /* probe table (bindless, NONE = none; render_probes.c), grids, reflection probes, 0 */
+    float probe_origin[4];  /* this view's origin in the table's camera-relative space (KlyRenderProbes.origin), 0 */
 } RenderGpuView;
 #define RENDER_WORLD_WRAP 4096.0
 _Static_assert(offsetof(RenderGpuView, ground) == 208, "view layout is shared with shaders");
@@ -132,7 +135,8 @@ _Static_assert(offsetof(RenderGpuView, sky_zenith) == 1168, "view layout is shar
 _Static_assert(offsetof(RenderGpuView, sky_sh) == 1296, "view layout is shared with shaders");
 _Static_assert(offsetof(RenderGpuView, fog_color) == 1440, "view layout is shared with shaders");
 _Static_assert(offsetof(RenderGpuView, grade_wb) == 1456, "view layout is shared with shaders");
-_Static_assert(sizeof(RenderGpuView) == 1536, "view layout is shared with shaders");
+_Static_assert(offsetof(RenderGpuView, probes) == 1536, "view layout is shared with shaders");
+_Static_assert(sizeof(RenderGpuView) == 1568, "view layout is shared with shaders");
 enum { VIEW_FX_AO = 1, VIEW_FX_FOG = 2, VIEW_FX_SHARED_CASCADES = 4, VIEW_FX_AUTO_EXPOSURE = 8 };
 
 typedef struct RenderGpuLight {
@@ -274,7 +278,7 @@ typedef struct RenderTexture {
 
 typedef struct RenderShiftShader {
     uint64_t name_hash;
-    KlyPipeline pipeline;
+    KlyPipeline pipeline, hdr; /* the colour format's, linear views' */
 } RenderShiftShader;
 
 /* A shader-graph material shader (render_renderer.c); handle = index + 1. */
@@ -306,7 +310,10 @@ struct KlyRenderer {
     KlyPipeline exposure_histogram, exposure_adapt;
     KlyPipeline dof_prepare, dof_blur, dof_composite, motion_blur;
     KlyPipeline easu, rcas, bilinear; /* upscaling (render_post.c) */
-    KlyPipeline temporal;             /* temporal upscaling: accumulation into the RGBA16F history (fs_rcas outputs it) */
+    KlyPipeline temporal;             /* temporal upscaling: accumulation into the RGBA16F history (linear HDR) */
+    KlyPipeline expose;               /* KLY_VIEW_LINEAR: the view's exposure on its HDR image */
+    KlyPipeline shift_hdr, shift_velocity; /* world-shift composite of linear views, its motion vectors */
+    KlyPipeline probe_project, probe_octa, probe_blur; /* light and reflection probe captures (render_probes.c) */
     KlyUpscalerPlugin plugin;
     KlyVec(struct RenderShiftShader) shift_shaders; /* custom composites by name */
     KlyVec(RenderMatShader) mat_shaders; /* shader-graph materials by handle - 1 */
@@ -564,9 +571,22 @@ typedef struct RenderPostInput {
     KlyRgTexture velocity; /* moving zones' motion vectors (0 = camera motion only) */
     KlyRgBuffer exposure_buf; /* auto exposure state (0 = fixed exposure) */
     float adapt_dt;        /* seconds to adapt over; < 0 = snap to the target */
+    bool linear;           /* KLY_VIEW_LINEAR: stop after the exposure (exposed linear HDR out) */
 } RenderPostInput;
 
 KlyRgTexture render_add_post(KlyRenderGraph *g, KlyRenderer *r, const RenderPostInput *in);
+
+/* Bloom, exposure, tonemapping and grading (the view's constants) and
+ * FXAA: an HDR image to the colour format at its own size. */
+typedef struct RenderFinish {
+    KlyRgBuffer view_buf;
+    bool bloom, fxaa, sharpen;
+    KlyRgTexture clear_depth; /* the background shows the clear colour (0 = no) */
+    float exposure;
+    KlyRgBuffer exposure_buf; /* auto exposure (0 = none) */
+    uint32_t frame;
+} RenderFinish;
+KlyRgTexture render_add_finish(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture hdr, const RenderFinish *in);
 
 /* ---- Effects (render_effects.c) ---- */
 
@@ -588,9 +608,10 @@ KlyRgBuffer render_fog_buffer(KlyRenderGraph *g, const uint32_t dims[3]);
 void render_add_fog(KlyRenderGraph *g, KlyRenderer *r, const RenderFogInput *in, KlyRgBuffer integral);
 void render_add_fog_apply(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture hdr, KlyRgTexture depth, KlyRgBuffer view_buf,
                           KlyRgBuffer fog);
-/* Histogram of `hdr` and the adapted exposure into `state` (RenderExposure). */
-void render_add_exposure(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture hdr, uint32_t width, uint32_t height,
-                         KlyRgBuffer state, float dt);
+/* Histogram of `hdr` and the adapted exposure into `state` (RenderExposure);
+ * `depth` (0 = none) weights the pixels: the sky barely, the centre most. */
+void render_add_exposure(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture hdr, KlyRgTexture depth, uint32_t width,
+                         uint32_t height, KlyRgBuffer state, float dt);
 /* Froxel grid of a view for a fog quality (1 low, 2 high). */
 void render_fog_dims(uint32_t quality, uint32_t width, uint32_t height, uint32_t dims[4]);
 bool render_effects_create(KlyRenderer *r);

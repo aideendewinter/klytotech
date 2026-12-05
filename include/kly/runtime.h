@@ -302,6 +302,21 @@ KLY_COMPONENT(KlyEnvironment, KLY_ENVIRONMENT_FIELDS)
 KLY_COMPONENT(KlyLight, KLY_LIGHT_FIELDS)
 #define KLY_RUNTIME_MAX_LIGHTS 64u
 
+/* Light probes at the entity (render.h, kly_probe_system_*): type Grid
+ * fills a box of `size` metres (entity-centred, world axes) with probes
+ * about `spacing` metres apart (0 = 2) that light the surfaces inside with
+ * what they see (rooms are dark where the sky doesn't reach); type
+ * Reflection captures its surroundings for the surfaces in its box to
+ * reflect, blending in over `spacing` metres (0 = 0.5). Probes recapture
+ * a few per frame (render.probes.budget) when the light changes; the
+ * camera's world's probes nearest it first, up to 16 of each type.
+ * Presentation only. */
+#define KLY_LIGHT_PROBE_FIELDS(F)                            \
+    F(uint32_t, type, KLY_ENUM("Grid Reflection"))           \
+    F(KlyVec3, size, KLY_UNITS("m"))                         \
+    F(float, spacing, KLY_RANGE(0.0, 50.0) KLY_UNITS("m"))
+KLY_COMPONENT(KlyLightProbe, KLY_LIGHT_PROBE_FIELDS)
+
 /* What views draw (render.h), shared by the runtime and the editor's
  * viewport: `d` (a world file's environment) with a KlyEnvironment over it,
  * and a KlyLight with its defaults filled in, at the origin pointing along

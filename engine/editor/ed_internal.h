@@ -350,6 +350,7 @@ void ed_portal_link_pick(KlyEditor *ed, KlyEntity e);
 void ed_portal_overlay(KlyEditor *ed, void *draw_list);
 /* The Inspector's KlyPortal section: link picker, one-way, Look through. */
 void ed_portal_inspector(KlyEditor *ed, KlyEntity e, bool locked);
+void ed_probe_inspector(KlyEditor *ed, KlyEntity e, bool locked); /* ed_environment.c */
 void ed_portal_add_request(KlyEditor *ed);
 void ed_portals_frame(KlyEditor *ed);   /* the Add Portal dialog */
 void ed_links_panel(KlyEditor *ed, void *user);
@@ -490,6 +491,7 @@ typedef struct EdViewport {
     bool show_grid;
     bool show_sky;             /* the world's sky behind the scene instead of the theme's background */
     bool show_lights;          /* the scene's KlyLights light the viewport (on by default) */
+    uint32_t bake_probes;      /* frames left that capture every light probe (kly_editor_bake_probes) */
 } EdViewport;
 
 void ed_viewport_init(KlyEditor *ed);
@@ -583,6 +585,10 @@ typedef struct EdSceneLight {
     uint64_t guid;
     KlyRenderLight light;  /* position relative to the active zone */
 } EdSceneLight;
+typedef struct EdSceneProbe {
+    uint64_t guid;
+    KlyProbeDesc desc;     /* center relative to the active zone */
+} EdSceneProbe;
 typedef struct EdScene {
     KlyVec(EdSceneZone) zones;
     KlyVec(EdSceneBox) boxes;
@@ -613,6 +619,10 @@ typedef struct EdScene {
      * the active zone, GUID order), drawn like the game's; none when the
      * viewport's lights are off (EdViewport.show_lights) */
     KlyVec(EdSceneLight) lights;
+    /* KlyLightProbes of the same zones (GUID order; none with the lights
+     * off), and whether the next frame captures them all (Bake probes) */
+    KlyVec(EdSceneProbe) probes;
+    bool bake_probes;
     /* a panel's view of one of the viewport's skins (ed_scene_gpu_add_panel):
      * that skin's key, and the camera in the skin's object space (eye,
      * target, up); view/proj/cam_pos and skins are the panel's own scene,
@@ -721,6 +731,7 @@ typedef struct EdSceneGpuStats {
     uint32_t textures;        /* resident GPU textures */
     uint32_t models;          /* cooked models known */
     uint32_t lights;          /* KlyLights the viewport drew */
+    KlyProbeStats probes;     /* its light probes */
     bool lut;                 /* the grade's LUT applied */
 } EdSceneGpuStats;
 EdSceneGpuStats ed_scene_gpu_stats(const EdSceneGpu *s);

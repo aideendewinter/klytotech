@@ -21,6 +21,7 @@ KLY_COMPONENT_IMPL(KlyCamera, KLY_CAMERA_FIELDS)
 KLY_COMPONENT_IMPL(KlyCameraFocus, KLY_CAMERA_FOCUS_FIELDS)
 KLY_COMPONENT_IMPL(KlyEnvironment, KLY_ENVIRONMENT_FIELDS)
 KLY_COMPONENT_IMPL(KlyLight, KLY_LIGHT_FIELDS)
+KLY_COMPONENT_IMPL(KlyLightProbe, KLY_LIGHT_PROBE_FIELDS)
 KLY_COMPONENT_IMPL(KlyPlayerStart, KLY_PLAYER_START_FIELDS)
 KLY_COMPONENT_IMPL(KlyCameraRig, KLY_CAMERA_RIG_FIELDS)
 
@@ -1604,6 +1605,7 @@ static void register_core(KlyEcs *ecs) {
     kly_register(ecs, KlyCameraFocus);
     kly_register(ecs, KlyEnvironment);
     kly_register(ecs, KlyLight);
+    kly_register(ecs, KlyLightProbe);
 }
 
 /* The player start and camera rig (and the rig's mode enum), registered
@@ -1821,6 +1823,8 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
         { KLY_ID(KlyEnvironment), KLY_ACCESS_READ, KLY_OPER_AND } } });
     rt->q_lights = kly_query_new(rt->ecs, &(KlyQueryDesc){ .terms = {
         { KLY_ID(KlyLight), KLY_ACCESS_READ, KLY_OPER_AND } } });
+    rt->q_probes = kly_query_new(rt->ecs, &(KlyQueryDesc){ .terms = {
+        { KLY_ID(KlyLightProbe), KLY_ACCESS_READ, KLY_OPER_AND } } });
     rt->q_needs_world = kly_query_new(rt->ecs, &(KlyQueryDesc){ .terms = {
         { kly_pair_wildcard(KLY_ID(InZone)), KLY_ACCESS_NONE, KLY_OPER_AND },
         { kly_pair_wildcard(KLY_ID(InWorld)), KLY_ACCESS_NONE, KLY_OPER_NOT } } });
@@ -1907,6 +1911,7 @@ void kly_runtime_destroy(KlyRuntime *rt) {
     if (rt->q_needs_world) kly_query_free(rt->ecs, rt->q_needs_world);
     if (rt->q_env) kly_query_free(rt->ecs, rt->q_env);
     if (rt->q_lights) kly_query_free(rt->ecs, rt->q_lights);
+    if (rt->q_probes) kly_query_free(rt->ecs, rt->q_probes);
     rt_cine_destroy(rt); /* sphere shapes (physics), voices (audio), queries (ECS) */
     kly_physics_destroy(rt->physics);
     kly_zone_gen_registry_destroy(rt->zonegen);
@@ -1960,6 +1965,7 @@ void kly_runtime_destroy(KlyRuntime *rt) {
     kly_vec_free(&rt->s_draw);
     kly_vec_free(&rt->s_envs);
     kly_vec_free(&rt->s_lights);
+    kly_vec_free(&rt->s_probes);
     kly_vec_free(&rt->sky_cache);
     kly_map_free(&rt->render_targets);
     kly_vec_free(&rt->s_hlod);

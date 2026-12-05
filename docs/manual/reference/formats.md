@@ -161,7 +161,7 @@ overlap 4.0
 hlod-levels 4
 tileset "interior"
 environment {
-    exposure 1.25
+    exposure 1.0
     sky time_of_day=16.0 sun_azimuth=20.0 sun_elevation=55.0 turbidity=2.8 sun_intensity=1.0 ambient=0.7 {
         sun_direction 0.35 1.0 0.55
         clouds coverage=0.32 scale=0.75 speed=6.0 direction=30.0

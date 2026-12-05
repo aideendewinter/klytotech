@@ -476,6 +476,128 @@ public float4 froxel_fog(uint view, float2 frag, float d) {
     return r;
 }
 
+// ---- light and reflection probes (render_probes.c) ------------------------------------
+// The view's probe table (VIEW_PROBES): a header (grids, reflection probes),
+// per grid three float4 (its first probe's camera-relative position, the
+// step between probes, uint4 dims and its buffer), per reflection probe four
+// (capture position and valid, box min and blend band, box max, uint4 maps).
+
+static const uint PROBE_TABLE_GRID = 1;
+static const uint PROBE_TABLE_REFL = 1 + 16 * 3;
+
+float sh_eval9(float b[9], float4 c[9], out float vis, out float3 bounce) {
+    bounce = float3(0, 0, 0);
+    vis = 0.0;
+    for (uint k = 0; k < 9; k++) {
+        bounce += c[k].xyz * b[k];
+        vis += c[k].w * b[k];
+    }
+    return vis;
+}
+
+// Diffuse ambient from the probe grids around `world` (what a white
+// Lambertian surface facing n reflects, like sky_ambient): the trilinear
+// mix of the eight probes around the point (pushed off the surface along
+// ng), each weighted by whether it is valid and by how much it faces the
+// surface; the sky's ambient as the probes see the sky, plus the light they
+// see bounced. w = how much the probes count (0 outside every grid, fading
+// in over 15 cm outside its box).
+public float4 probe_irradiance(uint view, float3 world, float3 n, float3 ng, float3 sky) {
+    uint4 pv = buf(view).Load4(VIEW_PROBES);
+    if (pv.y == 0 || pv.x == 0xffffffffu) return float4(0, 0, 0, 0);
+    world += asfloat(buf(view).Load4(VIEW_PROBE_ORIGIN).xyz);
+    RWByteAddressBuffer t = buf(pv.x);
+    float x = n.x, y = n.y, z = n.z;
+    float b[9] = { 1.0, y, z, x, x * y, y * z, 3.0 * z * z - 1.0, x * z, x * x - y * y };
+    for (uint g = 0; g < min(pv.y, 16u); g++) {
+        uint at = (PROBE_TABLE_GRID + g * 3) * 16;
+        float3 origin = asfloat(t.Load4(at).xyz), cell = asfloat(t.Load4(at + 16).xyz);
+        uint4 dims = t.Load4(at + 32);
+        float3 p = world + ng * (0.3 * min(cell.x, min(cell.y, cell.z)));
+        float3 lp = (p - origin) / cell;
+        float3 hi = float3(dims.xyz) - 1.0;
+        // inside the grid's box, fading out over 15 cm past it (a wall's
+        // far side, outside the room, is not lit by the room's probes)
+        float3 em = min(p - origin, origin + hi * cell - p);
+        float edge = min(em.x, min(em.y, em.z));
+        if (edge < -0.15) continue;
+        float fade = saturate(1.0 + edge / 0.15);
+        float3 lc = clamp(lp, 0.0, hi);
+        int3 base = min(int3(floor(lc)), int3(dims.xyz) - 2);
+        float3 f = lc - float3(base);
+        RWByteAddressBuffer sb = buf(dims.w);
+        float3 e = float3(0, 0, 0);
+        float wsum = 0.0;
+        for (uint c = 0; c < 8; c++) {
+            int3 o = int3(c & 1, (c >> 1) & 1, (c >> 2) & 1);
+            int3 q = base + o;
+            uint idx = (uint(q.z) * dims.y + uint(q.y)) * dims.x + uint(q.x);
+            uint pa = idx * 160;
+            float valid = asfloat(sb.Load(pa + 144));
+            if (valid <= 0.0) continue;
+            float3 tri = lerp(1.0 - f, f, float3(o));
+            float3 to = origin + float3(q) * cell - world;
+            float facing = dot(normalize(to + n * 1e-3), n) * 0.5 + 0.5;
+            float w = tri.x * tri.y * tri.z * (0.05 + facing * facing) * valid;
+            if (w <= 0.0) continue;
+            float4 sh[9];
+            for (uint k = 0; k < 9; k++) sh[k] = asfloat(sb.Load4(pa + k * 16));
+            float vis;
+            float3 bounce;
+            sh_eval9(b, sh, vis, bounce);
+            e += (max(bounce, 0.0) + sky * saturate(vis)) * w;
+            wsum += w;
+        }
+        if (wsum <= 1e-5) continue;
+        return float4(e / wsum, fade);
+    }
+    return float4(0, 0, 0, 0);
+}
+
+// A direction's texel position in an octahedral map (uv 0..1).
+public float2 probe_octa_uv(float3 d) {
+    d /= abs(d.x) + abs(d.y) + abs(d.z);
+    float2 e = d.xz;
+    if (d.y < 0.0) e = (1.0 - abs(d.zx)) * float2(d.x >= 0.0 ? 1.0 : -1.0, d.z >= 0.0 ? 1.0 : -1.0);
+    return e * 0.5 + 0.5;
+}
+
+// The reflection along r of a surface at `world` from the reflection probe
+// whose box holds it (the reflected ray met with the box: parallax), sharp
+// to blurred with roughness. w = how much it counts (0 outside every box,
+// fading in over the box's blend band).
+public float4 probe_reflection(uint view, float3 world, float3 r, float roughness) {
+    uint4 pv = buf(view).Load4(VIEW_PROBES);
+    if (pv.z == 0 || pv.x == 0xffffffffu) return float4(0, 0, 0, 0);
+    world += asfloat(buf(view).Load4(VIEW_PROBE_ORIGIN).xyz);
+    RWByteAddressBuffer t = buf(pv.x);
+    uint4 misc = buf(view).Load4(VIEW_MISC);
+    for (uint i = 0; i < min(pv.z, 16u); i++) {
+        uint at = (PROBE_TABLE_REFL + i * 4) * 16;
+        float4 cv = asfloat(t.Load4(at));
+        if (cv.w <= 0.0) continue; // not captured yet
+        float4 lo = asfloat(t.Load4(at + 16));
+        float3 hi = asfloat(t.Load4(at + 32).xyz);
+        if (any(world < lo.xyz) || any(world > hi)) continue;
+        float3 inner = min(world - lo.xyz, hi - world);
+        float fade = saturate(min(inner.x, min(inner.y, inner.z)) / max(lo.w, 1e-3));
+        // the box's far side along r
+        float3 rr = select(abs(r) > 1e-5, r, float3(1e-5, 1e-5, 1e-5));
+        float3 t1 = (hi - world) / rr, t2 = (lo.xyz - world) / rr;
+        float3 tf = max(t1, t2);
+        float dist = min(tf.x, min(tf.y, tf.z));
+        float3 dir = normalize(world + r * dist - cv.xyz);
+        uint4 maps = t.Load4(at + 48);
+        float2 uv = probe_octa_uv(dir);
+        SamplerState s = smp(misc.y);
+        float k = saturate(roughness) * 2.0; // 0 sharp .. 1 a quarter .. 2 a sixteenth
+        float3 c0 = tex(maps.x).SampleLevel(s, uv, 0).rgb, c1 = tex(maps.y).SampleLevel(s, uv, 0).rgb;
+        float3 c = k < 1.0 ? lerp(c0, c1, k) : lerp(c1, tex(maps.z).SampleLevel(s, uv, 0).rgb, k - 1.0);
+        return float4(c, fade);
+    }
+    return float4(0, 0, 0, 0);
+}
+
 // ---- a lit surface ---------------------------------------------------------------------
 // Everything the FULL path's lit pass does once a surface is known: the
 // built-in material (pbr.slang) and shader-graph materials (kly_material.slang)
@@ -552,11 +674,23 @@ public float3 lit_color(uint view, LitSurface m, float3 world, float2 frag) {
     if (!m.blend) ao *= screen_ao(view, frag);
 
     // ambient: the sky's irradiance for diffuse, the sky along the
-    // reflection for specular
-    float3 hemi = sky_ambient(view, n);
+    // reflection for specular; inside probe volumes what the probes saw
+    // (walls shut the sky out), the reflection probe's surroundings
+    float3 sky_hemi = sky_ambient(view, n);
+    float4 probe = probe_irradiance(view, world, n, m.ng, sky_hemi);
+    float3 hemi = lerp(sky_hemi, probe.rgb, probe.w);
     float ndv = max(dot(n, surf.v), 1e-4);
     float3 r = reflect(-surf.v, n);
     float3 env = sky_specular(view, r, roughness, hemi);
+    float4 refl = probe_reflection(view, world, r, roughness);
+    if (refl.w > 0.0) {
+        env = lerp(env, refl.rgb, refl.w);
+    } else if (probe.w > 0.0) {
+        // no reflection probe: the sky's reflection dimmed as the probes are
+        float lum_sky = dot(sky_hemi, float3(0.2126, 0.7152, 0.0722));
+        float occ = saturate(dot(probe.rgb, float3(0.2126, 0.7152, 0.0722)) / max(lum_sky, 1e-4));
+        env *= lerp(1.0, occ, probe.w);
+    }
     color += (surf.albedo * hemi + env_brdf(surf.f0, roughness, ndv) * env) * ao;
     color += m.emissive;
     // Transparent surfaces are drawn over the fogged opaque image, so they
@@ -567,4 +701,196 @@ public float3 lit_color(uint view, LitSurface m, float3 world, float2 frag) {
         color = fog.rgb + fog.a * color;
     }
     return color;
+}
+
+// ---- painted shading: the contour line and tempera modelling ----------------------------
+// KlyMaterialDesc.contour_* and .tempera (RenderGpuMaterial.contour_tempera,
+// .contour_width): the built-in shaders (pbr.slang, forward.slang) and
+// shader-graph materials (material_entries.slang) all paint with these.
+
+public float srgb_decode1(float v) { return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4); }
+
+// The material's contour colour (linear multiplier), width in pixels and
+// tempera amount; width 0 = no contour.
+public struct Painted {
+    public float3 color;
+    public float width;
+    public float tempera;
+};
+
+public Painted load_painted(uint materials, uint index) {
+    uint2 ct = buf(materials).Load2(index * MAT_STRIDE + 88);
+    Painted p;
+    p.color = float3(srgb_decode1(float(ct.x & 255u) / 255.0), srgb_decode1(float((ct.x >> 8) & 255u) / 255.0),
+                     srgb_decode1(float((ct.x >> 16) & 255u) / 255.0));
+    p.tempera = float(ct.x >> 24) / 255.0;
+    p.width = asfloat(ct.y);
+    return p;
+}
+
+// Björn Ottosson's Oklab (2020): a perceptual space where turning the hue
+// at a fixed lightness and chroma keeps a colour's value and richness.
+public float3 oklab_from_linear(float3 c) {
+    float l = 0.4122214708 * c.r + 0.5363325363 * c.g + 0.0514459929 * c.b;
+    float m = 0.2119034982 * c.r + 0.6806995451 * c.g + 0.1073969566 * c.b;
+    float s = 0.0883024619 * c.r + 0.2817188376 * c.g + 0.6299787005 * c.b;
+    float3 q = pow(max(float3(l, m, s), 0.0), 1.0 / 3.0);
+    return float3(0.2104542553 * q.x + 0.7936177850 * q.y - 0.0040720468 * q.z,
+                  1.9779984951 * q.x - 2.4285922050 * q.y + 0.4505937099 * q.z,
+                  0.0259040371 * q.x + 0.7827717662 * q.y - 0.8086757660 * q.z);
+}
+
+public float3 linear_from_oklab(float3 c) {
+    float l = c.x + 0.3963377774 * c.y + 0.2158037573 * c.z;
+    float m = c.x - 0.1055613458 * c.y - 0.0638541728 * c.z;
+    float s = c.x - 0.0894841775 * c.y - 1.2914855480 * c.z;
+    l = l * l * l;
+    m = m * m * m;
+    s = s * s * s;
+    return max(float3(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+                      -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+                      -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s), 0.0);
+}
+
+// The tempera painter's flesh: half-tones over a green-earth underlayer
+// (cooler, towards olive), lights in warm pinks, the deep shadows warm
+// umber. `k` is the light's turn on the surface (tempera_key: -1 away .. 1
+// facing, cast shadows counting as turned away). The hue turns at the same
+// chroma, a little darker in the half-tones, so a deep tone's half-tones
+// are olive-brown, never ashy, and a light one's a soft greenish pink.
+public float3 tempera_base(float3 base, float k, float amount) {
+    float ht = smoothstep(-0.30, 0.12, k) * (1.0 - smoothstep(0.18, 0.62, k));
+    float lights = smoothstep(0.50, 0.95, k);
+    float deep = 1.0 - smoothstep(-0.45, -0.05, k);
+    float3 lab = oklab_from_linear(base);
+    float turn = (0.42 * ht - 0.12 * lights - 0.16 * deep) * amount; // radians, + towards yellow-green
+    float cs = cos(turn), sn = sin(turn);
+    float2 ab = float2(lab.y * cs - lab.z * sn, lab.y * sn + lab.z * cs);
+    ab *= 1.0 + (0.06 * lights + 0.14 * deep) * amount;
+    float L = lab.x * (1.0 - 0.05 * ht * amount + 0.025 * lights * amount);
+    return linear_from_oklab(float3(L, ab));
+}
+
+// Where the painted modelling turns a surface: n.l of every light that
+// reaches it (the sun and the fragment's clustered lights), each weighted
+// by how bright it is there, a light the surface is in the cast shadow of
+// counting as turned away. The sun's n.l without lights.
+public float tempera_key(uint view, float3 n, float3 ng, float3 world, float2 frag, float view_depth) {
+    ViewData v = load_view(view);
+    float3 l = v.sun_dir.xyz;
+    float ws = dot(v.sun_color.rgb, float3(0.2126, 0.7152, 0.0722));
+    float ks = 0.0, wsum = 0.0;
+    if (ws > 0.0) {
+        float ndl = dot(n, l);
+        float sh = ndl > -0.4 ? sun_shadow(view, world, ng, view_depth) : 1.0;
+        ks += ws * lerp(min(ndl, -0.35), ndl, sh);
+        wsum += ws;
+    }
+    uint cluster = light_cluster(view, frag, view_depth);
+    if (cluster != 0xffffffffu) {
+        uint4 lb = buf(view).Load4(VIEW_LIGHTS);
+        uint count = min(buf(lb.z).Load(cluster * 4), CLUSTER_MAX_LIGHTS);
+        for (uint k = 0; k < count; k++) {
+            Light lt = load_light(lb.x, buf(lb.w).Load((cluster * CLUSTER_MAX_LIGHTS + k) * 4));
+            float3 ld;
+            float3 rad = light_radiance(lt, world, ld);
+            float w = dot(rad, float3(0.2126, 0.7152, 0.0722));
+            if (w <= 0.0) continue;
+            float ndl = dot(n, ld);
+            float sh = ndl > -0.4 ? local_shadow(view, lt, world, ng) : 1.0;
+            ks += w * lerp(min(ndl, -0.35), ndl, sh);
+            wsum += w;
+        }
+    }
+    return wsum > 0.0 ? ks / wsum : dot(n, l);
+}
+
+// How much of the contour line covers a fragment where the smooth normal
+// turns from the eye (ndv towards 0) within about `width` pixels (ndv's
+// screen derivative turns the distance into pixels), only where the
+// surface really turns away (ndv under ~0.35), heavier away from the light
+// (`lit` 0..1), fading as a pixel's footprint grows past a few
+// millimetres (far away a contour would only darken the figure).
+public float contour_cover(float ndv, float fw, float width, float lit, float footprint) {
+    float w = width * lerp(1.35, 0.7, lit);
+    float px = ndv / max(fw, 1e-5);
+    float c = 1.0 - smoothstep(0.35 * w, 1.1 * w, px);
+    c *= 1.0 - smoothstep(0.18, 0.38, ndv);
+    return c * contour_far_fade(footprint);
+}
+
+public float contour_far_fade(float footprint) { return 1.0 - smoothstep(0.012, 0.03, footprint); }
+
+// The contour where one form passes in front of another without turning
+// away (a cheek over the far wing of the nose in three-quarter view): the
+// view's depth (depth_tex, the read-only depth buffer) around the fragment
+// against its own plane (view depth z, its screen derivatives dz), within
+// `width` pixels: a neighbour well behind the plane means this fragment is
+// the front form's edge. 0..1 of the line, wider away from the light.
+public float contour_depth_cover(uint view, uint depth_tex, float2 frag, float z, float2 dz, float width, float lit) {
+    if (depth_tex == 0xffffffffu || width <= 0.0) return 0.0;
+    RWByteAddressBuffer vb = buf(view);
+    float4 screen = asfloat(vb.Load4(VIEW_SCREEN));
+    float4x4 ip = load_mat(view, VIEW_INV_PROJ);
+    float w = max(width * lerp(1.2, 0.8, lit), 1.0);
+    // a gap of a few percent of the distance: forms, not the surface's own relief
+    float gap = max(0.012 * z, 0.004);
+    float cover = 0.0;
+    for (uint k = 0; k < 8; k++) {
+        float a = float(k) * 0.78539816;
+        float2 dir = float2(cos(a), sin(a));
+        for (uint ri = 0; ri < 2; ri++) {
+            float r = ri == 0 ? 0.55 * w : w;
+            float2 q = frag + dir * r;
+            if (any(q < 0.0) || any(q >= screen.xy)) continue;
+            float d = tex(depth_tex).Load(int3(int2(q), 0)).r;
+            float zq = d >= 1.0 ? 1e6 : -view_position(ip, q * screen.zw, d).z;
+            float expect = z + dot(dz, dir * r);
+            if (zq > max(expect, z) + gap) cover = max(cover, ri == 0 ? 1.0 : 0.55);
+        }
+    }
+    return cover;
+}
+
+// The painted surface of a lit fragment: tempera's hue turn on the base
+// colour (and a broad, low sheen), then the contour (silhouettes and folds
+// from ndv, overlaps from the depth). ndv / ndv_fw / footprint / z / dz
+// come from painted_derivatives, taken in uniform control flow.
+public struct PaintedDerivatives {
+    public float ndv, ndv_fw, footprint, z;
+    public float2 dz;
+};
+
+public PaintedDerivatives painted_derivatives(uint view, float3 world, float3 normal, bool active) {
+    PaintedDerivatives d;
+    d.ndv = 1.0;
+    d.ndv_fw = 0.0;
+    d.footprint = 0.0;
+    d.z = 0.0;
+    d.dz = float2(0, 0);
+    if (!active) return d;
+    float4x4 vm = load_mat(view, VIEW_VIEW);
+    float3 pv = mat_point(vm, world).xyz, nv = mat_point(vm, world + normalize(normal)).xyz - pv;
+    d.ndv = dot(normalize(nv), normalize(-pv));
+    d.ndv_fw = fwidth(d.ndv);
+    d.footprint = length(fwidth(world));
+    d.z = -pv.z;
+    d.dz = float2(ddx(d.z), ddy(d.z));
+    return d;
+}
+
+// `k`: the light's turn (tempera_key, or the sun's n.l without lights);
+// `front`: the contour only on front faces.
+public void painted_apply(inout float3 base, inout float roughness, Painted p, PaintedDerivatives d, float k, uint view,
+                          uint depth_tex, float2 frag, bool front) {
+    if (p.tempera > 0.0) {
+        base = tempera_base(base, k, p.tempera);
+        roughness = lerp(roughness, max(roughness, 0.82), p.tempera);
+    }
+    if (p.width > 0.0 && front) {
+        float lit = saturate(k);
+        float c = contour_cover(d.ndv, d.ndv_fw, p.width, lit, d.footprint);
+        c = max(c, contour_depth_cover(view, depth_tex, frag, d.z, d.dz, p.width, lit) * contour_far_fade(d.footprint));
+        base = lerp(base, base * p.color, c);
+    }
 }

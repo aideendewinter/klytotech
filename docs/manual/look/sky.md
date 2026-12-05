@@ -180,7 +180,7 @@ In the Inspector, click **Add Component** and choose **Environment**.
 Its fields start at 0.
 
 ### Keep the fog and exposure
-Set **Exposure** to 1.45, **Fog Density** to 0.002, **Fog Height Falloff** to
+Set **Exposure** to 1, **Fog Density** to 0.002, **Fog Height Falloff** to
 0.05, **Fog Anisotropy** to 0.6 and **Fog Distance** to 160: the Meadow's own
 values.
 
@@ -239,8 +239,10 @@ Some of the look depends on the player's graphics settings, listed in
 
 - **Auto exposure** (on from the Medium preset up) adapts the exposure to
   the scene over time, like an eye; the world's **Exposure** is added on
-  top. The editor's viewport uses the world's **Exposure** alone, so the
-  game can look brighter or darker than the viewport.
+  top. It meters what the player looks at, the middle of the screen most,
+  and barely counts the sky, so a bright sky doesn't darken the ground.
+  The editor's viewport uses the world's **Exposure** alone, so the game
+  can look brighter or darker than the viewport.
 - **Colour grading**: Off, Basic (no LUT) or Full.
 - **Volumetric fog**: with it off, the world's fog isn't drawn.
 - **Bloom** makes emissive surfaces and the sun glow.
@@ -262,10 +264,9 @@ game.
 image is N slices of N x N side by side (N*N pixels wide, N high), saved
 as PNG. The grade runs without it until it is fixed.
 
-**Interiors are lit by the sky.** There are no light probes yet: rooms
-take the sky's ambient light through their walls. Lower the room world's
-**Ambient** and light rooms with lamps (see [Lights and
-shadows](look/lights)).
+**Interiors are lit by the sky.** Give the rooms light probes (see
+"Light an interior" in [Lights and shadows](look/lights)): without them a room
+takes the sky's ambient light through its walls.
 
 **Fog or the grade is missing in the game.** Check the player's settings:
 volumetric fog Off hides fog and colour grading Off skips the grade.

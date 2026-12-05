@@ -2671,7 +2671,7 @@ static void world_sky(KlyWorld *w, bool outside) {
     e.sky.cloud_scale = 0.75f;
     e.sky.cloud_speed = 6.0f;
     e.sky.ground_albedo = outside ? kly_v3(0.16f, 0.21f, 0.1f) : kly_v3(0.22f, 0.2f, 0.17f);
-    e.exposure = outside ? 1.45f : 1.25f; /* a high key: the bright sky would meter the scene down */
+    e.exposure = 1.0f; /* auto exposure meters the scene, not the sky */
     if (outside) { /* a light haze over the hills */
         e.fog = (KlyRenderFog){ .density = 0.002f, .height_falloff = 0.05f, .base_height = 0.0f, .anisotropy = 0.6f,
                                 .distance = 160.0f };

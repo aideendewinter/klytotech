@@ -284,6 +284,7 @@ struct KlyRuntime {
     KlyQuery *q_dynamic, *q_agents, *q_needs_world, *q_camera;
     KlyQuery *q_env; /* KlyEnvironment (runtime_frame.c) */
     KlyQuery *q_lights; /* KlyLight (runtime_frame.c) */
+    KlyQuery *q_probes; /* KlyLightProbe (runtime_frame.c) */
     uint64_t sky_uses;    /* sky model lookups (sky_cache ages) */
     uint32_t world_polls; /* frames since the .kworld environments were checked (hot reload) */
     KlyMap render_targets; /* texture ids kly_runtime_render_to_texture has written */
@@ -339,6 +340,7 @@ struct KlyRuntime {
     RtDrawZoneVec s_draw;
     KlyVec(RtEnvironment) s_envs;
     KlyVec(RtLight) s_lights;
+    KlyVec(RtProbe) s_probes;
     /* sky models of the environments seen lately (kly_sky_model runs only
      * when a world's sky settings change) */
     KlyVec(RtSkyCache) sky_cache;

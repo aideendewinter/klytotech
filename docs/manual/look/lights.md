@@ -144,18 +144,58 @@ and leave the rest without.
 
 ## Light an interior
 
-There are no light probes yet: an interior takes the sky's ambient light
-through its walls (see [Known issues](reference/known-issues)). The
-example works with that:
+Without help, a room takes the sky's ambient light straight through its
+walls and ceiling. **Light probes** fix that: a grid of probes fills the
+room, each one looks around and records how much sky it can see and the
+light bouncing off the walls, and surfaces in the room are lit by what
+the nearest probes saw. A room with a doorway is bright by the door and
+darker at the back; a closed cellar is dark except for its lamps.
 
-- the Main world, which is all rooms, has a lower **Exposure** and
-  **Ambient** in its environment than the Outdoors;
-- ambient occlusion darkens corners and creases;
-- warm lamps give the rooms their colour against the cooler ambient.
+A **reflection probe** does the same for shiny surfaces: it takes a
+picture of the room around it, and polished floors and metal in the room
+reflect the room instead of the sky.
 
-To darken a world's rooms further, lower its **Ambient** in the
-**Environment** panel (see [Sky, time of day and grading](look/sky)) and
-raise the lamps' **Intensity** to match.
+:::steps
+### Stand in the room
+Fly the viewport camera into the room you want to light.
+
+### Add the probes
+In the **Environment** panel, click **Add room probes**. The editor finds
+the walls, floor and ceiling around the camera and adds two entities
+sized to the room: `light_probes` (a grid) and `reflection_probe`. The
+room darkens where the sky can't reach as the probes fill in, over a
+second or two.
+
+### Check the box
+Select `light_probes`. Its **Light Probe** component's **Size** is the
+room's, and **Spacing** is the distance between probes (0 means 2 m).
+If the room is L-shaped or the walls were missed, move the entity to the
+room's middle and click **Fit to room** under the component, or set the
+**Size** by hand. Give each part of an L-shaped room its own probes.
+
+### Bake
+Probes update a few at a time while the light changes (the time of day,
+a lamp you edit). Click **Bake probes** to update them all at once, for
+example before taking a screenshot; it takes three frames, one for each
+bounce of light off the walls.
+:::
+
+| Field | What it does |
+| --- | --- |
+| **Type** | **Grid** fills the box with light probes; **Reflection** takes one picture from the entity's position for the box's shiny surfaces |
+| **Size** | The box, in metres, centred on the entity and lined up with the world's axes |
+| **Spacing** | Grid: metres between probes (0 means 2). Reflection: how far the reflection blends in at the box's edges (0 means 0.5 m) |
+
+Tips:
+
+- Keep the grid's box just inside the walls. Surfaces outside the box,
+  like the outside of the walls, keep the sky's light.
+- Probes see the zones' objects and lamps, not the terrain.
+- In the game, the player's **Light probe updates** setting decides how
+  many probes are redrawn per frame while the light changes (see
+  [Settings and performance](ship/performance)).
+- Ambient occlusion still darkens corners and creases on top, and warm
+  lamps give the rooms their colour.
 
 ## Make a lamp flicker
 
@@ -208,8 +248,14 @@ ranges, or merge lamps that sit together into one light.
 its own world's lights only.
 
 **A room is too bright with the lamps off.** That is the sky's ambient
-coming through the walls. Lower **Ambient** or **Exposure** in the
-world's environment.
+coming through the walls: the room has no light probes, or its probes'
+box doesn't reach that part of the room. Add probes (above), or check
+the **Size** of the ones there.
+
+**A dark band or blotch on a wall inside a probe box.** A probe sits
+inside a wall or a large object. Move the grid or change its
+**Spacing** so the probes fall in open space; probes buried in
+something are ignored once they've been captured.
 
 ## Next
 

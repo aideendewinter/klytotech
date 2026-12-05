@@ -592,6 +592,15 @@ void kly_cooked_model_triangles(const KlyModelView *v, KlyMat4 xf, bool flip, Kl
 bool kly_cooked_mesh_bounds(const KlyModelView *v, uint32_t mesh, KlyAabb *out);
 /* The DATA payload of a registered importer's cooked file of `kind`. */
 bool kly_cooked_data_view(const void *data, size_t size, uint32_t kind, const void **payload, size_t *payload_size);
+/* Foliage models (KlyFoliageType.mesh): its variants are its top-level
+ * nodes named "variant..." (any case), returned in node order (up to
+ * `max`; 0 = none: the whole model is one); a node's level of detail is
+ * the n of a "_LODn" ending of its name or its nearest ancestor's (0
+ * without: Unity's naming). kly_cooked_node_under: whether `node` is
+ * `root` or below it. */
+uint32_t kly_cooked_foliage_variants(const KlyModelView *v, int32_t *roots, uint32_t max);
+uint32_t kly_cooked_node_lod(const KlyModelView *v, int32_t node);
+bool kly_cooked_node_under(const KlyModelView *v, int32_t node, int32_t root);
 static inline const char *kly_cooked_str(const KlyModelView *v, uint32_t offset) {
     return offset < v->strings_size ? v->strings + offset : "";
 }

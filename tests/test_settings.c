@@ -28,7 +28,7 @@ KLY_TEST(settings_engine_table_is_complete) {
         "display.frame_cap", "display.hdr", "display.brightness", "display.fov", "render.aa.mode",
         "render.aa.sharpening", "render.aa.upscaler", "render.texture.quality", "render.anisotropy",
         "render.mesh_lod_bias", "render.hlod.distance", "render.view_distance", "render.foliage.density",
-        "render.shadows.quality", "render.shadows.cascades", "render.shadows.distance", "render.ao",
+        "render.shadows.quality", "render.probes.budget", "render.shadows.cascades", "render.shadows.distance", "render.ao",
         "render.volumetric_fog", "render.post.bloom", "render.post.motion_blur", "render.post.auto_exposure",
         "render.post.depth_of_field",
         "render.post.chromatic_aberration", "render.post.film_grain", "render.post.grading", "render.portal.quality",

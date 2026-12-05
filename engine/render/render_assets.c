@@ -821,7 +821,8 @@ static bool load_cpu_image(const SceneSet *set, uint64_t guid, KlySceneHlod *con
  * material (0), the atlas drawn alpha-blended (1, the baked transparent
  * sources), then the source materials (still referenced, as material + 2,
  * only by triangles the bake couldn't place). */
-static void hlod_atlas(const SceneSet *set, KlySceneHlod *h, KlySceneHlod *const *children, uint32_t nchildren) {
+static void hlod_atlas(const SceneSet *set, KlySceneHlod *h, KlySceneHlod *const *children, uint32_t nchildren,
+                       const KlyAtlasImage *part_base) {
     if (!h->mesh.index_count || !h->mat_count) return;
     uint32_t nsrc = h->mat_count;
     KlyHlodAtlasMaterial *am = KLY_NEW_ARRAY(KlyHlodAtlasMaterial, h->mat_count);
@@ -838,6 +839,8 @@ static void hlod_atlas(const SceneSet *set, KlySceneHlod *h, KlySceneHlod *const
                 *views[k] = imgs[m * 5 + k].view;
                 views[k]->uv_set = sm->uv_set[slots[k]];
             }
+        /* raw parts' own images (foliage cards) */
+        if (part_base && part_base[m].width && !am[m].base.width) am[m].base = part_base[m];
         /* a shader-graph material: its factors here, its shader on the GPU at upload */
         am[m].gpu = sm->material != 0;
     }
@@ -906,12 +909,20 @@ static KlySceneHlod *hlod_bake_parts(const KlySceneAssets *a, const KlySceneInst
     for (uint32_t i = 0; i < count; ++i)
         if (ms.of_instance.data[i] != UINT32_MAX)
             kly_vec_push(&src, ((KlyHlodSource){ arrays_view(&ms.arrays.data[ms.of_instance.data[i]]), inst[i].transform }));
-    /* each part gets a flat material of its colour */
+    /* each part gets a material of its colour (and image: part_base, by
+     * material index) */
     KlySubmesh *subs = KLY_NEW_ARRAY(KlySubmesh, part_count ? part_count : 1);
+    KlyVec(KlyAtlasImage) pb = { 0 };
     for (uint32_t i = 0; i < part_count; ++i) {
         const KlySceneMeshPart *p = &parts[i];
         if (!p->index_count) continue;
         SceneMaterial m = { .desc = { .base_color = p->color, .roughness = 0.9f, .base_color_texture = KLY_BINDLESS_NONE } };
+        if (p->cutout) {
+            m.desc.flags |= KLY_RENDER_MATERIAL_ALPHA_MASK | KLY_RENDER_MATERIAL_DOUBLE_SIDED;
+            m.desc.alpha_cutoff = 0.5f;
+        }
+        while (pb.len < ms.mt.mats.len) kly_vec_push(&pb, (KlyAtlasImage){ 0 });
+        kly_vec_push(&pb, p->base);
         kly_vec_push(&ms.mt.mats, m);
         kly_vec_push(&ms.mt.keys, kly_hash_combine(0x7061727473ull, i)); /* "parts" */
         subs[i] = (KlySubmesh){ 0, p->index_count, ms.mt.mats.len - 1 };
@@ -920,6 +931,8 @@ static KlySceneHlod *hlod_bake_parts(const KlySceneAssets *a, const KlySceneInst
         kly_vec_push(&src, ((KlyHlodSource){ md, kly_mat4_identity() }));
     }
     KlySceneHlod *h = NULL;
+    while (pb.len && pb.len < ms.mt.mats.len) kly_vec_push(&pb, (KlyAtlasImage){ 0 });
+    const KlyAtlasImage *part_base = pb.len ? pb.data : NULL;
     if (src.len) {
         h = KLY_NEW(KlySceneHlod);
         if (!kly_hlod_bake(&(KlyHlodDesc){ .sources = src.data, .source_count = src.len }, &h->mesh)) {
@@ -927,11 +940,12 @@ static KlySceneHlod *hlod_bake_parts(const KlySceneAssets *a, const KlySceneInst
             h = NULL;
         } else {
             h->mats = take_mats(&ms.mt, &h->mat_count);
-            hlod_atlas(set, h, NULL, 0);
+            hlod_atlas(set, h, NULL, 0, part_base);
         }
     }
     set_release(set);
     kly_free(subs);
+    kly_vec_free(&pb);
     kly_vec_free(&src);
     mesh_set_free(&ms);
     return h;
@@ -970,7 +984,7 @@ KlySceneHlod *kly_scene_hlod_bake_parent(KlySceneHlod *const *children, const Kl
     }
     h->mats = mats.data;
     h->mat_count = mats.len;
-    hlod_atlas(NULL, h, children, count); /* sources: the children's atlases (and kept materials) */
+    hlod_atlas(NULL, h, children, count, NULL); /* sources: the children's atlases (and kept materials) */
     return h;
 }
 

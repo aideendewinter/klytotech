@@ -660,7 +660,13 @@ KlyRgTexture kly_render_add_upscale(KlyRenderGraph *g, KlyRenderer *r, KlyRgText
  * jitter) and history the view's (TEMPORAL keeps its full-resolution
  * accumulation there). TEMPORAL and PLUGIN need the view to have been
  * added with that history (the renderer then jitters it and skips TAA);
- * without one they upscale like FSR. Returns src when the sizes match. */
+ * without one they upscale like FSR. Returns src when the sizes match.
+ * A linear view (vo->linear: temporal upscaling) hands over its exposed
+ * linear HDR image: TEMPORAL accumulates it at the output size before
+ * bloom and tonemapping, which follow here (FSR, PLUGIN and matching sizes
+ * finish it first); vo->velocity may be the composites' motion
+ * (kly_portal_render, kly_render_add_shift_velocity) rather than the
+ * view's own. */
 typedef struct KlyViewOutputs KlyViewOutputs;
 KlyRgTexture kly_render_add_view_upscale(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture src, const KlyViewOutputs *vo,
                                          KlyViewHistory *history, uint32_t width, uint32_t height);
@@ -907,8 +913,8 @@ KlyPipeline kly_renderer_foliage_depth_pipeline(KlyRenderer *r, uint32_t shader,
  * the view constants' VIEW_PREV; coverage cut as in the depth pass) into
  * the velocity target (RG16F, no depth attachment: the fragment shader
  * tests the view's depth, DrawPush.depth), for the hook's VELOCITY stage.
- * 0 unless the material's offset is animated (time, camera, view), or
- * while unavailable. */
+ * Foliage sways in the terrain's wind whatever its material, so every
+ * material has one; 0 while unavailable. */
 KlyPipeline kly_renderer_foliage_velocity_pipeline(KlyRenderer *r, uint32_t shader);
 /* With async uploads (kly_renderer_set_async_uploads) the table, and the
  * parameter blocks still waiting for a zone, are staged and copied with
@@ -1396,6 +1402,12 @@ enum {
     /* Exposure adapts to the scene's luminance (histogram on compute) over
      * presentation time (time_s); KlyRenderView.exposure compensates. */
     KLY_VIEW_AUTO_EXPOSURE = 1u << 5,
+    /* The view's colour stops before bloom and tonemapping: the exposed
+     * linear HDR image (KLY_RENDER_HDR_FORMAT), finished by
+     * kly_render_add_view_upscale. Views drawn for temporal upscaling get
+     * this by themselves; set it on the views composited into one (portal
+     * views, a world shift's source view) so the composite stays linear. */
+    KLY_VIEW_LINEAR = 1u << 6,
 };
 
 typedef struct KlyRenderView {
@@ -1449,6 +1461,11 @@ typedef struct KlyRenderView {
     const KlySkyModel *sky;
     /* Colour grading (render.post.grading); NULL = none. */
     const KlyRenderGrade *grade;
+    /* Light and reflection probes (kly_probe_system_prepare): the diffuse
+     * ambient and the reflections of surfaces inside their volumes come
+     * from what the probes saw (walls and ceilings shut the sky out); NULL
+     * = the sky everywhere. */
+    const struct KlyRenderProbes *probes;
 } KlyRenderView;
 
 typedef struct KlyViewOutputs {
@@ -1466,9 +1483,96 @@ typedef struct KlyViewOutputs {
     KlyRgBuffer view_constants; /* the view's constants (VIEW_*), for passes after it (temporal upscaling) */
     KlyVec2 jitter_px;          /* the sub-pixel jitter it was drawn with */
     bool temporal;              /* drawn for temporal upscaling (jittered, no TAA) */
+    bool linear;                /* color is exposed linear HDR (KLY_VIEW_LINEAR; temporal upscaling) */
+    bool bloom;                 /* linear views: bloom when finished (the view's settings) */
+    uint32_t frame;             /* the view's frame (film grain when finished) */
     KlyMat4 view, proj;         /* unjittered */
+    /* Last frame's unjittered view-projection in this frame's camera-relative
+     * space (camera motion folded in; = proj * view without a history):
+     * motion of composited views (portals). */
+    KlyMat4 prev_view_proj;
     KlyRenderSharedShadows sun_shadows; /* for kly_render_add_view of reduced views */
 } KlyViewOutputs;
+
+/* ---- Light probes ------------------------------------------------------------------
+ * Indirect light that knows walls (render_probes.c). A probe grid fills a
+ * box with probes a few metres apart; each sees the scene around it (six
+ * small views of it rendered from its position, lit like the camera's view)
+ * and keeps second-order harmonics of the light bounced off surfaces and of
+ * how much sky it sees. Lit surfaces inside take their diffuse ambient from
+ * the nearest probes (the sky's ambient as the visible sky lets it through,
+ * plus the bounce) instead of the open sky, so a room is dark where the
+ * sky doesn't reach it. A reflection probe captures its surroundings into
+ * an octahedral map (and two blurred levels) that surfaces inside its box
+ * reflect, corrected for the box (parallax); without one, a surface in a
+ * grid has its sky reflection dimmed by the probes' occlusion.
+ *
+ * Captures are progressive: each frame re-renders a budget of probes, the
+ * new and the stale first (a changed lighting hash, e.g. the time of day,
+ * makes every probe stale; the sky's own share follows the sky at once).
+ * A budget of KLY_PROBE_BAKE captures every probe again this frame (each
+ * bake a bounce more: bake two or three frames in a row). Captures draw
+ * the view's zones and lights (not its hook's geometry, such as terrain),
+ * the sun's shadows of the camera's view (`shadows`), no point or spot
+ * shadows, and the probes as they were (light bounces once more per round).
+ * Output is deterministic for the same captures in the same order. */
+typedef enum KlyProbeKind { KLY_PROBE_GRID, KLY_PROBE_REFLECTION } KlyProbeKind;
+
+typedef struct KlyProbeDesc {
+    uint64_t id;            /* stable key (an entity's GUID) */
+    KlyProbeKind kind;
+    KlyVec3 center;         /* camera-relative (this frame) */
+    KlyVec3 half_extents;   /* the volume (grid) or the influence box (reflection) */
+    float spacing;          /* grids: metres between probes (0 = 2); reflection: the box's blend band (0 = 0.5) */
+    uint32_t revision;      /* bumped when it moves or changes: recaptured at once */
+} KlyProbeDesc;
+
+typedef struct KlyRenderProbes {
+    uint32_t table;         /* bindless index of this frame's probe table (KLY_BINDLESS_NONE = none) */
+    uint32_t grid_count, reflection_count;
+    /* where the view's origin is in the table's space (camera-relative to
+     * the frame's camera): 0 for the main view, the probe's position for
+     * its captures */
+    KlyVec3 origin;
+    /* what the lit passes read (graph resources, for ordering) */
+    const KlyRgBuffer *buffers;
+    uint32_t buffer_count;
+    const KlyRgTexture *textures;
+    uint32_t texture_count;
+} KlyRenderProbes;
+
+typedef struct KlyProbeStats {
+    uint32_t grids, reflections, probes; /* live this frame */
+    uint32_t captured;                   /* captures this frame */
+    uint32_t pending;                    /* probes still waiting for this lighting */
+} KlyProbeStats;
+
+#define KLY_PROBE_BAKE UINT32_MAX
+#define KLY_PROBE_MAX_GRIDS 16u
+#define KLY_PROBE_MAX_REFLECTIONS 16u
+
+typedef struct KlyProbeSystem KlyProbeSystem;
+KlyProbeSystem *kly_probe_system_create(KlyRenderer *r);
+void kly_probe_system_destroy(KlyProbeSystem *ps);
+/* This frame's probes (camera-relative, up to the maxima above): creates
+ * new ones, drops those not given, imports the data into `g` and returns
+ * what views bind (KlyRenderView.probes; valid until the next prepare). */
+const KlyRenderProbes *kly_probe_system_prepare(KlyProbeSystem *ps, KlyRenderGraph *g, const KlyProbeDesc *probes,
+                                                uint32_t count);
+/* Adds this frame's captures after `scene` (the camera's view, already
+ * added: its zones, lights, sky, fog, exposure) with its sun shadows
+ * (`shadows`, may be NULL: unshadowed), `lighting` a hash of the light
+ * (stale probes are recaptured first) and `budget` captures (a reflection
+ * probe counts as four; KLY_PROBE_BAKE = all). */
+void kly_probe_system_capture(KlyProbeSystem *ps, KlyRenderGraph *g, const KlyRenderView *scene,
+                              const KlyRenderSharedShadows *shadows, uint64_t lighting, uint32_t budget);
+KlyProbeStats kly_probe_system_stats(const KlyProbeSystem *ps);
+/* A hash of what lights a view (sun, sky, ambient, lights; coarsely, so a
+ * slowly moving sun changes it every few tenths of a degree): the
+ * `lighting` of kly_probe_system_capture. */
+uint64_t kly_probe_lighting_hash(const KlyRenderView *v);
+/* A grid's probe count along each axis for its half extents and spacing. */
+void kly_probe_grid_dims(KlyVec3 half_extents, float spacing, uint32_t dims[3]);
 
 /* Temporal state of one view. */
 KlyViewHistory *kly_view_history_create(KlyRenderer *r);
@@ -1549,10 +1653,22 @@ typedef struct KlyShiftComposite {
      * get it through the module's colour reads); none unless post is set. */
     bool post;
     KlyShiftPost from_post, to_post;
+    /* Motion (kly_render_add_shift_velocity): the destination view's motion
+     * vectors (0 = none) and constants (its current and last frame's
+     * matrices, which the source view shares: the same camera). */
+    KlyRgTexture to_velocity;
+    KlyRgBuffer view_constants;
 } KlyShiftComposite;
 
-/* World-shift blend of two views of the same camera into a new texture. */
+/* World-shift blend of two views of the same camera into a new texture
+ * (in the views' format: display values, or linear HDR for KLY_VIEW_LINEAR
+ * views). */
 KlyRgTexture kly_render_add_shift_composite(KlyRenderGraph *g, KlyRenderer *r, const KlyShiftComposite *c);
+/* The composite's motion vectors (RG16F, the view's velocity format): each
+ * pixel reprojected with the depth and motion of the view it shows most
+ * (the effect's mask; custom composites the cross-fade's), for temporal
+ * upscaling. 0 without view_constants. */
+KlyRgTexture kly_render_add_shift_velocity(KlyRenderGraph *g, KlyRenderer *r, const KlyShiftComposite *c);
 
 /* ---- Custom shift composites ----------------------------------------------------------
  * A .kfx effect can name its own composite shader (`composite "<name>"`):
@@ -1566,7 +1682,8 @@ KlyRgTexture kly_render_add_shift_composite(KlyRenderGraph *g, KlyRenderer *r, c
  * compiled to SPIR-V for the fragment stage (slangc -target spirv -entry
  * fs_composite -stage fragment -matrix-layout-column-major). It runs once
  * per output pixel (pos.xy = pixel centre) and returns the blended colour
- * in the renderer's colour format (display values, after post-processing).
+ * in the views' format (display values, after post-processing; under
+ * temporal upscaling exposed linear HDR, before bloom and tonemapping).
  * The module gives it both views of the camera and the blend state:
  * from_color / to_color (texel loads, or bilinear by uv; each world's
  * post-process already applied), from_depth /

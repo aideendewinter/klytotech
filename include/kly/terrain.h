@@ -707,6 +707,10 @@ void kly_foliage_shape_variant_mesh(KlyFoliageShape shape, uint32_t variant, Kly
  * when its scale is in the lowest fifth of the type's range, else among
  * the mature ones. The renderer and HLOD bakes agree on it. */
 uint32_t kly_foliage_instance_variant(const KlyFoliageType *f, const KlyFoliageInstance *in);
+/* The instance's pick among a model's variants (KlyFoliageMesh): any
+ * number, taken modulo the variant count; the renderer and HLOD bakes
+ * agree on it. */
+uint32_t kly_foliage_instance_pick(const KlyFoliageInstance *in);
 /* The instance's random number in [0, 1) (hue and value jitter, sway phase). */
 float kly_foliage_instance_random(const KlyFoliageInstance *in);
 /* Effective distances of a foliage type (KlyFoliageType.lod_distance,
@@ -718,6 +722,17 @@ uint32_t kly_foliage_type_distances(const KlyFoliageType *f, float out[3]);
 float kly_foliage_type_wind(const KlyFoliageType *f);
 /* The type's stem colour (KlyFoliageType.stem_color or the shape's). */
 KlyVec4 kly_foliage_type_stem_color(const KlyFoliageType *f);
+/* Whether a type grows as a tree (crowding and age apply): the built-in
+ * tree shapes, and models at least 3 m tall at their largest. */
+bool kly_foliage_type_is_tree(const KlyFoliageType *f);
+/* Crowding and age of a zone's foliage (what the renderer draws; pure
+ * functions of the instances). crowd[i] in 0..1: how much
+ * neighbouring trees' crowns overlap this tree's (taller neighbours count
+ * fully, shorter ones less): crowded crowns grow narrower and taller and
+ * are shaded below. age[i] in 0..1: where its scale sits in its type's
+ * range (0.5 without a range): older trees spread wider and darker.
+ * Instances that aren't trees get 0 and 0.5. */
+void kly_foliage_crowding(const KlyTerrainSettings *s, const KlyFoliageInstance *in, uint32_t n, float *crowd, float *age);
 
 /* ---- HLOD (zone bakes, any thread) -------------------------------------------- */
 
@@ -739,7 +754,15 @@ KlyZoneKey kly_terrain_column_hlod_zone(KlyWorld *w, KlyTerrainColumn c, double 
 typedef struct KlyTerrainHlodModel {
     uint64_t model;
     KlyMat4 transform;
+    uint32_t pick;  /* kly_foliage_instance_pick: the variant, modulo the model's count (kly_cooked_foliage_variants) */
 } KlyTerrainHlodModel;
+typedef struct KlyTerrainHlodPart {
+    uint32_t type;
+    uint32_t first, count;  /* of foliage.indices */
+    int32_t texture;        /* KlyProcTexture, -1 = none */
+    bool cutout;
+    KlyVec4 color;          /* linear tint */
+} KlyTerrainHlodPart;
 typedef struct KlyTerrainHlod {
     KlyTerrainMesh terrain;                 /* materials 0..layer_count-1 */
     KlyTerrainMesh foliage;                 /* indices of type k: foliage_ranges[k]..[k+1] */
@@ -747,7 +770,18 @@ typedef struct KlyTerrainHlod {
     KlyVec4 colors[KLY_TERRAIN_MAX_LAYERS + KLY_TERRAIN_MAX_FOLIAGE];
     uint32_t material_count;
     KlyVec(KlyTerrainHlodModel) models;     /* instances of types with a mesh (and hlod), in type then stored order */
+    /* the foliage by surface: built-in shapes at their card level, each
+     * slot (cards, bark, canopy masses...) a part of foliage.indices with
+     * its painterly texture (KlyProcTexture, -1 = none: a flat colour)
+     * and its tint (the image times 2 times the tint is what the renderer
+     * draws); `cutout` where the texture's alpha cuts the card out */
+    KlyVec(KlyTerrainHlodPart) foliage_parts;
 } KlyTerrainHlod;
+/* A part's image for an HLOD atlas: its painterly texture (RGBA8 sRGB,
+ * level 0) with the renderer's doubling folded in (linear, clamped), so
+ * the image times the part's tint is what the renderer draws; false
+ * without a texture. Free *rgba with kly_free. */
+bool kly_terrain_hlod_part_image(const KlyTerrainHlodPart *p, uint8_t **rgba, uint32_t *width, uint32_t *height);
 bool kly_terrain_hlod_zone(KlyWorld *w, const KlyTerrainSettings *s, const char *root, KlyZoneKey zone,
                            const char *zone_text, size_t zone_len, const KlyTerrainOffsets *offsets,
                            KlyTerrainHlod *out);

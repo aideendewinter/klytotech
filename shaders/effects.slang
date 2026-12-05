@@ -265,10 +265,20 @@ float4 fs_fog_apply(FullscreenOut i) : SV_Target {
 // Histogram of log2 luminance (every second pixel each way) in 64 bins
 // over [2^-10, 2^10]; bin 0 holds black. Adaptation keeps RenderExposure
 // in the output buffer: exposure, average luminance, target, frames.
+// Pixels are weighted (aux = the view's depth): the scene centre-weighted
+// (4 at the edges to 16 in the middle) and the sky 1, so a bright sky
+// barely moves the exposure while anything else is in view, and a view of
+// sky alone still meters it.
 
 static const uint BINS = 64;
 static const float LOG_MIN = -10.0, LOG_RANGE = 20.0;
 groupshared uint g_hist[64];
+
+uint exposure_weight(uint2 px, float2 size) {
+    if (pc.aux != 0xffffffffu && tex(pc.aux).Load(int3(px, 0)).r >= 1.0) return 1u;
+    float2 d = (float2(px) + 0.5) / size * 2.0 - 1.0;
+    return 4u + uint(12.0 * saturate(1.0 - dot(d, d) * 0.5) + 0.5);
+}
 
 [shader("compute")]
 [numthreads(16, 16, 1)]
@@ -280,12 +290,12 @@ void cs_exposure_histogram(uint3 id: SV_DispatchThreadID, uint gi: SV_GroupIndex
     if (all(px < size)) {
         float l = luminance(tex(pc.src).Load(int3(px, 0)).rgb);
         uint bin = l < 1e-5 ? 0 : 1 + uint(saturate((log2(l) - LOG_MIN) / LOG_RANGE) * float(BINS - 2));
-        InterlockedAdd(g_hist[bin], 1u);
+        InterlockedAdd(g_hist[bin], exposure_weight(px, float2(size)));
     }
     GroupMemoryBarrierWithGroupSync();
     if (gi < BINS && g_hist[gi] != 0) {
         uint unused;
-        buf(pc.aux).InterlockedAdd(gi * 4, g_hist[gi], unused);
+        buf(pc.out_buf).InterlockedAdd(gi * 4, g_hist[gi], unused);
     }
 }
 

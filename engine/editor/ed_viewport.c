@@ -212,6 +212,11 @@ static int light_guid_cmp(const void *a, const void *b) {
     return x < y ? -1 : x > y;
 }
 
+static int probe_guid_cmp(const void *a, const void *b) {
+    uint64_t x = ((const EdSceneProbe *)a)->guid, y = ((const EdSceneProbe *)b)->guid;
+    return x < y ? -1 : x > y;
+}
+
 /* An entity's part in the viewport's lighting, like in the game: its
  * KlyLight (when the viewport's lights are on) and its KlyEnvironment. */
 static void scene_light_env(KlyEditor *ed, KlyEntity e, KlyMat4 full, KlyVec3 offset, const KlyEnvironment **env_win,
@@ -223,6 +228,15 @@ static void scene_light_env(KlyEditor *ed, KlyEntity e, KlyMat4 full, KlyVec3 of
             *env_win = ev;
             *env_guid = id;
         }
+    }
+    const KlyLightProbe *lp = ed->vp.show_lights ? kly_get(ed->ecs, e, KlyLightProbe) : NULL;
+    if (lp) {
+        KlyVec3 c = kly_v3_add(offset, kly_v3(full.m[12], full.m[13], full.m[14]));
+        KlyProbeDesc d = { .id = kly_entity_guid(ed->ecs, e), .kind = lp->type ? KLY_PROBE_REFLECTION : KLY_PROBE_GRID,
+                           .center = c, .half_extents = kly_v3_scale(lp->size, 0.5f), .spacing = lp->spacing };
+        float key[7] = { c.x, c.y, c.z, lp->size.x, lp->size.y, lp->size.z, lp->spacing };
+        d.revision = (uint32_t)kly_hash_bytes(key, sizeof key, lp->type);
+        kly_vec_push(&ed->scene.probes, ((EdSceneProbe){ d.id, d }));
     }
     const KlyLight *l = ed->vp.show_lights ? kly_get(ed->ecs, e, KlyLight) : NULL;
     KlyRenderLight rl;
@@ -245,6 +259,9 @@ static void extract(KlyEditor *ed) {
     kly_vec_clear(&s->skin_matrices);
     kly_vec_clear(&s->skin_weights);
     kly_vec_clear(&s->lights);
+    kly_vec_clear(&s->probes);
+    s->bake_probes = ed->vp.bake_probes > 0;
+    if (ed->vp.bake_probes) ed->vp.bake_probes--;
     s->env_set = false;
     s->view = ed_viewport_view(ed);
     s->proj = ed_viewport_proj(ed);
@@ -347,6 +364,7 @@ static void extract(KlyEditor *ed) {
     if (env_win) kly_environment_override(&s->env, env_win);
     s->env_set = true;
     if (s->lights.len > 1) qsort(s->lights.data, s->lights.len, sizeof(EdSceneLight), light_guid_cmp);
+    if (s->probes.len > 1) qsort(s->probes.data, s->probes.len, sizeof(EdSceneProbe), probe_guid_cmp);
     KlyDVec3 o = ed_active_origin(ed);
     s->cam_world = kly_dv3(o.x + s->cam_pos.x, o.y + s->cam_pos.y, o.z + s->cam_pos.z);
 }
