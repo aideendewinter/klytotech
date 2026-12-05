@@ -28,6 +28,7 @@ const int8_t char_joint_parent[J_COUNT] = {
     [J_UPLEG_R] = J_HIPS, [J_LEG_R] = J_UPLEG_R, [J_FOOT_R] = J_LEG_R, [J_TOE_R] = J_FOOT_R,
     [J_ARM_TWIST_L] = J_ARM_L, [J_FOREARM_TWIST_L] = J_FOREARM_L, [J_ARM_TWIST_R] = J_ARM_R,
     [J_FOREARM_TWIST_R] = J_FOREARM_R, [J_UPLEG_TWIST_L] = J_UPLEG_L, [J_UPLEG_TWIST_R] = J_UPLEG_R,
+    [J_ELBOW_TWIST_L] = J_FOREARM_L, [J_ELBOW_TWIST_R] = J_FOREARM_R,
 };
 
 const char *const char_joint_names[J_COUNT] = {
@@ -40,6 +41,7 @@ const char *const char_joint_names[J_COUNT] = {
 #undef ARM_NAMES_
     "LeftUpLeg", "LeftLeg", "LeftFoot", "LeftToeBase", "RightUpLeg", "RightLeg", "RightFoot", "RightToeBase",
     "LeftArmTwist", "LeftForeArmTwist", "RightArmTwist", "RightForeArmTwist", "LeftUpLegTwist", "RightUpLegTwist",
+    "LeftElbowTwist", "RightElbowTwist",
 };
 
 int32_t char_joint_mirror(int32_t j) {
@@ -53,6 +55,8 @@ int32_t char_joint_mirror(int32_t j) {
     if (j == J_ARM_TWIST_R || j == J_FOREARM_TWIST_R) return j - 2;
     if (j == J_UPLEG_TWIST_L) return J_UPLEG_TWIST_R;
     if (j == J_UPLEG_TWIST_R) return J_UPLEG_TWIST_L;
+    if (j == J_ELBOW_TWIST_L) return J_ELBOW_TWIST_R;
+    if (j == J_ELBOW_TWIST_R) return J_ELBOW_TWIST_L;
     return j;
 }
 
@@ -63,14 +67,37 @@ bool char_joint_below(int32_t bone, int32_t root) {
 }
 
 void char_bend(uint32_t i, CharBend *out) {
-    static const CharBend left[CHAR_BEND_SIDE] = {
-        { J_FOREARM_L, J_ARM_L, J_ARM_L, J_FOREARM_L, J_HAND_L, { 0, 0, 1 }, 0.042f, false }, /* elbow: the forearm forward */
-        { J_LEG_L, J_UPLEG_L, J_UPLEG_L, J_LEG_L, J_FOOT_L, { 0, 0, -1 }, 0.058f, false },    /* knee: the shin back */
-        { J_ARM_L, J_SHOULDER_L, -1, J_ARM_L, J_FOREARM_L, { 0, 1, 0 }, 0.060f, true },        /* shoulder: the arm raised to the side */
-        { J_UPLEG_L, J_HIPS, -1, J_UPLEG_L, J_LEG_L, { 0, 0, 1 }, 0.090f, false },             /* hip: the thigh forward */
-        { J_ARM_L, J_SHOULDER_L, -1, J_ARM_L, J_FOREARM_L, { 0, 0, 1 }, 0.060f, true },        /* shoulder: the arm raised forward */
-        { J_ARM_L, J_SHOULDER_L, -1, J_ARM_L, J_FOREARM_L, { 0, 1, 0 }, 0.060f, true },        /* the armpit (made raised to the side) */
+    const float D = KLY_DEG2RAD;
+    /* root, frame, a, j, e, toward, radius, keep_torso, torso, kind, angle, lo, hi, fade */
+#define ELBOW_ J_FOREARM_L, J_ARM_L, J_ARM_L, J_FOREARM_L, J_HAND_L, { 0, 0, 1 }, 0.042f, false, false, CB_TUBE /* the forearm forward */
+#define KNEE_ J_LEG_L, J_UPLEG_L, J_UPLEG_L, J_LEG_L, J_FOOT_L, { 0, 0, -1 }, 0.058f, false, false, CB_TUBE  /* the shin back */
+#define SIDE_ J_ARM_L, J_SHOULDER_L, -1, J_ARM_L, J_FOREARM_L, { 0, 1, 0 }, 0.060f, true, false, CB_TUBE    /* the arm raised to the side */
+#define HIP_ J_UPLEG_L, J_HIPS, -1, J_UPLEG_L, J_LEG_L, { 0, 0, 1 }, 0.090f, false, true, CB_TUBE            /* the thigh forward */
+#define FRONT_ J_ARM_L, J_SHOULDER_L, -1, J_ARM_L, J_FOREARM_L, { 0, 0, 1 }, 0.060f, true, false, CB_TUBE   /* the arm raised forward */
+#define BACK_ J_ARM_L, J_SHOULDER_L, -1, J_ARM_L, J_FOREARM_L, { 0, 0, -1 }, 0.060f, true, false, CB_TUBE   /* the arm back */
+#define OUT_ J_UPLEG_L, J_HIPS, -1, J_UPLEG_L, J_LEG_L, { 1, 0, 0 }, 0.090f, false, true, CB_TUBE            /* the thigh out to the side */
+    const CharBend left[CHAR_BEND_SIDE] = {
+        { ELBOW_, 45 * D, 0, 90 * D, 0 }, { ELBOW_, 90 * D, 45 * D, 135 * D, 0 }, { ELBOW_, 135 * D, 90 * D, 135 * D, 0 },
+        { KNEE_, 45 * D, 0, 90 * D, 0 },  { KNEE_, 90 * D, 45 * D, 135 * D, 0 },  { KNEE_, 135 * D, 90 * D, 135 * D, 0 },
+        { SIDE_, 45 * D, 0, 90 * D, 0 },  { SIDE_, 90 * D, 45 * D, 135 * D, 0 },  { SIDE_, 135 * D, 90 * D, 135 * D, 0 },
+        { HIP_, 45 * D, 0, 90 * D, 0 },   { HIP_, 90 * D, 45 * D, 135 * D, 0 },   { HIP_, 135 * D, 90 * D, 135 * D, 0 },
+        /* the forward raise fades as the arm goes on overhead (the side
+         * raise's correctives take over there) */
+        { FRONT_, 45 * D, 0, 90 * D, 0 }, { FRONT_, 90 * D, 45 * D, 90 * D, 2.6f },
+        /* the armpit (made raised to the side, driven by the elevation) */
+        { J_ARM_L, J_SHOULDER_L, -1, J_ARM_L, J_FOREARM_L, { 0, 1, 0 }, 0.060f, true, false, CB_AXILLA, 90 * D, 0, 90 * D, 0 },
+        { BACK_, 45 * D, 0, 45 * D, 0 },
+        { OUT_, 45 * D, 0, 45 * D, 0 },
+        /* the clavicle raised (the shoulder rhythm's overhead rise) */
+        { J_SHOULDER_L, J_SPINE2, -1, J_SHOULDER_L, J_ARM_L, { 0, 1, 0 }, 0.075f, false, false, CB_CLAVICLE, 30 * D, 0, 30 * D, 0 },
     };
+#undef ELBOW_
+#undef KNEE_
+#undef SIDE_
+#undef HIP_
+#undef FRONT_
+#undef BACK_
+#undef OUT_
     CharBend b = left[i % CHAR_BEND_SIDE];
     if (i >= CHAR_BEND_SIDE) {
         b.root = (int8_t)char_joint_mirror(b.root), b.frame = (int8_t)char_joint_mirror(b.frame);
@@ -80,6 +107,21 @@ void char_bend(uint32_t i, CharBend *out) {
     }
     *out = b;
 }
+
+float char_bend_weight(const CharBend *bd, float ang) {
+    if (ang <= bd->angle) return ang <= bd->lo ? 0.0f : (ang - bd->lo) / (bd->angle - bd->lo);
+    if (bd->hi > bd->angle) return cm_saturate((bd->hi - ang) / (bd->hi - bd->angle));
+    if (bd->fade > bd->angle) return cm_saturate((bd->fade - ang) / (bd->fade - bd->angle));
+    return 1.0f;
+}
+
+/* The toes (left foot; the big toe first, towards the body's middle): x
+ * from the ankle, height, tip (along the foot from the ankle) and radius,
+ * at foot size 1 (metres). */
+const float char_toe_x[CHAR_TOES] = { -0.013f, 0.006f, 0.020f, 0.031f, 0.041f };
+const float char_toe_y[CHAR_TOES] = { 0.0155f, 0.0125f, 0.0115f, 0.0105f, 0.0100f };
+const float char_toe_tip[CHAR_TOES] = { 0.197f, 0.193f, 0.184f, 0.174f, 0.162f };
+const float char_toe_r[CHAR_TOES] = { 0.0112f, 0.0080f, 0.0074f, 0.0068f, 0.0064f };
 
 KlyVec3 char_bend_hinge(const CharBend *bd, KlyVec3 j, KlyVec3 e) {
     return kly_v3_norm(kly_v3_cross(kly_v3_norm(kly_v3_sub(e, j)), bd->toward));
@@ -206,7 +248,8 @@ static void mirror_prims(CharBody *b, uint32_t first) {
  * 4 head. Bones below Spine1 don't move. */
 static int posture_level(int bone) {
     if (bone == J_SPINE1) return 1;
-    if (bone == J_SPINE2 || (bone >= J_SHOULDER_L && bone < J_UPLEG_L) || (bone >= J_ARM_TWIST_L && bone <= J_FOREARM_TWIST_R))
+    if (bone == J_SPINE2 || (bone >= J_SHOULDER_L && bone < J_UPLEG_L) || (bone >= J_ARM_TWIST_L && bone <= J_FOREARM_TWIST_R) ||
+        bone == J_ELBOW_TWIST_L || bone == J_ELBOW_TWIST_R)
         return 2;
     if (bone == J_NECK) return 3;
     if (bone == J_HEAD || bone == J_JAW || bone == J_EYE_L || bone == J_EYE_R) return 4;
@@ -381,10 +424,12 @@ void body_eval(const float *sp, CharBody *out) {
      * the thigh's to halfway */
     J[J_ARM_TWIST_L] = sh, T[J_ARM_TWIST_L] = kly_v3_lerp(sh, el, 0.5f);
     J[J_FOREARM_TWIST_L] = el, T[J_FOREARM_TWIST_L] = wr;
+    J[J_ELBOW_TWIST_L] = el, T[J_ELBOW_TWIST_L] = kly_v3_lerp(el, wr, 0.5f);
     J[J_UPLEG_TWIST_L] = hipj, T[J_UPLEG_TWIST_L] = kly_v3_lerp(hipj, kn, 0.5f);
     J[J_ARM_TWIST_R] = mx(J[J_ARM_TWIST_L]), T[J_ARM_TWIST_R] = mx(T[J_ARM_TWIST_L]);
     J[J_FOREARM_TWIST_R] = mx(J[J_FOREARM_TWIST_L]), T[J_FOREARM_TWIST_R] = mx(T[J_FOREARM_TWIST_L]);
     J[J_UPLEG_TWIST_R] = mx(J[J_UPLEG_TWIST_L]), T[J_UPLEG_TWIST_R] = mx(T[J_UPLEG_TWIST_L]);
+    J[J_ELBOW_TWIST_R] = mx(J[J_ELBOW_TWIST_L]), T[J_ELBOW_TWIST_R] = mx(T[J_ELBOW_TWIST_L]);
     /* right side mirrors the left */
     for (int j = J_SHOULDER_L; j < J_SHOULDER_R; ++j) {
         J[j + J_SIDE_OFFSET] = mx(J[j]);
@@ -490,7 +535,7 @@ void body_eval(const float *sp, CharBody *out) {
     float fw = 1.0f + 0.08f * P(face_width) + 0.05f * P(fat_face) + 0.04f * child;
     float jw = 1.0f + 0.12f * P(jaw_width) + 0.10f * masc - 0.07f * fem - 0.06f * child + 0.05f * P(fat_face);
     float cw = 1.0f + 0.25f * P(chin_width) + 0.15f * masc - 0.10f * fem;
-    ellipsoid(b, J_HEAD, G_HEAD, HP(0, 0.011f, -0.010f), kly_v3(0.075f * hs * (1.0f + 0.04f * P(face_width)), 0.094f * hs, 0.100f * hs),
+    ellipsoid(b, J_HEAD, G_HEAD, HP(0, 0.011f, -0.010f), kly_v3(0.072f * hs * (1.0f + 0.04f * P(face_width)), 0.094f * hs, 0.100f * hs),
               0.03f);
     ellipsoid(b, J_HEAD, G_HEAD, HP(0, -0.056f * fl, 0.030f), kly_v3(0.054f * fw * hs, 0.057f * fl * hs, 0.064f * hs), 0.05f);
     ellipsoid(b, J_HEAD, G_HEAD, HP(0, -0.087f * fl, 0.026f),
@@ -502,7 +547,7 @@ void body_eval(const float *sp, CharBody *out) {
               0.022f);
     /* the temples: a gentle hollow behind the brow's outer end */
     first = b->prim_count;
-    ellipsoid(b, J_HEAD, G_HEAD, HP(0.077f, 0.017f, 0.048f), kly_v3(0.011f * hs, 0.024f * hs, 0.022f * hs), 0.024f);
+    ellipsoid(b, J_HEAD, G_HEAD, HP(0.074f, 0.017f, 0.048f), kly_v3(0.011f * hs, 0.024f * hs, 0.022f * hs), 0.024f);
     b->prims[b->prim_count - 1].op = 1;
     mirror_prims(b, first);
     /* eyelids: the orbit is recessed, then the skin around each eyeball
@@ -684,8 +729,17 @@ void body_eval(const float *sp, CharBody *out) {
         kly_v3(0, 0, 1), kly_v3(0.034f * fs, 0.027f, 0.070f * fs), 0.020f, 0.03f);
     ellipsoid_along(b, J_FOOT_L, G_FOOT_L, kly_v3(an.x + 0.003f, 0.062f, an.z + 0.035f * fs), kly_v3(0, -0.5f, 1.0f),
                     kly_v3(0, 1, 0), kly_v3(0.030f * fs, 0.055f * fs, 0.020f), 0.02f);
-    box(b, J_TOE_L, G_FOOT_L, kly_v3(an.x + 0.010f, 0.022f, an.z + 0.150f * fs), kly_v3(1, 0, 0), kly_v3(0, 1, 0),
-        kly_v3(0, 0, 1), kly_v3(0.036f * fs, 0.017f, 0.038f * fs), 0.015f, 0.035f);
+    /* the ball of the foot, then the toes: five rounded cones from it,
+     * the big toe broad and long, the others shorter and smaller towards
+     * the outside, side by side (they blend where they touch, so the
+     * grooves between them read from above and their tips stand apart) */
+    box(b, J_TOE_L, G_FOOT_L, kly_v3(an.x + 0.010f, 0.022f, an.z + 0.122f * fs), kly_v3(1, 0, 0), kly_v3(0, 1, 0),
+        kly_v3(0, 0, 1), kly_v3(0.036f * fs, 0.017f, 0.022f * fs), 0.015f, 0.035f);
+    for (int ti = 0; ti < CHAR_TOES; ++ti) {
+        KlyVec3 base = kly_v3(an.x + char_toe_x[ti] * fs, char_toe_y[ti] + 0.003f, an.z + 0.128f * fs);
+        KlyVec3 ttip = kly_v3(an.x + char_toe_x[ti] * fs, char_toe_y[ti], an.z + (char_toe_tip[ti] - char_toe_r[ti]) * fs);
+        cone(b, J_TOE_L, G_FOOT_L, base, ttip, 1.1f * char_toe_r[ti] * fs, 0.95f * char_toe_r[ti] * fs, 0.006f);
+    }
     mirror_prims(b, first); /* arm, hand and leg */
 
     /* ---- posture ---- */

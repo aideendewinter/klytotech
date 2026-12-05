@@ -200,32 +200,106 @@ static void lod_quad(CharPart *out, U32Vec *t, uint32_t first, const int32_t *id
     }
 }
 
-static void lod_block(CharPart *out, U32Vec *t, uint32_t first, const int32_t *idx, const uint8_t *cell, const KlyVec3 *outw, int nx,
-                      int ny, int x, int y, int size) {
+/* Which block each cell is drawn in at a level (the block's size, 0 for
+ * a cell not drawn): full aligned blocks of `size` as one, the others
+ * split in four down to the cells. */
+static void lod_sizes(const uint8_t *cell, int nx, int ny, int x, int y, int size, uint8_t *bs) {
     if (x >= nx - 1 || y >= ny - 1) return;
     if (size == 1) {
-        if (cell[y * nx + x]) lod_quad(out, t, first, idx, outw, nx, x, y, x + 1, y + 1);
+        bs[y * nx + x] = cell[y * nx + x] ? 1 : 0;
         return;
     }
     if (x + size <= nx - 1 && y + size <= ny - 1 && lod_block_full(cell, nx, x, y, size)) {
-        lod_quad(out, t, first, idx, outw, nx, x, y, x + size, y + size);
+        for (int cy = y; cy < y + size; ++cy)
+            for (int cx = x; cx < x + size; ++cx) bs[cy * nx + cx] = (uint8_t)size;
         return;
     }
     int h = size / 2;
-    for (int k = 0; k < 4; ++k) lod_block(out, t, first, idx, cell, outw, nx, ny, x + (k & 1) * h, y + (k >> 1) * h, h);
+    for (int k = 0; k < 4; ++k) lod_sizes(cell, nx, ny, x + (k & 1) * h, y + (k >> 1) * h, h, bs);
+}
+
+/* The size of the block cell (x, y) is drawn in (0: none or off the grid). */
+static int lod_size_at(const uint8_t *bs, int nx, int ny, int x, int y) {
+    if (x < 0 || y < 0 || x >= nx - 1 || y >= ny - 1) return 0;
+    return bs[y * nx + x];
+}
+
+/* A block drawn whole: one quad, unless a neighbour across one of its
+ * sides is drawn finer, whose nodes along that side the block then takes
+ * too (a fan from its middle node), so the two meet without a T-junction
+ * (a crack). */
+static void lod_emit(CharPart *out, U32Vec *t, uint32_t first, const int32_t *idx, const uint8_t *bs, const KlyVec3 *outw, int nx, int ny,
+                     int x, int y, int size) {
+    /* the perimeter, counter-clockwise in the grid: (x, y) -> (x+s, y) -> (x+s, y+s) -> (x, y+s) */
+    int px[64], py[64], np = 0;
+    bool extra = false;
+    for (int side = 0; side < 4; ++side)
+        for (int k = 0; k < size; ++k) {
+            int ax, ay, ox, oy; /* the node, the cell outside the step from it */
+            if (side == 0) ax = x + k, ay = y, ox = x + k, oy = y - 1;
+            else if (side == 1) ax = x + size, ay = y + k, ox = x + size, oy = y + k;
+            else if (side == 2) ax = x + size - k, ay = y + size, ox = x + size - k - 1, oy = y + size;
+            else ax = x, ay = y + size - k, ox = x - 1, oy = y + size - k - 1;
+            bool keep = k == 0;
+            if (!keep) {
+                /* a corner of the neighbouring block on either side of the node */
+                int ox0 = ox, oy0 = oy, ox1 = ox, oy1 = oy;
+                if (side == 0) ox0 = ox - 1;
+                else if (side == 1) oy0 = oy - 1;
+                else if (side == 2) ox0 = ox + 1;
+                else oy0 = oy + 1;
+                int s0 = lod_size_at(bs, nx, ny, ox0, oy0), s1 = lod_size_at(bs, nx, ny, ox1, oy1);
+                int along = side == 0 || side == 2 ? ax : ay;
+                keep = (s0 > 0 && s0 < size && along % s0 == 0) || (s1 > 0 && s1 < size && along % s1 == 0);
+            }
+            if (keep) {
+                px[np] = ax, py[np] = ay, np++;
+                if (k) extra = true;
+            }
+        }
+    if (!extra) {
+        lod_quad(out, t, first, idx, outw, nx, x, y, x + size, y + size);
+        return;
+    }
+    const KlyVec3 *P = out->p.data;
+    int mid = (y + size / 2) * nx + (x + size / 2);
+    uint32_t c = first + (uint32_t)idx[mid];
+    /* (the fan's facing from its first triangle against the block's outward direction) */
+    uint32_t a0 = first + (uint32_t)idx[py[0] * nx + px[0]], b0 = first + (uint32_t)idx[py[1] * nx + px[1]];
+    KlyVec3 fn = kly_v3_cross(kly_v3_sub(P[a0], P[c]), kly_v3_sub(P[b0], P[c]));
+    bool flip = kly_v3_dot(fn, outw[mid]) < 0;
+    for (int i = 0; i < np; ++i) {
+        int j = (i + 1) % np;
+        uint32_t a = first + (uint32_t)idx[py[i] * nx + px[i]], b = first + (uint32_t)idx[py[j] * nx + px[j]];
+        kly_vec_push(t, c);
+        kly_vec_push(t, flip ? b : a);
+        kly_vec_push(t, flip ? a : b);
+    }
 }
 
 /* A grid surface's coarser triangles (out->tri_lod): its full blocks of
  * cells as single quads (2 by 2 at level 1, 4 by 4 at level 2, the edges'
- * partial blocks finer, down to the cells), over the same vertices (idx:
- * each node's vertex from `first`, cell: the cells drawn, outw: each
- * node's outward direction). */
+ * partial blocks finer, down to the cells; a block next to finer ones
+ * takes their nodes along its side, so no T-junctions crack the
+ * surface), over the same vertices (idx: each node's vertex from
+ * `first`, cell: the cells drawn, outw: each node's outward direction). */
 void grid_lod_tris(CharPart *out, uint32_t first, const int32_t *idx, const uint8_t *cell, const KlyVec3 *outw, int nx, int ny) {
+    uint8_t *bs = kly_calloc((size_t)nx * ny, 1);
     for (int l = 0; l < 2; ++l) {
         int size = l ? 4 : 2;
+        memset(bs, 0, (size_t)nx * ny);
         for (int y = 0; y < ny - 1; y += size)
-            for (int x = 0; x < nx - 1; x += size) lod_block(out, &out->tri_lod[l], first, idx, cell, outw, nx, ny, x, y, size);
+            for (int x = 0; x < nx - 1; x += size) lod_sizes(cell, nx, ny, x, y, size, bs);
+        /* each block once, from its first cell */
+        for (int y = 0; y < ny - 1; ++y)
+            for (int x = 0; x < nx - 1; ++x) {
+                int s = bs[y * nx + x];
+                if (!s || x % s || y % s) continue;
+                if (s == 1) lod_quad(out, &out->tri_lod[l], first, idx, outw, nx, x, y, x + 1, y + 1);
+                else lod_emit(out, &out->tri_lod[l], first, idx, bs, outw, nx, ny, x, y, s);
+            }
     }
+    kly_free(bs);
 }
 
 /* ---- the scalp: rays from inside the head over a disc of directions ---- */

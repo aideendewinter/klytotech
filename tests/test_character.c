@@ -286,6 +286,54 @@ KLY_TEST(character_skin_tone_is_perceptually_even) {
 
 /* ---- base generation ---- */
 
+/* The toes are modelled: across the front of each foot the template's
+ * outline (its farthest reach forward, in 2 mm bands across) has five
+ * peaks, one per toe, with clefts between them; and each nostril is an
+ * opening, the analytic pocket's faces under the nose. */
+KLY_TEST(character_base_models_toes_and_nostrils) {
+    const CharBase *b = (const CharBase *)shared_base();
+    KLY_REQUIRE(b != NULL);
+    for (int side = 0; side < 2; ++side) {
+        int part = side ? G_FOOT_R : G_FOOT_L;
+        KlyVec3 toe = b->body0.joint[side ? J_TOE_R : J_TOE_L];
+        enum { NB = 60 };
+        float reach[NB];
+        for (int i = 0; i < NB; ++i) reach[i] = -1e9f;
+        for (uint32_t f = 0; f < b->nf; ++f) {
+            if (b->ftag[f].part != part) continue;
+            for (int k = 0; k < 4; ++k) {
+                KlyVec3 p = b->v0[b->quads[4 * f + k]];
+                if (p.y > toe.y + 0.03f) continue;
+                int bin = (int)floorf((p.x - toe.x) / 0.002f) + NB / 2;
+                if (bin >= 0 && bin < NB) reach[bin] = fmaxf(reach[bin], p.z);
+            }
+        }
+        /* peaks: a band ahead of every band within 5 mm either side, and
+         * 3 mm ahead of the lowest band between it and the next peak */
+        int peaks = 0, last = -1;
+        for (int i = 0; i < NB; ++i) {
+            if (reach[i] < -1e8f) continue;
+            bool top = true;
+            for (int d = -2; d <= 2 && top; ++d)
+                if (d && i + d >= 0 && i + d < NB && reach[i + d] > reach[i]) top = false;
+            if (!top) continue;
+            if (last >= 0) {
+                float cleft = 1e9f;
+                for (int j = last; j <= i; ++j)
+                    if (reach[j] > -1e8f) cleft = fminf(cleft, reach[j]);
+                if (fminf(reach[i], reach[last]) - cleft < 0.003f) continue;
+            }
+            peaks++, last = i;
+        }
+        fprintf(stderr, "    note: %s foot: %d toes across its front\n", side ? "right" : "left", peaks);
+        KLY_EXPECT_EQ_INT(peaks, 5);
+    }
+    uint32_t nostril = 0;
+    for (uint32_t f = 0; f < b->nf; ++f) nostril += (b->ftag[f].flags & FL_NOSTRIL) != 0;
+    fprintf(stderr, "    note: nostrils: %u faces of pocket\n", nostril);
+    KLY_EXPECT(nostril >= 2u * 5u);
+}
+
 KLY_TEST(character_base_topology_and_skeleton) {
     const CharBase *b = (const CharBase *)shared_base();
     KLY_REQUIRE(b != NULL);
@@ -293,7 +341,9 @@ KLY_TEST(character_base_topology_and_skeleton) {
     kly_char_base_info((const KlyCharBase *)b, &info);
     fprintf(stderr, "    note: template %u vertices, %u quads (%u triangles), %u targets + %u anatomy\n", info.vertex_count,
             info.face_count, info.triangle_count, info.target_count, info.anatomy_target_count);
-    KLY_EXPECT(info.triangle_count >= 10000 && info.triangle_count <= 28000);
+    /* (the budget: 36,000, raised from 28,000 for the modelled toes and
+     * nostrils) */
+    KLY_EXPECT(info.triangle_count >= 10000 && info.triangle_count <= 36000);
     dump_obj("template", b->v0, b->nv, b->quads, b->nf);
     /* closed, consistently oriented 2-manifold */
     PolyMesh pm;

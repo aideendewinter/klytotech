@@ -318,14 +318,60 @@ static void build_leg(Cage *cg, int side, const uint32_t *base) {
     int fm = (front + 7) % 8, fq = (front + 1) % 8;
     uint32_t base6[6] = { L[6][fm], L[6][front], L[6][fq], H[fq], H[front], H[fm] };
     KlyVec3 toe = b->joint[J_TOE_L + o], tip = b->land[side ? L_TOETIP_R : L_TOETIP_L];
-    Tube ft = { .nrings = 3, .mask = mask, .part = fp, .band0 = 1, .even = 0.0f, .tmax = 0.08f };
+    Tube ft = { .nrings = 2, .mask = mask, .part = fp, .band0 = 1, .even = 0.0f, .tmax = 0.08f };
     ft.c[0] = kly_v3_lerp(kly_v3(an.x, 0.036f, an.z), toe, 0.50f);
     ft.c[1] = kly_v3_lerp(kly_v3(an.x, 0.028f, an.z), toe, 0.95f);
-    ft.c[2] = kly_v3_add(kly_v3_lerp(toe, tip, 0.78f), kly_v3(0, -0.002f, 0));
-    for (int k = 0; k < 3; ++k) ft.axis[k] = kly_v3(0, 0, 1);
-    uint32_t F[3][MAXR];
+    for (int k = 0; k < 2; ++k) ft.axis[k] = kly_v3(0, 0, 1);
+    uint32_t F[2][MAXR];
     tube(cg, base6, 6, &ft, F);
-    cap(cg, F[2], 6, fp, 4, 0);
+    /* the ball of the foot: a ring of twelve round the toes' roots (six
+     * over them, six under), from the side F[1][0] is on across to the
+     * other and back under, as the knuckles' ring the fingers grow from */
+    float fs = (tip.z - an.z) / 0.195f;
+    float sx = side ? -1.0f : 1.0f;
+    float zb = an.z + 0.128f * fs;
+    float side0 = (vp(cg, F[1][0]).x - an.x) * sx; /* > 0: F[1][0] is outside */
+    /* toe slots across the foot, outside to inside or the reverse, as F[1][0] lies */
+    float edge[CHAR_TOES + 1];
+    for (int e0 = 0; e0 <= CHAR_TOES; ++e0) {
+        /* the slots' borders: halfway between neighbouring toes, the ends a radius out */
+        if (e0 == 0) edge[e0] = char_toe_x[0] - char_toe_r[0];
+        else if (e0 == CHAR_TOES) edge[e0] = char_toe_x[CHAR_TOES - 1] + char_toe_r[CHAR_TOES - 1];
+        else edge[e0] = 0.5f * (char_toe_x[e0 - 1] + char_toe_x[e0]);
+    }
+    uint32_t T[2 * (CHAR_TOES + 1)];
+    for (int i = 0; i <= CHAR_TOES; ++i) {
+        /* i runs from F[1][0]'s side across */
+        int e = side0 > 0 ? CHAR_TOES - i : i;
+        float x = (an.x * sx + edge[e] * fs) * sx;
+        float ex = e == 0 ? -0.6f : e == CHAR_TOES ? 0.6f : 0.0f; /* the ends turn round the sides */
+        KlyVec3 c0 = kly_v3(x - ex * 0.004f * sx, 0.015f, zb);
+        KlyVec3 up = kly_v3_norm(kly_v3(ex * sx, 1.0f, 0)), dn = kly_v3_norm(kly_v3(ex * sx, -1.0f, 0));
+        T[i] = vtx(cg, surf(cg, c0, up, mask, 0.05f), false);
+        T[2 * (CHAR_TOES + 1) - 1 - i] = vtx(cg, surf(cg, c0, dn, mask, 0.05f), false);
+    }
+    /* F[1] is top, top, top, under, under, under from its first corner:
+     * six to twelve */
+    bridge(cg, F[1], 6, T, 2 * (CHAR_TOES + 1), fp, 3, 0);
+    /* each toe a short tube of four from its slot to a round tip */
+    for (int ti = 0; ti < CHAR_TOES; ++ti) {
+        int i = side0 > 0 ? CHAR_TOES - 1 - ti : ti; /* its slot's first index across */
+        const int n2 = 2 * (CHAR_TOES + 1);
+        uint32_t tb[4] = { T[i], T[i + 1], T[n2 - 2 - i], T[n2 - 1 - i] };
+        float r = char_toe_r[ti] * fs;
+        KlyVec3 tbase = kly_v3(an.x * sx + char_toe_x[ti] * fs, char_toe_y[ti] + 0.003f, an.z + 0.128f * fs);
+        tbase.x *= sx;
+        KlyVec3 tp = kly_v3(tbase.x, char_toe_y[ti], an.z + (char_toe_tip[ti] - char_toe_r[ti]) * fs);
+        Tube tt = { .nrings = 3, .mask = mask, .part = fp, .band0 = 4, .even = 0.8f, .tmax = 0.03f };
+        tt.c[0] = kly_v3_lerp(tbase, tp, 0.35f);
+        tt.c[1] = kly_v3_lerp(tbase, tp, 0.80f);
+        tt.c[2] = kly_v3_add(tp, kly_v3(0, 0, 0.75f * r));
+        for (int k = 0; k < 3; ++k) tt.axis[k] = kly_v3_norm(kly_v3_sub(tp, tbase));
+        uint32_t TR[3][MAXR];
+        tube(cg, tb, 4, &tt, TR);
+        /* the last ring close to the end: the cap is the toe's round tip */
+        cap(cg, TR[2], 4, fp, 7, 0);
+    }
 }
 
 /* ---- face insets ---- */
@@ -415,7 +461,7 @@ static void build_eye(Cage *cg, int side, const uint32_t *outer) {
         /* the orbit's skin round the lids (the brow's underside above, the
          * cheek below), then the lid itself, crease to margin */
         uint32_t q0[4] = { outer[i], outer[i1], fold[i1], fold[i] };
-        face(cg, q0, 4, G_HEAD, 0, 0);
+        face(cg, q0, 4, G_HEAD, 6, 0);
         uint32_t q[4] = { fold[i], fold[i1], rim[i1], rim[i] };
         face(cg, q, 4, G_HEAD, 0, upper ? FL_LID_UPPER : FL_LID_LOWER);
     }
@@ -449,7 +495,10 @@ static void build_mouth(Cage *cg, const uint32_t *outer) {
         W[i] = vtx(cg, surf(cg, kly_v3(x * (corner ? 1.12f : 1.0f), y0 + yw[i], m.z - 0.05f), kly_v3(0, 0, 1), mask, 0.1f), false);
         V[i] = vtx(cg, surf(cg, kly_v3(x * (corner ? 0.97f : 0.92f), y0 + yv[i], m.z - 0.05f), kly_v3(0, 0, 1), mask, 0.1f), false);
         float zc = corner ? ml.z - 0.002f : m.z - 0.003f;
-        float yc = corner ? 0 : (i > 5 ? 0.0004f : -0.0004f); /* nearly closed at rest */
+        /* the lips all but meet at rest (half a millimetre apart, so the
+         * lines never cross under the lip shapes, the seam too thin to
+         * show the teeth behind it as a dark line) */
+        float yc = corner ? 0 : (i > 5 ? 0.00025f : -0.00025f);
         C[i] = vtx(cg, kly_v3(x * (corner ? 0.94f : 0.9f), y0 + yc, zc), true);
         B[i] = vtx(cg, kly_v3(x * 0.85f, m.y + yb[i], m.z - 0.022f), true);
     }
@@ -467,6 +516,42 @@ static void build_mouth(Cage *cg, const uint32_t *outer) {
         face(cg, q2, 4, G_HEAD, 0, (uint16_t)(FL_MOUTH_IN | lf));
     }
     cap(cg, B, MOUTH_N, G_HEAD, 0, FL_MOUTH_IN);
+}
+
+/* A nostril: an opening on the nose's underside, an oval angled in
+ * towards the tip, inset into the head's quad under the nose (outer:
+ * its corners, the lower ring's first) as a pocket up into the nose,
+ * placed from the nose's tip (the opening's rim is fitted to the field,
+ * the pocket analytic). */
+static void build_nostril(Cage *cg, int side, const uint32_t *outer) {
+    const CharBody *b = cg->b;
+    float sx = side ? -1.0f : 1.0f, s = b->eye_radius / 0.0135f;
+    KlyVec3 tip = b->land[L_NOSE_TIP];
+    KlyVec3 c = kly_v3_add(tip, kly_v3(sx * 0.0058f * s, -0.0050f * s, -0.0105f * s));
+    KlyVec3 a = kly_v3_norm(kly_v3(-0.35f * sx, 0, 1)), w = kly_v3_norm(kly_v3(sx, 0, 0.35f));
+    uint32_t rim[4], deep[4];
+    for (int i = 0; i < 4; ++i) {
+        /* the rim's point on the oval in the corner's direction from its
+         * middle (so the rim keeps the corners' order) */
+        KlyVec3 o = kly_v3_sub(vp(cg, outer[i]), c);
+        float phi = cm_atan2(kly_v3_dot(o, w) / 0.0022f, kly_v3_dot(o, a) / 0.0042f);
+        KlyVec3 q = kly_v3_add(c, kly_v3_add(kly_v3_scale(a, cm_cos(phi) * 0.0042f * s), kly_v3_scale(w, cm_sin(phi) * 0.0022f * s)));
+        /* down from inside the nose onto its underside */
+        KlyVec3 from = kly_v3_add(q, kly_v3(0, 0.006f * s, 0)), hit = q;
+        if (body_sdf(b, from, GB(G_NOSE) | GB(G_HEAD)) < 0) body_ray(b, from, kly_v3(0, -1, 0), GB(G_NOSE) | GB(G_HEAD), 0.02f, &hit);
+        rim[i] = vtx(cg, hit, false);
+        /* the pocket: narrower, up into the nose */
+        KlyVec3 d = kly_v3_add(kly_v3_lerp(c, hit, 0.45f), kly_v3(0, 0.0060f * s, 0));
+        deep[i] = vtx(cg, d, true);
+    }
+    for (int i = 0; i < 4; ++i) {
+        int i1 = (i + 1) % 4;
+        uint32_t q0[4] = { outer[i], outer[i1], rim[i1], rim[i] };
+        face(cg, q0, 4, G_HEAD, 6, 0);
+        uint32_t q1[4] = { rim[i], rim[i1], deep[i1], deep[i] };
+        face(cg, q1, 4, G_HEAD, 6, FL_NOSTRIL);
+    }
+    cap(cg, deep, 4, G_HEAD, 6, FL_NOSTRIL);
 }
 
 /* ---- orientation ---- */
@@ -639,7 +724,8 @@ void cage_build(const CharBody *b, CageOut *out) {
             bool mouth = (k == 2 || k == 3) && (j >= 14 || j <= 1);
             bool eyeL = (k == 7 || k == 8) && (j == 1 || j == 2);
             bool eyeR = (k == 7 || k == 8) && (j == 13 || j == 14);
-            if (mouth || eyeL || eyeR) continue;
+            bool nostril = k == 5 && (j == 0 || j == 15);
+            if (mouth || eyeL || eyeR || nostril) continue;
             uint32_t q[4] = { H[k][j], H[k][(j + 1) % HN], H[k + 1][(j + 1) % HN], H[k + 1][j] };
             face(c, q, 4, G_HEAD, (uint8_t)(k + 1), 0);
         }
@@ -650,6 +736,9 @@ void cage_build(const CharBody *b, CageOut *out) {
     uint32_t eR[8] = { H[7][15], H[7][14], H[7][13], H[8][13], H[9][13], H[9][14], H[9][15], H[8][15] };
     build_eye(c, 0, eL);
     build_eye(c, 1, eR);
+    uint32_t nL[4] = { H[5][0], H[5][1], H[6][1], H[6][0] }, nR[4] = { H[5][15], H[5][0], H[6][0], H[6][15] };
+    build_nostril(c, 0, nL);
+    build_nostril(c, 1, nR);
     /* crown: 16 -> 8 -> cap */
     uint32_t top[8];
     for (int j = 0; j < 8; ++j) {

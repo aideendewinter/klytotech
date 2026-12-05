@@ -60,30 +60,47 @@ enum {
     /* twist bones (appended: the joints above keep their indices), driven
      * by the secondary motion from the limb's twist (char_correct.c) */
     J_ARM_TWIST_L, J_FOREARM_TWIST_L, J_ARM_TWIST_R, J_FOREARM_TWIST_R, J_UPLEG_TWIST_L, J_UPLEG_TWIST_R,
+    /* the forearm's elbow end (its own twist against the upper arm undone) */
+    J_ELBOW_TWIST_L, J_ELBOW_TWIST_R,
     J_COUNT
 };
 #define J_TWIST_FIRST J_ARM_TWIST_L
 #define J_IS_TWIST(j) ((j) >= J_TWIST_FIRST && (j) < J_COUNT)
 #define J_SIDE_OFFSET (J_SHOULDER_R - J_SHOULDER_L) /* left arm joint + this = right */
 #define J_LEG_OFFSET (J_UPLEG_R - J_UPLEG_L)
-/* The joint bend pose correctives (kly_char_joint_bend_name: elbow, knee,
- * shoulder (the arm raised to the side), hip, the shoulder with the arm
- * raised forward, the armpit's hollow, left then right): the bone that turns (root, with every
- * bone below it), the bone it turns against (frame), the limb's axis
- * (a -> j -> e: joints; a < 0 for the shoulder and hip, whose axis is the
- * limb alone), the direction the bend takes the bone towards at rest
- * (bake space, +Z front) and the region's radius (metres at 1.72 m). The
- * hinge is char_bend_hinge(rest j, rest e). */
+/* The joint bend pose correctives (kly_char_joint_bend_name), left then
+ * right. Each direction a joint bends in (the elbow, the knee, the arm
+ * raised to the side, forward and back, the thigh forward and out to the
+ * side) is sampled by one or more correctives, each made at its own bend
+ * (`angle`): the secondary motion weights the two either side of the
+ * pose's bend by where it lies between them (char_bend_weight), so a
+ * bend between samples blends two exact shapes, and each sample is exact
+ * at its own bend. The armpit's hollow and the clavicle's rise are one
+ * each. A corrective names the bone that turns (root, with every bone
+ * below it), the bone it turns against (frame), the limb's axis (a -> j
+ * -> e: joints; a < 0 for the shoulder and hip, whose axis is the limb
+ * alone, unless `torso`: the hip's axis continues up from the joint, so
+ * the buttock and the groin bend with it), the direction the bend takes
+ * the bone towards at rest (bake space, +Z front) and the region's radius
+ * (metres at 1.72 m). The hinge is char_bend_hinge(rest j, rest e). */
+enum { CB_TUBE, CB_AXILLA, CB_CLAVICLE };
 typedef struct CharBend {
     int8_t root, frame, a, j, e;
     KlyVec3 toward;
     float radius;
     bool keep_torso; /* the push restores only the limb's share of the skin (not the torso's round the joint) */
+    bool torso;      /* the hip: the torso's side of the joint too (the axis continues upwards) */
+    uint8_t kind;    /* CB_* */
+    float angle;     /* the bend it is made at (radians, weight 1) */
+    float lo, hi;    /* the direction's previous and next samples (lo 0 for the first, hi = angle for the last) */
+    float fade;      /* past the last sample: the weight fades out by this bend (0: stays 1) */
 } CharBend;
-#define CHAR_BEND_SIDE 6 /* bends per side */
-#define CHAR_BEND_AXILLA 5 /* the armpit's hollow (driven by the arm's elevation, char_axilla_weight) */
+#define CHAR_BEND_SIDE 18 /* bends per side */
+#define CHAR_BEND_AXILLA 14 /* the armpit's hollow (driven by the arm's elevation, char_axilla_weight) */
+#define CHAR_BEND_CLAVICLE 17 /* the clavicle's rise (the shoulder rhythm's volume) */
 #define CHAR_BEND_COUNT (2 * CHAR_BEND_SIDE)
-#define CHAR_BEND_ANGLE (0.5f * KLY_PI) /* the bend each corrective is made at (weight 1) */
+/* A corrective's weight at bend `ang` of its direction. */
+float char_bend_weight(const CharBend *bd, float ang);
 void char_bend(uint32_t i, CharBend *out);
 /* The clavicle's rise (radians) for an arm at elevation e (radians from
  * hanging, in its spine's frame): the secondary motion's shoulder rhythm. */
@@ -147,7 +164,7 @@ typedef struct Prim {
     float br; /* bounding sphere */
 } Prim;
 
-#define BODY_MAX_PRIMS 160
+#define BODY_MAX_PRIMS 192
 
 typedef struct CharBody {
     KlyVec3 joint[J_COUNT];
@@ -159,6 +176,10 @@ typedef struct CharBody {
 } CharBody;
 
 void body_eval(const float *sp, CharBody *out);
+/* The toes (the left foot's, the big toe first): x from the ankle,
+ * height, tip along the foot from the ankle and radius, at foot size 1. */
+#define CHAR_TOES 5
+extern const float char_toe_x[CHAR_TOES], char_toe_y[CHAR_TOES], char_toe_tip[CHAR_TOES], char_toe_r[CHAR_TOES];
 void body_default_params(float *sp);
 float body_sdf(const CharBody *b, KlyVec3 p, uint32_t mask);
 float char_prim_sdf(const Prim *pr, KlyVec3 p);
@@ -178,10 +199,11 @@ enum {
     FL_LIP_UPPER = 1u << 4, FL_LIP_LOWER = 1u << 5, FL_SIDE_R = 1u << 6, FL_SOLE = 1u << 7, FL_PALM = 1u << 8,
     FL_SCALP = 1u << 9, FL_EYE_RIM = 1u << 10, FL_LIP_INNER = 1u << 11,
     FL_VERMILION = 1u << 12, /* the lips' red (from the border, the lip line, to the line where they meet) */
+    FL_NOSTRIL = 1u << 13,   /* inside a nostril (placed from the nose's tip) */
 };
 /* Faces whose vertices are placed analytically (never projected). */
 enum {
-    FL_ANALYTIC = FL_EYE_SOCKET | FL_MOUTH_IN | FL_LIP_INNER,
+    FL_ANALYTIC = FL_EYE_SOCKET | FL_MOUTH_IN | FL_LIP_INNER | FL_NOSTRIL,
 };
 
 typedef struct FaceTag {
@@ -645,17 +667,25 @@ typedef struct HairRig {
     KlyVec(HairLock) locks;
     float radius;                /* strand thickness against the colliders */
     /* shell styles (short, curly, coily, bun): the cap's outer layer is
-     * skinned to short guides (a spring shell), a bun to its own guide */
+     * skinned to short guides (a spring shell); a bun, afro puffs and
+     * bantu knots each to a guide of its own */
     bool shell;
     float shell_depth;           /* template metres: the cap's thickness the guides take fully */
-    int32_t bun;                 /* guide of the bun, -1 none */
-    KlyVec3 bun_c;               /* template */
-    float bun_r;
+    int32_t bun;                 /* the first knot's guide, -1 none (a bun: its only one) */
+    int knots;
+    int32_t knot_g[12];          /* each knot's guide */
+    KlyVec3 knot_c[12];          /* template: its middle */
+    KlyVec3 knot_root[12], knot_n[12]; /* where it leaves the scalp, and the way out */
+    float knot_r;                /* its reach (vertices within 1.35 of it ride its guide) */
+    bool knot_fade;              /* a knot's base stays on the head (puffs, knots: not a bun) */
     float stiffness;             /* the guides' pull to their style per step (0 = the runtime's) */
 } HairRig;
 /* Skins a hair cap (attach_hair's part, template positions `tp`) to the
  * rig's shell guides and bun (joints from first_joint). */
 void hair_shell_skin(const HairRig *rig, const KlyVec3 *tp, const CharBind *bind, uint32_t first_joint, CharPart *part);
+/* A beard's mass under the chin onto the neck and upper chest (template
+ * positions `tp`), not the jaw. */
+void beard_hang_skin(const CharBody *bd, const KlyVec3 *tp, CharPart *part);
 typedef struct HairJoint {
     KlyVec3 pos, tail;
     int32_t parent;
@@ -868,6 +898,10 @@ void paint_coarse_free(PaintCoarse *pc);
 /* False where no coarse sample on the texel's chart is near (evaluate the
  * fields there directly). */
 bool paint_coarse_sample(const PaintCoarse *pc, uint32_t x, uint32_t y, uint8_t chart, float *out);
+/* The same, false too where any of the four coarse samples is off the
+ * texel's chart (whole): where two charts meet on the body, both sides
+ * then evaluate the fields themselves and agree. */
+bool paint_coarse_sample_ex(const PaintCoarse *pc, uint32_t x, uint32_t y, uint8_t chart, bool whole, float *out);
 
 /* Skin: colour (painterly, warm and cool zones, every skin feature), a
  * normal map (pores, creases, lip lines, nails) and ORM (oilier lips,
