@@ -425,3 +425,40 @@ KLY_TEST(editor_char_skeletal_drag_rebakes_interactively) {
     kly_char_fini(&c);
     edt_fini(&t);
 }
+
+/* A .kchar asset open on its own previews in the Character panel, and an
+ * entity with only a KlyCharacterAsset shows that character in the
+ * viewport (the game fills its KlyCharacter from the asset). */
+KLY_TEST(editor_char_asset_preview_and_asset_entities) {
+    EdT t;
+    edt_init(&t, "char_asset", 1400, 900, true);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Chars", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    install_base(kly_editor_project_root(t.ed));
+    kly_editor_assets_wait(t.ed);
+    KlyEditor *ed = t.ed;
+    uint64_t guid = kly_editor_new_character(ed, "ada");
+    KLY_REQUIRE(guid);
+    KLY_REQUIRE(kly_editor_show_panel(ed, "Character", true));
+    edt_frames(&t, 4);
+    KLY_EXPECT(kly_editor_ui_find(ed, "Character preview", NULL));
+    if (ed->gpu && ed_gpu_scene(ed->gpu)) {
+        EdSceneGpuStats gs = ed_scene_gpu_stats(ed_gpu_scene(ed->gpu));
+        KLY_EXPECT(gs.panel_shared || gs.panel_skinned >= 1);
+    }
+    KLY_REQUIRE(kly_editor_character_open(ed, 0)); /* closed */
+    KlyEcs *ecs = kly_editor_ecs(ed);
+    KlyEntity e = kly_editor_create_entity(ed, "Ada", kly_v3(4, 0, 4));
+    KLY_REQUIRE(e);
+    kly_set(ecs, e, KlyCharacterAsset, { .asset = guid });
+    KLY_EXPECT(!kly_has(ecs, e, KlyCharacter));
+    ed->vp.cam.pos = kly_v3(4, 1.0f, 7.2f);
+    ed->vp.cam.yaw = 0;
+    ed->vp.cam.pitch = 0;
+    edt_frames(&t, 3);
+    KLY_EXPECT(ed_char_view_bake(ed, e, NULL, NULL, NULL) != NULL);
+    bool skinned = false;
+    kly_vec_foreach(EdSceneSkin, s, &ed->scene.skins) skinned = skinned || s->mat_count;
+    KLY_EXPECT(skinned);
+    KLY_EXPECT(!kly_has(ecs, e, KlyCharacter)); /* the asset stays the source */
+    edt_fini(&t);
+}

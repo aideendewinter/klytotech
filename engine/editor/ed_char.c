@@ -43,6 +43,14 @@
 #define PREVIEW_W 220
 #define PREVIEW_H 360
 
+/* A .kchar asset as KlyCharacterAsset entities without a KlyCharacter of
+ * their own show it (the game fills one in from the asset). */
+typedef struct EdCharAssetDesc {
+    uint64_t guid, gen; /* the asset; the asset generation it was read at (+1) */
+    bool ok;
+    KlyCharacter ch;
+} EdCharAssetDesc;
+
 /* A character entity's viewport bake. */
 typedef struct EdCharView {
     KlyEntity e;
@@ -83,6 +91,7 @@ typedef struct EdCharView {
 struct EdChar {
     KlyCharBase *base;
     KlyVec(EdCharView *) views;
+    KlyVec(EdCharAssetDesc) asset_chars; /* .kchar assets entities name (KlyCharacterAsset) */
     bool base_failed;
     KlyCharBaker *baker;
     uint64_t baked_hash, baked_frame;
@@ -121,6 +130,8 @@ void ed_char_free(KlyEditor *ed) {
         kly_free(*vp);
     }
     kly_vec_free(&c->views);
+    kly_vec_foreach(EdCharAssetDesc, a, &c->asset_chars) kly_char_fini(&a->ch);
+    kly_vec_free(&c->asset_chars);
     kly_vec_free(&c->pscene.zones);
     kly_vec_free(&c->pscene.skins);
     kly_vec_free(&c->pscene.skin_matrices);
@@ -349,12 +360,43 @@ void ed_char_scene_begin(KlyEditor *ed) {
     c->views.len = n;
 }
 
+/* The description of a .kchar asset (NULL: not one, or unreadable), read
+ * again when the assets change. */
+static const KlyCharacter *asset_char(KlyEditor *ed, EdChar *c, uint64_t guid) {
+    EdCharAssetDesc *a = NULL;
+    kly_vec_foreach(EdCharAssetDesc, it, &c->asset_chars) if (it->guid == guid) a = it;
+    if (!a) {
+        kly_vec_push(&c->asset_chars, ((EdCharAssetDesc){ .guid = guid }));
+        a = &c->asset_chars.data[c->asset_chars.len - 1];
+        kly_char_init(&a->ch);
+    }
+    uint64_t gen = ed_asset_generation(ed) + 1;
+    if (a->gen != gen) {
+        a->gen = gen;
+        a->ok = false;
+        KlyAssetDb *db = ed->project ? kly_editor_assets(ed) : NULL;
+        KlyAssetInfo info;
+        if (db && kly_assets_info(db, guid, &info) && kly_str_eq_c(kly_path_extension(kly_str(info.path)), "kchar")) {
+            char path[700];
+            snprintf(path, sizeof path, "%s/assets/%s", ed->root, info.path);
+            KlyCharGates g = gates_of(ed);
+            kly_char_fini(&a->ch);
+            kly_char_init(&a->ch);
+            a->ok = kly_char_load(&a->ch, path, &g, NULL);
+        }
+    }
+    return a->ok ? &a->ch : NULL;
+}
+
 /* The entity's viewport bake, updated to its description (NULL: no
- * character or no base). */
+ * character or no base): its KlyCharacter, else the .kchar its
+ * KlyCharacterAsset names (what the game gives it). */
 static EdCharView *view_update(KlyEditor *ed, KlyEntity e) {
     const KlyCharacter *ch = kly_get(ed->ecs, e, KlyCharacter);
-    if (!ch) return NULL;
+    const KlyCharacterAsset *ca = ch ? NULL : kly_get(ed->ecs, e, KlyCharacterAsset);
+    if (!ch && !(ca && ca->asset)) return NULL;
     EdChar *c = state_of(ed);
+    if (!ch && !(ch = asset_char(ed, c, ca->asset))) return NULL;
     if (!load_base(ed, c)) return NULL;
     EdCharView *v = NULL;
     kly_vec_foreach(EdCharView *, vp, &c->views) if ((*vp)->e == e) v = *vp;
