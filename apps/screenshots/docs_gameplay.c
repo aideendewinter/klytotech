@@ -250,6 +250,8 @@ static bool replay_reported(const KlyEditor *ed) {
            s == KLY_PLAY_CRASHED || s == KLY_PLAY_STOPPED;
 }
 
+static void cam_at(Ed *e, KlyVec3 eye, KlyVec3 at);
+
 static void shot_replay_verified(Ctx *c) {
     static const Win wins[] = { { "Viewport", 1 }, { "Play", 4 }, { "Console", 2 }, { NULL, 0 } };
     write_layout(c, PLAY_LAYOUT, wins);
@@ -284,10 +286,19 @@ static void shot_replay_verified(Ctx *c) {
     const char *st = kly_editor_play_replay_status(e.ed);
     fprintf(stderr, "gameplay-replay-verified: %s\n", st);
     need(c, strstr(st, "Replay verified") != NULL, "replay verified");
+    /* stopped: Play, Record and Replay show again under the status, and
+     * the viewport the furnished Entrance Hall (the greeter, the crate,
+     * the furniture) from near its door */
+    kly_editor_play_stop(e.ed);
+    for (int i = 0; i < 500 && kly_editor_play_state(e.ed) != KLY_PLAY_STOPPED; ++i) {
+        editor_frames(&e, 1);
+        kly_thread_sleep_ms(20);
+    }
+    st = kly_editor_play_replay_status(e.ed);
+    need(c, strstr(st, "Replay verified") != NULL, "the status kept after stopping");
+    cam_at(&e, kly_v3(16.0f, 2.2f, 18.0f), kly_v3(7.0f, 0.9f, 9.0f));
     editor_frames(&e, 6);
     if (strstr(st, "Replay verified")) editor_capture(c, &e, "gameplay-replay-verified");
-    kly_editor_play_stop(e.ed);
-    editor_frames(&e, 4);
     editor_close(&e);
 }
 

@@ -368,7 +368,12 @@ static void apply_template(KlyEditor *ed, KlyEditorTemplate tpl) {
     rig->distance = fps ? 0.0f : 3.5f;
     rig->target = player;
     kly_get_mut(ecs, player, KlyPlayerStart)->camera = cam; /* re-fetched: adds moved the entity */
-    /* Crates to push around: dynamic boxes resting on the floor. */
+    /* Crates to push around: dynamic boxes resting on the floor, light
+     * and slippery enough that walking into one pushes it: the player's
+     * push is at most 100 N (KlyCharacterDesc.max_strength), the floor's
+     * friction on 8 kg at friction 0.4 (combined with the floor's 0.8:
+     * their geometric mean, 0.57) about 44 N. At 20 kg and 0.6 it was
+     * 136 N, and the crates didn't move. */
     for (int i = 0; i < 3; i++) {
         char nm[32];
         snprintf(nm, sizeof nm, "Crate %d", i + 1);
@@ -376,8 +381,8 @@ static void apply_template(KlyEditor *ed, KlyEditorTemplate tpl) {
         kly_ensure(ecs, c, KlyStaticMesh)->asset = ED_SHAPE_CRATE_GUID;
         KlyRigidBody *rb = kly_ensure(ecs, c, KlyRigidBody);
         rb->motion = KLY_MOTION_DYNAMIC;
-        rb->mass = 20;
-        rb->friction = 0.6f;
+        rb->mass = 8;
+        rb->friction = 0.4f;
         rb->gravity_factor = 1;
         rb->allow_sleeping = true;
         KlyCollider *cc = kly_ensure(ecs, c, KlyCollider);
