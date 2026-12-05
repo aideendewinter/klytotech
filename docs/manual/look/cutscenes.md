@@ -80,7 +80,8 @@ track towards the greeter. The Cameras panel marks that camera
 
 ### Play it
 Press **Play** (F5). The intro runs when the game starts, because the
-director's **Playing** box is ticked in the Inspector.
+director's **Playing** box is ticked in the Inspector (the timeline was
+made with **Play on start** ticked).
 :::
 
 :::shot look-cutscenes-cameras
@@ -168,14 +169,20 @@ where it sits on the track; the timeline will animate it.
 :::steps
 ### Create it
 In the Timeline panel press **+ New**, type `greeting`, tick **With a
-director entity playing it** and press **Create**. The editor makes the
-timeline (5 seconds long), opens it, and adds an entity named `greeting`
-with a director that plays it.
+director entity playing it**, untick **Play on start** and press
+**Create**. The editor makes the timeline (5 seconds long), opens it, and
+adds an entity named `greeting` with a director that plays it.
 
-That director starts with **Playing** ticked, so the scene would run as
-soon as the game starts. Select `greeting` and untick **Playing** in its
-**Director**: the script below starts it instead. Leave **Wrap** at
-**None**, so it stops at the end and hands the camera back.
+With **Play on start** ticked, the director's **Playing** box would be
+ticked and the scene would run as soon as the game starts. Unticked, the
+director waits for a script to start it with `kly_play`, as the one below
+does. Its **Wrap** is **None**, so it stops at the end and hands the
+camera back.
+
+:::shot look-cutscenes-timeline-new
+The Timeline panel's New popup: the name greeting, With a director entity playing it ticked and Play on start unticked, above the Create button
+caption: A new timeline with a director that waits for a script.
+:::
 
 ### Set the length
 With nothing selected in the timeline, the inspector column on the right
@@ -215,7 +222,7 @@ if the clip is shorter than the shot.
 Choose **+ Track > signal**, move the cursor to 1.5 s and press
 **Signal**. In its inspector, name it `greeting_wave`. Tick
 **retroactive** on a signal that must fire even when the player skips
-past it.
+past it. The script below reacts to it.
 
 ### Save
 **File > Save** (Ctrl+S) writes the timeline, the spline and the zone.
@@ -284,7 +291,8 @@ In the Inspector, set **Cutscene Trigger**'s **Director** to the
 Press **Play** (F5) and walk Jac to the spot. The view blends into the
 dolly shot, the camera slides along the track, the greeter waves, and
 after 3 seconds the view eases back to the player's camera. The
-**Console** shows `[CutsceneTrigger] cutscene finished`.
+**Console** shows `[CutsceneTrigger] the greeter waves` at the signal,
+then `[CutsceneTrigger] cutscene finished`.
 :::
 
 The script uses these calls from the script API:
@@ -294,16 +302,16 @@ The script uses these calls from the script API:
 | `kly_play(s, director)` | starts the director, from the start if it had finished |
 | `kly_skip(s, director)` | jumps to the end; signals marked retroactive still fire |
 | `kly_playing(s, director)` | whether it is playing now |
+| `kly_signal_fired(s, "name", director)` | whether that director fired the signal this tick (director 0: any director) |
+| `kly_timeline_signal(s, i, &name, &director)` | the i-th signal fired this tick and its director, false past the last: for a script that handles many signals |
 | `kly_follow_camera(s, view, "main_camera")` | makes a view render a camera brain |
 
 `kly_playing` is also how the example freezes Jac during the intro:
 `JacController` sets `frozen` while `kly_playing(s, kly_find(s, "intro"))`.
 
-:::note
-**Signals and scripts.** The script API has no call that reads timeline
-signals yet. To react to the end of a scene, watch `kly_playing` as the
-script above does.
-:::
+A signal is seen by every script on the tick it fires, and only then: to
+remember it, set a field. To react to the end of a scene, watch
+`kly_playing` as the script above does, or put a signal at the end.
 
 A director's state (its time, whether it plays) is saved with the game, so
 a game saved mid-scene resumes where it was.
@@ -356,7 +364,16 @@ must follow that brain (`kly_follow_camera`, which the example does in
 `JacController`).
 
 **The scene plays as soon as the game starts.** The director's **Playing**
-box is ticked. Untick it and start the scene from a script.
+box is ticked (the timeline was made with **Play on start**). Untick it
+and start the scene from a script.
+
+**The scene never starts.** The director's **Playing** box is unticked
+and no script calls `kly_play` on it, or the script's **Director** field
+is empty.
+
+**A signal never reaches the script.** Check the name's spelling and the
+director passed to `kly_signal_fired` (0 accepts any). A skipped scene
+fires only the signals marked **retroactive**.
 
 **The scene plays once and never again.** The trigger fires once per game
 (`fired` is saved). `kly_play` restarts a finished director from the

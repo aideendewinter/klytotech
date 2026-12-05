@@ -107,7 +107,7 @@ Options combine with spaces: `KLY_RANGE(0, 10) KLY_UNITS("m/s")`.
 | `on_destroy` | `(s, self)` | When the component or its entity goes away, or its zone unloads. |
 | `on_trigger_enter`, `_stay`, `_exit` | `(s, self, KlyEntity other)` | A trigger (sensor) touches this entity, or this trigger is touched. |
 | `on_collision_enter`, `_stay`, `_exit` | `(s, self, const KlyCollision *c)` | Solid contact: `c->other`, `c->point`, `c->normal` (pointing away from this entity), `c->penetration`. |
-| `on_shift` | `(s, self, const KlyShiftEvent *ev)` | A world shift starts or finishes. |
+| `on_shift` | `(s, self, const KlyShiftEvent *ev)` | A world shift starts, passes one of its effect's cues (`ev->cue`), or finishes. |
 
 `self` is this entity's component: read and write its fields directly.
 `s` holds the rest: `s->entity` (this entity), `s->dt` (the length of a
@@ -132,6 +132,7 @@ the same; Klytotech has no variable-rate `Update`.
 | Ask physics | `kly_raycast(s, origin, dir, max_distance, &hit)`, `kly_overlap_sphere(s, center, radius, out, max)` |
 | Change worlds | `kly_shift_to(s, e, zone, pos, effect, seconds)`, then `kly_shift_done(s, shift)`; `kly_zone_world`, `kly_world_name` |
 | Play a cutscene | `kly_play(s, director)`, `kly_skip`, `kly_playing` |
+| React to a cutscene's signals | `kly_signal_fired(s, "name", director)` (fired this tick; director 0: from any), `kly_timeline_signal(s, i, &name, &director)` (the i-th fired this tick) |
 | Drive an animation graph | `kly_anim_set(s, e, "speed", v)`, `kly_anim_get` |
 | Switch cameras | `kly_follow_camera(s, 0, "camera name")` |
 | Find an asset | `kly_asset_of(s, "characters/jac.kchar")` |
@@ -236,6 +237,7 @@ Two things work differently from Unity:
 | `Physics.OverlapSphere` | `kly_overlap_sphere(s, center, r, out, max)` |
 | `SceneManager.LoadScene` | `kly_shift_to(s, e, zone, pos, effect, seconds)` (a world shift) |
 | `PlayableDirector.Play()` | `kly_play(s, director)` |
+| `SignalReceiver` | `kly_signal_fired(s, "name", director)` |
 | `animator.SetFloat("speed", v)` | `kly_anim_set(s, e, "speed", v)` |
 | `Debug.Log` | `kly_print(s, ...)` |
 | Script Execution Order | `KLY_SCRIPT_OPTIONS(Door, .order = -10)` |
