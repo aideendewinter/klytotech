@@ -351,17 +351,28 @@ void paint_coarse_free(PaintCoarse *pc) {
 }
 
 bool paint_coarse_sample(const PaintCoarse *pc, uint32_t x, uint32_t y, uint8_t chart, float *out) {
+    return paint_coarse_sample_ex(pc, x, y, chart, false, out);
+}
+
+bool paint_coarse_sample_ex(const PaintCoarse *pc, uint32_t x, uint32_t y, uint8_t chart, bool whole, float *out) {
     /* bilinear between the coarse texels' middles, over those on the same
-     * chart (weights renormalised); false where none is near enough */
+     * chart (weights renormalised); false where none is near enough, or
+     * (whole) where any of the four is off the chart */
     float fx = ((float)x + 0.5f) / (float)pc->step - 0.5f, fy = ((float)y + 0.5f) / (float)pc->step - 0.5f;
     int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
     float tx = fx - (float)x0, ty = fy - (float)y0, wsum = 0;
     for (int k = 0; k < PAINT_COARSE_VALUES; ++k) out[k] = 0;
     for (int c = 0; c < 4; ++c) {
         int cx = x0 + (c & 1), cy = y0 + (c >> 1);
-        if (cx < 0 || cy < 0 || cx >= (int)pc->cw || cy >= (int)pc->ch) continue;
+        if (cx < 0 || cy < 0 || cx >= (int)pc->cw || cy >= (int)pc->ch) {
+            if (whole) return false;
+            continue;
+        }
         size_t i = (size_t)cy * pc->cw + (size_t)cx;
-        if (pc->chart[i] != chart) continue;
+        if (pc->chart[i] != chart) {
+            if (whole) return false;
+            continue;
+        }
         float w = ((c & 1) ? tx : 1.0f - tx) * ((c >> 1) ? ty : 1.0f - ty);
         if (w <= 0) continue;
         for (int k = 0; k < PAINT_COARSE_VALUES; ++k) out[k] += w * pc->v[i * PAINT_COARSE_VALUES + (size_t)k];

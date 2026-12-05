@@ -443,6 +443,11 @@ struct KlyRenderZone {
     KlyVec(KlyBuffer) owned_buffers; /* kly_renderer_zone_adopt_buffer */
     KlyAabb bounds;
     uint64_t hidden_materials; /* kly_renderer_zone_set_materials_hidden: bit m, groups of material m not drawn */
+    /* kly_renderer_zone_set_materials_fade: groups of these materials
+     * dithered out (fade_out, coverage 1 - materials_fade) and in (fade_in,
+     * the complement's pixels) while 0 < materials_fade < 1 */
+    uint64_t fade_out_materials, fade_in_materials;
+    float materials_fade;
     KlyVec(uint64_t) textures; /* adopted references */
     /* Motion (kly_renderer_zone_set_transforms, _prev_positions): a zone
      * whose instances move keeps CPU copies of this frame's and last

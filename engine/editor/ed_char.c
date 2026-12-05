@@ -61,6 +61,7 @@ typedef struct EdCharView {
     KlySkeleton *skel;
     KlyMaterialDesc mats[32];
     int8_t mat_texture[32][3];
+    uint64_t lod_hide[3]; /* the hair's levels of detail: materials left out at each */
     EdSceneSkinTexture tex[KLY_CHAR_MAX_TEXTURES];
     uint32_t mat_count, tex_count;
     uint64_t gen;          /* of the mesh's GPU instance (a new mesh, or new materials) */
@@ -449,7 +450,7 @@ static EdCharView *view_update(KlyEditor *ed, KlyEntity e) {
                 /* the same topology (a slider, a landed refinement): the mesh
                  * is re-baked in place and its GPU instance uploads only what
                  * changed; else a new mesh (and instance) */
-                KlyAnimMesh *nm = kly_char_bake_anim_mesh_ex(b, "character", kly_hash_u64(e), rest);
+                KlyAnimMesh *nm = kly_char_bake_anim_mesh_lod(b, "character", kly_hash_u64(e), rest);
                 bool rebuilt = (dirty & (KLY_CHAR_DIRTY_MATERIALS | KLY_CHAR_DIRTY_TEXTURES)) || v->rest != v->mesh_rest;
                 if (nm && v->mesh && !rebuilt && kly_anim_mesh_assign(v->mesh, nm) != UINT32_MAX) {
                     nm = NULL;
@@ -474,6 +475,17 @@ static EdCharView *view_update(KlyEditor *ed, KlyEntity e) {
                 int32_t t3[3] = { cm->texture, cm->normal_texture, cm->orm_texture };
                 for (int k = 0; k < 3; ++k) v->mat_texture[m][k] = (int8_t)(t3[k] < KLY_CHAR_MAX_TEXTURES ? t3[k] : -1);
             }
+            /* the hair's levels of detail (kly_char_bake_anim_mesh_lod):
+             * each its material's, drawn as the runtime does */
+            uint32_t base_mats = v->mat_count;
+            for (uint32_t i = 0; i < b->lod_submesh_count && v->mat_count < 32; ++i) {
+                uint32_t src = b->lod_submeshes[i].submesh.material;
+                if (src >= base_mats) continue;
+                v->mats[v->mat_count] = v->mats[src];
+                memcpy(v->mat_texture[v->mat_count], v->mat_texture[src], sizeof v->mat_texture[0]);
+                v->mat_count++;
+            }
+            for (uint32_t l = 0; l < 3; ++l) v->lod_hide[l] = v->mat_count == base_mats + b->lod_submesh_count ? kly_char_bake_lod_hidden(b, l) : 0;
             /* the baked textures (skin, eyes, hair), uploaded with the instance */
             v->tex_count = b->texture_count < KLY_CHAR_MAX_TEXTURES ? b->texture_count : KLY_CHAR_MAX_TEXTURES;
             for (uint32_t t = 0; t < v->tex_count; ++t) {
@@ -601,7 +613,9 @@ static void push_skin(KlyEditor *ed, EdScene *s, EdCharView *v, uint64_t key, Kl
     uint32_t bc = kly_skeleton_bone_count(v->skel);
     EdSceneSkin sk = { .key = key, .mesh = v->mesh, .mesh_gen = v->gen, .first_matrix = s->skin_matrices.len,
                        .joint_count = jc, .zone = zone, .selected = selected, .mats = v->mats, .mat_count = v->mat_count,
-                       .textures = v->tex, .texture_count = v->tex_count, .mat_texture = v->mat_texture, .object = object };
+                       .textures = v->tex, .texture_count = v->tex_count, .mat_texture = v->mat_texture, .object = object,
+                       .lod_hide = { v->lod_hide[0], v->lod_hide[1], v->lod_hide[2] }, .lod_size = 0.25f,
+                       .lod_screen = { 0.05f, 0.02f } };
     uint32_t jb[KLY_CHAR_JOINT_MAX];
     KlyMat4 inv[KLY_CHAR_JOINT_MAX];
     for (uint32_t i = 0; i < bc && i < KLY_CHAR_JOINT_MAX; ++i) inv[i] = kly_skeleton_bone(v->skel, i)->rest_model_inverse;

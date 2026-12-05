@@ -86,7 +86,7 @@ uint32_t *vertex_masks(const CharBase *b) {
 
 /* ---- projection onto a body ---- */
 
-#define CAND_MAX 72
+#define CAND_MAX 96
 
 typedef struct Cands {
     uint8_t n;
@@ -228,6 +228,7 @@ static int fixed_region(const CharBase *b, uint32_t v, KlyVec3 p) {
     float lim = b->body0.eye_radius * 1.6f;
     if (dl < lim) return 1;
     if (dr < lim) return 2;
+    if (kly_v3_dist(p, b->body0.land[L_NOSE_TIP]) < 0.022f) return 4;
     return 3;
 }
 
@@ -236,6 +237,11 @@ static KlyVec3 fixed_place(const CharBody *from, const CharBody *to, int region,
         int j = region == 1 ? J_EYE_L : J_EYE_R;
         float s = to->eye_radius / from->eye_radius;
         return kly_v3_add(to->joint[j], kly_v3_scale(kly_v3_sub(p, from->joint[j]), s));
+    }
+    if (region == 4) {
+        /* the nostrils follow the nose's tip, scaled with the head */
+        float hs = kly_v3_dist(to->land[L_HEAD_TOP], to->land[L_CHIN]) / kly_v3_dist(from->land[L_HEAD_TOP], from->land[L_CHIN]);
+        return kly_v3_add(to->land[L_NOSE_TIP], kly_v3_scale(kly_v3_sub(p, from->land[L_NOSE_TIP]), hs));
     }
     KlyVec3 m0 = from->land[L_MOUTH], m1 = to->land[L_MOUTH];
     float w0 = from->land[L_MOUTH_L].x - from->land[L_MOUTH_R].x, w1 = to->land[L_MOUTH_L].x - to->land[L_MOUTH_R].x;
@@ -300,9 +306,23 @@ static KlyVec3 lid_place(const CharBody *to, int region, KlyVec3 p, uint32_t mas
     float reach = 0.004f;
     KlyVec3 from = kly_v3_add(e, kly_v3_scale(u, fmaxf(len - reach, 0.0f)));
     if (body_sdf(to, from, mask) < 0 && body_ray(to, from, u, mask, 2.0f * reach, &o)) return o;
-    /* swallowed by a fuller cheek or brow: onto its surface, a little
-     * further along (the lid tucks under it), rather than left inside */
-    if (body_sdf(to, p, mask) < 0 && body_ray(to, p, u, mask, 0.012f, &o)) return o;
+    /* swallowed by a fuller cheek or brow: onto its nearest surface (out
+     * along the field's gradient, so the lid's rings keep their spacing and
+     * roll into the cheek's rather than stacking on it along the eye's
+     * rays, which left a bump there), the lid tucked under it */
+    float sd = body_sdf(to, p, mask);
+    if (sd < 0) {
+        KlyVec3 q = p;
+        for (int it = 0; it < 4 && sd < -1e-5f; ++it) {
+            KlyVec3 g = body_sdf_grad(to, q, mask);
+            float gl = kly_v3_len(g);
+            if (gl < 1e-6f) break;
+            q = kly_v3_sub(q, kly_v3_scale(g, sd / (gl * gl)));
+            sd = body_sdf(to, q, mask);
+        }
+        if (fabsf(sd) < 2e-4f && kly_v3_dist(q, p) < 0.012f && kly_v3_dot(kly_v3_sub(q, p), u) >= 0) return q;
+        if (body_ray(to, p, u, mask, 0.012f, &o)) return o;
+    }
     return p;
 }
 
@@ -447,9 +467,10 @@ void char_smooth_near(const CharBase *b, KlyVec3 *P, const KlyVec3 *centers, int
     kly_free(mk);
 }
 
-/* The toes: where the toe primitives meet the foot the field has creases
- * that leave small folds in the fitted surface; smoothing the front of the
- * feet removes them (a template-wide rule, so every target agrees). */
+/* The toes: where the ball's primitive meets the foot and the toes the
+ * field has creases that leave small folds in the fitted surface;
+ * smoothing round the toes' roots removes them (a template-wide rule, so
+ * every target agrees). */
 /* Under the eyes: where the lower lid runs into the cheek, the lid's band
  * (placed out from the eye) and the cheek's rings (projected along their
  * normals) can meet at a small kink, more under a full cheek; smoothing
@@ -463,8 +484,10 @@ static void smooth_lower_lids(const CharBase *b, const CharBody *bd, KlyVec3 *P)
 }
 
 static void smooth_toes(const CharBase *b, const CharBody *bd, KlyVec3 *P) {
-    KlyVec3 c[2] = { bd->land[L_TOETIP_L], bd->land[L_TOETIP_R] };
-    char_smooth_near(b, P, c, 2, 0.065f, 4, GB(G_FOOT_L) | GB(G_FOOT_R), -0.53f);
+    /* the ball of the foot and the toes' roots (the toes themselves keep
+     * their forms and the grooves between them) */
+    KlyVec3 c[2] = { kly_v3_add(bd->joint[J_TOE_L], kly_v3(0, 0.004f, -0.006f)), kly_v3_add(bd->joint[J_TOE_R], kly_v3(0, 0.004f, -0.006f)) };
+    char_smooth_near(b, P, c, 2, 0.028f, 3, GB(G_FOOT_L) | GB(G_FOOT_R), -0.53f);
 }
 
 /* The thumbs' roots: the thumb leaves the side of the palm at a slant,
@@ -473,7 +496,54 @@ static void smooth_toes(const CharBase *b, const CharBody *bd, KlyVec3 *P) {
  * them out (a template-wide rule, so every target agrees). */
 static void smooth_thumbs(const CharBase *b, const CharBody *bd, KlyVec3 *P) {
     KlyVec3 c[4] = { bd->joint[J_THUMB1_L], bd->joint[J_THUMB1_R], bd->joint[J_THUMB2_L], bd->joint[J_THUMB2_R] };
-    char_smooth_near(b, P, c, 4, 0.045f, 20, GB(G_HAND_L) | GB(G_HAND_R) | GB(G_THUMB_L) | GB(G_THUMB_R), -0.45f);
+    const uint32_t hands = GB(G_HAND_L) | GB(G_HAND_R) | GB(G_THUMB_L) | GB(G_THUMB_R);
+    KlyVec3 *before = kly_alloc(sizeof(KlyVec3) * b->nv);
+    memcpy(before, P, sizeof(KlyVec3) * b->nv);
+    char_smooth_near(b, P, c, 4, 0.045f, 20, hands, -0.45f);
+    /* The smoothing leaves the skin it moved a little off the field (a
+     * millimetre or two over the root's curves): each such vertex goes
+     * back onto it along the smoothed surface's normal, unless that would
+     * turn a face round it by more than about 35 degrees from the smoothed
+     * surface (where the field's crease would crumple the skin again: it
+     * stays smoothed), in a few passes, each giving back the moves that
+     * turned a face. */
+    uint32_t *mk = vertex_masks(b);
+    KlyVec3 *n = kly_alloc(sizeof(KlyVec3) * b->nv), *to = kly_alloc(sizeof(KlyVec3) * b->nv);
+    char_vertex_normals(b->nv, P, b->nf, b->quads, n);
+    uint8_t *mv = kly_calloc(b->nv, 1);
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        to[v] = P[v];
+        if (b->vfixed[v] || !(mk[v] & hands) || kly_v3_dist(P[v], before[v]) < 2e-4f) continue;
+        Cands cs;
+        cands_for(bd, P[v], mk[v], 0.05f, &cs);
+        KlyVec3 q;
+        if (!project(bd, &cs, P[v], n[v], true, &q) || kly_v3_dist(q, P[v]) > 0.004f) continue;
+        to[v] = q, mv[v] = 1;
+    }
+    for (int pass = 0; pass < 4; ++pass) {
+        bool undone = false;
+        for (uint32_t f = 0; f < b->nf; ++f) {
+            const uint32_t *qd = &b->quads[4 * f];
+            bool any = mv[qd[0]] || mv[qd[1]] || mv[qd[2]] || mv[qd[3]];
+            if (!any) continue;
+            KlyVec3 a = kly_v3_cross(kly_v3_sub(P[qd[2]], P[qd[0]]), kly_v3_sub(P[qd[3]], P[qd[1]]));
+            KlyVec3 e[4];
+            for (int k = 0; k < 4; ++k) e[k] = mv[qd[k]] ? to[qd[k]] : P[qd[k]];
+            KlyVec3 m = kly_v3_cross(kly_v3_sub(e[2], e[0]), kly_v3_sub(e[3], e[1]));
+            float la = kly_v3_len(a), lm = kly_v3_len(m);
+            if (la > 1e-12f && lm > 1e-12f && kly_v3_dot(a, m) >= 0.82f * la * lm) continue;
+            for (int k = 0; k < 4; ++k)
+                if (mv[qd[k]]) mv[qd[k]] = 0, undone = true;
+        }
+        if (!undone) break;
+    }
+    for (uint32_t v = 0; v < b->nv; ++v)
+        if (mv[v]) P[v] = to[v];
+    kly_free(mv);
+    kly_free(to);
+    kly_free(n);
+    kly_free(mk);
+    kly_free(before);
 }
 
 /* ---- symmetry ---- */
@@ -542,7 +612,7 @@ static int face_chart(const CharBase *b, uint32_t f, KlyVec3 n) {
     switch (t->part) {
     case G_TORSO:
     case G_NECK: return CH_TORSO;
-    case G_HEAD: return (t->flags & (FL_EYE_SOCKET | FL_MOUTH_IN)) ? CH_INNER : CH_HEAD;
+    case G_HEAD: return (t->flags & (FL_EYE_SOCKET | FL_MOUTH_IN | FL_NOSTRIL)) ? CH_INNER : CH_HEAD;
     case G_ARM_L: return CH_ARM_L;
     case G_ARM_R: return CH_ARM_R;
     case G_LEG_L: return CH_LEG_L;
@@ -644,6 +714,9 @@ static KlyVec2 box_raw(KlyVec3 d, int island) {
     }
 }
 
+#define HEAD_UV_FRONT 0.4f
+#define HEAD_UV_MID 0.3f
+
 static KlyVec2 chart_raw(const ChartProj *p, KlyVec3 x, float *angle) {
     KlyVec3 d = kly_v3_sub(x, p->o);
     if (p->kind == 2) {
@@ -658,7 +731,13 @@ static KlyVec2 chart_raw(const ChartProj *p, KlyVec3 x, float *angle) {
     if (p->kind == 1) {
         float len = kly_v3_len(d);
         float pol = cm_acos(len > 1e-6f ? h / len : 1.0f);
-        return kly_v2(-ang * p->radius, -pol * p->radius);
+        /* the face gets more of the head's chart than the back of the head
+         * and the crown (under the hair): the azimuth's texels 1.4 times as
+         * dense in front as an even map's, 0.6 times behind, the polar
+         * angle's 1.3 times about the eyes, 0.7 times at the crown (both
+         * monotonic, the chart's extents unchanged) */
+        float ua = ang + HEAD_UV_FRONT * cm_sin(ang), pa = pol - 0.5f * HEAD_UV_MID * cm_sin(2.0f * pol);
+        return kly_v2(-ua * p->radius, -pa * p->radius);
     }
     return kly_v2(-ang * p->radius, -h);
 }
@@ -898,10 +977,16 @@ static void build_weights(CharBase *b) {
             w[J_JAW] += head * jw;
         }
         /* the twist bones take a share of their limb bone's weight by the
-         * vertex's place along it: the forearm's grows from the elbow to the
-         * wrist, the upper arm's and the thigh's from the far end to the
-         * top (each twist bone turns by its limb's whole twist, so the twist
-         * spreads evenly along the limb) */
+         * vertex's place along it: the forearm's whole weight goes to its
+         * two twist bones, the wrist's (the hand's twist) growing from the
+         * elbow to the wrist and the elbow's (the forearm's own twist
+         * against the upper arm undone) the rest, so pronation keyed on
+         * either the hand or the forearm spreads along the forearm; the
+         * upper arm's and the thigh's grow from the far end to the top
+         * (each twist bone turns by its limb's whole twist, so the twist
+         * spreads evenly along the limb). The inner thigh takes its share
+         * as the rest of the thigh does (the legs' contact cones are
+         * fitted to the thigh's skin whichever of the two bones moves it). */
         for (int k = 0; k < 6; ++k) {
             static const int8_t limb[6] = { J_ARM_L, J_FOREARM_L, J_UPLEG_L, J_ARM_R, J_FOREARM_R, J_UPLEG_R };
             static const int8_t twist[6] = { J_ARM_TWIST_L, J_FOREARM_TWIST_L, J_UPLEG_TWIST_L,
@@ -910,14 +995,14 @@ static void build_weights(CharBase *b) {
             if (w[j] <= 0) continue;
             KlyVec3 a = bd->joint[j], ab = kly_v3_sub(bd->tail[j], a);
             float t = cm_saturate(kly_v3_dot(kly_v3_sub(b->v0[v], a), ab) / fmaxf(kly_v3_len2(ab), 1e-9f));
-            float share = j == J_FOREARM_L || j == J_FOREARM_R ? t : 1.0f - t;
-            if (j == J_UPLEG_L || j == J_UPLEG_R) {
-                /* the inner thigh stays on the thigh bone: the legs' contact
-                 * cones are fitted to it there (kly/char_anim.h) */
-                KlyVec3 r = kly_v3_sub(b->v0[v], kly_v3_add(a, kly_v3_scale(ab, t)));
-                float rl = kly_v3_len(r), side = j == J_UPLEG_L ? 1.0f : -1.0f;
-                if (rl > 1e-6f) share *= 1.0f - cm_smoothstep(0.0f, 0.6f, -side * r.x / rl);
+            if (j == J_FOREARM_L || j == J_FOREARM_R) {
+                int elbow = j == J_FOREARM_L ? J_ELBOW_TWIST_L : J_ELBOW_TWIST_R;
+                w[twist[k]] += w[j] * t;
+                w[elbow] += w[j] * (1.0f - t);
+                w[j] = 0;
+                continue;
             }
+            float share = 1.0f - t;
             w[twist[k]] += w[j] * share;
             w[j] *= 1.0f - share;
         }

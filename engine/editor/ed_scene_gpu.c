@@ -98,6 +98,8 @@ typedef struct SkinInst {
     uint64_t tex_keys[KLY_CHAR_MAX_TEXTURES];
     uint32_t tex_count;
     bool used;
+    uint8_t lod_level, lod_from, lod_fade; /* its level of detail, the one it fades from, frames into that */
+    bool lod_seen;
 } SkinInst;
 typedef KlyVec(SkinInst) SkinInstVec;
 
@@ -865,6 +867,36 @@ typedef KlyVec(KlyViewZone) ViewZoneVec;
 /* Skins the scene's animated meshes (one submission, before the view runs)
  * and adds their zones; selected ones also go to `sel` for the outline.
  * `list`: the instances (the main scene's, or a panel's own). */
+#define ED_LOD_FADE_FRAMES 16
+
+/* A skinned instance's level of detail (as the runtime's: by the share of
+ * the view's height its size covers, a 15% margin back, a cross-fade over
+ * ED_LOD_FADE_FRAMES after a change), so the viewport draws characters'
+ * hair as a game would at that distance. */
+static void skin_lod(const EdScene *scene, const EdSceneSkin *sk, SkinInst *k, KlyVec3 off) {
+    KlyRenderZone *z = kly_skin_instance_zone(k->inst);
+    uint8_t lv = 0;
+    KlyAabb bb = kly_skin_instance_bounds(k->inst);
+    if (sk->lod_size > 0 && bb.min.x <= bb.max.x && fabsf(scene->proj.m[5]) > 0) {
+        float d = kly_v3_len(kly_v3_add(off, kly_aabb_center(bb)));
+        float cover = sk->lod_size * fabsf(scene->proj.m[5]) / (2.0f * fmaxf(d, 1e-3f));
+        for (int l = 0; l < 2; ++l)
+            if (sk->lod_screen[l] > 0 && cover < sk->lod_screen[l] * (k->lod_level > l ? 1.15f : 1.0f)) lv = (uint8_t)(l + 1);
+    }
+    if (!k->lod_seen) k->lod_seen = true, k->lod_level = k->lod_from = lv, k->lod_fade = ED_LOD_FADE_FRAMES;
+    if (lv != k->lod_level) k->lod_from = k->lod_level, k->lod_level = lv, k->lod_fade = 0;
+    uint64_t now = sk->lod_hide[lv], was = sk->lod_hide[k->lod_from];
+    if (k->lod_fade >= ED_LOD_FADE_FRAMES || now == was) {
+        k->lod_fade = ED_LOD_FADE_FRAMES;
+        kly_renderer_zone_set_materials_hidden(z, now);
+        kly_renderer_zone_set_materials_fade(z, 0, 0, 0);
+        return;
+    }
+    k->lod_fade++;
+    kly_renderer_zone_set_materials_hidden(z, now & was);
+    kly_renderer_zone_set_materials_fade(z, now & ~was, was & ~now, (float)k->lod_fade / (float)(ED_LOD_FADE_FRAMES + 1));
+}
+
 static uint32_t add_skins_in(EdSceneGpu *s, SkinInstVec *list, const EdScene *scene, ViewZoneVec *vz, ViewZoneVec *sel) {
     uint32_t drawn = 0;
     kly_vec_foreach(SkinInst, k, list) k->used = false;
@@ -919,6 +951,7 @@ static uint32_t add_skins_in(EdSceneGpu *s, SkinInstVec *list, const EdScene *sc
             kly_skin_instance_update(k->inst, &scene->skin_matrices.data[sk->first_matrix],
                                      sk->morph_count ? &scene->skin_weights.data[sk->first_weight] : NULL);
             KlyVec3 off = kly_v3_sub(scene->zones.data[sk->zone].offset, scene->cam_pos);
+            skin_lod(scene, sk, k, off);
             KlyViewZone z = { kly_skin_instance_zone(k->inst), off };
             kly_vec_push(vz, z);
             if (sk->selected && sel) kly_vec_push(sel, z);

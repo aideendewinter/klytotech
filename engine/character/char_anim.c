@@ -160,7 +160,7 @@ static KlyAnimMesh *anim_mesh(const KlyCharBake *b, const char *name, uint64_t i
     for (uint32_t i = 0; i < b->morph_count; ++i) {
         const KlyCharMorph *m = &b->morphs[i];
         md[i] = (KlyMorphTargetDesc){ .name = m->name, .count = m->count, .indices = m->indices,
-                                      .positions = m->positions, .normals = m->normals, .relative_to = -1,
+                                      .positions = m->positions, .normals = m->normals, .tangents = m->tangents, .relative_to = -1,
                                       .default_weight = m->kind == KLY_CHAR_MORPH_SHAPE ? m->weight : 0.0f };
         md[i].driver_count = m->driver_count <= 2 ? m->driver_count : 0;
         for (uint32_t k = 0; k < md[i].driver_count; ++k)
@@ -170,7 +170,7 @@ static KlyAnimMesh *anim_mesh(const KlyCharBake *b, const char *name, uint64_t i
     static const uint32_t zero_idx = 0;
     static const KlyVec3 zero_d = { 0, 0, 0 };
     for (uint32_t i = 0; i < b->morph_count; ++i)
-        if (!md[i].count) md[i].count = 1, md[i].indices = &zero_idx, md[i].positions = &zero_d, md[i].normals = &zero_d;
+        if (!md[i].count) md[i].count = 1, md[i].indices = &zero_idx, md[i].positions = &zero_d, md[i].normals = &zero_d, md[i].tangents = NULL;
     KlyAnimMeshDesc d = { .name = name ? name : "character", .id = id, .geometry = kly_char_bake_mesh(b), .skin = skin,
                           .joints = { jc, jn, ib }, .morphs = md, .morph_count = b->morph_count };
     KlySubmesh *subs = NULL;

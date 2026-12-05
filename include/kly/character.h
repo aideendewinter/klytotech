@@ -65,7 +65,7 @@ KLY_EXTERN_C_BEGIN
 #define KLY_CHAR_MIN_AGE 6.0f   /* lowest age when KlyCharGates.young_ages is set */
 #define KLY_CHAR_MAX_AGE 90.0f
 #define KLY_CHAR_FILE_VERSION 1
-#define KLY_CHAR_BASE_VERSION 13 /* generator version: bump on any output change */
+#define KLY_CHAR_BASE_VERSION 15 /* generator version: bump on any output change */
 
 /* ---- parameters ------------------------------------------------------------
  * Continuous parameters, one float field each. The X-macro lists are the
@@ -602,6 +602,10 @@ typedef struct KlyCharMorph {
     const uint32_t *indices;
     const KlyVec3 *positions;  /* deltas */
     const KlyVec3 *normals;    /* deltas */
+    /* deltas of the tangents (xyz; NULL: none): a live shape turns the
+     * hair's strands with the surface (the hair shader's strand is the
+     * tangent frame's), other vertices' are zero */
+    const KlyVec3 *tangents;
     /* KLY_CHAR_MORPH_CORRECTIVE: its weight is the product over its
      * drivers (indices of plain morphs of the same bake) of each driver's
      * weight (clamped to 0..1) through a hat: 0 at and below lo, 1 at

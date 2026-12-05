@@ -154,6 +154,11 @@ static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out
         out->col = s->inner, out->rough = 0.25f, out->ao = 0.6f;
         return true;
     }
+    if (t->flags & FL_NOSTRIL) {
+        /* inside a nostril: the skin's colour deepening into shadow */
+        out->col = kly_v3_scale(kly_v3_lerp(s->base, s->inner, 0.5f), 0.45f), out->rough = 0.5f, out->ao = 0.35f;
+        return true;
+    }
     bool head = t->part == G_HEAD || t->part == G_NOSE, ear = t->part == G_EAR_L || t->part == G_EAR_R;
     bool torso = t->part == G_TORSO;
     bool arm = t->part == G_ARM_L || t->part == G_ARM_R, leg = t->part == G_LEG_L || t->part == G_LEG_R;
@@ -170,7 +175,11 @@ static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out
      * shifts, applied as a ratio after the colour layers) ---- */
     float wwarm = 0, wcool = 0;
     float fields[PAINT_COARSE_VALUES];
-    if (!paint_coarse_sample(&s->coarse, x, y, t->chart, fields)) skin_coarse(s, p, fields);
+    /* (on the hands' charts, near their edges, the fields are evaluated
+     * here: the back's and the palm's charts meet along the thumb and the
+     * hand's sides, and each chart's interpolation alone would leave a
+     * step in value where they meet) */
+    if (!paint_coarse_sample_ex(&s->coarse, x, y, t->chart, hand, fields)) skin_coarse(s, p, fields);
     float dab = fields[0], broad = fields[1];
     float wlight = cm_pos(dab) * 0.8f + cm_pos(broad) * 0.45f, wdark = cm_neg(dab) * 0.8f + cm_neg(broad) * 0.45f;
     wwarm += 0.3f * broad * (0.5f - 0.5f * dab); /* the broad variation leans warm where the dabs are deeper */
@@ -274,29 +283,26 @@ static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out
         }
     }
     if (foot && p.y > 0.003f) {
-        /* toes, painted on the foot's one rounded front: grooves between
-         * them, the big toe on the inside, nails on top */
-        KlyVec3 tip = bd->tail[J_TOE_L + lo], ball = bd->joint[J_TOE_L + lo];
+        /* toes (modelled, char_toe_*): the grooves between them darkened
+         * a little, nails on top towards each tip */
+        KlyVec3 an = bd->joint[J_FOOT_L + lo];
+        float fsz = (bd->land[lo ? L_TOETIP_R : L_TOETIP_L].z - an.z) / 0.195f;
         float in = p.x >= 0 ? 1.0f : -1.0f; /* +x is outward on the left foot */
-        float lat = (p.x - tip.x) * in, fwd = p.z - ball.z;
-        static const float gap[4] = { -0.010f, 0.004f, 0.015f, 0.024f };
-        static const float ctr[5] = { -0.021f, -0.003f, 0.0095f, 0.0195f, 0.029f }, wid[5] = { 0.011f, 0.007f, 0.0055f, 0.005f, 0.0045f };
-        float reach = tip.z - ball.z;
-        if (fwd > -0.01f) {
-            for (int k = 0; k < 4; ++k) {
-                /* each groove runs back from the toes' front to about the ball */
-                float tipz = reach - 0.006f - 0.12f * cm_pos(gap[k] + 0.005f);
-                float along = cm_smoothstep(-0.004f, 0.012f, fwd) * cm_smoothstep(tipz + 0.006f, tipz - 0.004f, fwd);
-                float g = line_soft(lat - gap[k], 0.0011f, tx) * along;
-                h -= 0.00025f * g;
-                cr += 0.45f * g;
-                ao -= 0.35f * g;
+        float lat = (p.x - an.x) * in / fsz, fwd = (p.z - an.z) / fsz;
+        if (fwd > 0.115f) {
+            for (int k = 0; k + 1 < CHAR_TOES; ++k) {
+                float gx = 0.5f * (char_toe_x[k] + char_toe_x[k + 1]);
+                float tipz = fminf(char_toe_tip[k], char_toe_tip[k + 1]) - 0.004f;
+                float along = cm_smoothstep(0.122f, 0.132f, fwd) * cm_smoothstep(tipz, tipz - 0.010f, fwd);
+                float g = line_soft(lat - gx, 0.0012f, tx / fsz) * along;
+                cr += 0.30f * g;
+                ao -= 0.25f * g;
             }
-            for (int k = 0; k < 5; ++k) {
-                float tipz = reach - 0.003f - 0.12f * cm_pos(ctr[k] + 0.004f);
-                float nz = (fwd - (tipz - 0.006f)) / (0.0055f + 0.002f * (k == 0)), nx = (lat - ctr[k]) / (wid[k] * 0.7f);
+            for (int k = 0; k < CHAR_TOES; ++k) {
+                float r = char_toe_r[k];
+                float nz = (fwd - (char_toe_tip[k] - 0.0085f - 0.002f * (k == 0))) / (0.0055f + 0.002f * (k == 0)), nx = (lat - char_toe_x[k]) / (r * 0.72f);
                 float e = nx * nx + nz * nz;
-                if (e < 1.5f && p.y > 0.012f) {
+                if (e < 1.5f && p.y > char_toe_y[k]) {
                     float plate = cm_smoothstep(1.0f, 0.7f, e);
                     col = mixc(col, s->nail, 0.7f * plate);
                     h += 0.00008f * plate;
@@ -564,13 +570,17 @@ static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out
     }
     /* hair over the skin: brows, scalp, stubble, body hair */
     if (head) {
-        /* eyebrows: short strokes along the brow */
+        /* eyebrows: short strokes along the brow, arched as the face is
+         * stylized (high, thin and long, after Botticelli): rising gently
+         * from the inner end to a peak two thirds of the way out, then
+         * falling more steeply to a fine tail */
         for (int sd = 0; sd < 2; ++sd) {
             KlyVec3 e2 = bd->joint[sd ? J_EYE_R : J_EYE_L];
             float tx2 = (p.x - e2.x) / 0.022f * (sd ? -1.0f : 1.0f);
             if (fabsf(tx2) > 1.15f || p.z < e2.z - 0.004f) continue;
-            float yc = e2.y + 0.017f + 0.004f * (1.0f - tx2 * tx2) - 0.002f * tx2;
-            float th = (0.0022f + 0.0035f * c->hair.brows) * (1.0f - 0.45f * cm_saturate(tx2));
+            float arch = (tx2 - 0.35f) / (tx2 > 0.35f ? 0.85f : 1.35f);
+            float yc = e2.y + 0.0165f + 0.0065f * (1.0f - arch * arch);
+            float th = (0.0018f + 0.0032f * c->hair.brows) * (1.0f - 0.55f * cm_saturate(tx2));
             float d = fabsf(p.y - yc);
             if (d < th * 1.3f) {
                 /* strokes slant up and out from the inner end */
