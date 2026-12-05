@@ -17,17 +17,20 @@
 /* Renders until the textures in view are on the GPU: with texture
  * streaming a texture samples as its material's constant (white) until its
  * first mips land, which takes a frame to ask for them and a loader thread
- * to copy them. */
+ * to copy them. kly_renderer_wait_textures makes each streaming step take
+ * a fixed number of frames, so this counts frames instead of sleeping: a
+ * frame asks, the next copies, the one after publishes, and mips coarse
+ * to fine repeat that until nothing more is asked for. */
 static void render_textured(KlyRuntime *rt, uint32_t w, uint32_t h, uint8_t *px) {
     KlyRenderer *r = kly_runtime_renderer(rt);
     bool ready = false;
-    for (int i = 0; i < 400 && !ready; ++i) {
+    for (int i = 0; i < 64 && !ready; ++i) {
         kly_runtime_wait_resident(rt);
         KLY_REQUIRE(kly_runtime_render_offscreen(rt, w, h, px));
+        kly_renderer_wait_textures(r);
         uint64_t resident, uploading;
         kly_renderer_texture_memory(r, &resident, &uploading);
         ready = i >= 3 && uploading == 0 && resident > 0;
-        if (!ready) kly_thread_sleep_ms(5);
     }
     KLY_EXPECT(ready);
     KLY_REQUIRE(kly_runtime_render_offscreen(rt, w, h, px));
