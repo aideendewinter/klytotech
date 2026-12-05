@@ -63,7 +63,7 @@ typedef struct KlyEditorPortal {
     KlyZoneKey zone;
     const char *name;         /* KlyName, "" if none; valid until the next call */
     const char *world;        /* world key */
-    bool loaded;              /* its zone is loaded in the editor */
+    bool loaded;              /* its zone is loaded in the editor for editing (not a read-only zone of another world a portal view shows) */
 } KlyEditorPortal;
 uint32_t kly_editor_portal_count(KlyEditor *ed);
 bool kly_editor_portal_at(KlyEditor *ed, uint32_t i, KlyEditorPortal *out);

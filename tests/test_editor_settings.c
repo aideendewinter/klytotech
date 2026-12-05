@@ -827,7 +827,7 @@ static KlyFoliageType jac_type(const char *name, KlyFoliageShape shape, uint32_t
     KlyFoliageType f = { .layer = layer, .density = density, .max_slope_deg = max_slope, .min_height = min_height,
                          .max_height = 96.0f, .min_scale = 0.75f, .max_scale = 1.3f, .size = size, .shape = (uint32_t)shape,
                          .color = { r, g, b, 1.0f }, .hlod = hlod,
-                         .clearance = shape == KLY_FOLIAGE_GRASS || shape == KLY_FOLIAGE_FLOWER ? 0.0f : 6.0f };
+                         .clearance = shape == KLY_FOLIAGE_GRASS || shape == KLY_FOLIAGE_FLOWER || shape == KLY_FOLIAGE_REED ? 0.0f : 6.0f };
     snprintf(f.name, sizeof f.name, "%s", name);
     return f;
 }

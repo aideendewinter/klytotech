@@ -234,7 +234,13 @@ static void index_rebuild(KlyEditor *ed) {
             KlyZoneKey z = kly_world_zone_at(w, zi);
             EdResident *r = ed_zones_find(ed, z);
             if (r && r->loaded) {
-                kly_vec_foreach(EdPortalEntry, e, &live) if (e->zone == z) kly_vec_push(&s->index, *e);
+                /* a zone of another world, loaded read-only for a portal
+                 * view, isn't loaded for editing */
+                kly_vec_foreach(EdPortalEntry, e, &live) if (e->zone == z) {
+                    EdPortalEntry pe = *e;
+                    pe.loaded = !r->foreign;
+                    kly_vec_push(&s->index, pe);
+                }
             } else {
                 const EntryVec *fp = file_portals(ed, w, z);
                 kly_vec_foreach(const EdPortalEntry, e, fp) kly_vec_push(&s->index, *e);
