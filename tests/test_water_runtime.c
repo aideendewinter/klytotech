@@ -87,14 +87,23 @@ static void sea_project(const char *root, const char *ocean_props, bool celestia
              "}\n",
              (unsigned long long)CRATE_GUID, (unsigned long long)STONE_GUID, (unsigned long long)HULL_GUID,
              (unsigned long long)POOL_GUID);
-    rf_write(root, "worlds/Sea/zones/x+0000.y+0000.z+0000.kzone", zone);
     KLY_CHECK(kly_project_save(p, root));
     kly_project_destroy(p);
+    rf_write(root, "worlds/Sea/zones/x+0000.y+0000.z+0000.kzone", zone); /* after the save, which writes the empty zone */
 }
 
+/* A runtime with no game started: a test that spawns its own player. */
+static KlyRuntime *sea_runtime_bare(const char *root, uint32_t workers) {
+    return kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = workers, .settings_path = "" });
+}
+
+/* A new game in the bay, its zones streamed in (the player's view wants them). */
 static KlyRuntime *sea_runtime(const char *root, uint32_t workers) {
-    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = workers, .settings_path = "" });
-    if (rt) kly_runtime_settle(rt, 0);
+    KlyRuntime *rt = sea_runtime_bare(root, workers);
+    if (rt && (!kly_runtime_new_game(rt) || !kly_runtime_settle(rt, 0))) {
+        kly_runtime_destroy(rt);
+        return NULL;
+    }
     return rt;
 }
 
@@ -174,7 +183,7 @@ KLY_TEST(water_runtime_waves_deterministic_across_workers) {
 KLY_TEST(water_runtime_player_swims_in_deep_water) {
     char root[512];
     sea_project(rf_dir("water-swim", root, sizeof root), "wave_scale=0.0", false);
-    KlyRuntime *rt = sea_runtime(root, 2);
+    KlyRuntime *rt = sea_runtime_bare(root, 2);
     KLY_REQUIRE(rt);
     KlyEntity p = kly_runtime_spawn_player(rt, &(KlyPlayerDesc){ .world = "Sea", .pos = kly_v3(64, 1, 64), .walk = true });
     KLY_REQUIRE(p);
@@ -194,6 +203,8 @@ KLY_TEST(water_runtime_player_swims_in_deep_water) {
     rf_key(rt, KLY_KEY_D, false);
     kly_runtime_run_ticks(rt, 30);
     const KlyTransform *t = kly_get(ecs, p, KlyTransform);
+    fprintf(stderr, "    note: after the swim, at %.2f %.2f %.2f, ground %d\n", t->pos.x, t->pos.y, t->pos.z,
+            (int)kly_get(ecs, p, KlyCharacterBody)->ground);
     KLY_EXPECT(t->pos.x > 110.0f);
     KLY_EXPECT(kly_runtime_water_at(rt, w, kly_dv3(t->pos.x, t->pos.y, t->pos.z), &wi));
     KLY_EXPECT(wi.depth < 0.65f * 1.8f); /* wading or dry: walking */
