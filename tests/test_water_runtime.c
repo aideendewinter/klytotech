@@ -19,7 +19,7 @@
 
 /* World "Sea" (128 x 64 x 128 m cells): a seabed at y = -6, a beach
  * sloping up 12 degrees towards +X out of the water (the waterline near
- * x = 112), a light crate, a stone, a flat hull
+ * x = 112) onto a level shore 0.82 m up (x = 115.5 to the zone's edge), a light crate, a stone, a flat hull
  * rolled 15 degrees and a 6 x 6 m pool (a KlyWater volume, top at 3) on a
  * stand by the shore. The ocean's level is 0; `ocean_props` and `extra`
  * (more extras nodes) shape it. */
@@ -62,6 +62,11 @@ static void sea_project(const char *root, const char *ocean_props, bool celestia
              "    KlyTransform { pos 100.0 -3.0 64.0; rot 0.0 0.0 0.10452846 0.99452190; scale 1.0 1.0 1.0 }\n"
              "    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true\n"
              "    KlyCollider type=1 { half_extents 16.0 0.5 64.0 }\n"
+             "}\n"
+             "entity 9003 {\n"
+             "    KlyTransform { pos 121.75 0.32 64.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0 }\n"
+             "    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true\n"
+             "    KlyCollider type=1 { half_extents 6.25 0.5 64.0 }\n"
              "}\n"
              "entity %llu {\n"
              "    KlyTransform { pos 40.0 2.0 40.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0 }\n"
@@ -197,9 +202,15 @@ KLY_TEST(water_runtime_player_swims_in_deep_water) {
     KlyWaterInfo wi;
     KLY_EXPECT(kly_runtime_water_at(rt, w, kly_dv3(64, y, 64), &wi));
     KLY_EXPECT(wi.kind == KLY_WATER_OCEAN && wi.in_water);
-    /* swim to the beach and walk out: out of the water, on the ground */
+    /* swim to the beach and walk out (3 m/s swimming, then walking up the
+     * slope): D is let go once the player stands on the shore, out of the
+     * water (20 s at most) */
     rf_key(rt, KLY_KEY_D, true);
-    kly_runtime_run_ticks(rt, 60 * 20); /* 3 m/s swimming, then 5 m/s walking up the slope */
+    for (int i = 0; i < 60 * 20; ++i) {
+        kly_runtime_tick(rt);
+        const KlyTransform *now = kly_get(ecs, p, KlyTransform);
+        if (now->pos.x > 116.5f && kly_get(ecs, p, KlyCharacterBody)->ground == KLY_GROUND_ON_GROUND) break;
+    }
     rf_key(rt, KLY_KEY_D, false);
     kly_runtime_run_ticks(rt, 30);
     const KlyTransform *t = kly_get(ecs, p, KlyTransform);
