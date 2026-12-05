@@ -116,6 +116,7 @@ the game API, `KlyGameApi` in kly/runtime.h). The low-level module API
 | Space | `kly_world_pos(s, e, &world, &pos)`, `kly_distance(s, a, b)` (across zones) |
 | Input | `kly_action(s, "move_x")`, `kly_action_down`, `kly_action_pressed` |
 | Time | `s->dt`, `s->time`, `s->tick` |
+| Random | `kly_random(s)` (0..1), `kly_random_range(s, lo, hi)`, `kly_random_int(s, lo, hi)` (both included), `kly_random_chance(s, p)`, `kly_random_u32`: deterministic, seeded per callback from the world seed, the entity, the script and the tick (never `rand()`) |
 | Physics | `kly_raycast(s, origin, dir, max, &hit)`, `kly_overlap_sphere(s, center, r, out, cap)` (zone-local to `s->entity`) |
 | Worlds | `kly_shift_to(s, e, zone, pos, effect, seconds)`, `kly_shift_done`, `kly_zone_world`, `kly_world_name` |
 | Timelines | `kly_play(s, director)`, `kly_skip`, `kly_playing` |
@@ -181,6 +182,7 @@ then `kly_find_with(s, Enemy)`).
 | `Input.GetAxis("Horizontal")` | `kly_action(s, "move_x")` |
 | `Input.GetButtonDown("Jump")` | `kly_action_pressed(s, "jump")` |
 | `Time.deltaTime`, `Time.time` | `dt` (or `s->dt`), `s->time` |
+| `Random.value`, `Random.Range(a, b)` | `kly_random(s)`, `kly_random_range(s, a, b)` / `kly_random_int(s, a, b)` |
 | `Physics.Raycast` | `kly_raycast(s, origin, dir, max, &hit)` |
 | `Physics.OverlapSphere` | `kly_overlap_sphere(s, center, r, out, cap)` |
 | `SceneManager.LoadScene` | `kly_shift_to(s, e, zone, pos, effect, seconds)` (world shift) |

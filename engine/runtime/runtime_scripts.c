@@ -20,6 +20,7 @@
  * a save keeps it. The runtime only keeps what it derives every tick
  * (instance lists, contact notes) and the character contacts of the last
  * step (to tell enter from stay). */
+#include "kly/rng.h"
 #include "kly/script.h"
 
 #include "runtime_internal.h"
@@ -135,10 +136,20 @@ static void resort(RtScripts *S) {
     if (S->order.len > 1) qsort(S->order.data, S->order.len, sizeof(RtScript *), script_cmp);
 }
 
-static KlyScript call_ctx(RtScripts *S, const RtScript *rs, KlyEntity e) {
+/* Which callback a context is for: part of its random seed. */
+enum { SALT_REMOVED = 1, SALT_SHIFT, SALT_AWAKE, SALT_START, SALT_STEP, SALT_CONTACT = 16 };
+
+/* salt tells the callbacks of one tick apart (and the contacts and shift
+ * events within one): with the world seed, the entity's GUID, the script
+ * and the tick it seeds the context's random numbers (kly_random), so
+ * they depend on nothing else (worker count, other scripts, a save). */
+static KlyScript call_ctx(RtScripts *S, const RtScript *rs, KlyEntity e, uint64_t salt) {
     KlyRuntime *rt = S->rt;
+    uint64_t seed = kly_hash_combine(kly_rng_world_seed(), kly_entity_guid(rt->ecs, e));
+    seed = kly_hash_combine(seed, kly_hash_cstr(rs->def->name));
+    seed = kly_hash_combine(kly_hash_combine(seed, rt->tick), salt);
     return (KlyScript){ .entity = e, .dt = rt->dt, .time = kly_runtime_time(rt), .tick = rt->tick, .ctx = rs->ctx,
-                        .game = &rt->game_api, .ecs = rt->ecs, .def = rs->def };
+                        .game = &rt->game_api, .ecs = rt->ecs, .def = rs->def, .rng = seed };
 }
 
 static uint8_t *value_of(RtScripts *S, const RtScript *rs, KlyEntity e) {
@@ -178,7 +189,7 @@ static void script_removed(KlyEcs *ecs, KlyEntity e, KlyId id, void *data, void 
     uint8_t f = v[rs->def->flags_offset];
     if (!(f & KLY_SCRIPT_AWAKE)) return;
     v[rs->def->flags_offset] = 0;
-    KlyScript s = call_ctx(S, rs, e);
+    KlyScript s = call_ctx(S, rs, e, SALT_REMOVED);
     if ((f & KLY_SCRIPT_ACTIVE) && rs->def->on_disable) rs->def->on_disable(&s, v);
     if (rs->def->on_destroy) rs->def->on_destroy(&s, v);
 }
@@ -220,7 +231,7 @@ static void deliver_shift(RtScripts *S, RtScriptGroup *g) {
             if (!in_group(rs, g) || !rs->def->on_shift) continue;
             uint8_t *v = value_of(S, rs, ev->entity);
             if (!v || !(v[rs->def->flags_offset] & KLY_SCRIPT_AWAKE)) continue;
-            KlyScript s = call_ctx(S, rs, ev->entity);
+            KlyScript s = call_ctx(S, rs, ev->entity, kly_hash_combine(SALT_SHIFT, (uint64_t)(ev - S->shift_events.data)));
             rs->def->on_shift(&s, v, ev);
         }
     }
@@ -241,7 +252,7 @@ static void step_pass(RtScripts *S, RtScriptGroup *g, Pass pass) {
             KlyEntity e = rs->inst.data[i];
             uint8_t *v = value_of(S, rs, e);
             if (!v || !running(rs, v)) continue;
-            KlyScript s = call_ctx(S, rs, e);
+            KlyScript s = call_ctx(S, rs, e, SALT_STEP + (uint64_t)pass);
             fn(&s, v, dt);
         }
     }
@@ -261,7 +272,7 @@ static void update_system(KlyIter *it) {
             KlyEntity e = rs->inst.data[i];
             uint8_t *v = value_of(S, rs, e);
             if (!v) continue;
-            KlyScript s = call_ctx(S, rs, e);
+            KlyScript s = call_ctx(S, rs, e, SALT_AWAKE);
             if (!(v[d->flags_offset] & KLY_SCRIPT_AWAKE)) {
                 v[d->flags_offset] |= KLY_SCRIPT_AWAKE;
                 if (d->on_awake) d->on_awake(&s, v);
@@ -288,7 +299,7 @@ static void update_system(KlyIter *it) {
                 !v[d->enabled_offset])
                 continue;
             v[d->flags_offset] |= KLY_SCRIPT_STARTED;
-            KlyScript s = call_ctx(S, rs, e);
+            KlyScript s = call_ctx(S, rs, e, SALT_START);
             if (d->on_start) d->on_start(&s, v);
         }
     }
@@ -412,6 +423,11 @@ static KlyVec3 to_local(RtScripts *S, RtWorld *rw, KlyEntity e, KlyVec3 p) {
     return kly_v3((float)((double)p.x - off.x), (float)((double)p.y - off.y), (float)((double)p.z - off.z));
 }
 
+static uint64_t contact_salt(RtScripts *S, const RtNote *n, bool trigger, KlyEntity other) {
+    uint64_t kind = SALT_CONTACT + (uint64_t)n->phase * 2u + (trigger ? 1u : 0u);
+    return kly_hash_combine(kind, other ? kly_entity_guid(S->rt->ecs, other) : 0);
+}
+
 static void deliver_note(RtScripts *S, RtScriptGroup *g, const RtNote *n, bool flip) {
     KlyEntity self = flip ? n->b : n->a, other = flip ? n->a : n->b;
     if (!self) return;
@@ -425,7 +441,7 @@ static void deliver_note(RtScripts *S, RtScriptGroup *g, const RtNote *n, bool f
             if (!fn) continue;
             uint8_t *v = value_of(S, rs, self);
             if (!v || !running(rs, v)) continue;
-            KlyScript s = call_ctx(S, rs, self);
+            KlyScript s = call_ctx(S, rs, self, contact_salt(S, n, true, other));
             fn(&s, v, other);
         } else {
             KlyScriptCollisionFn fn = n->phase == NOTE_ENTER ? d->on_collision_enter
@@ -438,7 +454,7 @@ static void deliver_note(RtScripts *S, RtScriptGroup *g, const RtNote *n, bool f
                 c.point = to_local(S, n->rw, self, n->point);
                 c.normal = flip ? kly_v3(-n->normal.x, -n->normal.y, -n->normal.z) : n->normal;
             }
-            KlyScript s = call_ctx(S, rs, self);
+            KlyScript s = call_ctx(S, rs, self, contact_salt(S, n, false, other));
             fn(&s, v, &c);
         }
     }
