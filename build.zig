@@ -396,10 +396,10 @@ fn shardCount(suite: []const u8) usize {
 
 /// Test suites that build games (kly/gamebuild.h): they get players for
 /// every target and the licence files.
-const game_build_suites = "gamebuild,editor_build";
+const game_build_suites = "gamebuild,editor_build,tutorial";
 
 /// Test suites that read the build's generated character base (tests/char_base.h).
-const char_base_suites = "character_anim,character_render,editor_build,editor_char,editor_modules,gamebuild,runtime_char,runtime_example,runtime_physics,story";
+const char_base_suites = "character_anim,character_render,editor_build,editor_char,editor_modules,gamebuild,runtime_char,runtime_example,runtime_physics,story,tutorial";
 
 /// Whether `name` is one of the comma-separated names in `list`.
 fn listed(list: []const u8, name: []const u8) bool {

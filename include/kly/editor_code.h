@@ -56,6 +56,8 @@ bool kly_editor_code_close(KlyEditor *ed, uint32_t tab);
 void kly_editor_code_text(const KlyEditor *ed, KlyStrBuf *out);
 void kly_editor_code_cursor(const KlyEditor *ed, uint32_t *line, uint32_t *column);
 bool kly_editor_code_set_cursor(KlyEditor *ed, uint32_t line, uint32_t column);
+/* Selects the whole text (Ctrl+A). */
+bool kly_editor_code_select_all(KlyEditor *ed);
 /* Inserts text at the cursor as one edit (replacing the selection). */
 bool kly_editor_code_insert(KlyEditor *ed, const char *utf8);
 bool kly_editor_code_undo(KlyEditor *ed);
