@@ -1,419 +1,178 @@
 ---
-title: Your first game module
-summary: Write a hot-reloadable C module from an empty file, declare it in the project, give it a component and a system, and watch it move something in the example project.
-time: 30 minutes
-needs: A built checkout (zig build), Zig 0.17.1 on PATH, a C editor
+title: Your first script
+summary: Make a crate float up and down with a component script, written and built in the editor, and tune it in the Inspector.
+time: 20 minutes
+needs: Klytotech installed and the example project open (Install and run the example)
 ---
 
-Gameplay in Klytotech is C. You write it as a **game module**: a shared
-library the engine compiles from your project's `src/` folder with `zig cc`,
-loads into the running game and reloads when you change the source. In this
-guide you write one from an empty file: a `Bobber` component that makes an
-entity float up and down, and the system that moves it. You add a bobbing
-crate to the Entrance Hall of the example project and play it.
+Gameplay in Klytotech is written as **component scripts**: one C file per
+component, much like a `MonoBehaviour` in Unity or a script attached to a
+node in Godot. You add a script to an entity in the Inspector, its fields
+show up there for you to tune, and the editor builds and reloads it every
+time you save.
 
-By the end you will know:
+In this guide you put a crate in the example's Entrance Hall and give it a
+`Bobber` script that floats it up and down. Then you play it, tune it while
+you watch, and see what happens when the code has a mistake in it.
 
-- where module sources live and how `project.kproj` declares them;
-- the four things every module file has: `KLY_MODULE_DECLARE()`,
-  `kly_module_load`, `kly_module_unload`, and components declared with
-  `KLY_COMPONENT`;
-- what the field attributes (`KLY_RANGE`, `KLY_UNITS`, `KLY_READ_ONLY`,
-  `KLY_TRANSIENT`, `KLY_HIDDEN` and the rest) do;
-- how a module reaches engine components (`KLY_MODULE_USES`,
-  `KLY_MOD_LOOKUP`) and registers its own (`KLY_MODULE_REGISTER`);
-- how the player builds modules (`--modules`, `KLY_INCLUDE_DIR`);
-- what the editor shows of a module's components today, which is less than
-  you might expect.
-
-The whole module is about sixty lines. The page
-[Components and systems](gameplay/components) goes deeper into each piece.
-
-## How a module is put together
-
-A game module is one library with two exported functions and a version
-stamp. The engine calls `kly_module_load` when the library loads (at start
-and after every rebuild) and `kly_module_unload` before it goes away.
-
-The rule that shapes everything else: **a module links nothing from the
-engine.** It can't call `kly_get_id`, `kly_rng_stream` or any other engine
-function directly. Instead the engine hands `kly_module_load` a context,
-`KlyModuleCtx`, whose `api` member is a table of function pointers
-(`KlyModuleApi`, in `include/kly/module.h`) for the ECS, and whose
-`host_user` is the runtime's own table (`KlyGameApi`, in
-`include/kly/runtime.h`). Headers are for types, macros and `static inline`
-helpers (`kly_v3`, `kly_quat_mul`, `kly_field`) only. This is what lets the
-same library load into the player, the editor's play process and the test
-executables on Linux and Windows alike.
-
-The second rule: **all state that must outlive a reload lives in
-components**, which the engine owns. Your library's globals are fresh on
-every load.
-
-## Build the engine and copy the example
-
-:::steps
-### Build the engine
-From the checkout, run `zig build`. You need `zig-out/bin/klyto-player`;
-`zig-out/include/` holds a copy of the public headers.
-
-```sh
-zig build
-ls zig-out/bin
-```
-
-Among the files you should see `klyto-editor`, `klyto-example-jac` and
-`klyto-player`.
-
-### Copy the example project
-Work on a copy, so the generated example stays as it is (`klyto-example-jac`
-regenerates `examples/jac` and would overwrite your changes there).
-
-```sh
-cp -r examples/jac ~/jac-bobber
-```
-
-```powershell
-Copy-Item -Recurse examples\jac $HOME\jac-bobber
-```
-
-The copy has the example's own module in `src/jac_game/jac_game.c`. You add
-a second one next to it.
-
-### Play the copy once with its module
-Check that modules build on your machine before adding your own:
-
-```sh
-KLY_INCLUDE_DIR=$PWD/include zig-out/bin/klyto-player ~/jac-bobber --modules --headless --ticks 120
-```
-
-```powershell
-$env:KLY_INCLUDE_DIR = "$PWD\include"; zig-out\bin\klyto-player.exe $HOME\jac-bobber --modules --headless --ticks 120
-```
-
-The first run compiles `jac_game` (a few seconds) and cooks the copy's
-assets. Among the log lines on stderr you should see the module's own
-message, and at the end the tick count on stdout:
-
-```text
-[info] jac_game:0: jac_game generation 1 loaded
-120 ticks
-```
+:::shot gameplay-code-panel
+The editor with the Bobber script open in the Code panel, the crate selected and its Bobber component in the Inspector with Height and Period fields and an Edit Script button
+caption: A script in the Code panel, and its fields in the Inspector.
 :::
 
-## Where module sources live
+## Put a crate in the hall
 
-`project.kproj` names the project's modules, one `module` node each. The
-example's file, in full:
+:::steps
+### Open the example
+On the welcome screen, click **Open the Example**. It opens your own copy of
+*Jac's First Session* in the Entrance Hall.
 
-```kdl
-project "Jac's First Session" version="0.1.0"
-world "Main"
-world "Outdoors"
-world "Spirit"
-pair "Main" "Spirit" mirror="prefetch"
-module "jac_game"
-start "w:Main/x+0000.y+0000.z+0000"
-```
+### Drag a crate into the room
+In the **Assets** panel, open the `kit` folder and drag `crate` onto the
+floor in the **Viewport**. A new entity appears where you drop it, selected.
 
-For a module named `NAME`, the runtime compiles:
+### Name it
+At the top of the **Inspector**, type `bobbing crate` into the name field.
 
-- every `.c` file in `src/NAME/`, in sorted order, into one library; or,
-  when that folder has none,
-- the single file `src/NAME.c`.
+### Let it move
+Click **Add Component** and choose **KlyDynamic**. A crate that never moves
+is baked into the room when the game loads; `KlyDynamic` tells the engine
+this one will move, so it is drawn wherever your script puts it.
+:::
 
-Headers (`.h`) in `src/NAME/` are watched for hot reload too, and `src/` is
-on the include path, so modules can share headers through it. The library is
-written to `.klyto/bin/NAME.<n>.so` (`.dll` on Windows), with a new number
-`<n>` for every build so a library in use is never overwritten.
+## Make the script
+
+:::steps
+### Add a new script
+With the crate still selected, click **Add Component > New Script...**.
+Type `Bobber` and press Enter (or click **Create and Add**).
+
+The editor writes `scripts/Bobber.c` from a template, opens it in the
+**Code** panel and compiles it. A toast says *Script Bobber created:
+compiling*. When the build is done, the `Bobber` component is added to the
+crate.
+
+:::shot gameplay-new-script
+The Inspector's Add Component menu in New Script mode: the name Bobber typed, scripts/Bobber.c under it, and the Create and Add and Cancel buttons
+caption: Add Component > New Script... names the script and the file it goes in.
+:::
+
+### Write the script
+The template has a callback for every common event. Replace the whole file
+with this:
+
+:::snippet snippets/gameplay-bobber.c#script
+:::
+
+Three parts make a script:
+
+- **The fields** (`BOBBER_FIELDS`): one `F(type, name, options)` line per
+  value. These are your public variables: the Inspector shows them, the
+  zone file keeps what you set, and saves store them. `KLY_RANGE` gives the
+  Inspector a slider range, `KLY_UNITS` a unit label, and `KLY_HIDDEN`
+  keeps `base_y` out of sight because the script fills it in itself.
+- **`KLY_SCRIPT`** names the component and lists the callbacks it uses,
+  here `on_start` and `on_update`. **`KLY_DEFAULTS`** sets the values a new
+  `Bobber` starts with.
+- **The callbacks**: `Bobber_on_start` runs once, before the first update
+  (Unity's `Start`), and `Bobber_on_update` every tick (Unity's `Update`).
+  `self` is this crate's `Bobber`: read and write its fields directly.
+  `kly_transform(s)` is the crate's position, rotation and scale, and
+  `s->time` the seconds since the game started.
+
+### Save
+Press **Ctrl+S**. The Code panel's header says *Building...*, then *Built:
+hot reloaded*. The Inspector now shows the crate's `Bobber` with **height**
+`0.5` and **period** `2`, and an **Edit Script** button that brings the
+file back into the Code panel.
+:::
+
+## Play it
+
+:::steps
+### Press Play
+Press **F5** (or **Play** on the toolbar). The game runs in the viewport and
+the crate floats half a metre up and down every two seconds. Walk Jac over
+with **W A S D** to look at it.
+
+### Tune it
+Press **Shift+F5** to stop. Set **height** to `1.5` and **period** to `4` in
+the Inspector and play again: a slower, bigger bob. Values you set in the
+Inspector are saved with the zone when you press **Ctrl+S**.
+
+### Change the code while it runs
+Play again, and in the Code panel change `0.5f * wave` to `wave`. Save. The
+game keeps running, and the crate moves twice as far from the next frame,
+without restarting. See [Hot reload](gameplay/hot-reload).
+:::
+
+## When the code has a mistake {#in-the-editor}
+
+:::steps
+### Break it
+Delete the `;` at the end of the `self->base_y = ...` line and save.
+
+### Read the problem
+The Code panel's header says *Build failed: 1 error*. The line is marked
+with a red squiggle and a dot in the margin; hover over it to read the
+compiler's message. The **Problems** panel lists it as
+`scripts/Bobber.c:LINE: ...`; click it to jump to the line.
+
+The last version that built stays loaded, so the editor and a running game
+carry on as before.
+
+:::shot gameplay-problems
+The Problems panel listing a compile error in scripts/Bobber.c with its line, and the Code panel with the line marked
+caption: A compile error in the Problems panel and in the Code panel.
+:::
+
+### Fix it
+Put the `;` back and save. The header says *Built: hot reloaded* again.
+:::
+
+## Writing scripts in the Code panel
+
+- **Ctrl+Space** completes `kly_` functions and, after `self->`, your
+  fields. While you type a call, its parameters show above it; hover a name
+  for its documentation, and **F12** opens its declaration.
+- **Ctrl+F** finds, **Ctrl+H** replaces, **Ctrl+G** goes to a line, **Ctrl+/**
+  comments out the selection.
+- **Tools > Script API Docs** (or **API Docs** in the Code panel) opens the
+  list of everything a script can call.
+- To write code in another editor, click the gear in the Code panel and
+  enter its command, such as `code -g {file}:{line}`. Saving there rebuilds
+  the scripts just the same.
+
+Scripts are listed at the top of **Add Component** (under *Scripts*) and as
+tiles at the top of the **Assets** panel. Every `.c` file in the project's
+`scripts/` folder is built together; adding or deleting one rebuilds them.
+
+## What just happened
+
+A script is a component: data on an entity, plus code that runs for every
+entity that has it. Put `Bobber` on ten crates and each gets its own
+`height`, `period` and `base_y`, and the same `on_update` runs for each.
+
+Everything the script remembers lives in its fields. That is what lets the
+editor reload your code without losing the crate's state, and what lets a
+save or a replay bring it back exactly. A `static` variable would be lost on
+every reload: keep state in fields, and hide the ones designers shouldn't
+touch with `KLY_HIDDEN`.
 
 :::note
-**New projects already have one.** A project made with **New Project** from
-the First Person or Third Person template gets `src/game.c` with empty
-`kly_module_load` and `kly_module_unload` functions and `module "game"` in its
-`project.kproj`. The Empty template has no module.
+**Game modules: the advanced path.** Underneath, the `scripts/` folder is
+built into one *game module*, a library the engine loads and reloads. You
+can also write modules by hand, in `src/`, with your own ECS systems and
+queries, through `kly/module.h`. Scripts cover most gameplay; the module
+API is in [C API](reference/api).
 :::
-
-## Write the module
-
-:::steps
-### Declare the module in the project
-Open `~/jac-bobber/project.kproj` and add a line after `module "jac_game"`:
-
-```kdl
-module "jac_game"
-module "bobber"
-```
-
-Modules load in this order.
-
-### Create the source file
-```sh
-mkdir -p ~/jac-bobber/src/bobber
-```
-
-Create `~/jac-bobber/src/bobber/bobber.c` and start it with the includes,
-the ABI stamp and the storage for an engine component's id:
-
-:::snippet snippets/gameplay-bobber.c#head
-:::
-
-`KLY_MODULE_DECLARE()` exports `kly_module_api_version`. The host compares
-it with its own `KLY_MODULE_API_VERSION` and refuses a library built against
-another version of the module API.
-
-`KLY_MODULE_USES(KlyTransform)` defines the variable that holds the
-`KlyTransform` component's id in this library (`KlyTransform__kly_type`).
-The engine has its own copy of that variable, but your library can't see
-it, so it keeps one and fills it in at load.
-
-### Declare a component
-Add the `Bobber` component:
-
-:::snippet snippets/gameplay-bobber.c#component
-:::
-
-`KLY_COMPONENT(Bobber, BOBBER_FIELDS)` declares the C struct (one member
-per `F(...)` line, in order) and `KLY_COMPONENT_IMPL` defines its type
-descriptor, the `KlyTypeDesc` the engine uses for the inspector, zone files,
-saves, replay digests and hot-reload migration. Because both come from the
-same list, the struct and its description can't drift apart. Put
-`KLY_COMPONENT` in a header if several files use the component, and
-`KLY_COMPONENT_IMPL` in exactly one `.c` file.
-
-Each `F(type, name, attributes)` line takes a C type the reflection knows:
-`bool`, the fixed-width integers (`int8_t` to `uint64_t`), `float`,
-`double`, `KlyVec2`, `KlyVec3`, `KlyVec4`, `KlyQuat`, `KlyIVec3`,
-`KlyDVec3`, `KlyString` (an owned `char *`), or the name of another
-reflected struct. Attributes, which you may combine by writing them one
-after the other:
-
-| Attribute | Effect |
-| --- | --- |
-| `KLY_NONE` | No attribute. |
-| `KLY_RANGE(lo, hi)` | Slider range for the inspector. Not enforced at run time: clamp in code if it matters. |
-| `KLY_UNITS("m")` | Unit label (`"m"`, `"s"`, `"m/s"`, `"deg"`, ...). |
-| `KLY_READ_ONLY` | Shown but not editable: values the code computes. |
-| `KLY_HIDDEN` | Not shown. Still saved and still part of the replay digest. |
-| `KLY_TRANSIENT` | Never saved and left out of replay digests: caches and values recomputed every tick. |
-| `KLY_COLOR` | Edited with a colour picker (`KlyVec3`, `KlyVec4`). |
-| `KLY_ASSET_REF` | A `uint64_t` holding an asset GUID. |
-| `KLY_ENTITY_REF` | A `uint64_t` holding an entity handle: saves and digests store the target's GUID. |
-| `KLY_EDITOR_ONLY` | Stripped from cooked game data. |
-
-In `Bobber`, `height` and `period` are the settings, `time` is the state the
-system advances (read-only: you can watch it but shouldn't type into it),
-`base_y` and `ready` are bookkeeping nobody needs to see, and `offset` is
-recomputed from `time` every tick, so it is transient.
-
-### Write the system
-A system is a function the scheduler calls every tick. This one asks for
-every entity that has both a `Bobber` and a `KlyTransform`:
-
-:::snippet snippets/gameplay-bobber.c#system
-:::
-
-The scheduler calls the function once per batch of matching entities (a
-chunk of an archetype table). `it->count` is the number of rows,
-`kly_field(it, T, i)` the array of the query's `i`-th term, and `it->dt` the
-fixed simulation step (1/60 s by default). Never use wall-clock time in a
-system: see [Deterministic replays](gameplay/replays).
-
-`KlyTransform` is zone-local: `pos` is relative to the origin of the
-entity's zone, in metres, with +Y up.
-
-### Register everything in load
-:::snippet snippets/gameplay-bobber.c#load
-:::
-
-In order:
-
-1. `KLY_MOD_LOOKUP(ctx, KlyTransform)` asks the engine for the id of its
-   component named `"KlyTransform"` and stores it in the variable
-   `KLY_MODULE_USES` made. Do this in every `load`: after a reload the new
-   library's variables start at zero.
-2. `KLY_MODULE_REGISTER(ctx, Bobber)` registers your component (by its name,
-   `"Bobber"`). The first time, the engine creates it; after a reload with a
-   changed struct, it migrates the live values field by field.
-3. `system_register` adds the system to the `Update` phase. The host tags it
-   with your module's id and removes it before the next `load`, so you never
-   unregister systems yourself.
-4. `kly_mod_logf` writes to the engine's log through the API table.
-
-### Write unload
-:::snippet snippets/gameplay-bobber.c#unload
-:::
-
-`unload` releases what the module owns outside the ECS: memory it
-allocated, queries it created with `query_new`. This module has none. See
-[Hot reload](gameplay/hot-reload) for what must go here.
-
-### Check that it compiles
-The runtime compiles with `zig cc -std=c17` and the engine headers. You can
-run the same compiler yourself for quick feedback:
-
-```sh
-zig cc -std=c17 -fsyntax-only -Wall -Wextra -Iinclude ~/jac-bobber/src/bobber/bobber.c
-```
-
-No output means no errors and no warnings.
-:::
-
-## Put a bobbing crate in the hall
-
-The editor can't add a game module's component yet (see
-[below](#in-the-editor)), so you add the entity to the zone file by hand.
-Zone files are KDL text: one `entity GUID { ... }` node per entity, one line
-per component, fields as properties named after the struct members.
-
-:::steps
-### Open the Entrance Hall's zone file
-Open `~/jac-bobber/worlds/Main/zones/x+0000.y+0000.z+0000.kzone`. It starts
-with the zone node, then the entities: the floor, `player_start`, the crate,
-the greeter (with its `JacGreeter radius=4.0` line, a component of the
-`jac_game` module) and so on.
-
-### Add an entity at the end of the file
-```kdl
-entity 7310000000000000001 {
-    KlyName name="bobbing_crate"
-    KlyTransform { pos 15.0 0.7 18.0; rot 0.0 0.0 0.0 1.0; scale 0.5 0.5 0.5; }
-    KlyStaticMesh asset=8614101272992829041 mesh=0
-    KlyDynamic
-    Bobber height=0.5 period=2.0
-}
-```
-
-- The number after `entity` is the entity's GUID: any 64-bit value no other
-  entity of the project uses. Saves and replay reports name entities by it.
-- `asset=8614101272992829041` is the GUID of `assets/kit/crate.gltf`, the
-  same model the hall's pushable crate uses (it is in
-  `assets/kit/crate.gltf.kmeta`).
-- `KlyDynamic` matters: static meshes are cooked into their zone's batch
-  when the zone loads, and an entity without `KlyDynamic` (or a moving
-  rigid body) wouldn't be drawn where your system puts it.
-- `Bobber height=0.5 period=2.0` sets two fields; the others start at zero.
-
-### Play it in a window
-```sh
-KLY_INCLUDE_DIR=$PWD/include zig-out/bin/klyto-player ~/jac-bobber --modules
-```
-
-The log shows both modules loading, in the order of `project.kproj`:
-
-```text
-[info] jac_game:0: jac_game generation 1 loaded
-[info] bobber:0: bobber generation 1 loaded
-```
-
-A small crate floats half a metre up and down every two seconds near the
-spot where Jac starts. Walk with W, A, S, D; close the window to quit.
-:::
-
-### What just happened
-
-`--modules` made the runtime read the `module` nodes of `project.kproj`
-and, for each, collect the sources, run
-`zig cc -shared -fPIC -std=c17 -fvisibility=hidden -ffp-contract=off
--fno-fast-math -O0 -g -fsanitize=undefined -fsanitize-trap=undefined` with
-`-I<project>/src` and `-I$KLY_INCLUDE_DIR`, and load the result **before any
-zone loads**, so the zone loader already knows the `Bobber` component when
-it reads the hall. The `zig` it runs is `$ZIG` if set, else `zig` on `PATH`.
-
-Modules are built in debug mode with UndefinedBehaviorSanitizer in trap
-mode: undefined behaviour in your code stops the process at the faulty
-instruction instead of corrupting state silently.
-
-Then every tick, in the `Update` phase, the scheduler ran `bob_system` on
-the one entity that matched, and the renderer drew the crate at its new
-transform.
-
-## In the editor {#in-the-editor}
-
-The editor doesn't load game modules into its own process: it builds and
-runs them only in the play process. Its ECS therefore doesn't know your
-components. In this version that has three consequences, found in the
-source (`engine/world/world_zone_file.c`, `engine/editor/ed_zones.c`,
-`engine/editor/ed_play.c`):
-
-- When it loads a zone, each module component is skipped with a warning in
-  the **Console** panel, for example
-  `skipping unknown component "Bobber"`. The **Inspector** shows the
-  entity's other components only, so you can't see or edit `Bobber` there.
-- **Save** (File > Save, Ctrl+S) rewrites every loaded zone from the
-  editor's ECS, without the skipped components.
-- **Play** starts the play process from a snapshot of the zones loaded in
-  the editor, written the same way, so in those zones the module
-  components are missing while you play.
-
-:::shot gameplay-console-unknown
-The editor on the example project: the Console lists "skipping unknown component" warnings for JacGreeter and JacDoor (and for KlyLight, KlyPortal and KlyPortalTraveller), and the Inspector shows the greeter without its JacGreeter component
-caption: The editor skips components it has no type for, here the example module's.
-:::
-
-:::warn
-**Don't save these zones from the editor.** Until the editor learns module
-types, keep module components in zone files you edit by hand, keep those
-files under version control, and play them with `klyto-player --modules`.
-Saving a loaded zone in the editor drops its module components. See
-[Known issues](reference/known-issues).
-:::
-
-What the editor does give you for modules is the play process, with hot
-reload, its log in the Console, and a live view of the selected entity's
-`KlyTransform` in the **Play** panel: see [Hot reload](gameplay/hot-reload).
-
-## Troubleshooting
-
-**`[warn] ... skipping unknown component "Bobber"` when playing.** The zone
-loaded before your module did, or without it. Pass `--modules`; check the
-module is listed in `project.kproj`; look further up the log for why it
-didn't build.
-
-**`runtime: no engine include directory for module builds (set
-KLY_INCLUDE_DIR)`**, followed by a compiler error such as
-`fatal error: 'kly/module.h' file not found`. Set `KLY_INCLUDE_DIR` to the
-checkout's `include/` (or `zig-out/include`), as an absolute path if you run
-from another directory.
-
-**`runtime: game module 'bobber' has no sources under src/`.** The folder
-or file name must match the `module` name exactly: `src/bobber/*.c` or
-`src/bobber.c`.
-
-**`runtime: game module 'bobber' failed to build:`** followed by the
-compiler's output, then `runtime: game module 'bobber' is not running`. Fix
-the error the compiler names; the game plays on without the module.
-
-**`compiler not found: zig cc ...`.** No `zig` on `PATH`. Put Zig 0.17.1 on
-`PATH` or set `ZIG` to the executable.
-
-**`module 'bobber': dlopen failed: ...: undefined symbol: kly_get_id`** (on
-Windows, `LoadLibrary(...) failed`). The module called an engine function
-directly, here through the `kly_get` macro of `kly/ecs.h`. Use the API
-table: `ctx->api->get_id(...)` or `KLY_MOD_GET(ctx, e, T)`. The same goes
-for every non-inline engine function (`kly_rng_*`, `kly_save_*`,
-`kly_quat_slerp`, `kly_hash_bytes`, ...).
-
-**`module 'bobber': ... does not export kly_module_load`.** The function is
-missing, misspelt, or declared without `KLY_EXPORT` (modules are built with
-`-fvisibility=hidden`, so unexported functions are invisible).
-
-**`module 'bobber': ... was built against module API 2, host has 1`.** The
-headers you compiled against don't match the engine you run. Point
-`KLY_INCLUDE_DIR` at the checkout the player was built from.
-
-**The crate doesn't move.** Check that the entity has `KlyDynamic`, that
-`period` isn't zero (the system clamps it to 0.1 s, so a zero still moves,
-fast), and that you see `bobber generation 1 loaded` in the log.
 
 ## Next
 
-- [Components and systems](gameplay/components): queries, access modes,
-  exclusive and parallel systems, the game API.
-- [Hot reload](gameplay/hot-reload): change `bobber.c` while the game runs.
-- [Deterministic replays](gameplay/replays): record a session and verify
-  your module replays exactly.
-- [Saves](gameplay/saves): what a save keeps of your components.
-- [11. The gameplay module](walkthrough/gameplay): the example's own module,
-  `jac_game`, step by step.
-- [The license, explained](ship/license): your module's code is yours.
+- [Components and systems](gameplay/components): fields, callbacks, finding
+  other entities, triggers, spawning, and scripts that work together.
+- [Hot reload](gameplay/hot-reload): change a script's fields while the game
+  runs.
+- [Saves](gameplay/saves) and [Deterministic replays](gameplay/replays):
+  what your fields give you.
+- [11. The gameplay module](walkthrough/gameplay): the example's own scripts.

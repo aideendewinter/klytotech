@@ -1,387 +1,216 @@
 ---
 title: Author a world shift
-summary: Pair two worlds, write a .kfx blend effect and shift the player between worlds from game code, at the same place or to a chosen target.
-time: 30 minutes
-needs: The example project (examples/jac), built; Your first game module
+summary: Pair two worlds, design a shift effect in the Effects panel, and shift the player between worlds from a script.
+time: 25 minutes
+needs: The example project open in the editor; Your first script
 ---
 
-A **world shift** moves an entity, usually the player, from one world to
-another, with an authored blend between the two views: the material and
-spectral realms of Soul Reaver, a dream, a memory. It needs no portal.
-Between **paired worlds**, which share their cells, the player stays at
-the same place and the shift can start the tick it is asked for.
+A **world shift** moves the player (or anything else) from one world to
+another with a blend between the two views: the material and spectral
+realms of *Soul Reaver*, a dream, a memory, a time jump. There is no
+doorway. Between two **paired** worlds, which are laid over each other,
+the player stays at the same spot and the shift starts instantly.
 
-The example has one: when Jac walks into the Meadow's pond, Jac dies and
-is shifted to the Entrance Hall of the `Spirit` world with a dissolve.
-
-In this guide you will:
-
-1. run the example's death shift and read how it is made;
-2. look at the `Main`–`Spirit` pair in `project.kproj`;
-3. write your own `.kfx` effect;
-4. add a game module that shifts the player between `Main` and `Spirit`
-   at the same place when a key is pressed.
-
-## The pieces
-
-| Piece | Where | Purpose |
-| --- | --- | --- |
-| A world pair | `project.kproj` (`pair`) | same cells in both worlds; the partner's zones are kept ready |
-| A shift effect | a `.kfx` asset under `assets/` | the composite, its curves, and the default duration |
-| A shift request | game code, `KlyGameApi.world_shift` | who shifts, where to, with which effect |
-
-## Run the example's shift
-
-:::steps
-### Start the player with the game module
-```sh
-KLY_INCLUDE_DIR=include zig-out/bin/klyto-player examples/jac --modules
-```
-
-The death zone is a `JacDeathZone` component from `jac_game`; without
-`--modules` the Meadow's zone file logs `skipping unknown component` for
-it and nothing happens at the pond.
-
-### Go to the Meadow and walk into the pond
-Walk through the portal in the Entrance Hall (see
-[Link worlds with a portal](worlds/portals)), then on towards the pond
-beyond the Meadow's portal. As Jac enters the pond, the log says
-`Jac died (1); shifting to Spirit` and the picture dissolves, over
-1.5 seconds, into the Spirit Hall.
+The example has one: walk into the Meadow's pond and Jac dies, dissolving
+into the Spirit world's version of the Entrance Hall. In this guide you
+look at how that works, design an effect of your own, and write a script
+that shifts between the house and its spirit twin at the press of a key.
 
 :::shot pond
 The pond in the Meadow: reeds, stones, shader-graph water, and the portal beyond
-caption: The pond is the death zone `death_by_the_pond`, a 6 x 4 x 6 m box centred on it.
+caption: The pond is the example's death zone: walk in, and Jac shifts to the Spirit world.
 :::
 
-### Wake in the Spirit world
-Jac stands in the Spirit world's zone `x+0000.y+0000.z+0000` ("Spirit
-Hall") at (17, 0.2, 17): a floor slab and four pillars, the same cells
-the Entrance Hall covers in `Main`. When the shift reports done, Jac is
-alive again.
+## The example's death shift
+
+:::steps
+### Try it
+Press **Play**, walk through the Entrance Hall's portal into the Meadow
+and on into the pond. The Console says *Jac died (1); shifting to Spirit*
+and the picture dissolves into the Spirit Hall: a floor and four pillars
+where the Entrance Hall stands in the Main world. When the blend ends,
+Jac is alive again.
+
+### Find the death zone
+Stop the game (**Shift+F5**), go to the **Meadow** and select
+`death_by_the_pond` in the Outliner. Its **JacDeathZone** script has:
+- **half_extents**: the size of the box, drawn round the object in the
+  viewport with a handle on each face to drag;
+- **respawn_zone**: the zone to wake up in, picked from every zone of the
+  project;
+- **respawn_pos**: where in that zone; the pick button next to it jumps to
+  the zone so you can click the spot;
+- **effect**: the shift effect, `fx/shift_death.kfx`;
+- **duration**: how long the blend takes, in seconds.
 :::
 
 :::shot worlds-shifts-spirit-hall
-The editor on the Spirit world: the Zone Map shows Spirit Hall, Spirit Gallery and Spirit Library in a row with Spirit Hall active, and the viewport shows its four pillars (the floor slab is a collider without a mesh, which the editor marks with a small proxy box)
-caption: The Spirit world's zones cover the same cells as `Main`'s Entrance Hall, Gallery and Library.
+The editor on the Spirit world: the Zone Map shows Spirit Hall, Spirit Gallery and Spirit Library in a row with Spirit Hall active, and the viewport shows its four pillars
+caption: The Spirit world's zones cover the same cells as the Main world's Entrance Hall, Gallery and Library.
 :::
 
-### What just happened
-
-The trigger is an entity in the Meadow's zone file
-(`examples/jac/worlds/Outdoors/zones/x+0000.y+0000.z+0000.kzone`):
-
-```kdl
-entity 5350631499571921666 {
-    KlyName name="death_by_the_pond"
-    KlyTransform { pos 32.0 0.0 52.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
-    JacDeathZone respawn_zone=11302940439461674434 effect=5784384168098028541 duration=1.5 {
-        half_extents 3.0 2.0 3.0
-        respawn_pos 17.0 0.2 17.0
-    }
-}
-```
-
-`respawn_zone` is the zone key of `w:Spirit/x+0000.y+0000.z+0000` and
-`effect` the GUID of `assets/fx/shift_death.kfx` (from its `.kmeta`). `jac_game`'s `death_system` checks each tick
-whether the player is inside a death zone's box, and if so turns the
-zone-local `respawn_pos` into a global position in the respawn zone's
-world and asks for a shift:
+The script is short. Each tick it checks whether the player is inside the
+box, and if so shifts them with one call (`examples/jac/scripts/JacDeathZone.c`):
 
 ```c
-KlyWorld *to;
-KlyGlobalPos at;
-if (!j->g->zone_point(rt, z[i].respawn_zone, z[i].respawn_pos, &to, &at)) continue;
-...
-v->shift = j->g->world_shift(rt, player, &(KlyShiftDesc){
-    .to_world = to, .position = kly_shift_target(at), .effect = z[i].effect,
-    .duration_s = z[i].duration, .on_ready = KLY_SHIFT_WAIT, .flags = KLY_SHIFT_CARRY_ATTACHED });
+KlyShift sh = kly_shift_to(s, player, self->respawn_zone, self->respawn_pos, self->effect, self->duration);
 ```
 
-and later, while Jac is dead, waits for it:
-
-```c
-if (!v->shift || j->g->shift_state(rt, v->shift) == KLY_SHIFT_DONE) {
-    v->dead = false;
-    ...
-}
-```
-
-`Outdoors` (64 m cells) and `Spirit` (32 m cells) are not paired, so this
-shift names an explicit target with `kly_shift_target`. A shift that keeps
-the position needs both worlds to have the same cell size.
-
-A shift goes through three states (`KlyShiftState`):
-
-1. **`KLY_SHIFT_PENDING`**: waiting for the destination. With
-   `KLY_SHIFT_WAIT` the shift system hints the destination zone at Full to
-   the streamer and waits until it is resident; `KLY_SHIFT_FORCE` goes
-   ahead at the next update whatever is loaded.
-2. **`KLY_SHIFT_BLENDING`**: from the first blend tick, gameplay runs in
-   the destination world. The entity, its physics body and, with
-   `KLY_SHIFT_CARRY_ATTACHED`, everything attached to it with
-   `(KlyAttachedTo, e)` (cameras, held items, followers) have already
-   moved; rotation is unchanged. The source world is only drawn.
-3. **`KLY_SHIFT_DONE`**: the blend is over. A handle stays valid forever:
-   a finished or cancelled shift reports Done.
-
-Blends advance on simulation time, in the tick (`kly_shift_update` runs
-after streaming), so a recorded session replays the same shift on the
-same ticks. One entity has at most one shift in flight, and saves keep
-shifts in flight: a game saved mid-blend resumes where it was.
+`kly_shift_to` waits until the destination is loaded, moves the player and
+the camera, and plays the effect. A second script, **JacVitals**, waits
+for the shift to finish (`kly_shift_done`) before bringing Jac back.
 
 ## Paired worlds
 
-The pair is one line of `examples/jac/project.kproj`:
+The Meadow and the Spirit world aren't paired, so the death shift names
+an exact place to land. *Main* and *Spirit* **are** paired: the same cell
+size, laid over each other, so every spot in the house has a spot in the
+spirit house, and a shift can keep the player exactly where they are.
 
-```kdl
-project "Jac's First Session" version="0.1.0"
-world "Main"
-world "Outdoors"
-world "Spirit"
-pair "Main" "Spirit" mirror="prefetch"
-module "jac_game"
-start "w:Main/x+0000.y+0000.z+0000"
-```
+Pairs are set in **File > Project Settings...**, under **World pairs**:
+pick **Pair world A** and **Pair world B** and press **Pair**. Each world
+can have one partner, and paired worlds share a cell size (pairing two
+worlds of different sizes is refused). **Mirror** says how ready the
+partner is kept:
 
-- Both worlds must be listed before the `pair` line, and each world can
-  have one partner.
-- They must have the same `cell-size` in their `.kworld` files
-  (`Main.kworld` and `Spirit.kworld` both say `cell-size 32 16 32`).
-  Cells are aligned on the same origin in every world, so zone
-  `x+0001.y+0000.z+0000` covers the same space in both.
-- `mirror` sets the tier the partner's zone is kept at while a zone is
-  Full: `"prefetch"` (the zone file read into memory, not instantiated)
-  or `"lod"` (its baked LOD shown). Either way a shift into the partner
-  finds its zone at hand and can start blending in the tick it was asked
-  for.
+- **prefetch**: the partner's zones are read into memory, ready to appear
+  at once;
+- **lod**: the partner's zones are also drawn, simplified.
 
-To pair two worlds of your own, add the second world as in
-[Make a world of zones](worlds/zones), give it the same `cell-size`, and add
-a `pair` line, with the editor closed (it rewrites `project.kproj` when it
-saves). There is no editor command for pairs, and no overlay that ghosts
-the paired world over the viewport yet; edit the partner world by
-switching to it in the breadcrumb.
+Either way a shift into the partner starts on the tick you ask for it.
+**Unpair** removes a pair.
 
-## The effect file
+To work on the partner world, switch to it in the breadcrumb: the same
+cells, the other world's content.
 
-`examples/jac/assets/fx/shift_death.kfx`, in full:
-
-```kdl
-kfx version=1
-composite "dissolve"
-duration 1.5
-curve "t" {
-    key 0 0 interp="smooth"
-    key 1 1
-}
-post "Spirit" desaturate=0.6 distortion=0.1 {
-    tint 0.6 0.7 1.0
-}
-cue "sfx/shift_whoosh" at=0.0
-```
-
-Every node the parser (`engine/shift/shift_fx.c`) understands:
-
-| Node | Meaning |
-| --- | --- |
-| `kfx version=1` | header |
-| `composite "NAME"` | `crossfade`, `dissolve`, `radial-wipe` (from the player outwards), `heat-haze`, or the name of a custom Slang composite |
-| `duration SECONDS` | used when the shift request gives none (`duration_s = 0`) |
-| `curve "NAME" { key TIME VALUE interp="..." ... }` | a curve over the blend; `TIME` is 0..1 of the duration; `interp` is `linear` (default), `step` or `smooth` and applies to the segment starting at that key |
-| `curve "t"` | drives the composite's blend position (default: 0 to 1, linear) |
-| other `curve` names | extra composite parameters, in file order (up to 4) |
-| `post "WORLD" desaturate= distortion= { tint R G B }` | a post-process on that world's view during the blend |
-| `cue "NAME" at=TIME` | an audio cue fired once when the blend passes `TIME` |
-| `camera { shake { key ... } fov { key ... } }` | a camera shake amount and a field-of-view offset in degrees |
-
-Limits: 8 curves of up to 16 keys, 4 `post` nodes, 8 cues, names up to 47
-characters. An effect that can't be loaded logs
-`shift: effect ... not found; using crossfade` and the shift goes on with
-the built-in crossfade; `effect = 0` asks for the crossfade directly.
-
-:::warn
-**Only the composite and its curves are drawn so far.** The runtime
-evaluates `post`, `cue` and `camera` (they reach `KlyShiftBlend` and the
-shift events), but nothing applies them yet: the Spirit tint, the
-whoosh and any shake or FOV curve have no effect in the player. See
-[Known issues](reference/known-issues).
-:::
-
-The player setting `render.shift.quality` (`full` or `simplified`) draws
-every shift as a crossfade when set to simplified.
-
-### Geometry that morphs during a shift
-
-A mesh can morph into a partner mesh while a shift blends: give it the
-glTF extras `"kly_morph_pair": "<other mesh name>"`. The partner must be
-in the same file and match it exactly (same submeshes, vertex counts and
-index order); otherwise the importer warns
-`meshes "..." and "..." are not a morph pair (submeshes, vertex counts or vertex order differ)`
-and drops the pair. During the blend the source world's meshes move
-towards their pair and the destination's come from theirs, by the
-composite's `t`.
-
-### A custom composite
-
-A `composite` name that isn't built in names a Slang shader, `NAME.slang`,
-found next to the `.kfx`, in the project's `shaders/`, `assets/` or
-`assets/shaders/`. It imports the module `kly_shift` and defines
-
-```text
-[shader("fragment")] float4 fs_composite(float4 pos : SV_Position) : SV_Target
-```
-
-using the module's `shift_t()`, `shift_params()`, `shift_center()`,
-`shift_uv(pos)`, `from_color(px)`, `to_color(px)`, `sample_from(uv)`,
-`sample_to(uv)`, `from_depth(px)` and `to_depth(px)`. The runtime compiles
-it with `slangc` (`$KLY_SLANGC`, else on `PATH`) when the effect first
-loads, and keeps the SPIR-V in `.klyto/shaders/` and in the project's
-`shaders/compiled/` (commit that, so players never need `slangc`). A
-composite that fails to compile draws as a crossfade. See
-[Shader-graph materials](look/shader-graphs) for Slang in Klytotech.
-
-## Shift between Main and Spirit with a key
+## Design an effect
 
 :::steps
-### Make a copy of the example
-```sh
-zig-out/bin/klyto-example-jac my-jac
-```
-It prints `wrote my-jac`. You change the copy, so the checkout stays clean.
+### Open the Effects panel
+Choose **View > Effects**. Pick `fx/shift_death.kfx` under **Effect** to
+see the example's.
 
-### Write an effect
-Create `my-jac/assets/fx/shift_spirit.kfx`:
+### Make a new effect
+Type `shift_spirit` in the field next to **New Effect** and press it. The
+panel opens `assets/fx/shift_spirit.kfx`, a dissolve.
 
-```kdl
-kfx version=1
-composite "radial-wipe"
-duration 0.8
-curve "t" {
-    key 0 0 interp="smooth"
-    key 1 1
-}
-```
+### Pick a composite
+**Composite** is how the two views blend:
+- **crossfade**: a plain fade;
+- **dissolve**: a noisy, burning-paper transition;
+- **radial-wipe**: a circle growing out from the player;
+- **heat-haze**: a shimmering, distorted fade;
+- **custom**: a shader of your own (below).
 
-Open the project in the editor once (`zig-out/bin/klyto-editor --project
-my-jac`), so the asset database gives the new file its `.kmeta`
-sidecar with a GUID, then close it.
+Pick **radial-wipe**, and set **Duration** to `0.8` s.
 
-### Bind a key
-Add an action to `my-jac/input.kdl`:
+### Shape the curve
+Under **Curves**, **t** drives the blend from the world you leave (0) to
+the one you arrive in (1). Each key has a time, a value and how it
+reaches the next (linear, step or smooth); **+ Key** adds one. Shape it to
+ease in, hold, or snap. **+ strength** adds a curve the composite uses for
+its own parameter.
 
-```kdl
-action "spirit" kind="button" {
-    key "T"
-}
-```
+### Tint the spirit side
+Under **Post (per world)**, press **+ Post**, pick **Spirit** as
+**World**, and set **Desaturate** `0.6` and a pale blue **Tint**. While
+the blend runs, the Spirit world's view is washed out and tinted, fading
+in with the blend.
 
-### Write the module
-Save this as `my-jac/src/spirit.c`. Its system finds the player,
-waits for any shift in flight, and on the `spirit` action shifts between
-`Main` and `Spirit` at the same position:
+### Preview it
+Tick **Preview in viewport**: the viewport blends between the scene and
+the sky with your effect, looping over its duration. Untick **Loop** to
+scrub through it by hand.
 
-:::snippet snippets/worlds-shifts.c#system
+### Save
+Press **Save** in the panel (or **Ctrl+Shift+S**).
 :::
 
-The shift handle lives in a component on the player, so a hot reload
-keeps it:
-
-:::snippet snippets/worlds-shifts.c#component
+:::shot worlds-shifts-effect
+The Effects panel on fx/shift_death.kfx: the effect picker, Preview in viewport ticked, the composite set to dissolve, its t curve and a Post entry for the Spirit world, beside the viewport showing the Entrance Hall half dissolved into the sky
+caption: The Effects panel, previewing the death shift's dissolve halfway through.
 :::
 
-and the module's entry points:
+**Cues** are names fired once when the blend passes their time (0 to 1):
+your scripts receive them in their `on_shift` callback, to play a sound or
+start a particle burst at the right moment.
 
-:::snippet snippets/worlds-shifts.c#load
+## Shift with a key
+
+:::steps
+### Add an input action
+Open **View > Input Map**. Type `spirit` in the action name field, press
+**Add button**, then **Capture binding** under it and press **T**. A toast
+says *Bound key "T" to spirit*.
+
+### Write the script
+In the Inspector, choose **Add Component > New Script...**, name it
+`SpiritSight` and press Enter. Replace the code in the **Code** panel
+with:
+
+:::snippet snippets/worlds-shifts.c#script
 :::
 
-Put the three parts together with the includes and
-`KLY_MODULE_DECLARE()` at the top, as in the full file
-`docs/manual/snippets/worlds-shifts.c`. To use your new effect, change
-`"fx/shift_death.kfx"` to `"fx/shift_spirit.kfx"`.
+Save (**Ctrl+S**). The script builds; errors show in the **Problems**
+panel. It doesn't need to be on any object: `.player = true` adds it to
+the player when the game starts.
 
-### List the module
-Add `module "spirit"` under `module "jac_game"` in
-`my-jac/project.kproj` (editor closed). The runtime builds
-`src/<name>/*.c` or `src/<name>.c` for every listed module.
-
-### Run and press T
-```sh
-KLY_INCLUDE_DIR=include zig-out/bin/klyto-player my-jac --modules
-```
-
-After the intro, press **T** in the Entrance Hall. The log says
-`shifting Main -> Spirit`, the Spirit Hall wipes in from Jac outwards,
-and Jac stands at the same spot on the Spirit floor. Press **T** again to
-go back. Because the worlds are paired, each shift starts blending at
-once.
+### Play and press T
+Press **Play**. In the Entrance Hall, press **T**: the Spirit Hall wipes
+in from Jac outwards, and Jac stands on the same spot of the spirit floor.
+Press **T** again to go back.
 :::
 
-### What just happened
+### What the script does
 
-`KlyGameApi` (in `ctx->host_user`, see [Your first game module](gameplay/first-module))
-is how a module reaches the runtime: `world(rt, key)` finds a world,
-`world_key(w)` names one, `entity_world_pos` says where an entity is,
-`asset(rt, path)` turns a path under `assets/` into a GUID (0 without the
-asset database), and `world_shift` / `shift_state` request and follow a
-shift. `KLY_SHIFT_SAME_POSITION` keeps the global position; for an
-unpaired world, use `zone_point` and `kly_shift_target` as `jac_game` does.
+`s->game->world_shift` asks for a shift with these settings:
 
-The shift request is all of `KlyShiftDesc`:
-
-| Field | Meaning |
+| Setting | Meaning |
 | --- | --- |
-| `to_world` | destination world |
-| `position` | `KLY_SHIFT_SAME_POSITION`, or `kly_shift_target(global_pos)` in the destination |
-| `effect` | `.kfx` asset GUID; 0 = built-in crossfade |
-| `duration_s` | seconds; 0 = the effect's `duration`; neither = instant |
-| `on_ready` | `KLY_SHIFT_WAIT` or `KLY_SHIFT_FORCE` |
-| `flags` | `KLY_SHIFT_CARRY_ATTACHED` |
+| `to_world` | The world to go to. |
+| `position` | `KLY_SHIFT_SAME_POSITION` (paired worlds), or a place in the other world. `kly_shift_to` takes a zone and a spot in it instead. |
+| `effect` | The effect's asset; 0 is a plain crossfade. |
+| `duration_s` | Seconds; 0 uses the effect's **Duration**. |
+| `on_ready` | `KLY_SHIFT_WAIT` waits for the destination to load; `KLY_SHIFT_FORCE` goes at once. |
+| `flags` | `KLY_SHIFT_CARRY_ATTACHED` brings the camera and anything attached along. |
+
+From the first tick of the blend the player is in the new world: physics,
+scripts and input all happen there, and the old world is only drawn.
+Blends run on game time, so a recorded session replays the same shift on
+the same ticks, and a game saved mid-shift resumes mid-shift.
+
+## More effects
+
+- **Morphing geometry.** A mesh can morph into a partner mesh during a
+  shift: a ruined wall into a whole one. In your modelling tool, give the
+  mesh the custom property `kly_morph_pair` naming the partner mesh, in
+  the same file, with exactly the same vertices in the same order.
+- **A custom composite.** Choose **custom** and type a shader name in
+  **Shader**: a Slang file `NAME.slang` in the project's `shaders/` or
+  `assets/` that blends the two views. See
+  [Shader-graph materials](look/shader-graphs) for shaders in Klytotech.
+
+:::warn
+**Camera curves aren't applied yet.** The **shake** and **fov** curves are
+saved and previewed in the curve list, but the game doesn't move the
+camera with them yet. Cues reach your scripts; the engine doesn't play
+sounds for them on its own.
+:::
 
 ## Troubleshooting
 
-**`shift: Outdoors -> Spirit keeps the position only between worlds with the same cell size; give a target`.**
-`KLY_SHIFT_SAME_POSITION` between worlds with different cell sizes. Use
-`kly_shift_target` with a position in the destination world.
-
-**`shift: entity ... is already shifting`.** One shift per entity at a
-time; wait for `KLY_SHIFT_DONE` as the snippet does. `world_shift`
-returns 0 in this case.
-
-**`shift: entity ... needs a transform, (InZone, z) and a destination world`.**
-`to_world` was NULL (a misspelt world key passed to `world`) or the entity
-isn't in a zone.
-
-**`shift: effect ... not found; using crossfade`.** The effect GUID names
-no asset, or the `.kfx` failed to parse; a parse error is logged before
-it as `runtime: shift effect fx/....kfx: <file>:<line>: <message>`, for
-example `unknown interp "ease" (linear, step, smooth)` or
-`key time must be within 0..1 and the value finite`.
-
-**`project.kproj:0: paired worlds Main and Spirit must share a cell size`.**
-The project doesn't load. Give both `.kworld` files the same `cell-size`.
-
-**`pair "Main" "Ghost": worlds must be listed before and differ`.**
-Move the `pair` line below both `world` lines.
-
-**The shift stays Pending.** With `KLY_SHIFT_WAIT`, the destination zone
-is still loading, or the target lies in a cell with no zone in the
-destination world. Check the target, or use `KLY_SHIFT_FORCE`.
-
-:::warn
-**Save the Meadow's zone with care in the editor.** The editor doesn't
-load game modules, so it reads the example's zone files without their
-game components (`JacDeathZone`, `JacDoor`, `JacGreeter`: the log says
-`skipping unknown component`). Saving a zone the editor has loaded
-writes it from the editor's copy, without them. Keep the example's zone
-files under version control and check the diff after saving.
-:::
+| You see | What to do |
+| --- | --- |
+| *Paired worlds must share a cell size* | Give both worlds the same **Cell size** in World Settings first (changing one changes its partner's too, once paired). |
+| *... is already paired with ...* | Each world has one partner. **Unpair** first. |
+| *shift: ... keeps the position only between worlds with the same cell size; give a target* in the Console | Same-place shifts need paired worlds. Use `kly_shift_to` with a zone and a spot. |
+| *shift: entity ... is already shifting* | One shift at a time per object: wait for `kly_shift_done`, as the script does. |
+| *shift: effect ... not found; using crossfade* | The effect's path is wrong or the file has an error; open it in the Effects panel. |
+| The shift never starts | The destination spot has no zone in the other world, so it never loads. Pick a spot inside a zone. |
 
 ## Next
 
-- [Link worlds with a portal](worlds/portals): move between worlds through a doorway instead
-- [5. Death and the Spirit world](walkthrough/spirit): the walkthrough's version of this shift
-- [Make a world of zones](worlds/zones): worlds, cell sizes and the neighbour graph
-- [Hot reload](gameplay/hot-reload): change the module while the game runs
-- [Deterministic replays](gameplay/replays): shifts replay tick for tick
-- [Known issues](reference/known-issues)
+- [Link worlds with a portal](worlds/portals): move between worlds through a doorway instead.
+- [5. Death and the Spirit world](walkthrough/spirit): the walkthrough's version of this shift.
+- [Make a world of zones](worlds/zones): worlds, cell sizes and what loads with what.
+- [Deterministic replays](gameplay/replays): shifts replay tick for tick.

@@ -1,6 +1,8 @@
 /* klyto-screenshots --set docs: the shots of docs/manual/start/ (framed as docs/manual/images/WANTED-start.md describes). */
 #include "shots.h"
 #include "kly/editor_anim.h"
+#include "kly/editor_modules.h"
+#include "kly/thread.h"
 #include "kly/fs.h"
 #include "kly/platform.h"
 #include "kly/mem.h"
@@ -8,6 +10,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* Short paths for the welcome screen (it prints the project's path and the
@@ -178,11 +181,48 @@ static void load_terrain(Ed *e, bool keep) {
  * copy and quits (writing the list), a second starts on the welcome screen.
  * (Close Project and then rendering crashes: the viewport still draws the
  * closed project's terrain.) */
+static void set_env(const char *name, const char *value) {
+#ifdef _WIN32
+    _putenv_s(name, value ? value : "");
+#else
+    if (value) setenv(name, value, 1);
+    else unsetenv(name);
+#endif
+}
+
+/* The starter packs an install has (their pack.kdl only: the welcome
+ * screen lists them under New Project), and the installed example (Open
+ * the Example), as an install's share/klytotech/packs and examples/jac. */
+static void install_env(void) {
+    static const char *const packs[][3] = {
+        { "kit", "Klytotech architecture kit", "The example's interior kit: walls, windows, doors, floors, ceilings, pillars, lamps, paintings and furnishings, with the interior and terrain tilesets." },
+        { "kaykit-furniture", "KayKit Furniture Bits 1.0", "Couches, chairs, tables, lamps, rugs, cabinets, shelves, books and plants for interiors." },
+        { "kaykit-medieval", "KayKit Medieval Hexagon Pack 1.0", "Hex tiles, buildings in five colours, trees, rocks and props for outdoors." },
+    };
+    for (size_t i = 0; i < sizeof packs / sizeof packs[0]; i++) {
+        char dir[512], text[1024];
+        snprintf(dir, sizeof dir, WELCOME_BASE "/packs/%s", packs[i][0]);
+        kly_fs_mkdirs(dir);
+        snprintf(text, sizeof text, "pack \"%s\" title=\"%s\" author=\"-\" license=\"-\" {\n    description \"%s\"\n}\n",
+                 packs[i][0], packs[i][1], packs[i][2]);
+        strncat(dir, "/pack.kdl", sizeof dir - strlen(dir) - 1);
+        kly_fs_write(dir, text, strlen(text));
+    }
+    set_env("KLY_PACKS_DIR", WELCOME_BASE "/packs");
+    set_env("KLY_EXAMPLE_DIR", WELCOME_BASE "/jac");
+}
+
+static void install_env_end(void) {
+    set_env("KLY_PACKS_DIR", NULL);
+    set_env("KLY_EXAMPLE_DIR", NULL);
+}
+
 static bool welcome_open(Ctx *c, Ed *e, uint32_t w, uint32_t h) {
     memset(e, 0, sizeof *e);
     e->w = w, e->h = h;
     kly_fs_remove_tree(WELCOME_BASE);
     copy_tree(c->example, WELCOME_BASE "/jac");
+    install_env();
     snprintf(e->cfg, sizeof e->cfg, "%s", WELCOME_BASE "/config");
     kly_fs_mkdirs(e->cfg);
     e->rhi = kly_editor_rhi_create(0, false);
@@ -207,6 +247,7 @@ static void shot_welcome(Ctx *c) {
     if (welcome_open(c, &e, 1600, 900)) editor_capture(c, &e, "start-welcome");
     else c->failed++;
     editor_close(&e);
+    install_env_end();
     kly_fs_remove_tree(WELCOME_BASE);
 }
 
@@ -221,6 +262,7 @@ static void shot_new_project(Ctx *c) {
         editor_capture(c, &e, "start-new-project");
     } else c->failed++;
     editor_close(&e);
+    install_env_end();
     kly_fs_remove_tree(WELCOME_BASE);
 }
 
@@ -244,6 +286,67 @@ static void shot_template(Ctx *c) {
     else c->failed++;
     cam_at(&e, kly_v3(64, 9, 88), kly_v3(64, 1, 66));
     editor_capture(c, &e, "start-template");
+    editor_close(&e);
+}
+
+/* A new First Person project: scripts/Spinner.c in the Code panel once the
+ * scripts module has built, the Problems panel in front below it. */
+static void shot_code(Ctx *c) {
+    Ed e;
+    memset(&e, 0, sizeof e);
+    e.w = 1600, e.h = 900;
+    char loc[1200], src[1400];
+    snprintf(loc, sizeof loc, "%s/projects-code", c->example);
+    kly_fs_mkdirs(loc);
+    snprintf(e.cfg, sizeof e.cfg, "%s/.klyto/screenshots-start-code", c->example);
+    kly_fs_mkdirs(e.cfg);
+    e.rhi = kly_editor_rhi_create(0, false);
+    if (!e.rhi) { fail(c, &e); return; }
+    e.ed = kly_editor_create(&(KlyEditorDesc){ .config_dir = e.cfg, .rhi = e.rhi });
+    if (!kly_editor_new_project(e.ed, "Lantern", loc, KLY_EDITOR_TEMPLATE_FIRST_PERSON)) { fail(c, &e); return; }
+    kly_editor_assets_wait(e.ed);
+    editor_frames(&e, 2);
+    /* the scripts module builds in the background (zig cc) */
+    for (int i = 0; i < 3000; i++) {
+        editor_frames(&e, 1);
+        kly_editor_modules_wait(e.ed, 50);
+        if (i > 20 && !kly_editor_modules_busy(e.ed)) break;
+        kly_thread_sleep_ms(10);
+    }
+    uint32_t errors = 0;
+    if (kly_editor_problem_count(e.ed, &errors) || errors) fprintf(stderr, "klyto-screenshots: Spinner.c has problems\n");
+    snprintf(src, sizeof src, "%s/Lantern/scripts/Spinner.c", loc);
+    if (!kly_editor_open_source(e.ed, src, 13)) c->failed++, fprintf(stderr, "klyto-screenshots: no Spinner.c\n");
+    kly_editor_show_panel(e.ed, "Problems", true);
+    editor_frames(&e, 4);
+    kly_editor_show_panel(e.ed, "Code", true);
+    editor_frames(&e, 4);
+    KlyEntity p = by_name(kly_editor_ecs(e.ed), "Crate 1");
+    if (p) kly_editor_select(e.ed, p);
+    editor_frames(&e, 2);
+    editor_capture(c, &e, "start-code");
+    editor_close(&e);
+}
+
+/* Project Settings in the right column on the example (Main's Entrance Hall). */
+static void shot_settings(Ctx *c) {
+    static const Win wins[] = { { "Viewport", 1 }, { "Outliner", 3 }, { "Project Settings", 4 }, { NULL, 0 } };
+    Ed e;
+    if (!open_with(c, &e, "start-settings",
+                   "Split=X\n"
+                   "  DockNode      ID=0x00000005 Parent=0xC4128935 SizeRef=1060,818 Split=X\n"
+                   "    DockNode    ID=0x00000003 Parent=0x00000005 SizeRef=280,818\n"
+                   "    DockNode    ID=0x00000001 Parent=0x00000005 SizeRef=780,818 CentralNode=1\n"
+                   "  DockNode      ID=0x00000004 Parent=0xC4128935 SizeRef=540,818\n",
+                   wins)) { fail(c, &e); return; }
+    kly_editor_set_active_zone(e.ed, "Main", kly_iv3(0, 0, 0));
+    kly_editor_show_panel(e.ed, "Project Settings", true);
+    for (int i = 0; i < 3; ++i) {
+        kly_editor_wait_resident(e.ed);
+        editor_frames(&e, 4);
+    }
+    cam(&e, kly_v3(12.0f, 2.0f, 26.0f), 0.3f, -0.08f);
+    editor_capture(c, &e, "start-settings");
     editor_close(&e);
 }
 
@@ -409,5 +512,7 @@ const Shot docs_start_shots[] = {
     { "start-character", shot_character },
     { "start-animation", shot_animation },
     { "start-tiers", shot_tiers },
+    { "start-code", shot_code },
+    { "start-settings", shot_settings },
     { NULL, NULL },
 };

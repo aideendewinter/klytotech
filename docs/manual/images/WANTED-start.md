@@ -12,18 +12,23 @@ The reference/ pages and the manual home use only existing shots
 
 ## start-welcome
 - Page: start/editor-tour.
-- Shows: the welcome screen: the title `Klytotech` with its tagline,
-  `Recent projects` with one card (the example, `Jac's First Session` and
-  its path), `Open Project` with an empty `Project folder` field, `New
+- Shows: the welcome screen as an installed editor shows it: the title
+  `Klytotech` with its tagline, `Recent projects` with one card (the
+  example, `Jac's First Session` and its path), `Open Project` with an
+  empty `Project folder` field, `Browse...` and `Open the Example`, `New
   Project` with empty `Project name`, the default `Location`, the template
-  radios `Empty / First Person / Third Person` (Empty selected) and its
-  description `World Main with one empty zone.`, and the footer line
-  `Extensions enabled`.
+  radios `Empty / First Person / Third Person` (Empty selected), the three
+  `Starter content` packs ticked (`Klytotech architecture kit`, `KayKit
+  Furniture Bits 1.0`, `KayKit Medieval Hexagon Pack 1.0`), the
+  description `World Main with one empty zone.`, `Create Project`, and the
+  footer `Extensions enabled` with `About Klytotech`.
 - Panels: none (welcome screen).
 - State: open the example once (so it is in the recent list; with a
-  temporary config directory it is the only card), then run the command
-  `file.close_project`. Anchor `welcome.title` exists for checking the
-  screen is up. No project-specific camera.
+  temporary config directory it is the only card), then start a second
+  editor on the welcome screen. `KLY_EXAMPLE_DIR` names the example's copy
+  and `KLY_PACKS_DIR` a folder of the three packs' `pack.kdl` files (as an
+  install's `share/klytotech/packs`), so `Open the Example` and the packs
+  show. Anchor `welcome.title` exists for checking the screen is up.
 
 Captured: docs_start.c shot_welcome
 
@@ -31,9 +36,9 @@ Captured: docs_start.c shot_welcome
 - Page: start/new-project.
 - Shows: the welcome screen's New Project form filled in: `Project name`
   `Lantern`, `Location` a short temporary path (for example
-  `/tmp/projects`), `First Person` selected, and the description `A floor,
-  a player start with a first-person camera rig, and a few crates.` under
-  the radios. Not yet created (no toast).
+  `/tmp/projects`), `First Person` selected, the starter content ticked,
+  and the description `A floor, a player start with a first-person camera
+  rig, and a few crates.`. Not yet created (no toast).
 - Panels: none (welcome screen).
 - State: as start-welcome, then type into the two fields and click the
   `First Person` radio. Don't press `Create Project`.
@@ -49,7 +54,7 @@ Captured: docs_start.c shot_new_project
   `KlyRigidBody`; the viewport showing the proxy boxes (the 24 m floor,
   the tall player box with its gizmo, three crates in a row) inside the
   active zone's accent box. Breadcrumb `Lantern › Main ›
-  x+0000.y+0000.z+0000`.
+  x+0000.y+0000.z+0000 (x+0000.y+0000.z+0000)`.
 - Not the example: call `kly_editor_new_project(ed, "Lantern", <temp dir>,
   KLY_EDITOR_TEMPLATE_FIRST_PERSON)` instead of `editor_open`.
 - Panels: default layout (Viewport, Outliner, Inspector, Zone Map, bottom
@@ -160,3 +165,32 @@ Captured: docs_start.c shot_animation
 - Selection: none.
 
 Captured: docs_start.c shot_tiers
+
+## start-code
+- Page: start/editor-tour.
+- Shows: a new First Person project `Lantern` with the Code panel in front
+  in the centre dock, on `scripts/Spinner.c` (the template's sample
+  script, its header comment, fields and both callbacks visible), the
+  Code panel's header saying the scripts built, and the Problems panel in
+  front in the bottom dock: `No problems: every module and script built.`
+- Not the example: `kly_editor_new_project` as start-template, then wait
+  for the scripts module to build (`kly_editor_modules_busy`), open the
+  file with `kly_editor_open_source`, show Problems and Code.
+- Panels: default layout.
+
+Captured: docs_start.c shot_code
+
+## start-settings
+- Page: start/editor-tour.
+- Shows: the Project Settings panel on the example in a wide right
+  column: `Project` (Title `Jac's First Session`, Version, Folder, Start
+  zone with `Use active zone` and `Play from here`, Player character, the
+  two content toggles), `Game modules`, `Worlds` (Main, Outdoors, Spirit,
+  each with `Settings` and `Open`, and `New World...`) and `World pairs`
+  (Main and Spirit); the Entrance Hall in the viewport, the Outliner on
+  the left.
+- Panels: Outliner (left, 280 px), Viewport (centre), Project Settings
+  (right, 540 px).
+- Camera: the Entrance Hall, as start-assets.
+
+Captured: docs_start.c shot_settings

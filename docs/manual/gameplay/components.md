@@ -1,296 +1,235 @@
 ---
-title: Components and systems
-summary: Write a module with three components, a parallel system, an exclusive system that talks to the runtime, an optional and a negated query term, and an observer; learn when each change takes effect.
-time: 45 minutes
-needs: Your first game module (gameplay/first-module)
+title: Scripts and components
+summary: Coins that spin, are collected when the player walks into them and add to a score - three scripts that use fields, callbacks, triggers, other entities and each other.
+time: 40 minutes
+needs: Your first script (gameplay/first-module)
 ---
 
-In [Your first game module](gameplay/first-module) you wrote one component
-and one system. This page builds a second module, `pickups`, that uses
-the rest of the ECS a module can reach:
+Everything in a zone is an **entity** with **components** on it: a
+transform, a mesh, a collider, and the scripts you write. This is the same
+idea as a GameObject and its components in Unity, or a node and its script
+in Godot, flattened: an entity has no behaviour of its own, only the
+components you give it.
 
-- `Spin`, turned by a system that runs **in parallel** on job threads;
-- `Pickup`, collected by an **exclusive** system that asks the runtime where
-  the player is;
-- `Score`, added to the player the first time it collects something, with
-  an **observer** that runs when it appears;
-- a query with an **optional** term, a **negated** term and a **wildcard
-  pair**;
-- **deferred** changes: entities deleted and components added while
-  systems run, applied at the end of the phase.
+In this guide you make coins for the example's Entrance Hall with three
+small scripts: `Spin` turns a coin, `Pickup` notices the player walking into
+it, and `Score`, on the player, adds up what was collected. Along the way
+you meet every part of a script you'll use day to day.
 
-You play it in the copy of the example from the first guide, `~/jac-bobber`.
+## Components you already have
 
-## The ECS in one page
+**Add Component** in the Inspector lists the project's scripts first, then
+the engine's components. The ones gameplay touches most:
 
-Entities are 64-bit handles. Components are reflected C structs attached
-to them; a component with no fields is a **tag**. Entities with the same
-set of components share an archetype table, stored in chunks, so a system
-walks contiguous arrays.
-
-A **pair** `(relation, target)` attaches a relation to an entity: the
-engine's `(ChildOf, parent)`, `(InWorld, world)` and `(InZone, zone)` are
-pairs. `kly_pair(KLY_ID(InZone), zone)` makes one; `kly_pair_wildcard(KLY_ID(InZone))`
-matches any target in a query.
-
-Built-in components a module may look up by name:
-
-| Component | What it is |
+| Component | What it is for |
 | --- | --- |
-| `KlyTransform` | `pos`, `rot`, `scale`; zone-local, metres, +Y up. |
-| `KlyName` | The entity's name (`api->entity_name`, `api->entity_set_name`). |
-| `KlyGuid` | The stable 64-bit GUID (field `value`, read-only). Saves and replays name entities by it. |
-| `ChildOf` | Relation to a parent; deleting the parent deletes the children. |
-| `InZone` | Relation to the zone entity the entity belongs to (one at a time). |
-| `InWorld` | Relation from a zone entity to its world. |
-| `KlyPlayer`, `KlyDynamic`, `KlyStaticMesh`, ... | Runtime components, declared in `include/kly/runtime.h` and the headers it includes. |
+| `KlyTransform` | Position, rotation and scale, in metres, relative to the entity's zone. |
+| `KlyStaticMesh` | Draws a model. Dragging a model from Assets onto the viewport adds it. |
+| `KlyDynamic` | Says the entity moves: it is drawn where it is each frame, and changes zone when it crosses a border. |
+| `KlyRigidBody` and `KlyCollider` | Physics: a body (**motion** Static, Kinematic or Dynamic; **sensor** for a trigger) and its shape. |
+| `KlyLight`, `KlyCamera`, `KlyAnimator`, ... | Lights, cameras and animation; see the Look and content guides. |
+| `SaveProfile` | Whether and how a save keeps the entity: see [Saves](gameplay/saves). |
 
-A module reaches them through `KLY_MODULE_USES(T)` at file scope and
-`KLY_MOD_LOOKUP(ctx, T)` in `load`, which looks the type up by the C name
-`T`. The one exception is the save profile, registered as `"SaveProfile"`
-while its C type is `KlySaveProfile`: see [Saves](gameplay/saves).
+Your scripts read and change all of these with the same few calls.
 
-## Systems, phases and threads
 
-Each system belongs to a **phase**. A tick runs, after input:
-`KLY_PHASE_PRE_UPDATE` (timelines and animation), `KLY_PHASE_UPDATE` (game
-modules and the built-in player controller), `KLY_PHASE_POST_UPDATE`
-(character controllers read their desired velocity),
-`KLY_PHASE_PHYSICS_SYNC` (the physics step) and `KLY_PHASE_PRE_RENDER`
-(cameras). Put gameplay in `Update`, and code that must see the results of
-other game systems in `PostUpdate`.
-
-Inside a phase the scheduler places each system in a **level**: one more
-than the highest level of any earlier system it conflicts with. Two
-systems conflict when one writes a component the other reads or writes.
-The query's terms say what a system touches (`KLY_ACCESS_READ`,
-`KLY_ACCESS_WRITE`, `KLY_ACCESS_NONE`); `NOT` terms and `NONE` terms count
-as reads; `.extra_reads` and `.extra_writes` (up to eight ids each) declare
-components the system touches outside its query.
-
-Systems in one level run at the same time on job threads, unless
-`.main_thread` is set. With `.multi_threaded`, one system's chunks are split
-across workers too.
-
-A system with **no query terms** is **exclusive**: it conflicts with every
-other system, runs alone, and is called once per tick with `it->count == 0`.
-That is the place for code that reads arbitrary entities or calls the
-runtime's game API.
-
-Systems run **deferred**. `entity_new` returns a handle at once, but
-`entity_delete`, `add_id`, `remove_id`, `set_id` and `ensure_id` on a
-missing component are recorded and applied at the end of the phase, in
-system order, then in the order they were recorded. Writes through a
-pointer from `get_mut_id` (or `kly_field` on a `WRITE` term) are immediate.
-Because the flush order is fixed, results never depend on which thread ran
-first.
-
-:::note
-**Ordering inside a phase.** `.order` (default 0) sorts systems within a
-phase before registration order. Leave it at 0 unless the registration
-order itself depends on the session.
-:::
-
-## Write the pickups module
+## Make a coin
 
 :::steps
-### Declare the module
-Add `module "pickups"` to `~/jac-bobber/project.kproj`, after the others,
-and create `~/jac-bobber/src/pickups/pickups.c`.
+### Place it
+Drag `crate` from the Assets panel's `kit` folder into the hall, a few
+metres in front of where Jac starts. Name it `coin`. In its `KlyTransform`,
+set **scale** to `0.3` on all three axes.
 
-### Includes and engine components
-:::snippet snippets/gameplay-pickups.c#head
+### Make it a trigger
+Add **KlyRigidBody**, set **motion** to *Static* and tick **sensor**. Add
+**KlyCollider**, set **type** to *Sphere* and **radius** to `1`. A sensor
+doesn't block anything; it only reports what walks into it, like a Unity
+collider with *Is Trigger* ticked.
+
+### Let it turn
+Add **KlyDynamic**, so the coin is drawn wherever its rotation is.
 :::
 
-`kly/runtime.h` brings `KlyGameApi`, `KlyPlayer` and the runtime
-components along with `kly/module.h`. Including it is fine: a module may use
-every type, macro and `static inline` function of the public headers, just
-no engine function.
+## Write the scripts
 
-### Three components
-:::snippet snippets/gameplay-pickups.c#components
-:::
+:::steps
+### Spin
+With the coin selected, choose **Add Component > New Script...**, name it
+`Spin` and replace the file with:
 
-### Per-load state
-:::snippet snippets/gameplay-pickups.c#state
-:::
-
-Systems get it through `.ctx`; the module keeps it in
-`ctx->module_user` so `unload` can free it.
-
-### A parallel system
 :::snippet snippets/gameplay-pickups.c#spin
 :::
 
-It reads `Spin` and writes `KlyTransform`, and nothing else, so it can run
-beside any system that doesn't touch `KlyTransform`. `kly_quat_axis_angle`,
-`kly_quat_mul` and `kly_quat_norm` are `static inline` in `kly/math.h`.
+Save. One field, **speed**, in degrees per second, 90 to start with.
 
-### An exclusive system
-:::snippet snippets/gameplay-pickups.c#collect
+### A header for Score
+`Pickup` changes the player's `Score`, so `Score`'s fields go in a header
+that both scripts include, `scripts/score.h`:
+
+:::snippet snippets/gameplay-pickups.c#header
 :::
 
-What to notice:
+`KLY_SCRIPT_TYPE` declares the component's type, so any script that
+includes the header can use it.
 
-- `p->g->entity_by_guid(rt, KLY_RUNTIME_PLAYER_GUID)` finds the player the
-  runtime spawned; `entity_world_pos` gives positions in the world's
-  frame in `double`, so the test works across zone borders.
-- The first time, `get_mut_id` finds no `Score`; `set_id` records it, and
-  it lands at the end of the phase. The next tick finds it.
-- `kly_field(&q, Spin, 2)` is `NULL` for a batch whose entities have no
-  `Spin`: an `OPTIONAL` term is a column only where it exists. The same
-  holds for tags, which have no data.
-- `entity_delete` is deferred: the deleted pickup's row stays valid for the
-  rest of the loop.
-
-### The observer and load
-:::snippet snippets/gameplay-pickups.c#observer
+:::note
+**The editor can't make a header yet.** The Code panel opens scripts but
+can't create other files. Make `score.h` in the project's `scripts` folder
+with a text editor (or your file manager), then carry on in the editor.
 :::
 
-:::snippet snippets/gameplay-pickups.c#load
+### Score
+Make the `Score` script (**New Script...** again). Its first line is
+`#include "score.h"` instead of `#include "kly/script.h"`, then:
+
+:::snippet snippets/gameplay-pickups.c#score
 :::
 
-The query is created once per load with `query_new`, with five terms (up
-to 16 are allowed):
+Because the header already declares the type, `Score.c` uses
+`KLY_SCRIPT_DEFINE` (the same arguments as `KLY_SCRIPT`). And
+`KLY_SCRIPT_OPTIONS(Score, .player = true)` puts `Score` on the player when
+the game starts, as if the player had been built with it.
 
-- `Pickup` and `KlyTransform`, `AND`: required.
-- `Spin`, `OPTIONAL`: matched where present.
-- `KlyPlayer`, `NOT`: entities with it are skipped.
-- `(InZone, *)`, `AND` with `NONE` access: only entities in some zone;
-  `q.ids[4]` would tell you which zone.
+New Script also added `Score` to the coin. Remove it there: the menu on the
+component's header has **Remove component**.
 
-`KLY_MODULE_REGISTER_DESC` passes `KlyComponentDesc` fields: `.on_add`
-runs after a value is constructed, `.on_remove` before one is destroyed,
-both with `.user`. Observers run when the change is applied, which for a
-deferred `set_id` is the end-of-phase flush.
+### Pickup
+Make the `Pickup` script the same way, also starting with
+`#include "score.h"`:
 
-The `host_user` check matters: `KlyGameApi` only exists in the runtime.
-Another host (a test executable, say) may pass `NULL`.
-
-### Unload
-:::snippet snippets/gameplay-pickups.c#unload
+:::snippet snippets/gameplay-pickups.c#pickup
 :::
 
-The host removes the module's systems by itself; the query and the memory
-are the module's to free.
+`on_trigger_enter` runs when something walks into this entity's sensor
+(Unity's `OnTriggerEnter`). `kly_get_mut(s, other, Score)` gets the
+player's `Score` to change it (Unity's `GetComponent`), or `NULL` if there
+is none. `kly_destroy` removes the coin.
 
-### Place some pickups
-Add to the end of
-`~/jac-bobber/worlds/Main/zones/x+0000.y+0000.z+0000.kzone`:
+### Set its value
+In the Inspector, set the coin's **Pickup > value** to `10`.
+:::
 
-```kdl
-entity 7310000000000000010 {
-    KlyName name="coin_a"
-    KlyTransform { pos 19.0 0.7 17.0; rot 0.0 0.0 0.0 1.0; scale 0.3 0.3 0.3; }
-    KlyStaticMesh asset=8614101272992829041 mesh=0
-    KlyDynamic
-    Pickup radius=1.5 value=5
-    Spin speed=90.0
-}
-entity 7310000000000000011 {
-    KlyName name="coin_b"
-    KlyTransform { pos 21.0 0.7 17.0; rot 0.0 0.0 0.0 1.0; scale 0.3 0.3 0.3; }
-    KlyStaticMesh asset=8614101272992829041 mesh=0
-    KlyDynamic
-    Pickup radius=1.5 value=5
-}
-```
+There is no duplicate command yet, so make a second coin the same way:
+place a crate, add the rigid body, collider and `Pickup` (from the
+*Scripts* part of Add Component), leave out `Spin`, and keep **value** at
+`5`.
 
-### Play
-```sh
-KLY_INCLUDE_DIR=$PWD/include zig-out/bin/klyto-player ~/jac-bobber --modules
-```
-
-Two small crates sit a few metres from where Jac starts, the first one
-turning. Walk into the
-turning one, then the other. The log shows the observer once, then one
-line per pickup; the first is worth 10 (it spins), the second 5:
+Press **F5** and walk Jac into each coin. Each one disappears, and the
+**Console** shows:
 
 ```text
-[info] pickups:0: entity ... keeps score now
-[info] pickups:0: picked up 657256451c1b000a: 10 points
-[info] pickups:0: picked up 657256451c1b000b: 15 points
+[Score] score starts at 0
+[Pickup] coin collected: 10 points
+[Pickup] coin collected: 15 points
 ```
 
-The entity number in the first line depends on the run. The GUIDs are the
-zone file's decimal numbers printed in hexadecimal (`%016llx`).
-:::
+## Fields
 
-### What just happened
+A script's fields are its Inspector, its saved state and its save data at
+once. Each `F(type, name, options)` line takes a type and options:
 
-`pickups.spin` and `pickups.collect` are both in `Update`. `collect` has
-no query, so it is exclusive and the scheduler puts it in a level of its
-own; `spin` shares a level with any system that doesn't conflict with it.
-The deletions `collect` recorded were applied when `Update` ended, before
-physics ran, so a collected pickup never reaches the renderer again.
-
-## The module API at a glance
-
-Everything a module can do to the ECS is in `KlyModuleApi`
-(`include/kly/module.h`):
-
-| Group | Functions |
+| Type | Use it for |
 | --- | --- |
-| Components | `component_register`, `component_lookup` |
-| Systems | `system_register`, `system_set_enabled` |
-| Entities | `entity_new`, `entity_delete`, `entity_alive`, `entity_set_name`, `entity_name`, `entity_lookup` |
-| Data | `add_id`, `remove_id`, `has_id`, `get_id`, `get_mut_id`, `ensure_id`, `set_id`, `target` |
-| Queries | `query_new`, `query_free`, `query_iter`, `query_next`, `query_count` |
-| Log | `log` (use `kly_mod_logf`) |
+| `bool`, `int32_t`, `uint32_t`, `float`, `double` (and the other sized integers) | Numbers and switches. |
+| `KlyVec2`, `KlyVec3`, `KlyVec4`, `KlyQuat` | Positions, directions, colours, rotations. |
+| `uint64_t` with `KLY_ENTITY_GUID` | A reference to another entity, picked in the Inspector. |
+| `uint64_t` with `KLY_ASSET_REF` | A reference to an asset, picked or dropped from the Assets panel. |
 
-Shorthands: `KLY_MOD_GET`, `KLY_MOD_GET_MUT`, `KLY_MOD_ENSURE`, `KLY_MOD_SET`,
-`KLY_MOD_HAS`. `entity_lookup` finds an entity by name, the one with the
-lowest index if several share it.
+| Option | In the Inspector |
+| --- | --- |
+| `KLY_NONE` | Nothing special. |
+| `KLY_RANGE(lo, hi)` | A slider between `lo` and `hi`. It doesn't clamp values your code writes. |
+| `KLY_UNITS("m")` | A unit label. |
+| `KLY_ENUM("Idle Patrol Chase")` | A drop-down of names for an integer field (stored as 0, 1, 2). |
+| `KLY_COLOR` | A colour picker (`KlyVec3`, `KlyVec4`). |
+| `KLY_POINT` | A position you can pick by clicking in the viewport (`KlyVec3`). |
+| `KLY_READ_ONLY` | Shown, not editable: values the script computes. |
+| `KLY_HIDDEN` | Not shown. Still saved. |
+| `KLY_TRANSIENT` | Not saved either: values the script recomputes every tick. |
 
-And everything it can ask the runtime is in `KlyGameApi`
-(`include/kly/runtime.h`): the tick number and step (`tick`, `dt`), input
-actions by name (`action_value`, `action_down`, `action_pressed`),
-entities by GUID, world positions, worlds and zone points, world shifts,
-asset GUIDs by path, animator parameters, cameras and timeline directors.
+Write options one after the other: `KLY_RANGE(0, 10) KLY_UNITS("m")`.
 
-:::warn
-**No RNG, saves or agents from a module.** Engine functions such as
-`kly_rng_stream`, `kly_save_*`, `kly_agents_*`, `kly_quat_slerp` or the
-`kly_get` / `kly_set` macros are not in either table, and the player
-exports no engine symbols, so a module that calls one fails to load with
-`dlopen failed: ... undefined symbol`. [Deterministic replays](gameplay/replays)
-shows a module-side random generator; [Saves](gameplay/saves) and
-[NPC agents](gameplay/agents) say what host code is needed. See
-[Known issues](reference/known-issues).
+## Callbacks
+
+List the callbacks a script uses in `KLY_SCRIPT` and write each as a
+`static` function named `Name_callback`. Listing one you didn't write is a
+compile error.
+
+| Callback | When it runs | Unity |
+| --- | --- | --- |
+| `on_awake(s, self)` | The first time the engine sees the component. | `Awake` |
+| `on_enable(s, self)` | After `on_awake`, and when it is enabled again. | `OnEnable` |
+| `on_start(s, self)` | Once, before its first update. | `Start` |
+| `on_fixed_update(s, self, dt)` | Every tick, before `on_update`. | `FixedUpdate` |
+| `on_update(s, self, dt)` | Every tick (60 a second). | `Update` |
+| `on_late_update(s, self, dt)` | Every tick, after every script's `on_update`. | `LateUpdate` |
+| `on_disable(s, self)` | **enabled** is cleared, or before `on_destroy`. | `OnDisable` |
+| `on_destroy(s, self)` | The component or its entity goes away, or its zone unloads. | `OnDestroy` |
+| `on_trigger_enter/stay/exit(s, self, other)` | A sensor and something else start, keep, stop touching. | `OnTrigger...` |
+| `on_collision_enter/stay/exit(s, self, c)` | Solid contact: `c->other`, `c->point`, `c->normal`. | `OnCollision...` |
+| `on_shift(s, self, ev)` | A world shift starts or ends ([Author a world shift](worlds/shifts)). | |
+
+Every script also gets an **enabled** checkbox in the Inspector
+(`self->enabled` in code): clear it and the script's updates stop.
+
+Callbacks always run in the same order: script by script (by name, or by
+`KLY_SCRIPT_OPTIONS(T, .order = -10)`, lower first), and for each script
+entity by entity. That order never changes between runs, which is part of
+what makes [replays](gameplay/replays) exact.
+
+## Reaching other entities
+
+| To | Write |
+| --- | --- |
+| Get this entity, its transform | `kly_self(s)`, `kly_transform(s)` |
+| Find the player | `kly_player(s)` |
+| Find an entity by name | `kly_find(s, "front door")` |
+| Find entities with a component | `kly_find_with(s, Pickup)`, `kly_find_all_with(s, Pickup, list, 16)` |
+| Read or change a component | `kly_get(s, e, T)`, `kly_get_mut(s, e, T)`, `kly_has(s, e, T)` |
+| Add, set or remove one | `kly_add(s, e, T)`, `kly_set(s, e, T, { .speed = 2 })`, `kly_remove(s, e, T)` |
+| Copy an entity (Instantiate) | `kly_spawn(s, original, position)` |
+| Remove an entity | `kly_destroy(s, e)` |
+| Measure | `kly_distance(s, a, b)`, even across zones |
+| Read input | `kly_action(s, "move_x")`, `kly_action_pressed(s, "jump")` (actions from **View > Input Map**) |
+| Log | `kly_print`, `kly_warn`, `kly_error` (to the Console, prefixed with the script's name) |
+
+A script with no fields works as a **tag**:
+`KLY_SCRIPT(Enemy, KLY_NO_FIELDS)` on every enemy, then
+`kly_find_all_with(s, Enemy, ...)`.
+
+:::note
+**Changes land at the end of the step.** Adding, setting or removing
+components, spawning and destroying are applied when the current group of
+callbacks has finished: a coin you destroy in `on_trigger_enter` is still
+there for the rest of that callback, and a component you add is there from
+the next callback group. Writing to a field through `self` or `kly_get_mut`
+takes effect at once.
 :::
+
+Positions are relative to the entity's **zone**. Two entities in different
+zones can have the same `pos` and be a hundred metres apart; use
+`kly_distance` (or `kly_world_pos`) to compare them.
 
 ## Troubleshooting
 
-**`skipping pair "..." (unknown relation or target not loaded)`** in the
-log while a zone loads. A zone file names a pair whose relation isn't
-registered yet (its module didn't load) or whose target isn't in a loaded
-zone.
+**`Pickup` never fires.** The coin needs a `KlyRigidBody` with **sensor**
+ticked and a `KlyCollider`; walking through it must actually overlap the
+sphere. Check the Console for the build: a script that didn't build isn't
+running.
 
-**A system never runs.** Check that every `AND` term's component is
-registered and present on the entities, and that no `KLY_MOD_LOOKUP`
-returned 0: `component_lookup` returns 0 for a name it doesn't know, so a
-misspelt name fails silently. Log `KLY_ID(T)` in `load` if in doubt.
+**`kly_get_mut` returns `NULL`.** The entity doesn't have that component
+(yet): `Score` is added when the player appears, and a component you just
+added lands at the end of the step.
 
-**Data changes "a tick late".** The change was deferred: `set_id`,
-`add_id` or `ensure_id` of a missing component inside a system lands at the
-end of the phase. Read it in a later phase, or write through `get_mut_id`.
-
-**Values differ between runs** or a replay diverges. Two systems in the same
-level wrote the same data and one forgot to declare it: add the component to
-the query with `KLY_ACCESS_WRITE`, or to `.extra_writes`. See
-[Deterministic replays](gameplay/replays).
-
-**A crash after a reload in a function of the old library.** Something kept
-a pointer into the old library (a function pointer in a component, a
-callback registered with `.user` from a static). See
-[Hot reload](gameplay/hot-reload).
+**The coin doesn't turn.** It needs `KlyDynamic`, or it is drawn where it
+was when the zone loaded.
 
 ## Next
 
-- [Hot reload](gameplay/hot-reload): change these components while the game
+- [Hot reload](gameplay/hot-reload): change these scripts while the game
   runs.
-- [Deterministic replays](gameplay/replays): prove the module is
-  deterministic.
-- [Saves](gameplay/saves): which of these components a save keeps.
-- [Determinism rules](reference/determinism): the rules systems must follow.
-- [C API](reference/api): every header.
+- [Saves](gameplay/saves): which fields a save keeps.
+- [Deterministic replays](gameplay/replays): the rules scripts follow.
+- [Determinism rules](reference/determinism) and [C API](reference/api):
+  the complete lists.
