@@ -409,6 +409,7 @@ typedef enum EdDialogPurpose {
     ED_DIALOG_IMPORT_ASSETS,
     ED_DIALOG_HEIGHTMAP,       /* the Terrain panel's heightmap file */
     ED_DIALOG_BUILD_OUTPUT,    /* the Build Game panel's output folder */
+    ED_DIALOG_UI_FONT,         /* the UI Layout panel's Add font (into ui/fonts/) */
 } EdDialogPurpose;
 void ed_dialog_request(KlyEditor *ed, EdDialogPurpose purpose);
 
@@ -1025,6 +1026,8 @@ struct KlyEditor {
     void *open_source_user;
     EdCode *code;                   /* the Code panel (ed_code.c) */
     char code_external[512];        /* external editor command ("" = the built-in one; editor.kdl) */
+    char blender[512];              /* Blender's location ("" = found by kly_module_find_blender; editor.kdl) */
+    bool blender_prefs;             /* the Blender Location dialog is open */
     bool code_keys;                 /* the code editor owns the keyboard this frame */
     bool code_keep_tabs;            /* a project reload: the Code panel's tabs stay */
     char projects_dir[512];

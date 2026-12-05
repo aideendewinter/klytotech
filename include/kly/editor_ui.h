@@ -28,13 +28,18 @@
 
 KLY_EXTERN_C_BEGIN
 
-/* Opens ui/<name>.kui or ui/<name>.kstyle (path relative to the project). */
+/* Opens ui/<name>.kui, ui/<name>.kstyle or ui/strings/<lang>.kstrings
+ * (path relative to the project). */
 bool kly_editor_ui_open_file(KlyEditor *ed, const char *project_rel);
 /* New files (false when one exists already): a layout with one box whose
  * id is the file's stem (ui/hud.kui: box id="hud"), or an empty sheet.
  * Opened in the panel. */
 bool kly_editor_ui_new_layout(KlyEditor *ed, const char *project_rel);
 bool kly_editor_ui_new_style(KlyEditor *ed, const char *project_rel);
+/* Copies a TrueType / OpenType font into ui/fonts/ (a free name), where the
+ * game UI and the preview load their fonts from (the panel's Add font,
+ * Import Assets and drops route .ttf / .otf files here). */
+bool kly_editor_ui_add_font(KlyEditor *ed, const char *path);
 /* The open file ("" none) and its current text. */
 const char *kly_editor_ui_file(const KlyEditor *ed);
 const char *kly_editor_ui_file_text(const KlyEditor *ed);
@@ -56,6 +61,15 @@ bool kly_editor_layout_bind(KlyEditor *ed, uint32_t node, const char *path, cons
 uint32_t kly_editor_layout_by_id(const KlyEditor *ed, const char *id);
 void kly_editor_layout_select(KlyEditor *ed, uint32_t node);
 uint32_t kly_editor_layout_selected(const KlyEditor *ed);
+
+/* ---- string tables ----
+ * ui/strings/<lang>.kstrings (the runtime's localisation, kly/runtime.h):
+ * new_strings makes one (lang: letters, digits, '-', '_'; name: what the
+ * options screen lists, may be NULL) and opens it. strings_set sets a key
+ * of the open table, one undo step (text NULL or "" removes it). */
+bool kly_editor_ui_new_strings(KlyEditor *ed, const char *lang, const char *name);
+bool kly_editor_ui_strings_set(KlyEditor *ed, const char *key, const char *text);
+const char *kly_editor_ui_strings_get(const KlyEditor *ed, const char *key);
 
 /* ---- style sheets ---- */
 /* Sets a property of a rule (created at the end when missing); value NULL

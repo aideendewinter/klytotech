@@ -971,7 +971,7 @@ bool ed_open_project_file(KlyEditor *ed, const char *rel) {
     kly_path_join(&abs, ed->root, rel);
     bool ok = false;
     const char *panel = NULL;
-    if (ext_is(ext, "kui") || ext_is(ext, "kstyle")) {
+    if (ext_is(ext, "kui") || ext_is(ext, "kstyle") || ext_is(ext, "kstrings")) {
         ok = kly_editor_ui_open_file(ed, rel);
         panel = "UI Layout"; /* also when it was open already */
     } else if (ext_is(ext, "kfx") && in_assets) {
@@ -1031,7 +1031,7 @@ static void open_asset(KlyEditor *ed, const KlyAssetInfo *info) {
 
 /* ui/ and tilesets/ files (project-relative), for their tiles. */
 static void list_project_files(KlyEditor *ed, KlyPathList *out) {
-    static const char *const dirs[] = { "ui", "tilesets" };
+    static const char *const dirs[] = { "ui", "ui/strings", "tilesets" };
     for (uint32_t d = 0; d < KLY_ARRAY_COUNT(dirs); d++) {
         KlyStrBuf dir = { 0 };
         kly_path_join(&dir, ed->root, dirs[d]);
@@ -1039,7 +1039,7 @@ static void list_project_files(KlyEditor *ed, KlyPathList *out) {
         if (kly_fs_list(kly_sb_cstr(&dir), &names)) {
             kly_vec_foreach(char *, n, &names) {
                 KlyStr x = kly_path_extension(kly_str(*n));
-                if ((*n)[0] == '.' || !(ext_is(x, "kui") || ext_is(x, "kstyle") || ext_is(x, "ktiles"))) continue;
+                if ((*n)[0] == '.' || !(ext_is(x, "kui") || ext_is(x, "kstyle") || ext_is(x, "kstrings") || ext_is(x, "ktiles"))) continue;
                 char rel[300];
                 snprintf(rel, sizeof rel, "%s/%s", dirs[d], *n);
                 kly_vec_push(out, kly_strdup(rel));

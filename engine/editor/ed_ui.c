@@ -39,6 +39,7 @@
  * ui.rule_remove, ui.preview, ui.preview.res. */
 #include "ed_imgui.h"
 #include "ed_internal.h"
+#include "kly/assets.h"
 #include "kly/ecs.h"
 #include "kly/editor_play.h"
 #include "kly/editor_ui.h"
@@ -58,6 +59,8 @@
 struct EdUi {
     char rel[256];          /* project-relative path of the open file ("" none) */
     bool style;             /* a .kstyle (else a .kui) */
+    bool strings;           /* a .kstrings string table (ui/strings/) */
+    char new_key[128], new_lang[32];
     bool parsed;            /* the document parsed (else read-only: err) */
     KlyKdlDoc doc;
     char *text;             /* the document's text (live during a gesture) */
@@ -75,6 +78,7 @@ struct EdUi {
     KlyEcs *pecs;
     KlyGuiCtx *gui;
     KlyText *fonts;            /* the preview's fonts */
+    KlyGuiStrings *pstrings;   /* the preview's string table */
     uint8_t *text_px;          /* the text layer (RGBA8, straight alpha) */
     uint32_t text_w, text_h;
     uint64_t text_hash, text_gen;
@@ -98,6 +102,8 @@ static EdUi *st(KlyEditor *ed) {
 
 static void preview_drop(EdUi *u) {
     if (u->gui) kly_gui_destroy(u->gui);
+    if (u->pstrings) kly_gui_strings_destroy(u->pstrings);
+    u->pstrings = NULL;
     if (u->pecs) kly_ecs_destroy(u->pecs);
     if (u->fonts) kly_text_destroy(u->fonts);
     kly_free(u->text_px);
@@ -245,7 +251,7 @@ static void gesture_end(KlyEditor *ed) {
 /* API edits: a gesture in progress ends first. */
 static bool api_begin(KlyEditor *ed, bool want_style, char **before) {
     EdUi *u = st(ed);
-    if (!u->rel[0] || !u->parsed || u->style != want_style) return false;
+    if (!u->rel[0] || !u->parsed || u->style != want_style || u->strings) return false;
     if (u->before) {
         char *b = u->before;
         u->before = NULL;
@@ -266,6 +272,7 @@ static bool load(KlyEditor *ed, const char *rel) {
     ed_ui_close(ed);
     snprintf(u->rel, sizeof u->rel, "%s", rel);
     u->style = kly_str_eq_c(kly_path_extension(kly_str(rel)), "kstyle");
+    u->strings = kly_str_eq_c(kly_path_extension(kly_str(rel)), "kstrings");
     adopt_text(u, text, n);
     abs_of(ed, rel, &full);
     ed_files_synced(ed, kly_sb_cstr(&full)); /* the editor holds the disk's content */
@@ -287,7 +294,7 @@ static void show_panels(KlyEditor *ed) {
 bool kly_editor_ui_open_file(KlyEditor *ed, const char *project_rel) {
     if (!ed->project || !project_rel) return false;
     KlyStr x = kly_path_extension(kly_str(project_rel));
-    if (!kly_str_eq_c(x, "kui") && !kly_str_eq_c(x, "kstyle")) return false;
+    if (!kly_str_eq_c(x, "kui") && !kly_str_eq_c(x, "kstyle") && !kly_str_eq_c(x, "kstrings")) return false;
     if (!load(ed, project_rel)) return false;
     show_panels(ed);
     return true;
@@ -613,7 +620,7 @@ static bool is_container(const char *kind) {
 
 uint32_t kly_editor_layout_count(const KlyEditor *ed) {
     EdUi *u = ed->ui;
-    return u && u->parsed && !u->style ? walk_all(&u->doc.root, NULL, 0) : 0;
+    return u && u->parsed && !u->style && !u->strings ? walk_all(&u->doc.root, NULL, 0) : 0;
 }
 
 static uint32_t add_node(EdUi *u, uint32_t parent, const char *kind, uint32_t at) {
@@ -828,6 +835,23 @@ static void collect_ui_files(KlyEditor *ed, KlyPathList *out, const char *ext) {
     kly_sb_free(&dir);
 }
 
+/* ui/strings/ *.kstrings, project-relative, sorted. */
+static void collect_strings(KlyEditor *ed, KlyPathList *out) {
+    KlyStrBuf dir = { 0 };
+    abs_of(ed, "ui/strings", &dir);
+    KlyPathList names = { 0 };
+    if (kly_fs_list(kly_sb_cstr(&dir), &names)) {
+        kly_vec_foreach(char *, n, &names) {
+            if (!kly_str_eq_c(kly_path_extension(kly_str(*n)), "kstrings")) continue;
+            char rel[300];
+            snprintf(rel, sizeof rel, "ui/strings/%s", *n);
+            kly_vec_push(out, kly_strdup(rel));
+        }
+    }
+    kly_fs_list_free(&names);
+    kly_sb_free(&dir);
+}
+
 static void tree_line(EdUi *u, KlyEntity e, uint32_t depth) {
     const char *id = kly_gui_id(u->gui, e), *text = kly_gui_text(u->gui, e);
     KlyGuiRect r = kly_gui_rect(u->gui, e);
@@ -900,6 +924,25 @@ static KlyText *preview_fonts(KlyEditor *ed) {
     return t;
 }
 
+/* image="path" in the preview: the cooked image's size (the preview draws
+ * no textures; the box is laid out as the game lays it out). */
+static bool preview_image(void *user, const char *path, uint32_t *texture, float *w, float *h) {
+    KlyEditor *ed = user;
+    KlyAssetDb *db = kly_editor_assets(ed);
+    uint64_t guid = db ? kly_assets_find(db, path) : 0;
+    KlyMappedFile f;
+    if (!guid || !kly_assets_map(db, guid, &f)) return false;
+    KlyImageView v;
+    bool ok = kly_cooked_image_view(f.data, f.size, &v) && v.info;
+    if (ok) {
+        *w = (float)v.info->width;
+        *h = (float)v.info->height;
+    }
+    kly_cooked_unmap(&f);
+    *texture = 0;
+    return ok;
+}
+
 /* (Re)builds the preview context when the sheets or the layout changed. */
 static void preview_build(KlyEditor *ed) {
     EdUi *u = st(ed);
@@ -923,7 +966,7 @@ static void preview_build(KlyEditor *ed) {
     }
     char *layout = NULL;
     const char *layout_name = "ui/hud.kui";
-    u->preview_open_layout = u->rel[0] && !u->style;
+    u->preview_open_layout = u->rel[0] && !u->style && !u->strings;
     if (u->preview_open_layout) {
         layout = kly_strdup(u->text ? u->text : "");
         layout_name = u->rel;
@@ -936,6 +979,23 @@ static void preview_build(KlyEditor *ed) {
     h = layout ? kly_hash_bytes(layout, strlen(layout), h ^ 1) : h;
     h = kly_hash_bytes(layout_name, strlen(layout_name), h);
     h ^= preview_font_hash(ed, NULL);
+    /* string tables: the reference language (en, else the first), and the
+     * open table over it (its live text), as the game resolves loc keys */
+    KlyPathList tables = { 0 };
+    collect_strings(ed, &tables);
+    KlyVec(char *) table_texts = { 0 };
+    const char *ref = NULL;
+    kly_vec_foreach(char *, f, &tables) if (!strcmp(*f, "ui/strings/en.kstrings")) ref = *f;
+    if (!ref && tables.len) ref = tables.data[0];
+    if (ref && !(u->strings && !strcmp(ref, u->rel))) {
+        KlyStrBuf full = { 0 };
+        abs_of(ed, ref, &full);
+        char *t = kly_fs_read(kly_sb_cstr(&full), NULL);
+        kly_sb_free(&full);
+        if (t) kly_vec_push(&table_texts, t);
+    }
+    if (u->strings && u->text) kly_vec_push(&table_texts, kly_strdup(u->text));
+    kly_vec_foreach(char *, t, &table_texts) h = kly_hash_bytes(*t, strlen(*t), h ^ 7);
     if (h != u->built_hash || !u->gui) {
         preview_drop(u);
         u->built_hash = h;
@@ -943,6 +1003,12 @@ static void preview_build(KlyEditor *ed) {
         u->pecs = kly_ecs_create(&(KlyEcsDesc){ 0 });
         u->fonts = preview_fonts(ed);
         u->gui = kly_gui_create(&(KlyGuiDesc){ .ecs = u->pecs, .fonts = kly_text_backend(u->fonts) });
+        kly_gui_set_image_resolver(u->gui, preview_image, ed);
+        if (table_texts.len) {
+            u->pstrings = kly_gui_strings_create("en", NULL);
+            kly_vec_foreach(char *, t, &table_texts) kly_gui_strings_load(u->pstrings, kly_str(*t));
+            kly_gui_set_strings(u->gui, u->pstrings);
+        }
         for (uint32_t i = 0; i < texts.len; i++) {
             if (!kly_gui_load_style(u->gui, kly_str(texts.data[i]), sheets.data[i]) && texts.data[i][0])
                 snprintf(u->preview_err, sizeof u->preview_err, "%s has errors (see the Console)", sheets.data[i]);
@@ -986,6 +1052,9 @@ static void preview_build(KlyEditor *ed) {
     }
     kly_vec_foreach(char *, t, &texts) kly_free(*t);
     kly_vec_free(&texts);
+    kly_vec_foreach(char *, t, &table_texts) kly_free(*t);
+    kly_vec_free(&table_texts);
+    kly_fs_list_free(&tables);
     kly_fs_list_free(&sheets);
     kly_free(layout);
 }
@@ -1183,6 +1252,44 @@ static const PropInfo g_props[] = {
 /* Reserved .kui properties the widget section shows itself. */
 static const char *const g_reserved[] = { "id", "class", "bind", "bind-prop", "format" };
 
+/* The runtime properties kgui reads besides style (builder_attr in
+ * kgui_build.c), by widget kind ("*": any), with typed editors:
+ * b bool, f number, i whole number, s text, a image asset, n nav target. */
+typedef struct BehaviourProp {
+    const char *key, *label, *kinds;
+    char type;
+} BehaviourProp;
+static const BehaviourProp g_behaviour[] = {
+    { "loc", "Loc key", "text button edit", 's' },
+    { "on-click", "On click", "*", 's' },
+    { "image", "Image", "image", 'a' },
+    { "texture", "Texture id", "image", 'i' },
+    { "u0", "U0", "image", 'f' },
+    { "v0", "V0", "image", 'f' },
+    { "u1", "U1", "image", 'f' },
+    { "v1", "V1", "image", 'f' },
+    { "natural-width", "Natural width", "image", 'f' },
+    { "natural-height", "Natural height", "image", 'f' },
+    { "min", "Min", "slider", 'f' },
+    { "max", "Max", "slider", 'f' },
+    { "value", "Value", "slider", 'f' },
+    { "step", "Step", "slider", 'f' },
+    { "max-len", "Max length", "edit", 'i' },
+    { "type", "Custom type", "custom", 's' },
+    { "hidden", "Hidden", "*", 'b' },
+    { "disabled", "Disabled", "*", 'b' },
+    { "focusable", "Focusable", "*", 'b' },
+    { "toggle", "Toggle", "*", 'b' },
+    { "checked", "Checked", "*", 'b' },
+    { "no-hit", "No hit", "*", 'b' },
+    { "wheel", "Takes the wheel", "*", 'b' },
+    { "rtl", "Right to left", "*", 'b' },
+    { "nav-up", "Focus up", "*", 'n' },
+    { "nav-down", "Focus down", "*", 'n' },
+    { "nav-left", "Focus left", "*", 'n' },
+    { "nav-right", "Focus right", "*", 'n' },
+};
+
 static const PropInfo *prop_info(const char *name) {
     for (size_t i = 0; i < KLY_ARRAY_COUNT(g_props); i++)
         if (!strcmp(g_props[i].name, name)) return &g_props[i];
@@ -1192,7 +1299,127 @@ static const PropInfo *prop_info(const char *name) {
 static bool is_reserved(const char *k) {
     for (size_t i = 0; i < KLY_ARRAY_COUNT(g_reserved); i++)
         if (!strcmp(g_reserved[i], k)) return true;
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(g_behaviour); i++)
+        if (!strcmp(g_behaviour[i].key, k)) return true;
     return false;
+}
+
+static bool kind_has(const char *kinds, const char *kind) {
+    if (!strcmp(kinds, "*")) return true;
+    size_t n = strlen(kind);
+    for (const char *k = kinds; *k;) {
+        const char *e = strchr(k, ' ');
+        size_t len = e ? (size_t)(e - k) : strlen(k);
+        if (len == n && !strncmp(k, kind, n)) return true;
+        if (!e) break;
+        k = e + 1;
+    }
+    return false;
+}
+
+/* Image assets for the picker. */
+typedef struct ImageList {
+    KlyVec(const char *) names;
+    KlyVec(uint64_t) ids;
+} ImageList;
+static uint32_t il_count(void *u) { return ((ImageList *)u)->names.len; }
+static const char *il_name(void *u, uint32_t i) { return ((ImageList *)u)->names.data[i]; }
+static uint64_t il_id(void *u, uint32_t i) { return ((ImageList *)u)->ids.data[i]; }
+
+/* One runtime property row; true when the document changed (committed). */
+static bool behaviour_row(KlyEditor *ed, KlyKdlNode *n, const BehaviourProp *bp, char (*buf)[256]) {
+    EdUi *u = ed->ui;
+    const KlyKdlValue *cur = kly_kdl_get_prop(n, bp->key);
+    char an[96];
+    snprintf(an, sizeof an, "ui.prop.%s", bp->key);
+    bool changed = false;
+    switch (bp->type) {
+    case 'b': {
+        bool v = cur && kly_kdl_as_bool(cur, false);
+        if (kui_prop_bool(bp->label, &v)) {
+            char *before = kly_strdup(u->text ? u->text : "");
+            if (v) kly_kdl_prop(&u->doc, n, bp->key, kly_kdl_bool(true));
+            else remove_entry(n, bp->key);
+            commit(ed, before, "Widget property");
+            changed = true;
+        }
+        break;
+    }
+    case 'f': {
+        double v = cur ? kly_kdl_as_float(cur, 0) : 0;
+        if (kui_prop_float(bp->label, &v, 0.01, -1e9, 1e9, NULL)) {
+            kly_kdl_prop(&u->doc, n, bp->key, kly_kdl_float(v));
+            live(u, "Widget property");
+        }
+        break;
+    }
+    case 'i': {
+        int64_t v = cur ? kly_kdl_as_int(cur, 0) : 0;
+        if (kui_prop_int(bp->label, &v, 0, INT32_MAX, NULL)) {
+            kly_kdl_prop(&u->doc, n, bp->key, kly_kdl_int(v));
+            live(u, "Widget property");
+        }
+        break;
+    }
+    case 'a': {
+        static ImageList list;
+        kly_vec_clear(&list.names);
+        kly_vec_clear(&list.ids);
+        ed_assets_scan(ed);
+        uint64_t sel = 0;
+        const char *path = cur ? kly_kdl_as_str(cur, NULL) : NULL;
+        for (uint32_t i = 0; i < ed->asset_names.len; i++) {
+            KlyStr x = kly_path_extension(kly_str(ed->asset_names.data[i]));
+            if (!kly_str_eq_c(x, "png") && !kly_str_eq_c(x, "jpg") && !kly_str_eq_c(x, "jpeg") && !kly_str_eq_c(x, "tga") &&
+                !kly_str_eq_c(x, "hdr") && !kly_str_eq_c(x, "ktx2"))
+                continue;
+            kly_vec_push(&list.names, ed->asset_names.data[i]);
+            kly_vec_push(&list.ids, ed->asset_guids.data[i]);
+            if (path && !strcmp(path, ed->asset_names.data[i])) sel = ed->asset_guids.data[i];
+        }
+        KuiPickSource src = { il_count, il_name, il_id, &list, NULL };
+        if (kui_prop_asset(bp->label, &sel, &src)) {
+            const char *pick = NULL;
+            for (uint32_t i = 0; i < list.ids.len; i++)
+                if (list.ids.data[i] == sel) pick = list.names.data[i];
+            char *before = kly_strdup(u->text ? u->text : "");
+            if (pick) kly_kdl_prop(&u->doc, n, "image", kly_kdl_str(&u->doc, pick));
+            else remove_entry(n, "image");
+            commit(ed, before, "Widget image");
+            changed = true;
+        }
+        break;
+    }
+    default: { /* text: an id ("#id") for the nav targets */
+        if (kui_prop_text(bp->label, *buf, sizeof *buf)) {
+            if ((*buf)[0]) kly_kdl_prop(&u->doc, n, bp->key, kly_kdl_str(&u->doc, *buf));
+            else remove_entry(n, bp->key);
+            live(u, "Widget property");
+        }
+        break;
+    }
+    }
+    ed_kui_anchor(an);
+    return changed;
+}
+
+/* The widget's runtime properties for its kind: what it does, not how it
+ * looks (Style below). Text fields keep their buffers per selection. */
+static void behaviour_section(KlyEditor *ed, KlyKdlNode *n, uint64_t key) {
+    static char bufs[KLY_ARRAY_COUNT(g_behaviour)][256];
+    static uint64_t bufs_for;
+    if (bufs_for != key && !igIsAnyItemActive()) {
+        bufs_for = key;
+        for (size_t i = 0; i < KLY_ARRAY_COUNT(g_behaviour); i++)
+            snprintf(bufs[i], sizeof bufs[i], "%s", kly_kdl_as_str(kly_kdl_get_prop(n, g_behaviour[i].key), ""));
+    }
+    kui_text_accent("Behaviour");
+    if (!kui_props_begin("ui_behaviour")) return;
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(g_behaviour); i++) {
+        if (!kind_has(g_behaviour[i].kinds, n->name)) continue;
+        if (behaviour_row(ed, n, &g_behaviour[i], &bufs[i])) break; /* the document changed */
+    }
+    kui_props_end();
 }
 
 static bool parse_color(const char *s, float rgba[4]) {
@@ -1389,6 +1616,7 @@ static void widget_section(KlyEditor *ed, uint32_t index) {
         kui_props_end();
     }
     bind_picker(ed, n);
+    behaviour_section(ed, n, key);
     kui_text_accent("Style");
     props_section(ed, n, false);
 }
@@ -1504,6 +1732,218 @@ static void style_ui(KlyEditor *ed) {
     props_section(ed, selected, true);
 }
 
+
+/* ---- string tables ----
+ * ui/strings/<lang>.kstrings: `strings lang="fr" name="Français" { "key"
+ * "text" ... }` (kly_gui_strings_load). The panel shows the open table's
+ * keys beside the reference table's text (the default language: en, else
+ * the first), so missing translations show; an empty text removes the
+ * key (the game falls back to the reference, then the key). */
+
+static KlyKdlNode *strings_table(EdUi *u) {
+    for (KlyKdlNode *c = u->doc.root.first_child; c; c = c->next)
+        if (!strcmp(c->name, "strings")) return c;
+    return NULL;
+}
+
+static KlyKdlNode *strings_entry(KlyKdlNode *t, const char *key) {
+    for (KlyKdlNode *c = t ? t->first_child : NULL; c; c = c->next)
+        if (!strcmp(c->name, key)) return c;
+    return NULL;
+}
+
+static bool valid_lang(const char *lang) {
+    if (!lang || !lang[0] || strlen(lang) > 16) return false;
+    for (const char *c = lang; *c; c++)
+        if (!((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || *c == '-' || *c == '_')) return false;
+    return true;
+}
+
+bool kly_editor_ui_new_strings(KlyEditor *ed, const char *lang, const char *name) {
+    if (!valid_lang(lang)) return false;
+    KlyKdlDoc d;
+    kly_kdl_init(&d);
+    KlyKdlNode *n = kly_kdl_add(&d, NULL, "strings");
+    kly_kdl_prop(&d, n, "lang", kly_kdl_str(&d, lang));
+    if (name && name[0]) kly_kdl_prop(&d, n, "name", kly_kdl_str(&d, name));
+    KlyStrBuf t = { 0 };
+    kly_kdl_write(&d.root, &t);
+    char rel[96];
+    snprintf(rel, sizeof rel, "ui/strings/%s.kstrings", lang);
+    bool ok = create_file(ed, rel, kly_sb_cstr(&t));
+    kly_sb_free(&t);
+    kly_kdl_free(&d);
+    return ok;
+}
+
+bool kly_editor_ui_strings_set(KlyEditor *ed, const char *key, const char *text) {
+    EdUi *u = st(ed);
+    if (!u->rel[0] || !u->parsed || !u->strings || !key || !key[0]) return false;
+    if (u->before) {
+        char *b = u->before;
+        u->before = NULL;
+        commit(ed, b, u->before_label);
+    }
+    KlyKdlNode *t = strings_table(u);
+    if (!t) t = kly_kdl_add(&u->doc, NULL, "strings");
+    char *before = kly_strdup(u->text ? u->text : "");
+    KlyKdlNode *e = strings_entry(t, key);
+    if (text && text[0]) {
+        if (!e) e = kly_kdl_add(&u->doc, t, key);
+        arg_set(&u->doc, e, text);
+    } else if (e) {
+        unlink_child(t, e);
+    }
+    commit(ed, before, text && text[0] ? "Set string" : "Remove string");
+    return true;
+}
+
+const char *kly_editor_ui_strings_get(const KlyEditor *ed, const char *key) {
+    EdUi *u = ed->ui;
+    if (!u || !u->strings || !key) return NULL;
+    KlyKdlNode *e = strings_entry(strings_table(u), key);
+    return e ? kly_kdl_as_str(kly_kdl_get_arg(e, 0), NULL) : NULL;
+}
+
+/* The reference table (en, else the first) other than the open one, parsed. */
+static bool reference_doc(KlyEditor *ed, KlyKdlDoc *out, char *lang, size_t cap) {
+    EdUi *u = ed->ui;
+    KlyPathList files = { 0 };
+    collect_strings(ed, &files);
+    const char *pick = NULL;
+    kly_vec_foreach(char *, f, &files) if (!strcmp(*f, "ui/strings/en.kstrings")) pick = *f;
+    if (!pick && files.len) pick = files.data[0];
+    bool ok = false;
+    if (pick && strcmp(pick, u->rel) != 0) {
+        KlyStrBuf full = { 0 };
+        abs_of(ed, pick, &full);
+        ok = kly_kdl_parse_file(out, kly_sb_cstr(&full));
+        kly_sb_free(&full);
+        KlyStr stem = kly_path_stem(kly_str(pick));
+        snprintf(lang, cap, "%.*s", KLY_STR_ARG(stem));
+    }
+    kly_fs_list_free(&files);
+    return ok;
+}
+
+static void strings_ui(KlyEditor *ed) {
+    EdUi *u = ed->ui;
+    KlyKdlNode *t = strings_table(u);
+    if (!t) {
+        kui_text_error("No `strings` node in this file.");
+        return;
+    }
+    kui_text_dim("Language %s. Keys used by loc= in layouts; an empty text removes the key.",
+                 kly_kdl_as_str(kly_kdl_get_prop(t, "lang"), "?"));
+    igSetNextItemWidth(220);
+    igInputTextWithHint("##newkey", "key: menu.play", u->new_key, sizeof u->new_key, 0, NULL, NULL);
+    ed_kui_anchor("ui.str.new_key");
+    kui_same_line();
+    igBeginDisabled(!u->new_key[0] || strings_entry(t, u->new_key));
+    if (kui_button(KUI_ICON_PLUS " Add key")) {
+        char key[128];
+        snprintf(key, sizeof key, "%s", u->new_key);
+        kly_editor_ui_strings_set(ed, key, key);
+        u->new_key[0] = 0;
+    }
+    igEndDisabled();
+    ed_kui_anchor("ui.str.add");
+    t = strings_table(u);
+    KlyKdlDoc ref;
+    kly_kdl_init(&ref);
+    char ref_lang[32] = "";
+    bool have_ref = reference_doc(ed, &ref, ref_lang, sizeof ref_lang);
+    const KlyKdlNode *rt = have_ref ? kly_kdl_child(&ref.root, "strings") : NULL;
+    /* the keys: this table's, then the reference's it lacks */
+    KlyVec(const char *) keys = { 0 };
+    for (KlyKdlNode *c = t->first_child; c; c = c->next) kly_vec_push(&keys, c->name);
+    if (rt) kly_kdl_foreach_child(rt, c) if (!strings_entry(t, c->name)) kly_vec_push(&keys, c->name);
+    int cols = rt ? 4 : 3;
+    if (igBeginTable("ui_strings", cols, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable, ed_v2(0, 0), 0)) {
+        igTableSetupColumn("Key", 0, 0, 0);
+        if (rt) {
+            char h[48];
+            snprintf(h, sizeof h, "Reference (%s)", ref_lang);
+            igTableSetupColumn(h, 0, 0, 0);
+        }
+        igTableSetupColumn("Text", ImGuiTableColumnFlags_WidthStretch, 0, 0);
+        igTableSetupColumn("##rm", ImGuiTableColumnFlags_WidthFixed, 24, 0);
+        igTableHeadersRow();
+        static char buf[1024];
+        static char buf_key[128];
+        for (uint32_t i = 0; i < keys.len; i++) {
+            const char *key = keys.data[i];
+            KlyKdlNode *e = strings_entry(t, key);
+            igPushID_Str(key);
+            igTableNextRow(0, 0);
+            igTableNextColumn();
+            igTextUnformatted(key, NULL);
+            if (rt) {
+                igTableNextColumn();
+                const KlyKdlNode *re = kly_kdl_child(rt, key);
+                kui_text_dim("%s", re ? kly_kdl_as_str(kly_kdl_get_arg(re, 0), "") : "");
+            }
+            igTableNextColumn();
+            const char *cur = e ? kly_kdl_as_str(kly_kdl_get_arg(e, 0), "") : "";
+            bool editing = !strcmp(buf_key, key);
+            char local[1024];
+            snprintf(local, sizeof local, "%s", editing ? buf : cur);
+            igSetNextItemWidth(-FLT_MIN);
+            if (igInputTextWithHint("##text", e ? "" : "missing: falls back", local, sizeof local, 0, NULL, NULL)) {
+                snprintf(buf_key, sizeof buf_key, "%s", key);
+                snprintf(buf, sizeof buf, "%s", local);
+            }
+            if (igIsItemDeactivatedAfterEdit() && !strcmp(buf_key, key)) {
+                char k[128], v[1024];
+                snprintf(k, sizeof k, "%s", key);
+                snprintf(v, sizeof v, "%s", buf);
+                buf_key[0] = 0;
+                kly_editor_ui_strings_set(ed, k, v);
+                igPopID();
+                break; /* the document changed */
+            }
+            char an[200];
+            snprintf(an, sizeof an, "ui.str.%s", key);
+            ed_kui_anchor(an);
+            igTableNextColumn();
+            igBeginDisabled(!e);
+            if (kui_icon_button(KUI_ICON_TRASH, "Remove the key", false)) {
+                char k[128];
+                snprintf(k, sizeof k, "%s", key);
+                kly_editor_ui_strings_set(ed, k, NULL);
+                igEndDisabled();
+                igPopID();
+                break;
+            }
+            igEndDisabled();
+            snprintf(an, sizeof an, "ui.str.remove.%s", key);
+            ed_kui_anchor(an);
+            igPopID();
+        }
+        igEndTable();
+    }
+    kly_vec_free(&keys);
+    kly_kdl_free(&ref);
+}
+
+static void new_strings_popup(KlyEditor *ed) {
+    EdUi *u = ed->ui;
+    if (!igBeginPopup("ui_new_strings", 0)) return;
+    kui_text_dim("A string table in ui/strings/ for a language code (en, fr, pt-BR).");
+    igSetNextItemWidth(120);
+    igInputText("Language", u->new_lang, sizeof u->new_lang, 0, NULL, NULL);
+    ed_kui_anchor("ui.new_strings.lang");
+    igBeginDisabled(!valid_lang(u->new_lang));
+    if (kui_button_primary("Create")) {
+        if (kly_editor_ui_new_strings(ed, u->new_lang, NULL)) ed_toast(ed, "Created ui/strings/%s.kstrings", u->new_lang);
+        else ed_toast(ed, "Could not create ui/strings/%s.kstrings (does it exist?)", u->new_lang);
+        igCloseCurrentPopup();
+    }
+    igEndDisabled();
+    ed_kui_anchor("ui.new_strings.create");
+    igEndPopup();
+}
+
 static void new_popup(KlyEditor *ed, bool style) {
     EdUi *u = ed->ui;
     const char *id = style ? "ui_new_style" : "ui_new_layout";
@@ -1526,7 +1966,7 @@ static void new_popup(KlyEditor *ed, bool style) {
     igEndPopup();
 }
 
-void ed_ui_panel(KlyEditor *ed, void *user) {
+static void ed_ui_panel_body(KlyEditor *ed, void *user) {
     KLY_UNUSED(user);
     EdUi *u = st(ed);
     if (!ed->project) {
@@ -1548,13 +1988,25 @@ void ed_ui_panel(KlyEditor *ed, void *user) {
     ed_kui_anchor("ui.new_style");
     new_popup(ed, true);
     kui_same_line();
+    if (kui_button(KUI_ICON_PLUS " New strings")) {
+        snprintf(u->new_lang, sizeof u->new_lang, "en");
+        igOpenPopup_Str("ui_new_strings", 0);
+    }
+    ed_kui_anchor("ui.new_strings");
+    new_strings_popup(ed);
+    kui_same_line();
+    if (kui_button(KUI_ICON_PLUS " Add font")) ed_dialog_request(ed, ED_DIALOG_UI_FONT);
+    if (igIsItemHovered(0)) igSetTooltip("Copy a .ttf or .otf into ui/fonts/: the game UI's fonts (font=\"default\" in styles)");
+    ed_kui_anchor("ui.add_font");
+    kui_same_line();
     KlyPathList files = { 0 };
     collect_ui_files(ed, &files, "kui");
     collect_ui_files(ed, &files, "kstyle");
+    collect_strings(ed, &files);
     igSetNextItemWidth(-1);
     if (igBeginCombo("##uifile", u->rel[0] ? u->rel : "Open a UI file...", 0)) {
         kly_vec_foreach(char *, f, &files) if (igSelectable_Bool(*f, !strcmp(*f, u->rel), 0, ed_v2(0, 0))) kly_editor_ui_open_file(ed, *f);
-        if (!files.len) kui_text_dim("No .kui or .kstyle files in ui/ yet.");
+        if (!files.len) kui_text_dim("No .kui, .kstyle or .kstrings files in ui/ yet.");
         igEndCombo();
     }
     ed_kui_anchor("ui.file");
@@ -1569,7 +2021,15 @@ void ed_ui_panel(KlyEditor *ed, void *user) {
         return;
     }
     kui_separator();
-    if (u->style) style_ui(ed);
+    if (u->strings) strings_ui(ed);
+    else if (u->style) style_ui(ed);
     else layout_ui(ed);
     gesture_end(ed);
+}
+
+/* The panel's own property rows read like the Inspector's. */
+void ed_ui_panel(KlyEditor *ed, void *user) {
+    ed_kui_humanise_labels(true);
+    ed_ui_panel_body(ed, user);
+    ed_kui_humanise_labels(false);
 }
