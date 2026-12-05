@@ -1,46 +1,46 @@
 # Installing Klytotech
 
-Klytotech's editor comes as an installer for Windows, a portable `.zip`
-for Windows and an AppImage for Linux, from the
+Klytotech comes as an installer for Windows, a portable `.zip` for
+Windows and an AppImage for Linux, from the
 [releases page](https://github.com/aideendewinter/klytotech/releases) and
-[klytotech.dev](https://klytotech.dev/download). Each holds everything the
-editor needs: the engine headers, Zig (which compiles your scripts and
-builds your game), Slang's shader compiler, players for Windows and Linux,
-the example project and starter content. You don't need a compiler,
-Vulkan SDK or administrator rights.
+[klytotech.dev](https://klytotech.dev/download). Each download has
+everything you need to make a game: the editor, the compiler that builds
+your scripts and your game (Zig), the shader compiler (Slang), the players
+your game runs on for Windows and Linux, the example project and starter
+art. You don't need Visual Studio, a Vulkan SDK or administrator rights.
 
-## System requirements
+## What you need
 
-- **Windows 10 or 11**, 64-bit (x86_64), or **Linux** x86_64: Ubuntu 22.04,
-  Debian 12, Fedora 36 or later (glibc 2.34 and libstdc++ from GCC 11 for
-  the editor's shader compiler; games you build run on glibc 2.28 and
-  later).
-- **A GPU with a Vulkan 1.3 driver**: NVIDIA (driver 525 or later), AMD
-  (Adrenalin 23 or later on Windows, Mesa RADV 23 or later on Linux),
-  Intel (Arc, or Iris Xe with a current driver; Mesa ANV on Linux).
-  Update your graphics driver before you start: an old driver is the usual
-  reason the editor says it found no Vulkan device. On Linux, install your
-  distribution's Vulkan driver package (`mesa-vulkan-drivers` on Debian
-  and Ubuntu, `vulkan-radeon` / `vulkan-intel` on Arch) or NVIDIA's
-  driver.
+- **Windows 10 or 11**, 64-bit (x86_64), or **Linux** x86_64: Ubuntu
+  22.04, Debian 12, Fedora 36 or later (glibc 2.34 and libstdc++ from GCC
+  11 for the editor's shader compiler; games you build run on glibc 2.28
+  and later).
+- **A graphics card with a Vulkan 1.3 driver**: NVIDIA (driver 525 or
+  later), AMD (Adrenalin 23 or later on Windows, Mesa RADV 23 or later on
+  Linux), Intel (Arc, or Iris Xe with a current driver; Mesa ANV on
+  Linux). Update your graphics driver before you start: an old driver is
+  the usual reason the editor says it found no Vulkan device. On Linux,
+  install your distribution's Vulkan driver package
+  (`mesa-vulkan-drivers` on Debian and Ubuntu, `vulkan-radeon` /
+  `vulkan-intel` on Arch) or NVIDIA's driver.
 - About 1.5 GB of disk for the editor, more for your projects.
 
 ## Windows
 
 ### The installer
 
-1. Download `Klytotech-1.0.0-windows-x64-setup.exe`.
-2. Run it. It installs for your user only (into
-   `%LOCALAPPDATA%\Programs\Klytotech`), so it asks for no administrator
-   rights. It adds a Start menu entry, an optional desktop shortcut, and
-   opens `.kproj` project files in the editor.
-3. **Windows SmartScreen.** Klytotech is signed with its own certificate
-   rather than one bought from a certificate authority, so SmartScreen
-   doesn't know it and shows *"Windows protected your PC"*. Click
+1. Download `Klytotech-1.0.0-windows-x64-setup.exe`. If your browser
+   warns that the file "isn't commonly downloaded", choose **Keep**.
+2. Run it. **Windows SmartScreen** shows *"Windows protected your PC"*:
+   Klytotech is signed with its own certificate rather than one bought
+   from a certificate authority, so SmartScreen doesn't know it. Click
    **More info**, check that the publisher is *Klytotech*, then click
-   **Run anyway**. (Your browser may also warn that the file "isn't
-   commonly downloaded": choose **Keep**.) Before you do, you can check
-   the download as described below.
+   **Run anyway**. (To check the download first, see
+   [Checking your download](#checking-your-download).)
+3. The installer installs for your user only (into
+   `%LOCALAPPDATA%\Programs\Klytotech`), so it asks for no administrator
+   rights. It adds a Start menu entry and an optional desktop shortcut,
+   and makes `.kproj` project files open in the editor.
 
 Uninstall from **Settings > Apps > Installed apps > Klytotech**, or with
 `unins000.exe` in the install folder. Your projects, in
@@ -52,25 +52,25 @@ Uninstall from **Settings > Apps > Installed apps > Klytotech**, or with
 Unzip `Klytotech-1.0.0-windows-x64.zip` anywhere you can write to (not
 into `C:\Program Files`) and run `bin\klyto-editor.exe`. Nothing is
 installed; delete the folder to remove it. SmartScreen may warn the first
-time you run it, as above. If Windows marks the extracted files as
-downloaded ("blocked"), right-click the zip, choose **Properties**, tick
-**Unblock** and extract again.
+time you run it: **More info**, then **Run anyway**, as above. If Windows
+marks the extracted files as downloaded ("blocked"), right-click the zip,
+choose **Properties**, tick **Unblock** and extract it again.
 
 ## Linux
 
 1. Download `Klytotech-1.0.0-x86_64.AppImage`.
-2. Make it executable and run it:
+2. Make it executable and run it: tick *Allow executing file as program*
+   in your file manager's properties and double-click it, or
 
    ```sh
    chmod +x Klytotech-1.0.0-x86_64.AppImage
    ./Klytotech-1.0.0-x86_64.AppImage
    ```
 
-   (or tick *Allow executing file as program* in your file manager's
-   properties). AppImages need FUSE 2: if it says `libfuse.so.2` is
-   missing, install `libfuse2` (Ubuntu 22.04, Debian) or `libfuse2t64`
-   (Ubuntu 24.04), or run it with `--appimage-extract-and-run`.
-3. To get a menu entry, use an AppImage integration tool (Gear Lever,
+   AppImages need FUSE 2: if it says `libfuse.so.2` is missing, install
+   `libfuse2` (Ubuntu 22.04, Debian) or `libfuse2t64` (Ubuntu 24.04), or
+   run it with `--appimage-extract-and-run`.
+3. For a menu entry, use an AppImage integration tool (Gear Lever,
    AppImageLauncher), or extract it (`--appimage-extract`) and copy
    `squashfs-root/usr/share/applications/dev.klytotech.Editor.desktop`
    into `~/.local/share/applications/`.
@@ -115,10 +115,10 @@ The subject must be `CN=Klytotech, O=Klytotech` and the thumbprint must be
 ```
 
 (also published with each release; the certificate is valid until
-December 2031). `$sig.Status` says `UnknownError` (or "not
-trusted"): that is expected for a self-signed certificate, because Windows
-has no authority vouching for it. The thumbprint check is what tells you
-the file was signed by Klytotech's key. To do the same with the published
+December 2031). `$sig.Status` says `UnknownError` (or "not trusted"):
+that is expected for a self-signed certificate, because Windows has no
+authority vouching for it. The thumbprint check is what tells you the file
+was signed by Klytotech's key. To do the same with the published
 certificate file, `tools/dist/verify-signature.ps1` in the source checks
 the signature, the thumbprint and the checksum together.
 
@@ -129,26 +129,30 @@ store; you don't need to for Klytotech to run.
 ## First steps
 
 The welcome screen offers **Open the Example**: *Jac's First Session*, the
-project the tutorial rebuilds. It opens as your own copy in your projects
-folder, so you can change it freely. **New Project** makes a project from
-a template, with the starter content (the example's architecture kit and
-tilesets, and the CC0 KayKit art packs) copied in; File > **Add Starter
-Content** adds packs later. Help > **About** shows the version, the
-licences and credits.
+game the manual's walkthrough rebuilds. It opens as your own copy in your
+projects folder, so you can change it freely; press **F5** to play it.
 
-Build your game with **File > Build Game...**: it cooks your project,
-compiles your scripts with the bundled Zig and writes a folder for Windows
-or Linux that players run without installing anything
+**New Project** makes a project from a template (Empty, First Person or
+Third Person), with the starter content you tick copied in: the example's
+architecture kit and tilesets, and the CC0 KayKit art packs. **File > Add
+Starter Content...** adds packs later. **Help > About Klytotech** shows
+the version, the licences and the credits.
+
+Gameplay is written as [component scripts](scripting.md):
+**Add Component > New Script...** in the Inspector makes one.
+
+When your game is ready, **File > Build Game...** makes a folder for
+Windows or Linux that players run without installing anything
 ([building your game](building.md)).
 
 ## Troubleshooting
 
-- **"No Vulkan device"**: update the graphics driver (see the
-  requirements). On a laptop with two GPUs, make sure the driver of the
-  dedicated one is installed.
+- **"No Vulkan device"**: update the graphics driver (see
+  [What you need](#what-you-need)). On a laptop with two graphics cards,
+  make sure the dedicated card's driver is installed.
 - **Check the install**: `klyto-editor --self-test DIR` (on Windows,
   `bin\klyto-editor.exe --self-test %TEMP%\kly-selftest` from a terminal)
-  opens the example, compiles and plays it, builds the game and runs it,
+  opens the example, builds and plays it, builds the game and runs it,
   and prints a line per step. On Linux run the AppImage with
   `--self-test /tmp/kly-selftest`.
 - **Logs**: a game build's log is in your project's `.klyto/build/`.
@@ -156,10 +160,9 @@ or Linux that players run without installing anything
 ## What's installed
 
 The installer, the zip and the AppImage (under `usr/`) hold the same
-folder, made by `zig build dist -Ddist -Dtarget=x86_64-windows` (or
-`x86_64-linux`) in a source checkout. The programs find everything in it
-relative to their own location, so the folder can live anywhere; nothing
-is written into it while you work.
+folder. The programs find everything in it relative to their own
+location, so the folder can live anywhere; nothing is written into it
+while you work.
 
 ```
 bin/                       klyto-editor, klyto-build (command-line game builds)
@@ -168,7 +171,7 @@ include/kly/               the engine headers your scripts and modules use
 players/x86_64-linux/      the game player for each system you can build for
 players/x86_64-windows/
 toolchain/zig/             Zig 0.17.1: compiles scripts, modules and games
-toolchain/slang/           slangc: compiles shader graphs to SPIR-V
+toolchain/slang/           slangc: compiles shader graphs
 examples/jac/              the example project (opened as a copy)
 share/klytotech/packs/     starter content (File > Add Starter Content)
 share/klytotech/licenses/  the licences every game build ships
@@ -180,6 +183,9 @@ README.md, CHANGELOG.md, CREDITS.md, LICENSE, LINKING-EXCEPTION
 
 What the editor writes goes to your user folders: preferences, recent
 projects and window layouts to `%APPDATA%\Klytotech` or
-`~/.config/klytotech`, projects to `Documents\Klytotech Projects`, Zig's
-compile cache to Zig's usual cache folder, and each project's own caches
-to its `.klyto/` folder.
+`~/.config/klytotech`, projects to `Documents\Klytotech Projects`, the
+script compiler's cache to Zig's usual cache folder, and each project's
+own caches to its `.klyto/` folder.
+
+To build Klytotech itself from source, see
+[getting-started.md](getting-started.md#building-klytotech-from-source).

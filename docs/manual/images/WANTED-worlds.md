@@ -11,7 +11,8 @@ like `editor`, through `editor_open`, `kly_editor_set_active_zone`,
 - Shows: the Zone Map panel on the `Main` world with the Entrance Hall
   active: its cell filled and outlined in the accent colour, the Gallery
   (x+0001) coloured Full, the Library (x+0002) coloured LOD, empty cells
-  around them, and the legend `Active  Full  LOD  Override` under the map.
+  around them, and the legend `Active  Full  LOD  Override  Portal` under
+  the map.
 - Panels: Zone Map large enough to show about 7 × 5 cells (it may be the
   only panel besides the Viewport; Viewport visible but secondary).
 - World/zone: `kly_editor_set_active_zone(ed, "Main", (0,0,0))`; Zone Map
@@ -136,14 +137,16 @@ Captured: docs_worlds.c shot_terrain_hole
 
 ## worlds-foliage-scatter
 - Page: worlds/foliage.
-- Shows: the Terrain panel after **Scatter foliage**, its status line
-  reading `Scattered N foliage instances`, beside the viewport showing the
-  Meadow's grass and flowers.
-- Panels: Viewport, Terrain.
+- Shows: the Foliage panel after **Scatter foliage**: the Meadow's
+  `Foliage types` list with the second type selected and its rules below
+  (Shape, Grows on layer, Density, ...), the status line reading
+  `Scattered N foliage instances (...)`, beside the viewport showing the
+  Meadow's grass, flowers and trees.
+- Panels: Viewport, Foliage (the Terrain panel shown for a few frames
+  first, so the terrain tiles load, then closed).
 - World/zone: Outdoors, Meadow active.
-- State: click anchor `terrain.scatter` (or call
-  `kly_editor_terrain_scatter(ed)`). Don't save: scattering drops the
-  Meadow's hand-placed groves.
+- State: click anchor `foliage.scatter`, then `foliage.type.1`. Don't
+  save.
 - Camera: low over the grass, looking across the Meadow.
 
 Captured: docs_worlds.c shot_foliage_scatter
@@ -160,3 +163,48 @@ Captured: docs_worlds.c shot_foliage_scatter
   position (16, 20.8, 46.4)), looking at the slab.
 
 Captured: docs_worlds.c shot_spirit_hall
+
+## worlds-new-world
+- Page: worlds/zones.
+- Shows: the Project Settings panel with its Worlds section (Main,
+  Outdoors, Spirit, each with Settings, Open and a trash button) and the
+  New World form under it, `World key` and `World name` both `Caves`, the
+  other fields at their defaults, and the `Create World` button.
+- Panels: Viewport (central), Project Settings docked on the right, about
+  600 px wide.
+- State: run the command `file.new_world`; click the `World key` and
+  `World name` fields and type `Caves` into each. Don't press Create
+  World.
+- Camera: the Entrance Hall, any pleasant view.
+
+Captured: docs_worlds.c shot_new_world
+
+## worlds-portals-link
+- Page: worlds/portals.
+- Shows: the Entrance Hall with its portal frame `portal_to_meadow`
+  selected (orange outline and gizmo) under its label `<-> portal_to_hall
+  (Outdoors / Meadow)`; the Zone Map with the portal edge from the hall
+  to the Meadow; the Links panel listing the Hall-Meadow link under
+  `Portal links` with its Two-way and Look through buttons.
+- Panels: Viewport (central), Zone Map on the right, Links along the
+  bottom. (The Inspector is left out: KlyPortal sits below the transform
+  and rigid-body sections, off the bottom of a panel this size.)
+- State: select the entity with GUID 5350631499571921664
+  (`kly_entity_by_guid`, `kly_editor_select`).
+- Camera: in front of the frame, a little to the side and above eye
+  height, so the face outline and its arrow read clearly.
+
+Captured: docs_worlds.c shot_portals_link
+
+## worlds-shifts-effect
+- Page: worlds/shifts.
+- Shows: the Effects panel on `fx/shift_death.kfx`: the Effect picker,
+  **Preview in viewport** ticked, the Composite `dissolve`, Duration, the
+  `t` curve with its keys and the Post entry for the Spirit world; the
+  viewport showing the Entrance Hall half dissolved into the empty sky.
+- Panels: Viewport (central), Effects on the right, about 600 px wide.
+- State: `kly_editor_open_effect(ed, 0, "fx/shift_death.kfx")`,
+  `kly_editor_effect_preview(ed, true, 0.5)` (held halfway).
+- Camera: the Entrance Hall, the same view as worlds-new-world.
+
+Captured: docs_worlds.c shot_shifts_effect

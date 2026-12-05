@@ -8,7 +8,7 @@ section "start" myth="The Anvil" plain="Getting started" {
     page "install" "Install and run the example"
     page "editor-tour" "A tour of the editor"
     page "new-project" "Make a new project"
-    page "concepts" "Worlds, zones and determinism"
+    page "concepts" "Key ideas: zones, worlds and replays"
 }
 
 section "walkthrough" myth="Jac's First Session" plain="The full walkthrough" {
@@ -37,8 +37,8 @@ section "worlds" myth="Worldsmithing" plain="Worlds and zones" {
 }
 
 section "gameplay" myth="The Bellows" plain="Gameplay code" {
-    page "first-module" "Your first game module"
-    page "components" "Components and systems"
+    page "first-module" "Your first script"
+    page "components" "Scripts and components"
     page "hot-reload" "Hot reload"
     page "replays" "Deterministic replays"
     page "saves" "Saves"
