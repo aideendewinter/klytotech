@@ -221,6 +221,11 @@ caption: The Terrain panel on the Outdoors world.
 | **Character** | The character creator for the selected entity. See [The character creator](look/characters). |
 | **UI Layout** and **UI Preview** | Your game's menus and HUD: widgets, styles and data bindings, with a live preview. See [A HUD with kgui](look/hud). |
 
+:::shot start-character
+The Character panel open on a new entity with a character, beside the viewport showing it
+caption: The Character panel and its preview.
+:::
+
 :::shot shader-graph
 The Shader Graph and Graph panels on materials/portal_glow.kgraph with node previews
 caption: The portal's glow material in the Graph panel.
@@ -242,6 +247,11 @@ caption: The portal's glow material in the Graph panel.
 **Tools** has **Insert Keyframes** (**I**), **Play / Pause Animation**
 (**Alt+A**), **Pose Mode**, **Auto-Key**, **New Animation Clip**, **New
 Timeline**, **New Spline** and **New Animation Graph**.
+
+:::shot start-animation
+The Animation and Dope Sheet panels with the greeter selected, its idle clip shown at frame 15
+caption: The greeter's idle clip in the Animation panel and the Dope Sheet.
+:::
 
 :::shot timeline
 The Timeline panel on the intro cutscene, the viewport looking through the shot camera

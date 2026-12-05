@@ -45,7 +45,8 @@ caption: New Project on the welcome screen.
 ### Press Create Project
 The editor creates the project and opens it. You should see the toast
 *Created project Lantern (First Person)*, and the toolbar's breadcrumb
-reads *Lantern › Main › Unnamed zone (x+0000.y+0000.z+0000)*.
+reads *Lantern › Main › x+0000.y+0000.z+0000*: the start zone, named by its
+location until you give it a name in **Zone Settings**.
 :::
 
 If a red line appears instead, it says what's wrong:
