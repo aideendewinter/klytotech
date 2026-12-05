@@ -167,13 +167,15 @@ public Sky load_sky(uint view) {
     s.cloud_lit = cl.rgb;
     s.scale = max(cl.w, 1e-3);
     s.cloud_shade = asfloat(b.Load4(VIEW_CLOUD_SHADE).xyz);
-    s.offset = asfloat(b.Load2(VIEW_CLOUD_OFFSET));
+    float4 off = asfloat(b.Load4(VIEW_CLOUD_OFFSET));
+    s.offset = off.xy + off.zw; // zw: the camera's place (with cloud shadows)
     s.sun = load_view(view).sun_dir.xyz;
+    if ((b.Load(VIEW_CELESTIAL + 12) & VIEW_CEL_SKY) != 0) s.sun = asfloat(b.Load4(VIEW_SKY_SUNDIR).xyz);
     return s;
 }
 
 // Normalised Henyey-Greenstein-like lobe: 1 towards the sun.
-float glow_lobe(float g, float mu) {
+public float glow_lobe(float g, float mu) {
     float d = 1.0 + g * g - 2.0 * g * mu;
     return (1.0 - g) * (1.0 - g) * (1.0 - g) / (d * sqrt(d));
 }
@@ -207,7 +209,7 @@ float sky_noise(float2 p) {
     return lerp(lerp(a, b, f.x), lerp(d, e, f.x), f.y);
 }
 
-float sky_fbm(float2 p) { return 0.65 * sky_noise(p) + 0.35 * sky_noise(p * 2.03 + float2(17.0, 31.0)); }
+public float sky_fbm(float2 p) { return 0.65 * sky_noise(p) + 0.35 * sky_noise(p * 2.03 + float2(17.0, 31.0)); }
 
 float sky_cover(float n, float coverage) {
     float th = 0.78 - 0.56 * coverage;
@@ -236,8 +238,14 @@ public float4 sky_clouds(Sky s, float3 dir, float3 behind) {
 // The sky towards `dir`: the gradient, clouds weighted by `clouds` (0..1)
 // and optionally the sun disc (dimmed behind clouds).
 public float3 sky_eval(Sky s, float3 dir, bool disc, float clouds) {
+    float cover;
+    return sky_eval_cover(s, dir, disc, clouds, cover);
+}
+
+// sky_eval, and how much cloud covers the sky there (0..1).
+public float3 sky_eval_cover(Sky s, float3 dir, bool disc, float clouds, out float cover) {
     float3 c = sky_gradient(s, dir);
-    float cover = 0.0;
+    cover = 0.0;
     if (clouds > 0.0) {
         float4 cl = sky_clouds(s, dir, c);
         cover = cl.a * clouds;
@@ -291,11 +299,37 @@ float pcf_gather(uint atlas, uint sampler, float2 uv, float2 size, float ref, fl
     return lerp(lerp(lit.w, lit.z, f.x), lerp(lit.x, lit.y, f.x), f.y);
 }
 
-// Sun visibility from the cascade covering `view_depth`. World positions
-// are camera-relative; n is the geometric normal (normal offset).
+// The clouds' shadow on a camera-relative point for light from l: the
+// sky's cloud pattern where the ray towards the light meets the cloud
+// layer (sky_clouds maps directions to that layer), 1 = no shadow.
+public float cloud_shadow(uint view, float3 world, float3 l) {
+    RWByteAddressBuffer b = buf(view);
+    float strength = asfloat(b.Load(VIEW_SKY_SUNDIR + 12));
+    if (strength <= 0.0 || l.y <= 0.0) return 1.0;
+    Sky s = load_sky(view);
+    if (!s.model || s.coverage <= 0.0) return 1.0;
+    float k = 1.5 / s.scale;
+    float2 p = world.xz * (k * 0.001) + l.xz / (l.y + 0.12) * k + s.offset;
+    float a = sky_cover(sky_fbm(p), s.coverage);
+    return 1.0 - strength * a;
+}
+
+// Sun visibility from the cascade covering `view_depth` (and the clouds).
+// World positions are camera-relative; n is the geometric normal (normal
+// offset).
 public float sun_shadow(uint view, float3 world, float3 n, float view_depth) {
+    return sun_cascades(view, 0, world, n, view_depth) * cloud_shadow(view, world, load_view(view).sun_dir.xyz);
+}
+
+// The visibility from one set of sun cascades: 0 the view's sun's, 1 the
+// second shadowed sun's (VIEW_SHADOW2: the same splits, to the right of
+// the first set in the same atlas).
+public float sun_cascades(uint view, uint set, float3 world, float3 n, float view_depth) {
     RWByteAddressBuffer b = buf(view);
     uint4 sh = b.Load4(VIEW_SHADOW);
+    uint4 s2 = b.Load4(VIEW_SHADOW2); // x: the atlas holds two sets side by side, y: the second's count
+    if (set == 1) sh.y = s2.x != 0 ? s2.y : 0;
+    uint vp_at = set == 1 ? VIEW_CASCADE_VP2 : VIEW_CASCADE_VP;
     uint count = sh.y;
     if (count == 0) return 1.0;
     float4 params = asfloat(b.Load4(VIEW_SHADOW_PARAMS));
@@ -304,13 +338,13 @@ public float sun_shadow(uint view, float3 world, float3 n, float view_depth) {
     uint c = 0;
     float4 clip;
     float2 uv;
-    if ((b.Load(VIEW_EFFECTS + 12) & VIEW_FX_SHARED_CASCADES) != 0) {
+    if (set == 0 && (b.Load(VIEW_EFFECTS + 12) & VIEW_FX_SHARED_CASCADES) != 0) {
         // Another view's cascades (reduced portal views): move into its
         // camera-relative space and take the first cascade that covers the
         // point, since the split depths belong to the other camera.
         world += asfloat(b.Load4(VIEW_SHADOW_OFFSET)).xyz;
         for (; c < count; c++) {
-            clip = mat_point(load_mat(view, VIEW_CASCADE_VP + c * 64), world + n * (texel[c] * 1.5));
+            clip = mat_point(load_mat(view, vp_at + c * 64), world + n * (texel[c] * 1.5));
             uv = clip.xy * 0.5 + 0.5;
             if (all(uv > 0.0) && all(uv < 1.0) && clip.z <= 1.0) break;
         }
@@ -319,13 +353,13 @@ public float sun_shadow(uint view, float3 world, float3 n, float view_depth) {
         float4 far = asfloat(b.Load4(VIEW_CASCADE_FAR));
         while (c < count && view_depth > far[c]) c++;
         if (c >= count) return 1.0;
-        clip = mat_point(load_mat(view, VIEW_CASCADE_VP + c * 64), world + n * (texel[c] * 1.5));
+        clip = mat_point(load_mat(view, vp_at + c * 64), world + n * (texel[c] * 1.5));
         uv = clip.xy * 0.5 + 0.5;
         if (any(uv < 0.0) || any(uv > 1.0) || clip.z > 1.0) return 1.0;
     }
     uint cols = count > 1 ? 2 : 1, rows = count > 2 ? 2 : 1;
-    float2 tile = float2(float(c % cols), float(c / cols));
-    float2 scale = float2(1.0 / float(cols), 1.0 / float(rows));
+    float2 tile = float2(float(c % cols + (set == 1 ? cols : 0)), float(c / cols));
+    float2 scale = float2(1.0 / float(cols * (s2.x != 0 ? 2 : 1)), 1.0 / float(rows));
     float2 size = float2(1.0 / params.x, 1.0 / params.y);
     float2 half_texel = 0.5 * params.xy;
     float4 rect = float4(tile * scale + half_texel, (tile + 1.0) * scale - half_texel);
@@ -406,6 +440,23 @@ public float3 light_radiance(Light lt, float3 world, out float3 ld) {
     return lt.color * atten;
 }
 
+// The view's other suns and moons (KlyRenderView.suns): the second set of
+// cascades for the one marked, the clouds' shadows for all.
+public float3 extra_suns(uint view, Surface s, float3 world, float3 ng, float view_depth) {
+    RWByteAddressBuffer vb = buf(view);
+    uint n = vb.Load(VIEW_CELESTIAL + 8);
+    float3 color = float3(0, 0, 0);
+    for (uint k = 0; k < min(n, 4u); k++) {
+        float4 d = asfloat(vb.Load4(VIEW_SUNS + k * 32));
+        float3 rad = asfloat(vb.Load4(VIEW_SUNS + k * 32 + 16).xyz);
+        if (!(dot(ng, d.xyz) > -s.wrap || dot(s.n, d.xyz) > -s.wrap)) continue;
+        float vis = cloud_shadow(view, world, d.xyz);
+        if (d.w > 0.5) vis *= sun_cascades(view, 1, world, ng, view_depth);
+        color += shade(s, d.xyz, rad * vis);
+    }
+    return color;
+}
+
 // Sun (cascaded shadows) and clustered point/spot lights (atlas shadows)
 // reflected by a surface. `ng` is the geometric normal (shadow offsets).
 public float3 direct_lighting(uint view, Surface s, float3 world, float3 ng, float2 frag, float view_depth) {
@@ -414,6 +465,7 @@ public float3 direct_lighting(uint view, Surface s, float3 world, float3 ng, flo
     float3 color = float3(0, 0, 0);
     float3 l = v.sun_dir.xyz;
     if (dot(ng, l) > -s.wrap || dot(s.n, l) > -s.wrap) color += shade(s, l, v.sun_color.rgb * sun_shadow(view, world, ng, view_depth));
+    color += extra_suns(view, s, world, ng, view_depth);
     uint cluster = light_cluster(view, frag, view_depth);
     if (cluster == 0xffffffffu) return color;
     uint4 lb = vb.Load4(VIEW_LIGHTS);

@@ -200,12 +200,23 @@ public static const uint VIEW_GRADE_LIFT = 1472;  // rgb, saturation
 public static const uint VIEW_GRADE_GAMMA = 1488; // 1 / gamma rgb, contrast
 public static const uint VIEW_GRADE_GAIN = 1504;  // rgb, LUT strength
 public static const uint VIEW_GRADE_LUT = 1520;   // LUT texture (NONE = none), cells per side
-public static const uint VIEW_SIZE = 1536;
+public static const uint VIEW_CELESTIAL = 1536;   // bodies buffer, body count, extra sun count, VIEW_CEL_* flags
+public static const uint VIEW_SKY_SUNDIR = 1552;  // xyz: the sky's sun (glow, clouds), w: cloud shadow strength
+public static const uint VIEW_STARS = 1568;       // brightness, limit / density, twinkle, seed
+public static const uint VIEW_STAR_ROT = 1584;    // 3 x float4: rows of star frame -> world
+public static const uint VIEW_STAR_GRID = 1632;   // catalogue buffer, cells per face side, 0, 0
+public static const uint VIEW_SUNS = 1648;        // 4 x (direction xyz + shadow set, radiance rgb)
+public static const uint VIEW_SHADOW2 = 1776;     // second sun's atlas, cascade count
+public static const uint VIEW_CASCADE_VP2 = 1792; // its cascades' view-projections
+public static const uint VIEW_SIZE = 2048;
 
 public static const uint VIEW_FX_AO = 1;
 public static const uint VIEW_FX_FOG = 2;
 public static const uint VIEW_FX_SHARED_CASCADES = 4;
 public static const uint VIEW_FX_AUTO_EXPOSURE = 8;
+public static const uint VIEW_CEL_SKY = 1;        // a celestial sky: VIEW_SKY_SUNDIR places the glow and clouds
+public static const uint VIEW_CEL_CATALOGUE = 2;  // catalogue stars (VIEW_STAR_GRID)
+public static const uint VIEW_CEL_PROCEDURAL = 4; // a procedural star field
 
 // View-space position (camera looks down -z) of a pixel's depth through an
 // inverse projection; ndc = uv * 2 - 1 as the rasteriser maps it.

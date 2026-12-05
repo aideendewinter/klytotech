@@ -117,6 +117,16 @@ typedef struct RenderGpuView {
     float grade_gamma[4];   /* 1 / gamma rgb, contrast */
     float grade_gain[4];    /* rgb, LUT strength */
     uint32_t grade_lut[4];  /* LUT texture (bindless, NONE = none), cells per side, 0, 0 */
+    /* celestial skies (KlySkyCelestial: post.slang fs_sky) and more suns
+     * (KlyRenderView.suns: lighting.slang) */
+    uint32_t celestial[4];  /* bodies buffer (bindless), body count, extra sun count, VIEW_CEL_* */
+    float sky_dir[4];       /* the sky's sun xyz (glow, clouds), cloud shadow strength */
+    float stars[4];         /* brightness, limit (catalogue) or density (procedural), twinkle, seed */
+    float star_rot[3][4];   /* rows of the star frame -> world rotation */
+    uint32_t star_grid[4];  /* catalogue buffer (bindless), cells per cube face side, 0, 0 */
+    float suns[4][2][4];    /* direction xyz + shadow set (1: the second cascades), radiance rgb */
+    uint32_t shadow2[4];    /* the second cascades' atlas, cascade count, 0, 0 */
+    float cascade_vp2[4][16];
 } RenderGpuView;
 #define RENDER_WORLD_WRAP 4096.0
 _Static_assert(offsetof(RenderGpuView, ground) == 208, "view layout is shared with shaders");
@@ -132,8 +142,18 @@ _Static_assert(offsetof(RenderGpuView, sky_zenith) == 1168, "view layout is shar
 _Static_assert(offsetof(RenderGpuView, sky_sh) == 1296, "view layout is shared with shaders");
 _Static_assert(offsetof(RenderGpuView, fog_color) == 1440, "view layout is shared with shaders");
 _Static_assert(offsetof(RenderGpuView, grade_wb) == 1456, "view layout is shared with shaders");
-_Static_assert(sizeof(RenderGpuView) == 1536, "view layout is shared with shaders");
+_Static_assert(offsetof(RenderGpuView, celestial) == 1536, "view layout is shared with shaders");
+_Static_assert(offsetof(RenderGpuView, star_grid) == 1632, "view layout is shared with shaders");
+_Static_assert(offsetof(RenderGpuView, shadow2) == 1776, "view layout is shared with shaders");
+_Static_assert(sizeof(RenderGpuView) == 2048, "view layout is shared with shaders");
 enum { VIEW_FX_AO = 1, VIEW_FX_FOG = 2, VIEW_FX_SHARED_CASCADES = 4, VIEW_FX_AUTO_EXPOSURE = 8 };
+enum { VIEW_CEL_SKY = 1, VIEW_CEL_CATALOGUE = 2, VIEW_CEL_PROCEDURAL = 4 };
+/* A sky body in the bodies buffer (post.slang celestial_sky): 12 float4. */
+typedef struct RenderGpuSkyBody {
+    float v[12][4];
+} RenderGpuSkyBody;
+#define RENDER_SKY_SHAPE_BYTES ((uint64_t)sizeof(float) * KLY_CELESTIAL_SHAPE_W * KLY_CELESTIAL_SHAPE_H) /* a moon shape after the bodies */
+#define RENDER_STAR_GRID 16u /* catalogue cells per cube face side */
 
 typedef struct RenderGpuLight {
     float pos_range[4];
@@ -351,6 +371,9 @@ struct KlyRenderer {
      * own, the next frame's flush with nothing else (no CPU wait), a wait
      * uploads them at once. */
     KlyVec(struct PendingParams { KlyBuffer buffer; uint32_t *words; uint32_t count; }) pending_params;
+    /* celestial skies (render_celestial.c) */
+    KlyBuffer star_grid;     /* the star catalogue binned on a cube (0 = not made) */
+    KlyVec(struct RenderSkyShape { uint64_t key; float *radii; }) sky_shapes; /* kly_renderer_sky_shape: NULL radii failed */
     /* Standalone material tables made with async uploads: their bytes
      * (and the parameter blocks waiting then) staged until the next
      * submission of zone uploads (a frame's first view, a wait, a submit,
@@ -595,6 +618,11 @@ void render_add_exposure(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture hdr, ui
 void render_fog_dims(uint32_t quality, uint32_t width, uint32_t height, uint32_t dims[4]);
 bool render_effects_create(KlyRenderer *r);
 void render_effects_destroy(KlyRenderer *r);
+/* The star catalogue's grid buffer (bindless; made at first use, NONE
+ * when it can't be) and the celestial resources' teardown. */
+uint32_t render_star_grid(KlyRenderer *r);
+const float *render_sky_shape_radii(const KlyRenderer *r, uint32_t handle); /* NULL: no such shape */
+void render_celestial_destroy(KlyRenderer *r);
 /* HiZ pyramid of `depth` into `hiz` (a texture with `mips` levels). */
 void render_add_hiz_into(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture depth, KlyRgTexture hiz, uint32_t width,
                          uint32_t height, uint32_t mips);

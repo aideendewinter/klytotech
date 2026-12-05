@@ -598,6 +598,7 @@ void kly_renderer_destroy(KlyRenderer *r) {
     kly_rhi_pipeline_destroy(rhi, r->cull_compact);
     kly_rhi_pipeline_destroy(rhi, r->cull_count);
     render_effects_destroy(r);
+    render_celestial_destroy(r);
     render_material_shaders_destroy(r);
     for (uint32_t i = 1; i < KLY_MATERIAL_SAMPLER_COUNT; i++) kly_rhi_sampler_destroy(rhi, r->mat_samplers[i]);
     kly_rhi_buffer_destroy(rhi, r->sampler_table);
