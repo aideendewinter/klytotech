@@ -1,336 +1,101 @@
 ---
 title: 1. The project
-summary: Create the project in the editor, give the Main world the example's grid, make and name its three zones, add the input map, and set up Git so nothing the editor drops goes unnoticed.
-time: 30 minutes
-needs: The engine built (zig build), Git
+summary: Create the project with the starter content, give the Main world its grid and tileset, set its afternoon sky, and make and name the house's three zones.
+time: 20 minutes
 ---
 
-In this chapter you create the project that the rest of the walkthrough
-fills in. By the end you will have a project called "Jac's First Session"
-with one world, `Main`, cut into 32 by 16 by 32 metre cells, three zones
-named Entrance Hall, Gallery and Library, an input map for walking, and a
-Git repository that records every step.
-
-This is steps 1 to 3 of the user story in the design document: Jac opens
-Klytotech, creates a project and renames its first zone.
-
-## Make the project
-
-:::steps
-### Start the editor
-Run the editor without a project:
-
-```sh
-zig-out/bin/klyto-editor
-```
-
-You should see the welcome screen: **Recent projects** on the left (empty
-the first time: "No recent projects yet."), **Open Project** and **New
-Project** on the right.
-
-### Fill in New Project
-Under **New Project**, type `jac` as the **Project name** and a folder you
-keep projects in (for example `~/projects`) as the **Location**. Pick the
-**Empty** template. The line under the templates should read "World Main
-with one empty zone."
-
-The project's folder is the name inside the location: `~/projects/jac`.
-Keep the name short and plain, because it becomes a folder name; you will
-give the project its real title in a moment.
-
-### Create it
-Click **Create Project**. The welcome screen closes, a toast says "Created
-project jac (Empty)", and the editor opens on the new project. The
-toolbar's breadcrumb reads `jac`, `Main`, then the active zone:
-"Unnamed zone (x+0000.y+0000.z+0000)".
-
-### Name the first zone
-Open the **Zone Settings** panel (**View > Zone Settings** if it is
-closed). It shows the zone's location ID, `x+0000.y+0000.z+0000`, and a
-**Display name** field. Type `Entrance Hall` into **Display name** and press
-Enter.
-
-The breadcrumb now ends in "Entrance Hall (x+0000.y+0000.z+0000)", and the
-panel says "Unsaved changes".
+In this chapter you create the project the rest of the walkthrough fills
+in. By the end you have a project called "Jac's First Session" with one
+world, **Main**, cut into three named zones: the Entrance Hall, the Gallery
+and the Library, under a warm afternoon sky.
 
 :::shot walkthrough-zone-settings
-The Zone Settings panel for the Entrance Hall: Display name "Entrance Hall", Location ID x+0000.y+0000.z+0000, its one cell, the six overlap fields and the Notes box, with the toolbar breadcrumb above
+The Zone Settings panel for the Entrance Hall: Display name "Entrance Hall", Location ID x+0000.y+0000.z+0000, its one cell and the Notes box, with the toolbar breadcrumb above
 caption: Zone Settings: the display name is for people, the location ID for links and saves.
 :::
 
-### Save
-Press `Ctrl+S` (**File > Save**). A toast says "Saved jac".
+Two words first. A **world** is one continuous space with its own grid, sky
+and terrain, a bit like a Unity scene or a Godot main scene, except the
+engine never loads all of it at once. A **zone** is one cell of that grid:
+a room or a stretch of landscape that the engine loads, saves and resets as
+one piece. [Worlds, zones and determinism](start/concepts) has more.
 
-### Close the editor
-Choose **File > Quit** (`Ctrl+Q`). The next step edits a file the editor
-has open, and the editor would write its own copy back over your edit.
+## Create the project
+
+1. Start the editor. On the **Welcome** screen, under **New Project**, type
+   `jac` in **Project name**. Leave **Location** as it is.
+2. Under **Template**, pick **Empty** ("World Main with one empty zone").
+3. Under **Starter content**, keep **Klytotech architecture kit** ticked.
+   It copies the walls, doors, furniture and portal frame this walkthrough
+   uses into your project, with two tilesets that draw rooms and ground
+   from them.
+4. Click **Create Project**.
+
+:::shot walkthrough-new-project
+The Welcome screen's New Project form: Project name "jac", the Empty template picked, and the Klytotech architecture kit ticked under Starter content
+caption: New Project with the starter content ticked.
 :::
 
-### What just happened
+The editor opens the project with the **Main** world and its first zone.
+The **Assets** panel lists the kit under `kit/`. The project also starts
+with an input map that walks with `W` `A` `S` `D`, looks with the mouse and
+jumps with `Space`; you can see it in **View > Input Map**, but you don't
+need to change it.
 
-The editor scaffolded a project: a `project.kproj`, the `Main` world with
-one zone at cell (0, 0, 0), and empty folders for what comes later.
+## Name the game
 
-```text
-jac/
-  project.kproj
-  worlds/Main/Main.kworld
-  assets/  tilesets/  ui/  shaders/  behaviors/  fx/
-  .klyto/              editor layout and caches (not source)
-```
+1. Choose **File > Project Settings...**.
+2. Set **Title** to `Jac's First Session` and **Version** to `0.1.0`.
 
-A zone has two names. Its **location ID**, `x+0000.y+0000.z+0000`, is the
-cell it sits in, never changes, and is what links, portals and saves refer
-to; its fully qualified form names the world too:
-`w:Main/x+0000.y+0000.z+0000`. Its **display name** is only for people.
-Renaming the zone changed one property in `Main.kworld` and nothing else.
+The title is what the built game's window shows.
 
-## Give Main the example's grid
+## Give Main its grid and tileset
 
-A new world gets 128 by 64 by 128 metre cells with 16 m of overlap. The
-example's interior uses smaller cells, 32 by 16 by 32 m, so that each room
-streams on its own. The editor has no field for a world's cell size yet,
-so set it in the world file.
+The house is a row of three zones, each 32 by 32 metres of floor and 16
+metres tall.
 
-:::steps
-### Open the world file
-Open `worlds/Main/Main.kworld` in a text editor. It looks like this:
+1. Open **View > World Settings**. **World** shows `Main`.
+2. Set **Seed** to `1`. Tile rooms are solved from this number, so the
+   same seed always gives the same rooms.
+3. Under **Cell size**, set the three fields to `32`, `16` and `32`.
+4. Set **Overlap** to `4`. A zone's neighbours start loading when Jac
+   comes within 4 metres of the border.
+5. Set **Tileset** to `interior`, the starter content's room kit.
 
-```kdl
-world "Main" name="Main" seed=0
-cell-size 128 64 128
-overlap 16.0
-hlod-levels 4
-zone "x+0000.y+0000.z+0000" name="Entrance Hall" {
-    cell 0 0 0
-}
-```
+## The afternoon sky
 
-### Change the cells, the overlap and the seed
-Make the first three lines match the example:
+1. Open **View > Environment**.
+2. Under **Sky**, set **Time of day** to `16`, **Sun azimuth** to `20`,
+   **Sun elevation** to `55` and **Haze (turbidity)** to `2.8`. Set
+   **Ground** to `0.22`, `0.2`, `0.17`, a warm brown that tints the light
+   bouncing up from below.
+3. Under **Clouds**, set **Cloud coverage** to `0.32`, **Cloud scale** to
+   `0.75` and **Cloud speed** to `6`.
+4. Under **Fog and exposure**, set **Exposure** to `1.25`.
 
-```kdl
-world "Main" name="Main" seed=1
-cell-size 32 16 32
-overlap 4.0
-hlod-levels 4
-```
+Leave **Colour grade** as it is; its defaults are the look the example
+uses.
 
-`cell-size` takes three powers of two in metres (x, y, z). `overlap` is
-how far, in metres, a zone's content may reach past its cell before the
-neighbour has to be loaded too; it can be at most half the smallest side
-(here 8 m). The `seed` feeds everything seeded in the world (tile solves,
-generators, HLOD bakes), and the example uses 1.
+## Make and name the zones
 
-### Give the project its title
-Open `project.kproj` and change the first line from `project "jac"` to:
+1. Open **View > Zone Map**. It shows Main's grid seen from above, with the
+   first zone, `x+0000.y+0000.z+0000`, outlined as the active one.
+2. Open **View > Zone Settings**. With the first zone active, type
+   `Entrance Hall` into **Display name** and press Enter.
+3. In the **Zone Map**, double-click the cell east of it (to the right).
+   **Zone Settings** says "Empty cell (no zone yet)". Click **Create zone**,
+   then name it `Gallery`.
+4. Do the same for the next cell east and name it `Library`.
+5. Double-click the Entrance Hall's cell again to make it active.
+6. Press `Ctrl+S` (**File > Save**).
 
-```kdl
-project "Jac's First Session" version="0.1.0"
-```
+## What just happened
 
-The folder stays `jac`; the title is what the editor's breadcrumb and the
-recent-projects list show.
-:::
-
-## Add the Gallery and Library zones
-
-:::steps
-### Reopen the project
-```sh
-zig-out/bin/klyto-editor --project ~/projects/jac
-```
-
-The breadcrumb reads "Jac's First Session", `Main`, "Entrance Hall
-(x+0000.y+0000.z+0000)". The viewport outlines the zone's 32 m cell.
-
-### Go to the next cell east
-In the **Zone Map** panel, double-click the cell to the right of the
-Entrance Hall (cell x 1, z 0). It becomes the active cell. Zone Settings
-says "Empty cell (no zone yet). Edit anything here to create it." and
-offers a **Create zone** button.
-
-### Create and name the Gallery
-Click **Create zone**. The panel now shows the new zone's location ID,
-`x+0001.y+0000.z+0000`, and its **Display name** field. Type `Gallery` and
-press Enter.
-
-### Do the same for the Library
-Double-click the next cell east (x 2, z 0), click **Create zone** and name
-it `Library`.
-
-### Save and quit
-`Ctrl+S`, then `Ctrl+Q`.
-:::
-
-`Main.kworld` now lists three zones, as the example's does:
-
-```kdl
-zone "x+0000.y+0000.z+0000" name="Entrance Hall" {
-    cell 0 0 0
-}
-zone "x+0001.y+0000.z+0000" name="Gallery" {
-    cell 1 0 0
-}
-zone "x+0002.y+0000.z+0000" name="Library" {
-    cell 2 0 0
-}
-```
-
-You could also have typed these nodes into the file yourself: a zone node
-names its location ID, its display name and the cells it covers.
-
-## Add the input map
-
-The runtime reads the player's controls from `input.kdl` in the project
-folder (with no file it uses a built-in map). The editor has no input
-editor, so create the file by hand, with the same actions as the example:
-
-```kdl
-action "move_x" kind="axis" {
-    key "D"
-    key "A" scale=-1.0
-    gamepad-axis "left_x" deadzone=0.2
-}
-action "move_z" kind="axis" {
-    key "S"
-    key "W" scale=-1.0
-    gamepad-axis "left_y" deadzone=0.2
-}
-action "move_y" kind="axis" {
-    key "E"
-    key "Q" scale=-1.0
-}
-action "jump" kind="button" {
-    key "Space"
-    gamepad-button "south"
-}
-action "look_x" kind="axis" clamp=#false {
-    mouse-axis "x" scale=0.1
-    gamepad-axis "right_x" deadzone=0.2
-}
-```
-
-An axis action adds up its bindings, each scaled: `W` gives `move_z` -1
-(forward), `S` +1. `look_x` isn't clamped to -1..1, because the mouse moves
-by more than one unit a frame; the player's camera reads it in chapter 8.
-
-## Put the project under Git
-
-:::steps
-### Ignore what isn't source
-Create `.gitignore` in the project folder, the same as the example's:
-
-```text
-.klyto/
-settings.user
-assets/thirdparty/
-```
-
-`.klyto/` holds the editor layout, cooked assets and built game modules,
-all of which are made again from the source files.
-
-### Commit
-```sh
-cd ~/projects/jac
-git init
-git add -A
-git commit -m "Chapter 1: the project"
-```
-:::
-
-## What the editor keeps {#what-the-editor-keeps}
-
-Read this before chapter 2: it decides how you work for the rest of the
-walkthrough.
-
-When the editor opens a zone it reads every component of every entity into
-its own ECS, and when it saves it writes the zone back from that ECS. A
-component type the editor doesn't know is skipped on load, with a warning
-in the **Console**:
-
-```text
-worlds/Main/zones/x+0000.y+0000.z+0000.kzone:42: skipping unknown component "JacGreeter"
-```
-
-and is then missing from the file the editor writes. Two kinds of
-component are affected:
-
-- **Your game module's components** (`JacGreeter`, `JacDoor`,
-  `JacDeathZone` in this project). The editor doesn't load game modules;
-  only the player and the editor's play sessions do.
-- **Runtime components the editor doesn't register.** The editor registers
-  the runtime's physics, mesh, camera, animation, timeline, character and
-  save components (`ed_register_types` in `engine/editor/ed_project.c`),
-  but not `KlyLight`, `KlyPortal` or `KlyPortalTraveller`, which this
-  project's lamps, portals and cameras use.
-
-**File > Save** writes every zone the editor has fully loaded (the active
-zone and its neighbours), not only the ones you changed, and starting a
-play session from the editor sends the zones as the editor holds them.
-So from chapter 2 on, follow this routine:
-
-1. Make your editor changes, save, and quit the editor before you edit a
-   zone file by hand.
-2. After every save in the editor, run `git diff --stat` and look at any
-   zone file that changed. If lines you wrote by hand are gone, take them
-   back with `git checkout -p -- worlds/` (answer `y` to the hunks that
-   removed them, `n` to your editor changes), or paste them in again.
-3. Commit at the end of each chapter.
-4. Check your work with `klyto-player`, which reads the zone files from
-   disk with every component, rather than with the editor's **Play**.
-
-Other files are safe: `links.klinks` and the nodes of a `.kworld` the
-editor doesn't use (environment, terrain settings, tileset) are kept as
-they are, and so are zone sections it doesn't handle. See
-[Known issues](reference/known-issues) for the state of this.
-
-## Check your work
-
-You should now have:
-
-- `project.kproj` starting with `project "Jac's First Session"`, listing
-  `world "Main"` and `start "w:Main/x+0000.y+0000.z+0000"`;
-- `worlds/Main/Main.kworld` with `cell-size 32 16 32`, `overlap 4.0` and
-  three zones;
-- `input.kdl` and `.gitignore`, and one commit.
-
-Open the project again with `klyto-editor --project ~/projects/jac`: the
-Zone Map shows three zones in a row, and the breadcrumb's world menu
-(click `Main`) lists one world. Then run the player headless for one second
-of simulation (60 ticks):
-
-```sh
-zig-out/bin/klyto-player ~/projects/jac --headless --ticks 60
-```
-
-It should finish without errors: the project loads, the player is spawned
-in the start zone and the empty world ticks.
-
-Compare with `examples/jac/project.kproj` and
-`examples/jac/worlds/Main/Main.kworld`. The example's world file also has
-a `tileset` node and an `environment` node; you add those in chapter 2.
-
-## Troubleshooting
-
-- **"Name and location are required"** or **"The name can't contain '/'"**
-  under Create Project: the project name becomes a folder, so it can't be
-  empty or contain `/`, `\` or `:`.
-- **"A project already exists at ..."**: the location already has a folder
-  of that name with a `project.kproj` in it. Pick another name, or open it
-  with **Open Project**.
-- **"Could not open ...: .../Main.kworld:2: cell-size needs three powers of
-  two (metres)"** when opening: a cell side isn't a power of two.
-- **"overlap is more than half the smallest cell side"**: with 32 by 16 by
-  32 m cells the overlap can be at most 8 m.
-- **"world key must be \"Main\""**: the first argument of the `world` node
-  must match the world's key in `project.kproj` and the file's name.
-- **"Tiles are edited in the active zone only"** (later, in the Build
-  panel): you are in a different zone than you think. The breadcrumb always
-  shows the active zone.
+Each zone is saved as its own file, so a zone you don't touch never
+changes. The display name is only for people: links, saves and scripts use
+the zone's location ID, which never changes when you rename it.
 
 ## Next
 
 - [2. Rooms from a tileset](walkthrough/rooms)
-- [Make a new project](start/new-project), the same steps without the walkthrough
-- [Make a world of zones](worlds/zones), for zones with several cells, overlap per face and zone links
+- [Make a world of zones](worlds/zones), for more on zones and the Zone Map
