@@ -1375,3 +1375,22 @@ KLY_TEST(editor_anim_camera_gizmos_deoccluder_and_group) {
     KLY_EXPECT_EQ_INT(a->cam.deo_probes, 0);
     edt_fini(&t);
 }
+
+/* New Timeline's director plays from the game's start, or with Play on
+ * start off waits for a script's kly_play. */
+KLY_TEST(editor_anim_timeline_new_play_on_start) {
+    EdT t;
+    edt_init(&t, "tl_autoplay", 1280, 720, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Autoplay", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    edt_frames(&t, 1);
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KLY_REQUIRE(kly_editor_timeline_create(t.ed, "waits", true, false) != 0);
+    KlyEntity d = kly_editor_selected(t.ed);
+    KLY_REQUIRE(d && kly_has(ecs, d, KlyDirector));
+    KLY_EXPECT(!kly_get(ecs, d, KlyDirector)->playing);
+    KLY_REQUIRE(kly_editor_timeline_new(t.ed, "plays", true) != 0);
+    d = kly_editor_selected(t.ed);
+    KLY_REQUIRE(d && kly_has(ecs, d, KlyDirector));
+    KLY_EXPECT(kly_get(ecs, d, KlyDirector)->playing);
+    edt_fini(&t);
+}

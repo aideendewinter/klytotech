@@ -262,6 +262,7 @@ typedef struct EdTimelineState {
     int32_t sel_channel;   /* property track: the channel the inspector edits */
     char new_name[64];     /* New Timeline */
     bool new_director;
+    bool new_no_autoplay;  /* the new director waits for kly_play (Play on start off) */
     char chan_path[96];    /* property track: a channel typed by hand */
     int chan_index;
 } EdTimelineState;

@@ -102,7 +102,8 @@ static bool cmd_new_spline(KlyEditor *ed, void *u) {
 static bool cmd_new_timeline(KlyEditor *ed, void *u) {
     (void)u;
     EdAnim *a = ed_anim(ed);
-    return a && kly_editor_timeline_new(ed, a->tl.new_name[0] ? a->tl.new_name : "cutscene", a->tl.new_director) != 0;
+    return a && kly_editor_timeline_create(ed, a->tl.new_name[0] ? a->tl.new_name : "cutscene", a->tl.new_director,
+                                           !a->tl.new_no_autoplay) != 0;
 }
 static bool cmd_new_graph(KlyEditor *ed, void *u) {
     (void)u;

@@ -209,8 +209,12 @@ bool kly_editor_anim_graph_new(KlyEditor *ed, const char *name);
 /* New Timeline: writes assets/cutscenes/<name>.ktimeline (5 s at the
  * project fps, no tracks; its guid is its asset GUID) with its .kmeta and
  * opens it; with `director`, an entity named after it in the active zone
- * plays it (KlyDirector playing, wrap none, saved per zone; one undo step)
- * and is selected. Returns the timeline's GUID, 0 on failure. */
+ * plays it (KlyDirector wrap none, saved per zone; one undo step) and is
+ * selected: playing from the game's start with play_on_start (the
+ * panel's "Play on start", on by default), else stopped until a script
+ * plays it (kly_play). Returns the timeline's GUID, 0 on failure.
+ * kly_editor_timeline_new: play_on_start on. */
+uint64_t kly_editor_timeline_create(KlyEditor *ed, const char *name, bool director, bool play_on_start);
 uint64_t kly_editor_timeline_new(KlyEditor *ed, const char *name, bool director);
 /* How the Timeline panel labels a track's binding: the bound entity's name
  * (its GUID on hover; #GUID when it has no name or isn't loaded), @role,
