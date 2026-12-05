@@ -328,6 +328,20 @@ KlyTileSolveStats kly_tile_build_stats(const KlyTileBuild *b);
 void kly_tile_changes_undo(KlyTileBuild *b, const KlyTileChanges *c);
 void kly_tile_changes_redo(KlyTileBuild *b, const KlyTileChanges *c);
 
+/* The queued work (dirty cells with their flags, in queue order, and queued
+ * Rerolls) as a copy, and putting one back: a solve consumes the queue, so
+ * undoing a solve of queued changes (manual mode's Solve) queues them again.
+ * set with replace drops the current queue first, else the copy's entries
+ * are added to it. */
+typedef struct KlyTileQueue {
+    KlyTileDirty dirty;
+    KlyCellBoxList reroll_boxes;
+    KlyVec(uint64_t) reroll_seeds;
+} KlyTileQueue;
+void kly_tile_build_queue_get(KlyTileBuild *b, KlyTileQueue *out);
+void kly_tile_build_queue_set(KlyTileBuild *b, const KlyTileQueue *q, bool replace);
+void kly_tile_queue_free(KlyTileQueue *q);
+
 /* ---- zone sections with intent ------------------------------------------------
  * The tiles section of a zone (kly/tiles.h) plus the build's intent, so
  * that after a load Paint, Room, Line and Reroll build on the original

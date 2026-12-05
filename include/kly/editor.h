@@ -317,7 +317,8 @@ typedef enum KlyEditorBuildTool {
     KLY_BUILD_PLACE,    /* the selected tile variant at a */
     KLY_BUILD_REMOVE,
     KLY_BUILD_EYEDROP,
-    KLY_BUILD_PIN,
+    KLY_BUILD_PIN,      /* locks the solved tile at a */
+    KLY_BUILD_UNPIN,    /* hands the pinned or manual tile at a back to the solver */
     KLY_BUILD_REROLL,   /* box a..b with a new seed */
     KLY_BUILD_TOOL_COUNT,
 } KlyEditorBuildTool;
@@ -342,6 +343,10 @@ typedef struct KlyEditorBuildStatus {
 bool kly_editor_build_apply(KlyEditor *ed, KlyEditorBuildTool tool, KlyIVec3 a, KlyIVec3 b);
 bool kly_editor_build_select_tile(KlyEditor *ed, const char *tile, uint32_t layer, uint32_t rotation, bool mirror);
 void kly_editor_build_set_manual(KlyEditor *ed, bool manual);
+/* Manual mode's Solve queued changes: solves what is queued as one undoable
+ * step (undo brings the tiles and the queue back). False when nothing is
+ * queued or a cell failed. */
+bool kly_editor_build_solve_queued(KlyEditor *ed);
 KlyEditorBuildStatus kly_editor_build_status(const KlyEditor *ed);
 /* Room tool height in tiles (1..8; the panel's Room height) and the tile
  * row the tools work on (Level). */

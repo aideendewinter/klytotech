@@ -102,7 +102,7 @@ struct EdBuild {
 };
 
 const char *kly_editor_build_tool_name(KlyEditorBuildTool t) {
-    static const char *n[] = { "Paint", "Erase", "Room", "Line", "Place", "Remove", "Eyedrop", "Pin", "Reroll" };
+    static const char *n[] = { "Paint", "Erase", "Room", "Line", "Place", "Remove", "Eyedrop", "Pin", "Unpin", "Reroll" };
     return t < KLY_BUILD_TOOL_COUNT ? n[t] : "?";
 }
 
@@ -586,6 +586,38 @@ static void cmd_free(void *d) {
     kly_free(c);
 }
 
+/* Solve queued changes: the tiles it changed plus the queue it used up
+ * (and what it left), so undo queues the changes again. */
+typedef struct SolveCmd {
+    BuildCmd base;
+    KlyTileQueue before, after;
+} SolveCmd;
+
+static void solve_undo(void *d) {
+    SolveCmd *c = d;
+    EdBuildWorld *s = cmd_world(c->base.b, c->base.world);
+    if (!s) return;
+    kly_tile_changes_undo(s->build, &c->base.ch);
+    kly_tile_build_queue_set(s->build, &c->before, true);
+    mark_zones(c->base.b, &c->base.zones);
+}
+static void solve_redo(void *d) {
+    SolveCmd *c = d;
+    EdBuildWorld *s = cmd_world(c->base.b, c->base.world);
+    if (!s) return;
+    kly_tile_changes_redo(s->build, &c->base.ch);
+    kly_tile_build_queue_set(s->build, &c->after, true);
+    mark_zones(c->base.b, &c->base.zones);
+}
+static void solve_free(void *d) {
+    SolveCmd *c = d;
+    kly_tile_changes_free(&c->base.ch);
+    kly_vec_free(&c->base.zones);
+    kly_tile_queue_free(&c->before);
+    kly_tile_queue_free(&c->after);
+    kly_free(c);
+}
+
 /* ---- tools ---- */
 
 static KlyTileCell selected_variant(EdBuild *b, const KlyTileset *ts) {
@@ -673,6 +705,7 @@ bool kly_editor_build_apply(KlyEditor *ed, KlyEditorBuildTool tool, KlyIVec3 a, 
     case KLY_BUILD_PLACE: ok = kly_tile_place(s->build, a.x, a.y, a.z, b->layer, selected_variant(b, ts), &ch); break;
     case KLY_BUILD_REMOVE: ok = kly_tile_remove(s->build, a.x, a.y, a.z, b->layer, &ch); break;
     case KLY_BUILD_PIN: ok = kly_tile_pin(s->build, a.x, a.y, a.z, b->layer, NULL, &ch); break;
+    case KLY_BUILD_UNPIN: ok = kly_tile_unpin(s->build, a.x, a.y, a.z, b->layer, &ch); break;
     case KLY_BUILD_REROLL: kly_tile_reroll(s->build, box, kly_hash_combine(kly_tile_build_seed(s->build), ++b->rerolls), &ch); break;
     default: kly_vec_free(&zones); return false;
     }
@@ -698,6 +731,29 @@ bool kly_editor_build_apply(KlyEditor *ed, KlyEditorBuildTool tool, KlyIVec3 a, 
     char label[64];
     snprintf(label, sizeof label, "Build: %s", kly_editor_build_tool_name(tool));
     kly_undo_push(ed->undo, &(KlyUndoCommandDesc){ .label = label, .redo = cmd_redo, .undo = cmd_undo, .free = cmd_free, .data = cmd });
+    return ok;
+}
+
+bool kly_editor_build_solve_queued(KlyEditor *ed) {
+    EdBuild *b = ed->build;
+    EdBuildWorld *w = b && ed->project ? cur(b) : NULL;
+    if (!w || kly_tile_dirty_empty(kly_tile_build_dirty(w->build))) return false;
+    KlyTileBuildMode mode = kly_tile_build_mode(w->build);
+    SolveCmd *cmd = KLY_NEW(SolveCmd);
+    kly_tile_build_queue_get(w->build, &cmd->before);
+    kly_tile_build_set_mode(w->build, KLY_TILE_MODE_AUTO);
+    uint64_t t0 = kly_time_ns(); // determinism: solve timing shown in the status (presentation only)
+    bool ok = kly_tile_build_solve(w->build, &cmd->base.ch);
+    b->solve_ms = (double)(kly_time_ns() - t0) / 1e6; // determinism: presentation timing
+    b->resolved = cmd->base.ch.tiles.len;
+    kly_tile_build_set_mode(w->build, mode);
+    kly_tile_build_queue_get(w->build, &cmd->after);
+    cmd->base.b = b;
+    snprintf(cmd->base.world, sizeof cmd->base.world, "%s", w->key);
+    changed_zones(ed->zones.world, &w->ets->ts, &cmd->base.ch, &cmd->base.zones);
+    mark_zones(b, &cmd->base.zones);
+    kly_undo_push(ed->undo, &(KlyUndoCommandDesc){ .label = "Build: Solve queued changes", .redo = solve_redo,
+                                                   .undo = solve_undo, .free = solve_free, .data = cmd });
     return ok;
 }
 
@@ -1060,7 +1116,7 @@ void ed_build_panel(KlyEditor *ed, void *user) {
     /* Tools. */
     static const char *icons[KLY_BUILD_TOOL_COUNT] = { KUI_ICON_BRUSH, KUI_ICON_ERASER, KUI_ICON_ROOM, KUI_ICON_LINE,
                                                        KUI_ICON_PLUS, KUI_ICON_TRASH, KUI_ICON_EYEDROPPER, KUI_ICON_PIN,
-                                                       KUI_ICON_DICE };
+                                                       KUI_ICON_UNLOCK, KUI_ICON_DICE };
     if (kui_icon_button(KUI_ICON_HAND, "Select (no tool)", b->tool == TOOL_NONE)) b->tool = TOOL_NONE;
     for (int i = 0; i < KLY_BUILD_TOOL_COUNT; i++) {
         igSameLine(0, 3);
@@ -1116,17 +1172,8 @@ void ed_build_panel(KlyEditor *ed, void *user) {
         if (s.kept_aside) kui_prop_readonly("Kept aside", "%u tiles this tileset lacks", s.kept_aside);
         kui_props_end();
     }
-    if (s.manual_mode && s.dirty_cells && kui_button("Solve queued changes")) {
-        kly_tile_build_set_mode(w->build, KLY_TILE_MODE_AUTO);
-        KlyTileChanges ch = { 0 };
-        kly_tile_build_solve(w->build, &ch);
-        ZoneList z = { 0 };
-        changed_zones(ed->zones.world, ts, &ch, &z);
-        mark_zones(b, &z);
-        kly_vec_free(&z);
-        kly_tile_changes_free(&ch);
-        kly_tile_build_set_mode(w->build, KLY_TILE_MODE_MANUAL);
-    }
+    if (s.manual_mode && s.dirty_cells && kui_button("Solve queued changes")) kly_editor_build_solve_queued(ed);
+    kui_tooltip("Solves what manual mode queued, as one step you can undo");
     igEndChild();
 }
 

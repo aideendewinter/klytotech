@@ -1287,6 +1287,39 @@ static void apply_changes(KlyTileBuild *b, const KlyTileChanges *c, bool undo) {
 void kly_tile_changes_undo(KlyTileBuild *b, const KlyTileChanges *c) { apply_changes(b, c, true); }
 void kly_tile_changes_redo(KlyTileBuild *b, const KlyTileChanges *c) { apply_changes(b, c, false); }
 
+void kly_tile_build_queue_get(KlyTileBuild *b, KlyTileQueue *out) {
+    finish_pending(b, NULL);
+    memset(out, 0, sizeof *out);
+    for (uint32_t i = 0; i < b->dirty.cells.count; ++i) {
+        KlyIVec3 c = b->dirty.cells.keys[i];
+        kly_tile_dirty_add_flags(&out->dirty, c.x, c.y, c.z, (uint32_t)b->dirty.cells.values[i]);
+    }
+    kly_vec_foreach(Reroll, r, &b->rerolls) {
+        kly_vec_push(&out->reroll_boxes, r->box);
+        kly_vec_push(&out->reroll_seeds, r->seed);
+    }
+}
+
+void kly_tile_build_queue_set(KlyTileBuild *b, const KlyTileQueue *q, bool replace) {
+    finish_pending(b, NULL);
+    if (replace) {
+        kly_tile_dirty_clear(&b->dirty);
+        kly_vec_clear(&b->rerolls);
+    }
+    for (uint32_t i = 0; i < q->dirty.cells.count; ++i) {
+        KlyIVec3 c = q->dirty.cells.keys[i];
+        kly_tile_dirty_add_flags(&b->dirty, c.x, c.y, c.z, (uint32_t)q->dirty.cells.values[i]);
+    }
+    for (uint32_t i = 0; i < q->reroll_boxes.len; ++i)
+        kly_vec_push(&b->rerolls, (Reroll){ q->reroll_boxes.data[i], q->reroll_seeds.data[i] });
+}
+
+void kly_tile_queue_free(KlyTileQueue *q) {
+    kly_tile_dirty_free(&q->dirty);
+    kly_vec_free(&q->reroll_boxes);
+    kly_vec_free(&q->reroll_seeds);
+}
+
 /* ---- zone sections with intent ---- */
 
 /* Intent read from a section, staged so a malformed one changes nothing. */

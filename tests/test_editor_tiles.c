@@ -6,6 +6,7 @@
 #include "runtime_fixtures.h"
 
 #include "../engine/editor/ed_internal.h"
+#include "kly/editor_undo.h"
 #include "kly/tilebuild.h"
 #include "kly/tiles.h"
 
@@ -359,5 +360,53 @@ KLY_TEST(editor_recreates_the_example_rooms) {
         edt_frames(&t, 4);
         edt_shot(&t, "tileset_editor");
     }
+    edt_fini(&t);
+}
+
+/* Unpin hands a pinned tile back to the solver, and manual mode's Solve
+ * queued changes is one undo step that brings the queue back. */
+KLY_TEST(editor_unpin_and_undoable_queued_solve) {
+    EdT t;
+    edt_init(&t, "tiles_unpin", 1280, 800, false);
+    kit_project(&t, "Unpin", "kit");
+    KLY_REQUIRE(room(&t, 4, 4, 10, 10));
+    KlyEditorBuildStatus s = kly_editor_build_status(t.ed);
+    KLY_REQUIRE(s.tiles > 0 && s.failures == 0);
+    KlyIVec3 c = kly_iv3(4, 0, 4);
+    KLY_REQUIRE(kly_editor_build_apply(t.ed, KLY_BUILD_PIN, c, c));
+    KLY_EXPECT_EQ_INT(kly_editor_build_status(t.ed).pinned_tiles, 1);
+    KLY_EXPECT(kly_editor_build_apply(t.ed, KLY_BUILD_UNPIN, c, c));
+    KLY_EXPECT_EQ_INT(kly_editor_build_status(t.ed).pinned_tiles, 0);
+    KLY_EXPECT_STR(kly_undo_label(t.ed->undo), "Build: Unpin");
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_editor_build_status(t.ed).pinned_tiles, 1);
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_editor_build_status(t.ed).pinned_tiles, 0);
+    /* An auto tile has nothing to unpin. */
+    KLY_EXPECT(!kly_editor_build_apply(t.ed, KLY_BUILD_UNPIN, c, c));
+
+    /* Manual mode queues a second room; solving it is one step. */
+    kly_editor_build_set_manual(t.ed, true);
+    uint64_t before = kly_editor_build_status(t.ed).tiles;
+    KLY_REQUIRE(room(&t, 14, 4, 20, 10));
+    s = kly_editor_build_status(t.ed);
+    uint32_t queued = s.dirty_cells;
+    KLY_REQUIRE(queued > 0);
+    KLY_EXPECT_EQ_U64(s.tiles, before);
+    KLY_EXPECT(kly_editor_build_solve_queued(t.ed));
+    s = kly_editor_build_status(t.ed);
+    KLY_EXPECT(s.tiles > before && s.dirty_cells == 0 && s.manual_mode);
+    uint64_t solved = s.tiles;
+    KLY_EXPECT_STR(kly_undo_label(t.ed->undo), "Build: Solve queued changes");
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    s = kly_editor_build_status(t.ed);
+    KLY_EXPECT_EQ_U64(s.tiles, before);
+    KLY_EXPECT_EQ_INT(s.dirty_cells, queued);
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    s = kly_editor_build_status(t.ed);
+    KLY_EXPECT_EQ_U64(s.tiles, solved);
+    KLY_EXPECT_EQ_INT(s.dirty_cells, 0);
+    /* Nothing queued: nothing to solve. */
+    KLY_EXPECT(!kly_editor_build_solve_queued(t.ed));
     edt_fini(&t);
 }
