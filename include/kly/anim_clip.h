@@ -213,6 +213,14 @@ bool kly_clip_edit_offset(KlyClipEdit *e, const char *path, uint32_t index, floa
 bool kly_clip_edit_set_mods(KlyClipEdit *e, const char *path, uint32_t index, const KlyFCurveMod *mods, uint32_t count);
 bool kly_clip_edit_remove_channel(KlyClipEdit *e, const char *path, uint32_t index);
 void kly_clip_edit_add_event(KlyClipEdit *e, float time, const char *name, const char *payload, float value);
+/* Events are addressed by their index in the result. A layered clip's
+ * source events are read-only (a layer only adds events): these refuse
+ * them. set: moves / renames / changes the event (kept sorted by time);
+ * returns its new index, -1 if refused. */
+bool kly_clip_edit_event_own(const KlyClipEdit *e, uint32_t event);
+bool kly_clip_edit_remove_event(KlyClipEdit *e, uint32_t event);
+int32_t kly_clip_edit_set_event(KlyClipEdit *e, uint32_t event, float time, const char *name, const char *payload,
+                                float value);
 
 /* ---- vertex caches ---- */
 

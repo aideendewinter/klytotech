@@ -5,7 +5,9 @@
  * clips), New clip / Make editable, the transport (start, previous frame,
  * play / pause, next frame, end, loop, the cursor in frames and seconds,
  * project fps, preview range), pose-mode tools and onion skinning. The
- * Shape Keys panel lists the entity's morph targets with sliders.
+ * Events lists the clip's events (add at the cursor; time, name, payload
+ * and value; delete), each change one undo step. The Shape Keys panel
+ * lists the entity's morph targets with sliders.
  *
  * Commands: anim.insert_keys (I: the selected bones in pose mode, else the
  * selected — or all — channels of the clip at the cursor), anim.play
@@ -344,6 +346,125 @@ static void shape_keys(KlyEditor *ed, EdAnim *a, EdAnimPreview *p) {
     kui_props_end();
 }
 
+/* The clip's events: add at the cursor, then time, name, payload and value
+ * per event (each change one undo step, when the field is left), delete. */
+static void events_section(KlyEditor *ed, EdAnim *a) {
+    const KlyClip *c = ed_anim_current_clip(a);
+    static char new_name[64] = "event";
+    kui_text_accent("Events");
+    igSetNextItemWidth(140);
+    igInputText("##evname", new_name, sizeof new_name, 0, NULL, NULL);
+    ed_kui_anchor("anim.event.new_name");
+    igSameLine(0, 4);
+    igBeginDisabled(!new_name[0] || !a->entity);
+    if (kui_button(KUI_ICON_PLUS " Add Event")) {
+        if (kly_editor_anim_add_event(ed, -1.0f, new_name, NULL, 0.0f) < 0) ed_toast(ed, "No clip to add the event to");
+    }
+    igEndDisabled();
+    ed_kui_anchor("anim.event.add");
+    kui_tooltip("An event at the cursor; scripts and graphs see it when the clip plays past it");
+    if (!c || !c->events.len) {
+        kui_text_dim("No events in this clip.");
+        return;
+    }
+    static char buf_name[64], buf_payload[128];
+    static int32_t buf_for = -1;
+    static uint64_t buf_clip;
+    if (!igBeginTable("anim_events", 5, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg, ed_v2(0, 0), 0)) return;
+    igTableSetupColumn("Time", 0, 0.8f, 0);
+    igTableSetupColumn("Name", 0, 1.4f, 0);
+    igTableSetupColumn("Payload", 0, 1.2f, 0);
+    igTableSetupColumn("Value", 0, 0.8f, 0);
+    igTableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 24, 0);
+    igTableHeadersRow();
+    int32_t remove = -1;
+    for (uint32_t i = 0; i < c->events.len; i++) {
+        const KlyClipEvent ev = c->events.data[i];
+        bool own = ed_anim_event_editable(a, i);
+        char an[64];
+        igPushID_Int((int)i);
+        igTableNextRow(0, 0);
+        igBeginDisabled(!own);
+        igTableSetColumnIndex(0);
+        static float drag_t, drag_v;
+        static int32_t drag_t_row = -1, drag_v_row = -1;
+        float t = drag_t_row == (int32_t)i ? drag_t : ev.time;
+        igSetNextItemWidth(-FLT_MIN);
+        igDragFloat("##t", &t, 0.01f, 0.0f, 0.0f, "%.3f s", 0);
+        snprintf(an, sizeof an, "anim.event.%u.time", i);
+        ed_kui_anchor(an);
+        bool done_t = igIsItemDeactivatedAfterEdit();
+        if (igIsItemActive()) drag_t = t, drag_t_row = (int32_t)i;
+        else if (drag_t_row == (int32_t)i && !done_t) drag_t_row = -1;
+        igTableSetColumnIndex(1);
+        if (buf_for != (int32_t)i || buf_clip != a->clip) {
+            if (!igIsAnyItemActive() || buf_for < 0) {
+                snprintf(buf_name, sizeof buf_name, "%s", ev.name ? ev.name : "");
+                snprintf(buf_payload, sizeof buf_payload, "%s", ev.payload ? ev.payload : "");
+                buf_for = (int32_t)i;
+                buf_clip = a->clip;
+            }
+        }
+        char name[64], payload[128];
+        snprintf(name, sizeof name, "%s", buf_for == (int32_t)i ? buf_name : (ev.name ? ev.name : ""));
+        snprintf(payload, sizeof payload, "%s", buf_for == (int32_t)i ? buf_payload : (ev.payload ? ev.payload : ""));
+        igSetNextItemWidth(-FLT_MIN);
+        if (igInputText("##n", name, sizeof name, 0, NULL, NULL)) {
+            snprintf(buf_name, sizeof buf_name, "%s", name);
+            snprintf(buf_payload, sizeof buf_payload, "%s", payload);
+            buf_for = (int32_t)i;
+        }
+        snprintf(an, sizeof an, "anim.event.%u.name", i);
+        ed_kui_anchor(an);
+        bool done_n = igIsItemDeactivatedAfterEdit();
+        igTableSetColumnIndex(2);
+        igSetNextItemWidth(-FLT_MIN);
+        if (igInputText("##p", payload, sizeof payload, 0, NULL, NULL)) {
+            snprintf(buf_name, sizeof buf_name, "%s", name);
+            snprintf(buf_payload, sizeof buf_payload, "%s", payload);
+            buf_for = (int32_t)i;
+        }
+        snprintf(an, sizeof an, "anim.event.%u.payload", i);
+        ed_kui_anchor(an);
+        bool done_p = igIsItemDeactivatedAfterEdit();
+        igTableSetColumnIndex(3);
+        float v = drag_v_row == (int32_t)i ? drag_v : ev.value;
+        igSetNextItemWidth(-FLT_MIN);
+        igDragFloat("##v", &v, 0.01f, 0.0f, 0.0f, "%.3f", 0);
+        snprintf(an, sizeof an, "anim.event.%u.value", i);
+        ed_kui_anchor(an);
+        bool done_v = igIsItemDeactivatedAfterEdit();
+        if (igIsItemActive()) drag_v = v, drag_v_row = (int32_t)i;
+        else if (drag_v_row == (int32_t)i && !done_v) drag_v_row = -1;
+        igEndDisabled();
+        igTableSetColumnIndex(4);
+        igBeginDisabled(!own);
+        if (igSmallButton(KUI_ICON_TRASH)) remove = (int32_t)i;
+        igEndDisabled();
+        snprintf(an, sizeof an, "anim.event.%u.delete", i);
+        ed_kui_anchor(an);
+        if (!own && igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) igSetTooltip("The imported clip's own event (read-only)");
+        igPopID();
+        if (done_t || done_n || done_p || done_v) {
+            float nt = done_t ? KLY_MAX(t, 0.0f) : ev.time, nv = done_v ? v : ev.value;
+            drag_t_row = drag_v_row = -1;
+            const char *nn = done_n && name[0] ? name : (ev.name ? ev.name : "");
+            const char *np = done_p ? payload : ev.payload;
+            char keep_name[64], keep_payload[128];
+            snprintf(keep_name, sizeof keep_name, "%s", nn);
+            snprintf(keep_payload, sizeof keep_payload, "%s", np ? np : "");
+            kly_editor_anim_set_event(ed, i, nt, keep_name, keep_payload, nv);
+            buf_for = -1;
+            break; /* the list changed */
+        }
+    }
+    igEndTable();
+    if (remove >= 0) {
+        kly_editor_anim_remove_event(ed, (uint32_t)remove);
+        buf_for = -1;
+    }
+}
+
 void ed_anim_panel(KlyEditor *ed, void *user) {
     (void)user;
     EdAnim *a = ed_anim(ed);
@@ -355,6 +476,8 @@ void ed_anim_panel(KlyEditor *ed, void *user) {
     kui_separator();
     pose_section(ed, a, p);
     if (a->status[0]) kui_text_dim("%s", a->status);
+    kui_separator();
+    events_section(ed, a); /* below the pose tools, which are used more */
 }
 
 void ed_anim_shapes_panel(KlyEditor *ed, void *user) {

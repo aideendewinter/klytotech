@@ -129,6 +129,17 @@ uint64_t kly_editor_anim_make_editable(KlyEditor *ed);
  * the override layer (or from an editable clip), false for source keys. */
 bool kly_editor_anim_key_in_layer(const KlyEditor *ed, const char *path, uint32_t index, float time);
 
+/* ---- clip events (the Animation panel's Events) ----------------------------------
+ * Events of the current clip (kly_editor_anim_clip()->events, sorted by
+ * time), addressed by index; an imported clip's own events are read-only
+ * (added ones go to its override layer). One undo step each. add: at
+ * `time` (the cursor's when negative), returns the new event's index or -1;
+ * set: moves / renames it (payload NULL or "" = none), returns its index
+ * after re-sorting or -1. */
+int32_t kly_editor_anim_add_event(KlyEditor *ed, float time, const char *name, const char *payload, float value);
+int32_t kly_editor_anim_set_event(KlyEditor *ed, uint32_t event, float time, const char *name, const char *payload, float value);
+bool kly_editor_anim_remove_event(KlyEditor *ed, uint32_t event);
+
 /* ---- selection ------------------------------------------------------------------ */
 
 typedef struct KlyEditorAnimKey {

@@ -609,6 +609,94 @@ KLY_TEST(editor_anim_imported_clip_override_layer) {
     edt_fini(&t);
 }
 
+/* Clip events in the Animation panel: Add Event at the cursor, then move,
+ * rename and delete them (each an undo step), saved with the clip; an
+ * imported clip's added events go to its override layer. */
+KLY_TEST(editor_anim_clip_events_add_move_rename_delete) {
+    EdT t;
+    edt_init(&t, "anim_events", 1600, 1400, true);
+    simple_project(&t, "Events");
+    open_panels(&t, "Animation", NULL);
+    KLY_REQUIRE(kly_editor_anim_new_clip(t.ed, "wave"));
+    kly_editor_anim_set_time(t.ed, 0.5f);
+    edt_frames(&t, 2);
+    KLY_REQUIRE(edt_scroll_to(&t, "anim.event.add"));
+    KLY_REQUIRE(click(&t, "anim.event.add")); /* named "event" by default */
+    edt_frames(&t, 2);
+    const KlyClip *c = kly_editor_anim_clip(t.ed);
+    KLY_REQUIRE(c && c->events.len == 1);
+    KLY_EXPECT_NEAR(c->events.data[0].time, 0.5, 1e-6);
+    KLY_EXPECT_STR(c->events.data[0].name, "event");
+    KLY_EXPECT(find(&t, "anim.event.0.name", NULL));
+    /* a second one, before it: kept sorted */
+    KLY_EXPECT_EQ_INT(kly_editor_anim_add_event(t.ed, 0.25f, "step", "left", 1.0f), 0);
+    c = kly_editor_anim_clip(t.ed);
+    KLY_REQUIRE(c->events.len == 2);
+    KLY_EXPECT_STR(c->events.data[0].name, "step");
+    KLY_EXPECT_STR(c->events.data[0].payload, "left");
+    /* move and rename the first past the second */
+    KLY_EXPECT_EQ_INT(kly_editor_anim_set_event(t.ed, 0, 1.0f, "wave_peak", NULL, 0.5f), 1);
+    c = kly_editor_anim_clip(t.ed);
+    KLY_EXPECT_STR(c->events.data[1].name, "wave_peak");
+    KLY_EXPECT(c->events.data[1].payload == NULL);
+    KLY_EXPECT_NEAR(c->events.data[1].value, 0.5, 1e-6);
+    KLY_EXPECT_STR(c->events.data[0].name, "event");
+    /* delete, undo, redo */
+    KLY_EXPECT(kly_editor_anim_remove_event(t.ed, 0));
+    KLY_EXPECT_EQ_INT(kly_editor_anim_clip(t.ed)->events.len, 1);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_editor_anim_clip(t.ed)->events.len, 2);
+    KLY_REQUIRE(kly_editor_undo(t.ed)); /* the move */
+    c = kly_editor_anim_clip(t.ed);
+    KLY_EXPECT_STR(c->events.data[0].name, "step");
+    KLY_EXPECT_NEAR(c->events.data[0].time, 0.25, 1e-6);
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_editor_anim_clip(t.ed)->events.len, 1);
+    KLY_EXPECT(kly_editor_anim_remove_event(t.ed, 5) == false);
+    /* saved in the .kanim */
+    KLY_REQUIRE(kly_editor_save(t.ed));
+    char p[700];
+    snprintf(p, sizeof p, "%s/assets/anim/wave.kanim", kly_editor_project_root(t.ed));
+    KlyClip back;
+    KLY_REQUIRE(kly_clip_load(p, &back));
+    KLY_EXPECT(back.events.len == 1 && !strcmp(back.events.data[0].name, "wave_peak"));
+    kly_clip_free(&back);
+    edt_frames(&t, 2);
+    edt_fini(&t);
+}
+
+/* Events of a read-only clip edited through its layer: the source's are
+ * kept (and refused), added ones are the layer's and can be changed. */
+KLY_TEST(editor_anim_clip_events_in_an_override_layer) {
+    KlyClip src;
+    kly_clip_init(&src, "imported");
+    src.guid = 0x1234;
+    src.flags = KLY_CLIP_READ_ONLY;
+    kly_clip_add_event(&src, 1.0f, "foot", NULL, 0);
+    KlyClip layer;
+    kly_clip_layer_init(&layer, &src);
+    KlyClipEdit *e = kly_clip_edit_layer(&src, &layer);
+    kly_clip_edit_add_event(e, 1.0f, "foot", NULL, 0); /* the same as the source's */
+    kly_clip_edit_add_event(e, 0.5f, "wave_peak", NULL, 0.5f);
+    const KlyClip *r = kly_clip_edit_result(e);
+    KLY_REQUIRE(r->events.len == 3);
+    KLY_EXPECT(kly_clip_edit_event_own(e, 0));  /* wave_peak */
+    KLY_EXPECT(!kly_clip_edit_event_own(e, 1)); /* the source's foot */
+    KLY_EXPECT(kly_clip_edit_event_own(e, 2));  /* the layer's foot */
+    KLY_EXPECT(!kly_clip_edit_remove_event(e, 1));
+    KLY_EXPECT_EQ_INT(kly_clip_edit_set_event(e, 2, 1.5f, "foot2", NULL, 0), 2);
+    KLY_EXPECT(kly_clip_edit_remove_event(e, 0));
+    r = kly_clip_edit_result(e);
+    KLY_REQUIRE(r->events.len == 2);
+    KLY_EXPECT_STR(r->events.data[0].name, "foot");
+    KLY_EXPECT_STR(r->events.data[1].name, "foot2");
+    KLY_EXPECT_EQ_INT(layer.events.len, 1);
+    kly_clip_edit_end(e);
+    kly_clip_free(&layer);
+    kly_clip_free(&src);
+}
+
 KLY_TEST(editor_anim_key_any_field_from_the_inspector) {
     EdT t;
     edt_init(&t, "anim_field", 1600, 1400, true);

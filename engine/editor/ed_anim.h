@@ -444,6 +444,12 @@ bool ed_anim_open(EdAnim *a, uint64_t clip);
 /* Ensures a current clip exists for the selected entity (creating a new
  * project clip if needed); returns the document or NULL. */
 EdAnimDoc *ed_anim_ensure_clip(EdAnim *a);
+/* Whether event i of the current clip can be edited (not an imported
+ * clip's own: a layer only adds events). */
+bool ed_anim_event_editable(EdAnim *a, uint32_t event);
+/* A new project clip assets/anim/<name>.kanim holding content (a fresh
+ * GUID), one undo step; written with the documents. Returns its id. */
+uint64_t ed_anim_add_clip(EdAnim *a, const char *name, const KlyClip *content);
 
 void ed_anim_begin(EdAnim *a, const char *label);
 void ed_anim_end(EdAnim *a);

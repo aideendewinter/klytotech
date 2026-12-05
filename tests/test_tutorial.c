@@ -1159,6 +1159,11 @@ static void ch7_greeter(Tut *u) {
     keys(u, "bone:Shoulder.euler", t3, wave, 3);
     static const float t5[5] = { 0, 0.5f, 1, 1.5f, 2 }, fore[5] = { 0, 0.3f, -0.2f, 0.3f, 0 };
     keys(u, "bone:Forearm.euler", t5, fore, 5);
+    /* Events: wave_peak at 1 s (added at the cursor, its value set after) */
+    kly_editor_anim_set_time(ed, 1.0f);
+    int32_t peak = kly_editor_anim_add_event(ed, -1.0f, "wave_peak", NULL, 0.0f);
+    KLY_EXPECT(peak >= 0);
+    if (peak >= 0) KLY_EXPECT(kly_editor_anim_set_event(ed, (uint32_t)peak, 1.0f, "wave_peak", NULL, 0.5f) >= 0);
     KLY_EXPECT(kly_editor_save(ed));
     map_asset(u, "anim/greeter_idle.kanim");
     map_asset(u, "anim/greeter_wave_small.kanim");
@@ -1505,7 +1510,7 @@ static void compare(Tut *u) {
     KLY_EXPECT(same_links(u));
     KLY_EXPECT(same_node_file(u, "assets/fx/shift_death.kfx", NULL));
     KLY_EXPECT(same_node_file(u, "assets/anim/greeter_idle.kanim", NULL));
-    KLY_EXPECT(same_node_file(u, "assets/anim/greeter_wave_small.kanim", "event"));
+    KLY_EXPECT(same_node_file(u, "assets/anim/greeter_wave_small.kanim", NULL));
     KLY_EXPECT(same_node_file(u, "assets/anim/intro_dolly.kspline", NULL));
     KLY_EXPECT(same_node_file(u, "assets/cutscenes/intro.ktimeline", NULL));
     KLY_EXPECT(same_node_file(u, "assets/materials/portal_glow.kmat", NULL));
