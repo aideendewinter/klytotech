@@ -119,6 +119,11 @@ typedef struct KlySceneMeshPart {
     const uint32_t *indices;
     uint32_t index_count;
     KlyVec4 color;
+    /* a base colour image (times `color`) the part maps with its uvs
+     * (width 0 = none), cut out where its alpha is below one half with
+     * `cutout` (foliage cards) */
+    KlyAtlasImage base;
+    bool cutout;
 } KlySceneMeshPart;
 
 /* Level 0 from instances (node space) and optional raw parts, or a parent

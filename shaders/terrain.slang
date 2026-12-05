@@ -105,10 +105,17 @@ struct VsOut {
 // terminator, `spec` scales the sky's reflection (foliage: thin, matte
 // shapes that would otherwise catch the blue sky at grazing angles).
 float3 lit_full(uint lv, float3 albedo, float3 n, float3 world, float2 frag, float roughness, float wrap, float spec) {
+    return lit_full_metal(lv, albedo, 0.0, n, world, frag, roughness, wrap, spec);
+}
+
+// The same with a metalness (models' foliage materials).
+float3 lit_full_metal(uint lv, float3 base, float metal, float3 n, float3 world, float2 frag, float roughness, float wrap,
+                      float spec) {
     RWByteAddressBuffer vb = buf(lv);
     Surface s;
+    float3 albedo = base * (1.0 - metal);
     s.albedo = albedo;
-    s.f0 = float3(0.04, 0.04, 0.04);
+    s.f0 = lerp(float3(0.04, 0.04, 0.04), base, metal);
     s.alpha = roughness * roughness;
     s.n = n;
     s.v = normalize(asfloat(vb.Load4(VIEW_EYE).xyz) - world);
@@ -452,6 +459,17 @@ struct FsIn {
     nointerpolation float4 inst; // random number, fade in, fade out, far fade
 };
 
+// Crowding and age of trees (kly_foliage_crowding; 0 and 0.5 for the rest):
+// a crowded crown grows narrower and taller and is shaded towards its
+// base, an old tree's crown spreads wider and darker. `crown` is the
+// vertex's bend weight (0 on the trunk, 1 at the tips).
+float3 crown_shape(float3 p, float crown, float crowd, float age, out float shade) {
+    float spread = (1.0 - 0.3 * crowd) * (1.0 + 0.24 * (age - 0.5));
+    float lift = 1.0 + 0.15 * crowd;
+    shade = (1.0 - 0.35 * crowd * (1.0 - crown)) * (1.0 - 0.1 * (age - 0.5));
+    return float3(p.x * lerp(1.0, spread, crown), p.y * lerp(1.0, lift, crown), p.z * lerp(1.0, spread, crown));
+}
+
 // A vertex of instance `iid` placed with this frame's wind (and `prev_rel`
 // with last frame's), outside the clip volume when the instance isn't in
 // this draw's level band, thinned out, or past the far distance.
@@ -459,12 +477,13 @@ FsIn foliage_vertex(uint vid, uint iid, out float3 prev_rel) {
     FVert v = load_fvert(vid);
     RWByteAddressBuffer ib = buf(fp.instances);
     float4 ia = asfloat(ib.Load4(iid * 32));
-    float2 ib2 = asfloat(ib.Load2(iid * 32 + 16));
+    float4 ib2 = asfloat(ib.Load4(iid * 32 + 16));
     float scale = ib2.x, rnd = ib2.y;
     FType ty = load_ftype(fp.type);
     float s = scale * ty.size;
     float cy = cos(ia.w), sy = sin(ia.w);
-    float3 p = v.pos;
+    float shade;
+    float3 p = crown_shape(v.pos, v.bend, ib2.z, ib2.w, shade);
     float3 rp = float3(p.x * cy + p.z * sy, p.y, -p.x * sy + p.z * cy) * s;
     float3 rn = float3(v.n.x * cy + v.n.z * sy, v.n.y, -v.n.x * sy + v.n.z * cy);
     float3 base = ia.xyz + fp.offset;
@@ -492,7 +511,7 @@ FsIn foliage_vertex(uint vid, uint iid, out float3 prev_rel) {
     o.uv = v.uv;
     o.obj = p;
     o.nobj = v.n;
-    o.ao = v.ao;
+    o.ao = v.ao * shade;
     o.slot = v.slot;
     o.flags = v.flags;
     o.inst = float4(rnd, t_in, t_out, far_fade);
@@ -505,6 +524,43 @@ FsIn vs_foliage(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstanceID) {
     return foliage_vertex(vid, iid, prev);
 }
 
+// A model's material slot (terrain_render.c MeshSlotGpu): the type's slot
+// buffer (FoliageTypeGpu.mesh_slots at 48) holds 16 of 64 bytes.
+static const uint SLOT_PBR = 1;
+struct MeshSlot {
+    float4 color;
+    uint4 tex;          // base colour, normal map, metal-roughness, emission
+    float roughness, metallic, normal_scale;
+    uint flags;
+    float3 emissive;
+};
+
+MeshSlot load_mesh_slot(uint slot) {
+    MeshSlot o;
+    uint sb = buf(fp.materials).Load(M_TYPES + fp.type * M_TYPE_SIZE + 48);
+    if (sb == NONE) {
+        o.color = float4(1, 1, 1, 0);
+        o.tex = uint4(NONE, NONE, NONE, NONE);
+        o.roughness = 0.7;
+        o.metallic = 0.0;
+        o.normal_scale = 1.0;
+        o.flags = 0;
+        o.emissive = float3(0, 0, 0);
+        return o;
+    }
+    RWByteAddressBuffer b = buf(sb);
+    uint at = min(slot - SLOT_MESH, 15u) * 64;
+    o.color = asfloat(b.Load4(at));
+    o.tex = b.Load4(at + 16);
+    float4 p = asfloat(b.Load4(at + 32));
+    o.roughness = p.x;
+    o.metallic = p.y;
+    o.normal_scale = p.z;
+    o.flags = asuint(p.w);
+    o.emissive = asfloat(b.Load4(at + 48).xyz);
+    return o;
+}
+
 // The surface of a foliage fragment: colour (tint x texture multiplier,
 // painterly touches per slot, the instance's hue and value jitter, baked
 // occlusion) and alpha.
@@ -514,13 +570,10 @@ float4 foliage_albedo(FsIn i, float3 n) {
     SamplerState ws = smp(m.Load(M_SLOT_TEX + 15 * 4));
     float rnd = i.inst.x;
     if (i.slot >= SLOT_MESH) { // a mesh's material: base colour factor x texture
-        uint k = min(i.slot - SLOT_MESH, 3u);
-        uint at = M_TYPES + fp.type * M_TYPE_SIZE;
-        uint t = m.Load(at + 48 + k * 4);
-        float4 f = asfloat(m.Load4(at + 64 + k * 16));
-        float4 c = t != NONE ? material_sample(fp.textures, t, ws, i.uv, float4(1, 1, 1, 1)) : float4(1, 1, 1, 1);
+        MeshSlot ms = load_mesh_slot(i.slot);
+        float4 c = ms.tex.x != NONE ? material_sample(fp.textures, ms.tex.x, ws, i.uv, float4(1, 1, 1, 1)) : float4(1, 1, 1, 1);
         float jit = 0.92 + 0.16 * rnd;
-        return float4(c.rgb * f.rgb * jit * i.ao, c.a);
+        return float4(c.rgb * ms.color.rgb * jit * i.ao, c.a);
     }
     uint ti = m.Load(M_SLOT_TEX + i.slot * 4);
     bool mass = i.slot == SLOT_CANOPY || i.slot == SLOT_NEEDLE_FILL;
@@ -620,8 +673,35 @@ float3 foliage_transmit(FsIn i, float3 albedo, float3 n) {
 [shader("fragment")]
 float4 fs_foliage_lit(FsIn i) : SV_Target {
     float3 n = normalize(i.normal);
+    // a cotangent frame for models' normal maps (derivatives in uniform control flow)
+    float3 dp1 = ddx(i.world), dp2 = ddy(i.world);
+    float2 duv1 = ddx(i.uv), duv2 = ddy(i.uv);
     float4 a = foliage_albedo(i, n);
     if (foliage_cut(i, a.a)) discard;
+    if (i.slot >= SLOT_MESH) { // a model's slot: its roughness, metalness, normal map and emission
+        MeshSlot ms = load_mesh_slot(i.slot);
+        if ((ms.flags & SLOT_PBR) != 0) {
+            SamplerState ws = smp(buf(fp.materials).Load(M_SLOT_TEX + 15 * 4));
+            float rough = ms.roughness, metal = ms.metallic;
+            if (ms.tex.z != NONE) {
+                float4 mr = material_sample(fp.textures, ms.tex.z, ws, i.uv, float4(1, 1, 1, 1));
+                rough *= mr.g;
+                metal *= mr.b;
+            }
+            if (ms.tex.y != NONE) {
+                float3 tn = material_sample(fp.textures, ms.tex.y, ws, i.uv, float4(0.5, 0.5, 1, 1)).xyz * 2.0 - 1.0;
+                tn.xy *= ms.normal_scale;
+                float3 dp2perp = cross(dp2, n), dp1perp = cross(n, dp1);
+                float3 tg = dp2perp * duv1.x + dp1perp * duv2.x, bt = dp2perp * duv1.y + dp1perp * duv2.y;
+                float inv = rsqrt(max(max(dot(tg, tg), dot(bt, bt)), 1e-20));
+                n = normalize(tg * inv * tn.x + bt * inv * tn.y + n * tn.z);
+            }
+            float3 e = ms.emissive;
+            if (ms.tex.w != NONE) e *= material_sample(fp.textures, ms.tex.w, ws, i.uv, float4(1, 1, 1, 1)).rgb;
+            float3 c = lit_full_metal(fp.light_view, a.rgb, metal, n, i.world, i.pos.xy, clamp(rough, 0.04, 1.0), 0.1, 1.0);
+            return float4(c + e, 1.0);
+        }
+    }
     float3 c = lit_full(fp.light_view, a.rgb, n, i.world, i.pos.xy, foliage_roughness(i.slot), foliage_wrap(i), 0.3);
     return float4(c + foliage_transmit(i, a.rgb, n), 1.0);
 }

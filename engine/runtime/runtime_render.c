@@ -30,7 +30,7 @@ typedef struct RtFoliageMesh {
     const KlyTerrain *terrain;
     uint32_t type;
     uint64_t key;
-    uint64_t tex_keys[KLY_FOLIAGE_MESH_SLOTS];
+    uint64_t tex_keys[KLY_FOLIAGE_MESH_SLOTS * 4]; /* per slot: base colour, normal, metal-roughness, emission */
 } RtFoliageMesh;
 
 /* A terrain layer's shader-graph material, resolved for drawing. */
@@ -413,7 +413,7 @@ static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookConte
 }
 
 static void foliage_mesh_release(RtRender *r, RtFoliageMesh *m) {
-    for (uint32_t k = 0; k < KLY_FOLIAGE_MESH_SLOTS; ++k)
+    for (uint32_t k = 0; k < KLY_FOLIAGE_MESH_SLOTS * 4; ++k)
         if (m->tex_keys[k]) kly_renderer_texture_release(r->renderer, m->tex_keys[k]);
     memset(m->tex_keys, 0, sizeof m->tex_keys);
 }
@@ -423,30 +423,38 @@ typedef KlyVec(KlyVec2) RtV2Vec;
 typedef KlyVec(uint8_t) RtU8Vec;
 typedef KlyVec(uint32_t) RtU32Vec;
 
+/* The materials met so far, a slot each (shared by every variant and level). */
+typedef struct FoliageMats {
+    int32_t mats[KLY_FOLIAGE_MESH_SLOTS];
+    uint32_t count;
+} FoliageMats;
+
+/* One variant's level of a foliage model, collected. */
 typedef struct FoliageModel {
     const KlyModelView *v;
+    FoliageMats *mt;
     RtV3Vec pos, nrm;
     RtV2Vec uv;
     RtU8Vec slot;
     RtU32Vec idx;
-    int32_t mats[KLY_FOLIAGE_MESH_SLOTS];
-    uint32_t mat_count;
 } FoliageModel;
 
 /* A mesh's submeshes placed by xf, each under the slot of its material
- * (the first four materials met get one each; any more share the last). */
+ * (the first KLY_FOLIAGE_MESH_SLOTS materials met get one each; any more
+ * share the last). */
 static void foliage_model_place(FoliageModel *fm, uint32_t mesh, KlyMat4 xf) {
     const KlyModelView *v = fm->v;
     const KlyCookedMesh *cm = &v->meshes[mesh];
     for (uint32_t si = 0; si < cm->submesh_count; ++si) {
         const KlyCookedSubmesh *sm = &v->submeshes[cm->first_submesh + si];
         if (sm->flags & KLY_SUBMESH_PORTAL) continue;
+        FoliageMats *mt = fm->mt;
         uint32_t slot = KLY_FOLIAGE_MESH_SLOTS;
-        for (uint32_t k = 0; k < fm->mat_count; ++k)
-            if (fm->mats[k] == sm->material) slot = k;
+        for (uint32_t k = 0; k < mt->count; ++k)
+            if (mt->mats[k] == sm->material) slot = k;
         if (slot == KLY_FOLIAGE_MESH_SLOTS) {
-            slot = fm->mat_count < KLY_FOLIAGE_MESH_SLOTS ? fm->mat_count++ : KLY_FOLIAGE_MESH_SLOTS - 1;
-            fm->mats[slot] = sm->material;
+            slot = mt->count < KLY_FOLIAGE_MESH_SLOTS ? mt->count++ : KLY_FOLIAGE_MESH_SLOTS - 1;
+            mt->mats[slot] = sm->material;
         }
         uint32_t base = fm->pos.len;
         for (uint32_t i = 0; i < sm->vertex_count; ++i) {
@@ -465,9 +473,20 @@ static void foliage_model_place(FoliageModel *fm, uint32_t mesh, KlyMat4 xf) {
     }
 }
 
-/* A foliage type's model (main thread): the cooked model's meshes placed
- * by its nodes, simplified into levels of detail, its materials' base
- * colours and colour textures. False when the model can't be read. */
+static void foliage_model_free(FoliageModel *fm) {
+    kly_vec_free(&fm->pos);
+    kly_vec_free(&fm->nrm);
+    kly_vec_free(&fm->uv);
+    kly_vec_free(&fm->slot);
+    kly_vec_free(&fm->idx);
+}
+
+/* A foliage type's model (main thread): its variants (top-level nodes
+ * named "variant...", else the whole model), each variant's meshes placed
+ * by its nodes, its levels of detail authored (nodes named "..._LOD1",
+ * "..._LOD2") or else simplified, its materials (base colour, normal,
+ * metal-roughness and emission, kly_cooked_foliage_variants). False when
+ * the model can't be read. */
 static bool foliage_mesh_build(RtRender *r, const KlyTerrain *t, uint32_t type, uint64_t model, uint64_t key, RtFoliageMesh *out) {
     KlyMappedFile f;
     if (!r->assets || !kly_assets_map(r->assets, model, &f)) return false;
@@ -476,60 +495,102 @@ static bool foliage_mesh_build(RtRender *r, const KlyTerrain *t, uint32_t type, 
         kly_cooked_unmap(&f);
         return false;
     }
-    FoliageModel fm = { .v = &v };
-    bool any = false;
-    for (uint32_t n = 0; n < v.node_count; ++n)
-        if (v.nodes[n].mesh >= 0 && (uint32_t)v.nodes[n].mesh < v.mesh_count) {
-            foliage_model_place(&fm, (uint32_t)v.nodes[n].mesh, kly_cooked_node_world(&v, (int32_t)n));
-            any = true;
+    int32_t roots[KLY_FOLIAGE_VARIANTS];
+    uint32_t nvar = kly_cooked_foliage_variants(&v, roots, KLY_FOLIAGE_VARIANTS);
+    bool whole = nvar == 0;
+    if (whole) nvar = 1;
+    FoliageMats mt = { .count = 0 };
+    FoliageModel fms[KLY_FOLIAGE_VARIANTS][KLY_FOLIAGE_LODS];
+    memset(fms, 0, sizeof fms);
+    RtU32Vec simp[KLY_FOLIAGE_VARIANTS][KLY_FOLIAGE_LODS];
+    memset(simp, 0, sizeof simp);
+    KlyFoliageMesh desc = { .key = key, .variant_count = nvar };
+    for (uint32_t vi = 0; vi < nvar; ++vi) {
+        for (uint32_t l = 0; l < KLY_FOLIAGE_LODS; ++l) {
+            FoliageModel *fm = &fms[vi][l];
+            fm->v = &v;
+            fm->mt = &mt;
+            for (uint32_t n = 0; n < v.node_count; ++n) {
+                if (v.nodes[n].mesh < 0 || (uint32_t)v.nodes[n].mesh >= v.mesh_count) continue;
+                if (!whole && !kly_cooked_node_under(&v, (int32_t)n, roots[vi])) continue;
+                if (kly_cooked_node_lod(&v, (int32_t)n) != l) continue;
+                /* a variant's nodes relative to its root: every variant stands at the origin */
+                KlyMat4 xf = kly_cooked_node_world(&v, (int32_t)n);
+                if (!whole) {
+                    KlyMat4 rw = kly_cooked_node_world(&v, roots[vi]);
+                    xf = kly_mat4_mul(kly_mat4_translate(kly_v3(-rw.m[12], -rw.m[13], -rw.m[14])), xf);
+                }
+                foliage_model_place(fm, (uint32_t)v.nodes[n].mesh, xf);
+            }
+            if (whole && l == 0 && !fm->idx.len) /* no nodes: the meshes as they are */
+                for (uint32_t m = 0; m < v.mesh_count; ++m) foliage_model_place(fm, m, kly_mat4_identity());
         }
-    if (!any)
-        for (uint32_t m = 0; m < v.mesh_count; ++m) foliage_model_place(&fm, m, kly_mat4_identity());
-    KlyFoliageMesh desc = { .key = key };
-    RtU32Vec lods[KLY_FOLIAGE_LODS] = { { 0 } };
-    if (fm.idx.len) {
-        desc.lods[0] = (KlyFoliageMeshLod){ fm.pos.data, fm.nrm.data, fm.uv.data, fm.slot.data, fm.pos.len, fm.idx.data, fm.idx.len };
-        desc.lod_count = 1;
+        FoliageModel *l0 = &fms[vi][0];
+        KlyFoliageMeshLod *dl = vi ? desc.more[vi - 1].lods : desc.lods;
+        uint32_t *dn = vi ? &desc.more[vi - 1].lod_count : &desc.lod_count;
+        if (!l0->idx.len) continue;
+        dl[0] = (KlyFoliageMeshLod){ l0->pos.data, l0->nrm.data, l0->uv.data, l0->slot.data, l0->pos.len, l0->idx.data, l0->idx.len };
+        *dn = 1;
+        bool authored = fms[vi][1].idx.len > 0;
+        if (authored) { /* the model's own levels, in order while they last */
+            for (uint32_t l = 1; l < KLY_FOLIAGE_LODS && fms[vi][l].idx.len; ++l) {
+                FoliageModel *fl = &fms[vi][l];
+                dl[l] = (KlyFoliageMeshLod){ fl->pos.data, fl->nrm.data, fl->uv.data, fl->slot.data, fl->pos.len, fl->idx.data, fl->idx.len };
+                *dn = l + 1;
+            }
+            continue;
+        }
         /* simplified levels: about a half and a sixth of the triangles */
         static const uint32_t div[KLY_FOLIAGE_LODS] = { 1, 2, 6 };
-        uint32_t prev = fm.idx.len;
+        uint32_t prev = l0->idx.len;
         for (uint32_t l = 1; l < KLY_FOLIAGE_LODS; ++l) {
-            kly_vec_resize(&lods[l], fm.idx.len);
-            uint32_t n = kly_mesh_simplify(fm.pos.data, fm.pos.len, fm.idx.data, fm.idx.len, fm.idx.len / div[l] / 3 * 3, l == 2,
-                                           lods[l].data);
+            kly_vec_resize(&simp[vi][l], l0->idx.len);
+            uint32_t n = kly_mesh_simplify(l0->pos.data, l0->pos.len, l0->idx.data, l0->idx.len, l0->idx.len / div[l] / 3 * 3, l == 2,
+                                           simp[vi][l].data);
             if (!n || n > prev * 85u / 100u) break;
-            desc.lods[l] = desc.lods[0];
-            desc.lods[l].indices = lods[l].data;
-            desc.lods[l].index_count = n;
-            desc.lod_count = l + 1;
+            dl[l] = dl[0];
+            dl[l].indices = simp[vi][l].data;
+            dl[l].index_count = n;
+            *dn = l + 1;
             prev = n;
         }
     }
-    desc.slot_count = KLY_MAX(fm.mat_count, 1u);
+    desc.slot_count = KLY_MAX(mt.count, 1u);
     for (uint32_t k = 0; k < desc.slot_count; ++k) {
-        desc.slots[k] = (KlyFoliageMeshSlot){ KLY_BINDLESS_NONE, kly_v4(1, 1, 1, 1) };
-        int32_t mi = k < fm.mat_count ? fm.mats[k] : -1;
+        KlyFoliageMeshSlot *sl = &desc.slots[k];
+        *sl = (KlyFoliageMeshSlot){ .texture = KLY_BINDLESS_NONE, .color = kly_v4(1, 1, 1, 1), .normal_texture = KLY_BINDLESS_NONE,
+                                    .metal_rough_texture = KLY_BINDLESS_NONE, .emissive_texture = KLY_BINDLESS_NONE };
+        int32_t mi = k < mt.count ? mt.mats[k] : -1;
         if (mi < 0 || (uint32_t)mi >= v.material_count) continue;
         const KlyCookedMaterial *cm = &v.materials[mi];
-        desc.slots[k].color = kly_v4(cm->base_color[0], cm->base_color[1], cm->base_color[2], cm->base_color[3]);
-        if (cm->base_color_tex.image_guid && r->scene) {
-            desc.slots[k].texture = kly_scene_assets_texture(r->scene, r->renderer, cm->base_color_tex.image_guid, false,
-                                                              &out->tex_keys[k]);
+        sl->color = kly_v4(cm->base_color[0], cm->base_color[1], cm->base_color[2], cm->base_color[3]);
+        sl->flags = KLY_FOLIAGE_SLOT_PBR;
+        sl->roughness = cm->roughness;
+        sl->metallic = cm->metallic;
+        sl->normal_scale = 1.0f;
+        sl->emissive = kly_v3(cm->emissive[0], cm->emissive[1], cm->emissive[2]);
+        if (!r->scene) continue;
+        const KlyCookedTexRef *refs[4] = { &cm->base_color_tex, &cm->normal_tex, &cm->metallic_roughness_tex, &cm->emissive_tex };
+        uint32_t *dst[4] = { &sl->texture, &sl->normal_texture, &sl->metal_rough_texture, &sl->emissive_texture };
+        static const bool linear[4] = { false, true, true, false };
+        for (int j = 0; j < 4; ++j) {
+            if (!refs[j]->image_guid) continue;
+            uint64_t *tk = &out->tex_keys[k * 4 + j];
+            *dst[j] = kly_scene_assets_texture(r->scene, r->renderer, refs[j]->image_guid, linear[j], tk);
             /* no zone draws it, so no view gives it a need: without one it
              * would stay at its smallest mips (a palette atlas, as packs'
              * low-poly models use, blurs into one colour there) */
-            if (out->tex_keys[k]) kly_renderer_texture_set_need_floor(r->renderer, out->tex_keys[k], 1024.0f);
+            if (*tk) kly_renderer_texture_set_need_floor(r->renderer, *tk, 1024.0f);
         }
     }
-    kly_terrain_renderer_set_foliage_mesh(r->terrain, t, type, &desc);
-    for (uint32_t l = 0; l < KLY_FOLIAGE_LODS; ++l) kly_vec_free(&lods[l]);
-    kly_vec_free(&fm.pos);
-    kly_vec_free(&fm.nrm);
-    kly_vec_free(&fm.uv);
-    kly_vec_free(&fm.slot);
-    kly_vec_free(&fm.idx);
+    if (desc.lod_count) kly_terrain_renderer_set_foliage_mesh(r->terrain, t, type, &desc);
+    for (uint32_t vi = 0; vi < KLY_FOLIAGE_VARIANTS; ++vi)
+        for (uint32_t l = 0; l < KLY_FOLIAGE_LODS; ++l) {
+            kly_vec_free(&simp[vi][l]);
+            foliage_model_free(&fms[vi][l]);
+        }
     kly_cooked_unmap(&f);
-    return true;
+    return desc.lod_count != 0;
 }
 
 /* Keeps the terrain renderer's foliage models in step with the settings

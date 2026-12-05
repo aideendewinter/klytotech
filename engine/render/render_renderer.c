@@ -292,7 +292,8 @@ KlyPipeline kly_renderer_foliage_depth_pipeline(KlyRenderer *r, uint32_t handle,
 KlyPipeline kly_renderer_foliage_velocity_pipeline(KlyRenderer *r, uint32_t handle) {
     if (!r || !handle || handle > r->mat_shaders.len) return (KlyPipeline){ 0 };
     RenderMatShader *s = &r->mat_shaders.data[handle - 1];
-    if (!s->spirv || s->failed || !(s->flags & KLY_MATERIAL_SHADER_ANIMATED_OFFSET)) return (KlyPipeline){ 0 };
+    /* every material's foliage sways in the terrain's wind */
+    if (!s->spirv || s->failed) return (KlyPipeline){ 0 };
     if (!s->foliage_velocity.id) {
         char name[96];
         snprintf(name, sizeof name, "%s:foliage velocity", s->name);

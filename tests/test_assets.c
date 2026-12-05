@@ -486,3 +486,33 @@ KLY_TEST(assets_cook_failure_is_reported_once) {
     KLY_EXPECT(info.error == NULL);
     kly_assets_close(db);
 }
+
+/* Foliage models: top-level "variant..." nodes are the variants, "_LODn"
+ * endings (on a node or an ancestor) its levels. */
+KLY_TEST(assets_foliage_model_variants_and_levels) {
+    static const char strings[] = "Variant_A\0trunk\0crown_LOD1\0leaves\0variant_b\0x_lod2\0ground\0";
+    /* offsets: Variant_A 0, trunk 10, crown_LOD1 16, leaves 27, variant_b 34, x_lod2 44, ground 51 */
+    KlyCookedNode nodes[7] = {
+        { .name = 0, .parent = -1, .mesh = -1 },  /* 0 Variant_A */
+        { .name = 10, .parent = 0, .mesh = 0 },   /* 1 trunk: variant 0, level 0 */
+        { .name = 16, .parent = 0, .mesh = -1 },  /* 2 crown_LOD1 */
+        { .name = 27, .parent = 2, .mesh = 1 },   /* 3 leaves: level 1 through its parent */
+        { .name = 34, .parent = -1, .mesh = -1 }, /* 4 variant_b */
+        { .name = 44, .parent = 4, .mesh = 2 },   /* 5 x_lod2: level 2 */
+        { .name = 51, .parent = -1, .mesh = 3 },  /* 6 ground: not a variant */
+    };
+    KlyModelView v = { .nodes = nodes, .node_count = 7, .strings = strings, .strings_size = sizeof strings };
+    int32_t roots[4];
+    KLY_REQUIRE(kly_cooked_foliage_variants(&v, roots, 4) == 2);
+    KLY_EXPECT_EQ_INT(roots[0], 0);
+    KLY_EXPECT_EQ_INT(roots[1], 4);
+    KLY_EXPECT_EQ_INT(kly_cooked_foliage_variants(&v, roots, 1), 1);
+    KLY_EXPECT_EQ_INT(kly_cooked_node_lod(&v, 1), 0);
+    KLY_EXPECT_EQ_INT(kly_cooked_node_lod(&v, 3), 1);
+    KLY_EXPECT_EQ_INT(kly_cooked_node_lod(&v, 5), 2);
+    KLY_EXPECT_EQ_INT(kly_cooked_node_lod(&v, 6), 0);
+    KLY_EXPECT(kly_cooked_node_under(&v, 3, 0) && !kly_cooked_node_under(&v, 3, 4) && !kly_cooked_node_under(&v, 6, 0));
+    v.node_count = 2; /* "variant" objects or none: a model without them is one */
+    nodes[0].name = 10;
+    KLY_EXPECT_EQ_INT(kly_cooked_foliage_variants(&v, roots, 4), 0);
+}

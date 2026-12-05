@@ -8,18 +8,6 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 **Rendering**
 - Clouds cast no shadows on the ground, and the night sky has no stars or
   moon.
-- Foliage (`engine/terrain/terrain_render.c`, `shaders/terrain.slang`):
-  types drawn with a shader-graph material move only by their material's
-  offset (no built-in wind) and switch levels of detail at the band edges
-  without the dithered cross-fade (they shrink away at the far end);
-  models (`mesh=`) have one variant, up to four material slots (base
-  colour and texture only) and levels simplified at load; HLOD bakes give
-  built-in shapes their type's flat colour (no card textures, the last
-  level's solid shapes). The painterly textures and the shapes' variants
-  are generated when a terrain renderer is created (tens of
-  milliseconds, single-threaded). Tree crowns don't respond to their
-  neighbours (no crowding or shading by nearby trees); a tree's age
-  follows its scale only through the young variants' share.
 
 **Character creator** (`engine/character/`, `engine/charui/`, `runtime_char.c`, `ed_char.c`)
 - Skeletal slider re-bakes with long hair meet the 8 ms goal only with

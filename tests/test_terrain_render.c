@@ -402,6 +402,57 @@ KLY_TEST(terrain_gpu_draws_model_foliage_with_uv_cut_out) {
     gpu_done(rhi);
 }
 
+/* A model with two variants: each instance draws the one its pick
+ * chooses, and a variant's material slot past the fourth keeps its own
+ * colour. */
+KLY_TEST(terrain_gpu_draws_model_foliage_variants_and_slots) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    KlyFoliageType ft = plant(KLY_FOLIAGE_ROCK, 1);
+    ft.mesh = 43;
+    /* two instances side by side whose picks differ in their low bit */
+    KlyFoliageInstance inst[2] = { { { 62, 0, 64 }, 0, 1, 0 }, { { 66, 0, 64 }, 0, 1, 0 } };
+    for (int k = 0; k < 64 && (kly_foliage_instance_pick(&inst[0]) & 1) == (kly_foliage_instance_pick(&inst[1]) & 1); ++k)
+        inst[1].pos.z += 0.01f;
+    KLY_REQUIRE((kly_foliage_instance_pick(&inst[0]) & 1) != (kly_foliage_instance_pick(&inst[1]) & 1));
+    KlyTerrain *t = one_type(ft, inst, 2);
+    KlyTerrainRenderer *tr = kly_terrain_renderer_create(rhi, 0, 0);
+    uint8_t *img = kly_alloc(W * H * 4);
+    /* a 1.6 m quad facing +Z; variant 0 in slot 0 (red), variant 1 in slot 6 (yellow) */
+    KlyVec3 pos[4] = { { -0.8f, 0, 0 }, { 0.8f, 0, 0 }, { 0.8f, 1.6f, 0 }, { -0.8f, 1.6f, 0 } };
+    KlyVec3 nrm[4] = { { 0, 0, 1 }, { 0, 0, 1 }, { 0, 0, 1 }, { 0, 0, 1 } };
+    KlyVec2 uv[4] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+    uint8_t slot0[4] = { 0, 0, 0, 0 }, slot6[4] = { 6, 6, 6, 6 };
+    uint32_t idx[6] = { 0, 1, 2, 0, 2, 3 };
+    KlyFoliageMesh m = { .key = 7, .lod_count = 1, .lods = { { pos, nrm, uv, slot0, 4, idx, 6 } }, .variant_count = 2,
+                         .slot_count = 7 };
+    m.more[0].lod_count = 1;
+    m.more[0].lods[0] = (KlyFoliageMeshLod){ pos, nrm, uv, slot6, 4, idx, 6 };
+    for (uint32_t k = 0; k < 7; ++k) m.slots[k] = (KlyFoliageMeshSlot){ KLY_BINDLESS_NONE, { 0.2f, 0.2f, 0.9f, 1 } };
+    m.slots[0].color = kly_v4(0.9f, 0.1f, 0.1f, 1);
+    m.slots[6].color = kly_v4(0.9f, 0.85f, 0.1f, 1);
+    kly_terrain_renderer_set_foliage_mesh(tr, t, 0, &m);
+    render(rhi, tr, t, kly_dv3(64, 1.0, 70), kly_v3(0, 0, -1), kly_v3(0, 1, 0), img);
+    dump(img, W, H, "model_foliage_variants");
+    KLY_EXPECT_EQ_INT(kly_terrain_render_stats(tr).foliage_instances, 2);
+    uint32_t red[2] = { 0, 0 }, yellow[2] = { 0, 0 };
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            const uint8_t *p = px(img, x, y);
+            if (is_red(p)) red[x >= W / 2]++;
+            if (p[0] > 60 && p[1] > 50 && abs((int)p[0] - (int)p[1]) < 40 && p[2] < p[0] / 2) yellow[x >= W / 2]++;
+        }
+    fprintf(stderr, "    model variants: red %u / %u, yellow %u / %u (left / right)\n", red[0], red[1], yellow[0], yellow[1]);
+    /* one quad of each, on the side its instance stands */
+    uint32_t a = kly_foliage_instance_pick(&inst[0]) & 1;
+    KLY_EXPECT(a == 0 ? red[0] > 100 && yellow[1] > 100 && red[1] < 10 && yellow[0] < 10
+                      : yellow[0] > 100 && red[1] > 100 && yellow[1] < 10 && red[0] < 10);
+    kly_free(img);
+    kly_terrain_renderer_destroy(tr);
+    kly_terrain_destroy(t);
+    gpu_done(rhi);
+}
+
 /* ---- motion vectors of the wind (the renderer's velocity stage) ---- */
 
 typedef struct WindHook {

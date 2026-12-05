@@ -1181,6 +1181,25 @@ KLY_TEST(terrain_hlod_lists_model_foliage_instead_of_shapes) {
     KLY_EXPECT(fabsf(h.models.data[0].transform.m[12] - 5) < 1e-4f && fabsf(h.models.data[0].transform.m[13] - 1) < 1e-4f);
     KLY_EXPECT(fabsf(kly_v3_len(kly_v3(h.models.data[0].transform.m[0], h.models.data[0].transform.m[1],
                                        h.models.data[0].transform.m[2])) - 3.0f) < 1e-4f); /* scale x size */
+    KLY_EXPECT_EQ_INT(h.models.data[0].pick, kly_foliage_instance_pick(&inst[1]));
+    /* the shape's cards keep their painterly textures: parts by surface,
+     * covering its range, at least one textured and cut out */
+    uint32_t covered = 0, textured = 0;
+    kly_vec_foreach(KlyTerrainHlodPart, part, &h.foliage_parts) {
+        KLY_EXPECT_EQ_INT(part->type, 0);
+        covered += part->count;
+        if (part->texture < 0) continue;
+        textured++;
+        uint8_t *img = NULL;
+        uint32_t iw = 0, ih = 0;
+        KLY_EXPECT(kly_terrain_hlod_part_image(part, &img, &iw, &ih) && iw > 0 && ih > 0);
+        uint32_t clear = 0;
+        for (uint32_t i = 0; img && i < iw * ih; ++i) clear += img[i * 4 + 3] < 128;
+        if (part->cutout) KLY_EXPECT(clear > 0); /* the leaves' gaps */
+        kly_free(img);
+    }
+    KLY_EXPECT_EQ_INT(covered, h.foliage_ranges[1] - h.foliage_ranges[0]);
+    KLY_EXPECT(textured > 0);
     kly_terrain_hlod_free(&h);
     kly_sb_free(&text);
     kly_kdl_free(&doc);
@@ -1813,4 +1832,36 @@ KLY_TEST(terrain_stroke_heights_writes_a_grid_into_editable_columns) {
     kly_free(hv);
     kly_terrain_destroy(t);
     fix_free(&f);
+}
+
+/* Trees in a clump crowd each other, a lone one doesn't; age follows the
+ * scale's place in its type's range; other types get neither. */
+KLY_TEST(terrain_foliage_crowding_and_age) {
+    KlyTerrainSettings s;
+    memset(&s, 0, sizeof s);
+    s.foliage_count = 2;
+    s.foliage[0] = (KlyFoliageType){ .density = 0.01f, .min_scale = 0.5f, .max_scale = 1.5f, .size = 10, .shape = KLY_FOLIAGE_TREE };
+    s.foliage[1] = (KlyFoliageType){ .density = 0.3f, .min_scale = 1, .max_scale = 1, .size = 0.4f, .shape = KLY_FOLIAGE_GRASS };
+    KlyFoliageInstance in[6] = {
+        { { 0, 0, 0 }, 0, 1.0f, 0 },    /* a clump of three */
+        { { 2, 0, 1 }, 0, 1.0f, 0 },
+        { { 1, 0, -2 }, 0, 1.5f, 0 },
+        { { 60, 0, 60 }, 0, 0.5f, 0 },  /* alone */
+        { { 11, 0, 0 }, 0, 0.5f, 0 },   /* a small tree past a cell edge, near the clump */
+        { { 0.5f, 0, 0.5f }, 0, 1, 1 }, /* grass under them */
+    };
+    float crowd[6], age[6];
+    kly_foliage_crowding(&s, in, 6, crowd, age);
+    KLY_EXPECT(crowd[0] > 0.5f && crowd[1] > 0.5f && crowd[2] > 0.3f);
+    KLY_EXPECT(crowd[2] < crowd[0]); /* the tallest is squeezed least */
+    KLY_EXPECT_NEAR(crowd[3], 0.0f, 0.0f);
+    KLY_EXPECT_NEAR(crowd[5], 0.0f, 0.0f);
+    KLY_EXPECT_NEAR(age[0], 0.5f, 1e-6f);
+    KLY_EXPECT_NEAR(age[2], 1.0f, 1e-6f);
+    KLY_EXPECT_NEAR(age[3], 0.0f, 1e-6f);
+    KLY_EXPECT_NEAR(age[5], 0.5f, 0.0f);
+    float again[6], age2[6];
+    kly_foliage_crowding(&s, in, 6, again, age2);
+    KLY_EXPECT(memcmp(crowd, again, sizeof crowd) == 0 && memcmp(age, age2, sizeof age) == 0);
+    KLY_EXPECT(kly_foliage_type_is_tree(&s.foliage[0]) && !kly_foliage_type_is_tree(&s.foliage[1]));
 }

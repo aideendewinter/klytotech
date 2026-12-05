@@ -1307,6 +1307,41 @@ KLY_TEST(shader_graph_terrain_and_foliage_offsets_motion_vectors) {
     fprintf(stderr, "    foliage wind: %u pixels moving left, %u other written\n", swaying, other);
     KLY_EXPECT(swaying > 20);
     KLY_EXPECT_EQ_INT(other, 0);
+    /* a material with no offset of its own still sways in the terrain's
+     * wind (a strong one, blowing towards +X), like the built-in shapes;
+     * with the type's wind off it stands still */
+    KlyGraph *sg = sg_graph_pbr_constant(&e, grey, 0.0f, 0.8f);
+    Compiled scomp;
+    KLY_REQUIRE(compile_graph(r, sg, 982, &scomp));
+    KlyBuffer stable;
+    {
+        KlyMaterialDesc d = graph_desc(rhi, &scomp);
+        stable = kly_renderer_material_table(r, &d, 1);
+    }
+    KlyFoliageMaterial sfm = { .type = 0, .pipeline = kly_renderer_foliage_pipeline(r, scomp.handle),
+                               .materials = kly_rhi_buffer_bindless(rhi, stable), .sampler = kly_renderer_draw_sampler(r),
+                               .textures = KLY_BINDLESS_NONE,
+                               .depth_pipeline = kly_renderer_foliage_depth_pipeline(r, scomp.handle, false),
+                               .velocity_pipeline = kly_renderer_foliage_velocity_pipeline(r, scomp.handle) };
+    KLY_EXPECT(sfm.velocity_pipeline.id != 0);
+    h.fm = &sfm;
+    uint32_t moving[2] = { 0, 0 };
+    for (int still = 0; still < 2; still++) {
+        fs.wind = (KlyTerrainWind){ 3.0f, 0.0f };
+        fs.foliage[0].wind = still ? -1.0f : 1.0f;
+        kly_terrain_set_settings(t, &fs);
+        KLY_REQUIRE(render_velocity(rhi, r, &h, side, kly_v3(0, 0, 0), kly_v3(0, -0.15f, -1), vel));
+        for (int i = 0; i < W * H; i++) {
+            float vx = sg_half(vel[i * 2]), vy = sg_half(vel[i * 2 + 1]);
+            if (vx < 30000.0f && fabsf(vx) + fabsf(vy) > 1e-4f) moving[still]++;
+        }
+    }
+    fprintf(stderr, "    graph foliage in the terrain's wind: %u pixels moving, %u with its wind off\n", moving[0], moving[1]);
+    KLY_EXPECT(moving[0] > 20);
+    KLY_EXPECT_EQ_INT(moving[1], 0);
+    kly_rhi_buffer_destroy(rhi, stable);
+    compiled_free(rhi, &scomp);
+    kly_graph_destroy(sg);
     KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(rhi), 0);
     kly_free(vel);
     kly_terrain_renderer_release(tr, t);

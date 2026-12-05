@@ -209,24 +209,38 @@ bool sg_alpha_clipped(SgSurface s, float2 frag) {
 // one as its alpha test says (dithered for MAT_ALPHA_DITHER under TAA).
 static const uint FOLIAGE_COVERAGE = 32;
 
-bool foliage_cut(SgSurface s, float2 frag) {
+// Foliage vertices carry their instance's level cross-fade in uv1 (fade
+// in x far fade, fade out; foliage_vertex): taken out here, uv1 set back
+// to the shape's uv for the material. (1, 0) = fully drawn.
+float2 foliage_fades(inout SgVsOut i) {
+    if ((pc.draw_flags & FOLIAGE_COVERAGE) == 0) return float2(1, 0);
+    float2 f = i.uv1;
+    i.uv1 = i.uv;
+    return f;
+}
+
+bool foliage_cut(SgSurface s, float2 frag, float2 fades) {
     if ((pc.draw_flags & FOLIAGE_COVERAGE) == 0) return false;
     Material mat = load_material(pc.materials, pc.material);
     bool taa = asfloat(buf(pc.view).Load(VIEW_TIME + 12)) > 0.5;
+    // the level cross-fade: complementary dither between neighbouring levels
+    float n = dither_noise(uint2(frag), taa ? pc.frame : 0u);
+    if (n >= fades.x || n < fades.y) return true;
     if ((mat.flags & MAT_ALPHA_BLEND) != 0) return saturate(s.alpha) <= dither_noise(uint2(frag), taa ? pc.frame : 0u);
     return alpha_rejected(mat.flags, s.alpha, s.alpha_cutoff, pc.view, frag, pc.frame);
 }
 
 [shader("fragment")]
 float4 fs_lit(SgVsOut i, bool front: SV_IsFrontFace) : SV_Target {
-    if (dither_discard(pc, i.pos.xy)) discard;
+    float2 fades = foliage_fades(i);
     Painted painted = load_painted(pc.materials, pc.material);
     PaintedDerivatives pd = painted_derivatives(pc.view, i.world, i.normal, painted.width > 0.0); // (uniform control flow)
+    if (dither_discard(pc, i.pos.xy)) discard;
     SgMaterial m = sg_draw_material();
     SgPixel p = sg_pixel(i, front, m);
     SgSurface s = sg_surface(p);
     if (sg_alpha_clipped(s, i.pos.xy)) discard;
-    if (foliage_cut(s, i.pos.xy)) discard;
+    if (foliage_cut(s, i.pos.xy, fades)) discard;
     Material mat = load_material(pc.materials, pc.material);
     LitSurface ls = lit_surface_default();
     ls.base = s.base_color;
@@ -275,13 +289,14 @@ float4 fs_basic(SgVsOut i, bool front: SV_IsFrontFace) : SV_Target {
 
 [shader("fragment")]
 void fs_depth(SgVsOut i, bool front: SV_IsFrontFace) {
+    float2 fades = foliage_fades(i);
     if (dither_discard(pc, i.pos.xy)) discard;
     bool foliage = (pc.draw_flags & FOLIAGE_COVERAGE) != 0;
     if (SG_ALPHA_CLIP || foliage) {
         SgMaterial m = sg_draw_material();
         SgSurface s = sg_surface(sg_pixel(i, front, m));
         if (sg_alpha_clipped(s, i.pos.xy)) discard;
-        if (foliage_cut(s, i.pos.xy)) discard;
+        if (foliage_cut(s, i.pos.xy, fades)) discard;
     }
 }
 
@@ -342,9 +357,10 @@ float2 fs_velocity(SgVelOut i, bool front: SV_IsFrontFace) : SV_Target {
         v.pos_os = i.pos_os;
         v.normal_os = i.normal_os;
         v.clip = 1.0;
+        float2 fades = foliage_fades(v);
         SgSurface s = sg_surface(sg_pixel(v, front, sg_draw_material()));
         if (sg_alpha_clipped(s, i.pos.xy)) discard;
-        if (foliage_cut(s, i.pos.xy)) discard;
+        if (foliage_cut(s, i.pos.xy, fades)) discard;
     }
     float2 cur = i.cur.xy / max(i.cur.w, 1e-6), prev = i.prev.xy / max(i.prev.w, 1e-6);
     return prev - cur;
@@ -548,14 +564,15 @@ void cs_terrain_offset(uint3 id: SV_DispatchThreadID) {
 // not drawn (render.foliage.density, float bits; pc.fade stays 1: no
 // cross-fade dither), pc.attrs = the terrain's materials buffer and
 // pc.placement = the type | the draw's level of detail << 8: an instance is
-// drawn by the level whose distance band holds it (switched at the band's
-// start, no cross-fade here) and shrinks away over the last fifth of the
-// type's far distance. UV is the shape's own (cards 0..1, root to tip);
-// "object" space is the shape's (scaled). The material's vertex offset
-// moves the shape as it would a mesh instanced there (in every pass: the
-// depth and shadow passes draw vs_foliage too), alpha is coverage
-// (foliage_cut). Built-in wind does not move material-drawn foliage: its
-// offset does.
+// drawn by the levels whose distance bands hold it, neighbouring levels
+// cross-fading dithered and the last fading out over the last fifth of
+// the type's far distance, like the built-in shader's (terrain.slang; the
+// fades ride in uv1, foliage_fades). UV is the shape's own (cards 0..1,
+// root to tip); "object" space is the shape's (scaled). The terrain's wind
+// sways it like the built-in foliage (the type's wind weight, each
+// vertex's bend), then the material's vertex offset moves the shape as it
+// would a mesh instanced there (in every pass: the depth and shadow passes
+// draw vs_foliage too); alpha is coverage (foliage_cut).
 
 float foliage_hash(uint i) {
     uint h = i * 0x9e3779b1u;
@@ -566,19 +583,48 @@ float foliage_hash(uint i) {
 
 // A foliage instance's shape vertex placed (camera-relative world), with the
 // material's offset for this frame's or (`prev`) last frame's inputs.
-// The level band of an instance at camera distance d: 0 = not this
-// draw's level, else the scale it is drawn at (shrinking at the far end).
+// The level band of an instance at camera distance d, as terrain.slang's
+// foliage_vertex has it: (fade in x far fade, fade out); drawn where x > y.
 // The terrain's materials buffer holds each type's level starts, far
 // distance and level count at 304 + type * 128 + 32 (terrain_render.c).
-float foliage_band(float d) {
-    if (pc.attrs == 0xffffffffu) return 1.0;
+float2 foliage_band(float d) {
+    if (pc.attrs == 0xffffffffu) return float2(1, 0);
     uint type = pc.placement & 0xffu, lod = (pc.placement >> 8) & 0xffu;
     float4 l = asfloat(buf(pc.attrs).Load4(304 + type * 128 + 32));
     uint levels = uint(l.w);
+    bool last = lod + 1 >= levels;
     float start = lod == 0 ? 0.0 : lod == 1 ? l.x : l.y;
-    float next = lod + 1 >= levels ? 1e30 : lod == 0 ? l.x : l.y;
-    if (d < start || d >= next) return 0.0;
-    return saturate((l.z - d) / max(0.2 * l.z, 1e-3));
+    float next = last ? 1e30 : lod == 0 ? l.x : l.y;
+    float win = start * 0.15, wout = next * 0.15; // terrain.slang LOD_FADE
+    float t_in = lod == 0 ? 1.0 : saturate((d - (start - win)) / max(win, 1e-3));
+    float t_out = last ? 0.0 : saturate((d - (next - wout)) / max(wout, 1e-3));
+    float far_fade = saturate((l.z - d) / max(0.2 * l.z, 1e-3)); // FAR_FADE
+    return float2(t_in * far_fade, t_out);
+}
+
+// The terrain's wind (terrain.slang wind_offset's sway; gusts of the same
+// scale and drift from the material library's noise):
+// the wind at 288 of the terrain's materials buffer, the type's weight at
+// 304 + type * 128 + 28.
+float3 foliage_wind(float t, float2 wxz, float3 p, float bend, float rnd, float height) {
+    if (pc.attrs == 0xffffffffu) return float3(0, 0, 0);
+    RWByteAddressBuffer m = buf(pc.attrs);
+    float4 wind = asfloat(m.Load4(288));
+    float weight = asfloat(m.Load(304 + (pc.placement & 0xffu) * 128 + 28));
+    float strength = wind.z * weight;
+    if (strength <= 0.0 || bend <= 0.0) return float3(0, 0, 0);
+    float2 dir = wind.xy;
+    float2 q = wxz * 0.04 - dir * (t * 0.55);
+    float gust = sg_value_noise(q) * 0.7 + sg_value_noise(q * 2.3 + 17.0) * 0.3;
+    float sway = strength * (0.25 + 0.95 * gust * gust);
+    float osc = sin(t * (1.2 + 0.5 * rnd) + rnd * 6.2831 + dot(wxz, dir) * 0.11);
+    float amp = bend * sway * (0.06 + 0.03 * height);
+    float2 perp = float2(-dir.y, dir.x);
+    float2 d = dir * amp * (0.62 + 0.38 * osc) + perp * amp * 0.2 * sin(t * 1.7 + rnd * 11.0);
+    float flutter = bend * bend * sway * 0.02 * sqrt(max(height, 0.1)) * sin(t * 6.3 + dot(p, float3(5.1, 3.7, 4.3)) + rnd * 9.0);
+    float3 off = float3(d.x + flutter, flutter * 0.5, d.y - flutter * 0.7);
+    off.y -= 0.5 * dot(d, d) / max(height, 0.25);
+    return off;
 }
 
 SgVsOut foliage_vertex(uint vid, uint iid, bool prev) {
@@ -589,15 +635,26 @@ SgVsOut foliage_vertex(uint vid, uint iid, bool prev) {
     float2 uv = float2(f16tof32(vq.y & 0xffffu), f16tof32(vq.y >> 16));
     RWByteAddressBuffer ib = buf(pc.instances);
     float4 ia = asfloat(ib.Load4(iid * 32));
-    float band = foliage_band(length(ia.xyz + pc.zone_offset));
-    float scale = asfloat(ib.Load(iid * 32 + 16)) * pc.morph_t * band;
+    float2 band = foliage_band(length(ia.xyz + pc.zone_offset));
+    float4 sr = asfloat(ib.Load4(iid * 32 + 16));
+    float scale = sr.x * pc.morph_t;
     float cy = cos(ia.w), sy = sin(ia.w);
+    // trees' crowding and age (terrain.slang crown_shape)
+    float bend = float((vq.z >> 8) & 0xffu) / 255.0;
+    float spread = (1.0 - 0.3 * sr.z) * (1.0 + 0.24 * (sr.w - 0.5)), lift = 1.0 + 0.15 * sr.z;
+    float shade = (1.0 - 0.35 * sr.z * (1.0 - bend)) * (1.0 - 0.1 * (sr.w - 0.5));
+    p = float3(p.x * lerp(1.0, spread, bend), p.y * lerp(1.0, lift, bend), p.z * lerp(1.0, spread, bend));
     float3 rp = float3(p.x * cy + p.z * sy, p.y, -p.x * sy + p.z * cy) * scale;
     float3 rn = float3(n.x * cy + n.z * sy, n.y, -n.x * sy + n.z * cy);
     float3 rt = normalize(float3(cy, 0, -sy));
     float3 pos_os = p * scale;
     SgVsOut o;
     o.world = ia.xyz + rp + pc.zone_offset;
+    // the terrain's wind: world xz for the gusts (the camera's position
+    // folded in, the same in every pass of the view)
+    float2 tnow = asfloat(buf(pc.view).Load2(VIEW_TIME));
+    float2 wxz = (ia.xz + pc.zone_offset.xz) + asfloat(buf(pc.view).Load4(VIEW_CAMERA)).xz;
+    o.world += foliage_wind(prev ? tnow.y : tnow.x, wxz, p, bend, sr.y, scale);
     if (SG_VERTEX_OFFSET) { // the material's offset, as on a mesh instanced where the foliage stands
         SgVertex sv;
         sv.m = sg_draw_material();
@@ -622,13 +679,13 @@ SgVsOut foliage_vertex(uint vid, uint iid, bool prev) {
     }
     o.pos = view_project(load_view(pc.view), o.world);
     float skip = asfloat(pc.layer);
-    if ((skip > 0.0 && foliage_hash(iid) < skip) || band <= 0.0) o.pos = float4(2.0, 2.0, 2.0, 1.0); // thinned out, or not this level
+    if ((skip > 0.0 && foliage_hash(iid) < skip) || band.x <= band.y) o.pos = float4(2.0, 2.0, 2.0, 1.0); // thinned out, or not this level
     o.normal = rn;
     o.tangent = rt;
     o.tangent_sign = 1.0;
     o.uv = uv;
-    o.uv1 = o.uv;
-    o.color = float4(1, 1, 1, 1);
+    o.uv1 = band; // the fades (foliage_fades)
+    o.color = float4(shade, shade, shade, 1); // crowding's shade (vertex colour)
     o.pos_os = pos_os;
     o.normal_os = n;
     o.clip = 1.0;

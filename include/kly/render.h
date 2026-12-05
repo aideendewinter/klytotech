@@ -913,8 +913,8 @@ KlyPipeline kly_renderer_foliage_depth_pipeline(KlyRenderer *r, uint32_t shader,
  * the view constants' VIEW_PREV; coverage cut as in the depth pass) into
  * the velocity target (RG16F, no depth attachment: the fragment shader
  * tests the view's depth, DrawPush.depth), for the hook's VELOCITY stage.
- * 0 unless the material's offset is animated (time, camera, view), or
- * while unavailable. */
+ * Foliage sways in the terrain's wind whatever its material, so every
+ * material has one; 0 while unavailable. */
 KlyPipeline kly_renderer_foliage_velocity_pipeline(KlyRenderer *r, uint32_t shader);
 /* With async uploads (kly_renderer_set_async_uploads) the table, and the
  * parameter blocks still waiting for a zone, are staged and copied with

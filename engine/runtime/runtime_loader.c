@@ -10,6 +10,7 @@
  * around the reads and released before cooking and baking. HLOD bakes are
  * shared through hlod_lock. */
 #include "runtime_internal.h"
+#include "kly/procgen.h"
 
 #include <math.h>
 #include <stdatomic.h>
@@ -842,22 +843,35 @@ static bool ld_bake_hlod(void *user, KlyHlodKey node, uint64_t seed) { /* [job] 
             RtWorld *rw = rt_world(rt, node.world);
             KlyTerrainHlod th;
             memset(&th, 0, sizeof th);
-            RtMeshPart parts[KLY_TERRAIN_MAX_LAYERS + KLY_TERRAIN_MAX_FOLIAGE];
+            RtMeshPart *parts = NULL;
+            uint8_t *images[KLY_PROC_TEX_COUNT] = { 0 };
+            uint32_t image_w[KLY_PROC_TEX_COUNT] = { 0 }, image_h[KLY_PROC_TEX_COUNT] = { 0 };
             uint32_t np = 0;
             bool terrain = rw && rw->terrain &&
                            kly_terrain_hlod_zone(node.world, kly_terrain_settings(rw->terrain), rt->project_path, zk,
                                                  text, len, kly_terrain_offsets(rw->terrain), &th);
             kly_world_read_unlock(node.world);
             if (terrain) {
-                for (uint32_t m = 0; m < th.material_count; ++m) {
-                    bool fol = m >= kly_terrain_settings(rw->terrain)->layer_count;
-                    const KlyTerrainMesh *tm = fol ? &th.foliage : &th.terrain;
-                    uint32_t k = fol ? m - kly_terrain_settings(rw->terrain)->layer_count : m;
-                    uint32_t first = fol ? th.foliage_ranges[k] : tm->first_index[k];
-                    uint32_t end = fol ? th.foliage_ranges[k + 1] : tm->first_index[k + 1];
+                uint32_t L = kly_terrain_settings(rw->terrain)->layer_count;
+                parts = KLY_NEW_ARRAY(RtMeshPart, L + th.foliage_parts.len + 1);
+                for (uint32_t m = 0; m < L; ++m) {
+                    const KlyTerrainMesh *tm = &th.terrain;
+                    uint32_t first = tm->first_index[m], end = tm->first_index[m + 1];
                     if (end > first)
                         parts[np++] = (RtMeshPart){ tm->positions.data, tm->normals.data, tm->uvs.data, tm->positions.len,
                                                     tm->indices.data + first, end - first, th.colors[m] };
+                }
+                /* foliage by surface: cards with their painterly textures */
+                kly_vec_foreach(KlyTerrainHlodPart, fp, &th.foliage_parts) {
+                    RtMeshPart part = { th.foliage.positions.data, th.foliage.normals.data, th.foliage.uvs.data,
+                                        th.foliage.positions.len, th.foliage.indices.data + fp->first, fp->count, fp->color };
+                    if (fp->texture >= 0 && fp->texture < KLY_PROC_TEX_COUNT) {
+                        uint32_t ti = (uint32_t)fp->texture;
+                        if (!images[ti]) kly_terrain_hlod_part_image(fp, &images[ti], &image_w[ti], &image_h[ti]);
+                        if (images[ti]) part.base = (KlyAtlasImage){ image_w[ti], image_h[ti], images[ti], 0 };
+                        part.cutout = fp->cutout && images[ti];
+                    }
+                    parts[np++] = part;
                 }
             }
             /* foliage drawn from models: the model's meshes placed by its nodes */
@@ -874,11 +888,22 @@ static bool ld_bake_hlod(void *user, KlyHlodKey node, uint64_t seed) { /* [job] 
                         if (!ok) memset(&mf, 0, sizeof mf);
                     }
                     if (!ok) continue;
+                    /* the instance's variant (as the renderer picks it), its first level */
+                    int32_t roots[KLY_FOLIAGE_VARIANTS];
+                    uint32_t nvar = kly_cooked_foliage_variants(&mv, roots, KLY_FOLIAGE_VARIANTS);
+                    int32_t vroot = nvar ? roots[hm->pick % nvar] : -1;
+                    KlyMat4 to_root = kly_mat4_identity();
+                    if (vroot >= 0) {
+                        KlyMat4 vw = kly_cooked_node_world(&mv, vroot);
+                        to_root = kly_mat4_translate(kly_v3(-vw.m[12], -vw.m[13], -vw.m[14]));
+                    }
                     bool nodes = false;
                     for (uint32_t n = 0; n < mv.node_count; ++n)
-                        if (mv.nodes[n].mesh >= 0) {
+                        if (mv.nodes[n].mesh >= 0 && kly_cooked_node_lod(&mv, (int32_t)n) == 0 &&
+                            (vroot < 0 || kly_cooked_node_under(&mv, (int32_t)n, vroot))) {
+                            KlyMat4 nw = kly_mat4_mul(to_root, kly_cooked_node_world(&mv, (int32_t)n));
                             kly_vec_push(&inst, (RtStaticInstance){ .model = hm->model, .mesh = (uint32_t)mv.nodes[n].mesh,
-                                                                    .transform = kly_mat4_mul(hm->transform, kly_cooked_node_world(&mv, (int32_t)n)) });
+                                                                    .transform = kly_mat4_mul(hm->transform, nw) });
                             nodes = true;
                         }
                     for (uint32_t m = 0; !nodes && m < mv.mesh_count; ++m)
@@ -888,6 +913,8 @@ static bool ld_bake_hlod(void *user, KlyHlodKey node, uint64_t seed) { /* [job] 
             }
             if (inst.len || np) mesh = rt_render_hlod_bake_parts(rt->render, inst.data, inst.len, parts, np);
             kly_terrain_hlod_free(&th);
+            kly_free(parts);
+            for (uint32_t i = 0; i < KLY_PROC_TEX_COUNT; ++i) kly_free(images[i]);
             kly_vec_free(&inst);
             kly_free(text);
         }
