@@ -1,319 +1,253 @@
 ---
 title: A HUD with kgui
-summary: Lay out a heads-up display in ui/hud.kui, bind it to component fields, style it with .kstyle sheets and give it your own fonts.
+summary: Lay out a heads-up display in the UI Layout panel, bind it to component fields, style it, and watch it change in the running game.
 time: 30 minutes
-needs: The example project (examples/jac); a game module you can build (see Your first game module)
+needs: The example project open in the editor (see Install and run the example)
 ---
 
-Game UI in Klytotech is **kgui**, a retained-mode UI framework made for
-players (the editor's own panels use Dear ImGui, which never ships in a
-game). A HUD is a `.kui` file: a tree of boxes, texts, sliders and
-images in KDL, laid out with a flexbox subset and styled by `.kstyle`
-sheets. Its texts and sliders **bind** to reflected component fields, so
-game code never touches the UI: it updates a component, and the HUD shows
+Game UI in Klytotech is **kgui**: boxes, texts, sliders and images laid
+out like web flexbox and styled with style sheets, a little like Unity's
+UI Toolkit. Texts and sliders **bind** to component fields, so your
+scripts never touch the UI: a script changes a field, and the HUD shows
 the new value.
 
-In this guide you read the example's HUD, then add a stamina bar driven
-by a new component, a "you died" line that appears only while the player
-is dead, a style sheet, and a font of your own.
-
-## How the runtime loads UI
-
-The player builds the game UI when it has a window (not with
-`--headless`, and not with `--no-ui`):
-
-| What | Where it comes from |
-| --- | --- |
-| The HUD | `ui/hud.kui` in the project, loaded once when the game starts |
-| Style sheets | every `ui/*.kstyle`, loaded over the runtime's default look |
-| Fonts | `--font FILE` on the command line (up to four), else every `ui/fonts/*.ttf` and `*.otf`, else kgui's built-in fixed-width font |
-| Data | bindings read the game's ECS by entity name, component and field |
-
-The UI nodes live in an ECS of their own, so the UI never changes
-simulation state, saves, replays or the state hash. Escape (or a
-gamepad's Start) toggles the generated options screen over the HUD; see
-[Settings and performance](ship/performance).
-
-:::warn
-**The HUD shows in `klyto-player` only.** The editor's Play mode runs the
-game without the game UI, and nothing reloads `hud.kui` or the `.kstyle`
-sheets while the game runs: restart the player to see a change. There is
-no layout editor panel either: `.kui` and `.kstyle` files are written by
-hand. See [Known issues](reference/known-issues).
-:::
-
-## The example's HUD
-
-`examples/jac/ui/hud.kui`:
-
-```kdl
-box id="hud" position="absolute" left=16 top=16 padding=8 gap=4 direction="column" {
-    text id="health" bind="player.JacVitals.health" format="Health {0:.0}"
-    text id="deaths" bind="player.JacVitals.deaths" format="Deaths {0}"
-    text "Furniture and props: KayKit by Kay Lousberg (CC0), see CREDITS.md" id="credits" font-size=11 color="#e8e0d0b0"
-}
-```
-
-- `box` is a container; `position="absolute"` with `left` and `top`
-  anchors it 16 pixels from the top-left corner. `direction="column"`
-  stacks its children with a `gap` of 4 pixels.
-- Each `text` with `bind` shows a field: `player.JacVitals.health` is
-  the entity named `player` (the runtime names the player it spawns that
-  way), its `JacVitals` component, its `health` field.
-- `format` is the text to show, with the value as `{0}`; `{0:.0}` prints
-  it with no decimals. Without `format` the value is shown alone.
-- A string argument (`text "Furniture ..."`) is fixed text. Any property
-  that isn't reserved (`font-size`, `color`, `left`, ...) is an inline
-  style.
-
-`JacVitals` is registered by the example's game module
-(`src/jac_game/jac_game.c`), which adds it to the player on first sight
-and updates `health` and `deaths`.
-
-:::steps
-### Run the example with its game module
-```sh
-KLY_INCLUDE_DIR=include zig-out/bin/klyto-player examples/jac --modules
-```
-
-On Windows:
-
-```powershell
-$env:KLY_INCLUDE_DIR = "include"; zig-out\bin\klyto-player.exe examples\jac --modules
-```
-
-After the intro, the top-left corner shows `Health 100`, `Deaths 0` and
-the credits line in small, translucent text.
-
-### See the binding follow the game
-Go through the portal to the Meadow and walk Jac into the pond past it
-(the example's death zone). The world shifts to the Spirit world and
-the HUD reads `Deaths 1`: the module changed
-`JacVitals.deaths`, and the binding saw the new value.
-:::
+In this guide you look at the example's HUD, then add a stamina bar driven
+by a new script, a "you died" line that appears only while the player is
+dead, and a style sheet, watching each change in the running game.
 
 :::shot look-hud-example
-The game window in the Entrance Hall with the example's HUD in the top-left corner: Health 100, Deaths 0 and the credits line
+The game in the Entrance Hall with the example's HUD in the top-left corner: Health 100, Deaths 0 and the credits line
 caption: The example's HUD, bound to the player's JacVitals.
 :::
 
-## What just happened
+## How a HUD works
 
-Every frame, after the ticks, the runtime runs the UI: bindings, then
-styles, then layout, then transitions. Bindings are polled in the order
-they were created and touch a node only when the bound value changed, and
-layout reruns only for the parts of the tree that changed. The UI is drawn
-after post-processing as a handful of batched quads, with text from
-multi-channel signed distance field (MSDF) glyph atlases, so text stays
-sharp at any size.
+- The HUD is the layout `ui/hud.kui`. The game shows it over the 3D view
+  from the moment it starts.
+- Every style sheet in `ui/` (`.kstyle` files) applies to it.
+- Fonts: every `.ttf` and `.otf` file in the project's `ui/fonts/`
+  folder, else the engine's own font (Inter).
+- A binding is a path `entity.Component.field`: `player.JacVitals.health`
+  is the `health` field of the `JacVitals` component of the entity named
+  `player`. The player the game spawns is always named `player`.
 
-A binding whose entity or component doesn't exist yet (say, before the
-player spawns or without `--modules`) simply waits: the text stays empty
-until the path resolves.
+Two panels edit it: **UI Layout** edits a layout or a style sheet, and
+**UI Preview** draws the layout with the project's style sheets and
+fonts. While the game runs, it reloads the HUD and its style sheets
+whenever one of them is saved.
+
+The UI never changes the game's state, so it can't break a replay or a
+saved game. **Escape** (or a gamepad's Start) opens the options screen
+the engine makes for every game; see [Settings and
+performance](ship/performance).
+
+## The example's HUD
+
+:::steps
+### Open the layout
+Choose **View > UI Layout**. Click **Open a UI file...** and choose
+`ui/hud.kui`. The tree shows the widgets:
+
+- `box #hud`, the panel in the top-left corner;
+- `text #health` and `text #deaths`, each with a link icon: they are
+  bound to `JacVitals`;
+- `text #credits` with the credits line.
+
+### Preview it
+Choose **View > UI Preview**. The HUD is drawn at the **Resolution** you
+pick: **Panel size** (the panel's own size, the default), 1280 x 720,
+1920 x 1080 or 1024 x 768. The editor has no running game, so bound texts show the field's name:
+`Health <health>`. Click a widget in the preview to select it in UI
+Layout.
+
+### Read a widget
+Select `text #health` in the tree. Under **Binding**, `bind` is
+`player.JacVitals.health` and `format` is `Health {0:.0}`: the text to
+show, where `{0}` is the value and `{0:.0}` prints it with no decimals.
+Select `box #hud`: under **Style**, `position` `absolute` with `left` and
+`top` 16 pins it 16 pixels from the corner, and `direction` `column`
+stacks its children with a `gap` of 4.
+
+### Play
+Press **Play > Play** (F5). After the intro, the corner of the game shows
+`Health 100`, `Deaths 0` and the credits line. Go through the portal to
+the Meadow and walk Jac into the pond: the world shifts to the Spirit
+world, and the HUD reads `Deaths 1`. The script changed `deaths`, and the
+binding showed the new value.
+:::
 
 ## Add a stamina bar
 
 :::steps
-### Add the component
-In the game module, add a `Stamina` component that the player gets on
-first sight, draining while the player moves and refilling while they
-stand still:
+### Write the Stamina script
+Select any entity in the Outliner (`hall_lamp_0` will do), click **Add
+Component** in the Inspector and choose **New Script...**. Type `Stamina`
+and press Enter. Replace the script's text in the **Code** panel with:
 
-:::snippet snippets/look-hud-stamina.c#component
+:::snippet snippets/look-hud-stamina.c#script
 :::
 
-:::snippet snippets/look-hud-stamina.c#system
-:::
+Press **Ctrl+S**. The editor builds the script and adds **Stamina** to
+the entity you selected. Stamina belongs on the player, which the line
+`.player = true` takes care of, so right-click the **Stamina** header in
+the Inspector and choose **Remove component**.
 
-Register it in `kly_module_load` with `KLY_MODULE_REGISTER(ctx, Stamina)`
-and register the system in the Update phase (the whole file is
-`docs/manual/snippets/look-hud-stamina.c`). The module never refers to
-the UI.
+### Add a row for the bar
+Back in **UI Layout** on `ui/hud.kui`, select `box #hud` in the tree and
+click **Add > box**. The new box goes inside `#hud`, at the end; click
+the **Move up** button once so it sits above `text #credits`. Set
+its `class` to `meter`. Under **Style**, use **Add property** to add
+`direction` (set it to `row`), `gap` (8) and `align-items` (`center`).
 
-### Bind a bar and a label to it
-Edit `ui/hud.kui`:
+### Add a label and the bar
+With the new box selected, click **Add > text** and set its **Text** to
+`Stamina` and its `class` to `label`. Then click **Add > slider**: it
+goes after the label, in the same row.
 
-```kdl
-box id="hud" position="absolute" left=16 top=16 padding=8 gap=4 direction="column" {
-    text id="health" bind="player.JacVitals.health" format="Health {0:.0}"
-    text id="deaths" bind="player.JacVitals.deaths" format="Deaths {0}"
-    box class="meter" direction="row" gap=8 align-items="center" {
-        text "Stamina" class="label"
-        slider id="stamina" min=0 max=100 disabled=#true bind="player.Stamina.value"
-        text bind="player.Stamina.value" format="{0:.0}"
-    }
-    text "Tired" id="tired" class="warning" bind="player.Stamina.tired" bind-prop="visible"
-    text "You died" id="dead" class="warning" bind="player.JacVitals.dead" bind-prop="visible"
-    text "Furniture and props: KayKit by Kay Lousberg (CC0), see CREDITS.md" id="credits" font-size=11 color="#e8e0d0b0"
-}
-```
+### Bind the bar
+With the slider selected, click **Pick field**. Leave **Entity** at
+`player`, then choose **Stamina > value**. The editor fills in `bind` and
+a `format`; clear the `format` field (a bar has no text) and set
+`bind-prop` to `value`. Add the **Style** property `width` (160).
 
-A `slider` bound without `bind-prop` binds its value; `disabled=#true`
-keeps the player from dragging it, so it serves as a bar. `bind-prop`
-picks what a binding drives: `text` (the default for texts), `value`
-(sliders), `visible`, `enabled` or `checked`. With `visible`, a value of
-0 (or false) hides the node, and hidden nodes take no space in the
-layout.
+### Add the warnings
+Select `text #deaths` and click **Add > text**: the new text goes right
+after it. Set its **Text** to
+`Tired`, its `class` to `warning`, then **Pick field** > **Stamina >
+tired**, clear `format` and set `bind-prop` to `visible`. Add one more
+text the same way, `You died`, class `warning`, bound to **JacVitals > dead** with
+`bind-prop` `visible`. A text bound with `visible` shows only while the
+value is true (or not 0); hidden widgets take no space.
 
 ### Style it
-Create `ui/hud.kstyle`:
+Click **New style**, keep the name `hud` and click **Create**: the editor
+creates `ui/hud.kstyle` and opens it. Type a selector in the box and click
+**Add rule**, then add the rule's properties with **Add property**:
 
-```kdl
-style "#hud" { background "#10141cc0"; radius 6 }
-style "text" { color "#e8e8e8"; font-size 16 }
-style ".label" { color "#b8c4d0" }
-style ".meter slider" { width 160; accent "#7ac77a"; border-color "#ffffff30" }
-style ".warning" { color "#ff7060"; font-size 20 }
-```
-
-A selector is compound selectors separated by spaces (a descendant
-match). A compound is an optional node type (`box`, `text`, `image`,
-`button`, `slider`, `list`, `scroll`, `edit`, `custom`, or `*`) followed
-by any of `.class`, `#id` and a state (`:hover`, `:focus`, `:pressed`,
-`:disabled`, `:checked`, `:selected`). The more specific rule wins (ids,
-then classes and states, then types); equal ones fall back to sheet order,
-then rule order, and a node's inline properties win over every sheet.
-Properties may be child nodes, as here, or node properties
-(`style "#title" font-size=32`).
-
-A slider draws its track in `border-color`, the filled part in `accent`
-and the knob in `color`.
+| Selector | Properties |
+| --- | --- |
+| `#hud` | `background` a dark, half-transparent blue; `radius` 6 |
+| `.label` | `color` a pale grey-blue |
+| `.meter slider` | `accent` green (the filled part); `border-color` faint white (the track) |
+| `.warning` | `color` red; `font-size` 20 |
 
 ### Play
-Restart the player with `--modules`. A green bar under the health line
-empties while you walk and refills while you stand; at 20 the `Tired`
-line appears in red.
+Press F5 and walk around. The green bar empties while you walk and
+refills while you stand; near empty, `Tired` appears in red.
 :::
 
 :::compare look-hud-before look-hud-after
-The game window in the Entrance Hall, before and after: the example's HUD, then the styled HUD with the stamina bar
+The game in the Entrance Hall, before and after: the example's HUD, then the styled HUD with the stamina bar
 caption: The HUD before and after the stamina bar and the style sheet.
 :::
 
-## Fonts and text
+### Change it while the game runs
 
-Put `.ttf` or `.otf` files in `ui/fonts/`. The runtime loads all of them,
-sorted by file name, into one font called `default` whose fallback chain
-is those faces in order: each character is drawn with the first face that
-has it. So a Latin face first and a CJK or Arabic face after it covers
-mixed text. For a run of the game you can name the files instead:
+Keep the game running and change something in UI Layout, such as the
+`.warning` rule's `font-size`. The panel saves the file when you let go
+of the control, and the game reloads the HUD within half a second. A
+script change (Ctrl+S in the Code panel) reloads too, keeping the
+player's stamina.
 
-```sh
-zig-out/bin/klyto-player examples/jac --font ui/fonts/MyFace-Regular.ttf --font ui/fonts/MyFace-CJK.otf
-```
+## Style sheets
 
-Text is shaped with HarfBuzz (kerning, ligatures, contextual forms) and
-laid out with the Unicode bidirectional algorithm, so right-to-left and
-mixed-direction text works (`rtl=#true` on a node sets its base direction).
-Glyphs are generated on first use into atlas pages that only grow.
+A rule's selector picks widgets like CSS:
 
-:::note
-**One font per game, for now.** The `font` style property names a font,
-but the runtime registers only `default`, so any other name falls back to
-it: there are no per-node typefaces from a `.kui` yet. Without font files
-kgui's built-in fixed-width font is used: a 16 by 16 grid of glyphs,
-enough for plain ASCII.
-`font-size`, `line-height`, `text-align` and `text-wrap` work with any
-font.
-:::
+- a widget type (`box`, `text`, `image`, `button`, `slider`, `list`,
+  `scroll`, `edit`, or `*`), a `.class`, an `#id`, and a state
+  (`:hover`, `:focus`, `:pressed`, `:disabled`, `:checked`,
+  `:selected`), combined as in `button.primary:hover`;
+- several, separated by spaces, match a widget inside another
+  (`.meter slider`).
 
-## Reference
-
-### Node types
-
-| Node | Kind | Notes |
-| --- | --- | --- |
-| `box` | container | flex layout of its children |
-| `text` | leaf | a string argument or `text=`; `loc=` for a localized key |
-| `image` | leaf | `texture=`, `u0` `v0` `u1` `v1`, `natural-width`, `natural-height` |
-| `button` | container | a string argument becomes a text child; `on-click=` names its action |
-| `slider` | leaf | `min`, `max`, `value`, `step` |
-| `list` | container | its children are selectable items |
-| `scroll` | container | scrolls its content |
-| `edit` | leaf | a single-line text field, `max-len` |
-| `custom` | leaf | `type=`, drawn by a registered custom type |
-
-Reserved properties: `id`, `class`, `loc`, `on-click`, `disabled`,
-`hidden`, `focusable`, `toggle`, `checked`, `rtl`, `nav-up`, `nav-down`,
-`nav-left`, `nav-right` (`"#id"` of the focus neighbour), `bind`,
-`bind-prop`, `format`, and the per-node data above. Everything else is a
-style property.
-
-### Style properties
+The more specific rule wins (ids, then classes and states, then types).
+A property set on the widget itself in UI Layout beats every style sheet.
 
 | Group | Properties |
 | --- | --- |
-| Flex | `direction` (`column`, `row`, `column-reverse`, `row-reverse`), `wrap` (`nowrap`, `wrap`), `justify` (`start`, `end`, `center`, `space-between`, `space-around`, `space-evenly`), `align-items`, `align-self` (`auto`, `start`, `end`, `center`, `stretch`), `grow`, `shrink`, `basis`, `gap` |
-| Size | `width`, `height`, `min-width`, `min-height`, `max-width`, `max-height` (pixels, or percent of the parent such as `"50%"`) |
-| Spacing | `padding`, `margin` (one to four values, e.g. `padding "4 8"`), and their `-left`, `-top`, `-right`, `-bottom` forms |
+| Layout | `direction` (`column`, `row`, ...), `wrap`, `justify`, `align-items`, `align-self`, `grow`, `shrink`, `basis`, `gap` |
+| Size | `width`, `height`, `min-width`, `min-height`, `max-width`, `max-height` (pixels, or a percentage of the parent such as `50%`) |
+| Spacing | `padding`, `margin` (one to four values, `4 8`), and their `-left`, `-top`, `-right`, `-bottom` forms |
 | Position | `position` (`relative`, `absolute`), `left`, `top`, `right`, `bottom`, `inset`, `anchor-x`, `anchor-y`, `safe-area` |
-| Look | `background`, `border-color`, `border-width`, `radius`, `color`, `accent`, `tint`, `opacity`, `overflow` (`visible`, `clip`, `scroll-y`, `scroll-x`) |
-| Text | `font`, `font-size`, `line-height`, `text-align` (`start`, `center`, `end`, `left`, `right`), `text-wrap` |
-| Transitions | `transition` (the properties that tween, e.g. `"background color"`), `transition-duration` (seconds), `transition-easing` (`linear`, `ease-in`, `ease-out`, `ease-in-out`) |
+| Look | `background`, `border-color`, `border-width`, `radius`, `color`, `accent`, `tint`, `opacity`, `overflow` |
+| Text | `font`, `font-size`, `line-height`, `text-align`, `text-wrap` |
+| Animation | `transition` (which properties ease to a new value, e.g. `background color`), `transition-duration` (seconds), `transition-easing` |
 
-Colours are `"#rrggbb"` or `"#rrggbbaa"`. `color`, `accent`, `font`,
-`font-size`, `line-height`, `text-align` and `text-wrap` are inherited
-from the parent. Roots fill the screen; `safe-area=#true` keeps a node's
-content inside the screen's safe-area insets.
+Colours are `#rrggbb` or `#rrggbbaa`. Text colour, font and text settings
+pass down to the widgets inside. A slider draws its track in
+`border-color`, the filled part in `accent` and the knob in `color`.
 
-### Bindings and formats
+## Bindings and formats
 
-A binding path is `<entity name>.<Component>.<field>`, with more
-`.field` steps for nested structs and `.x`, `.y`, `.z`, `.w` for vector
-lanes (`player.KlyTransform.pos.y`). When several entities share the
-name, the one with the lowest entity index is used, the same in every
-run.
+- A path is `entity.Component.field`, with more steps for parts of a
+  field: `player.KlyTransform.pos.y`. If several entities share the name,
+  the game always uses the same one.
+- **Pick field** lists every component the project knows, with its
+  fields; **Entity** sets the entity name it writes.
+- `bind-prop` is what the binding drives: `text` (the default), `value`
+  (a slider's position), `visible`, `enabled` or `checked`.
+- In `format`, `{0}` is the value, `{0:.2}` prints two decimals, and `{{`
+  and `}}` are literal braces.
 
-In `format`, `{0}` is the value and `{0:.2}` prints it with two
-decimals; `{{` and `}}` are literal braces. A format starting with `@`
-names a localized string instead, with the value as its plural count.
+A binding whose entity or component doesn't exist yet (before the player
+appears, say) waits: the text stays empty until it does.
+
+## Fonts
+
+Put `.ttf` or `.otf` files in the project's `ui/fonts/` folder with your
+file manager (the editor has no command for it yet). The game loads them
+all, in file-name order, as one font: each character is drawn with the
+first file that has it, so a Latin font first and a CJK or Arabic font
+after it covers mixed text. Without font files the game uses Inter, which
+ships with the engine.
+
+Text is shaped properly (kerning, ligatures, joined scripts) and
+right-to-left text works. It stays sharp at any `font-size`.
 
 :::note
-**What game modules can't do yet.** Game modules reach the runtime
-through `KlyGameApi`, which has no UI calls: a module can't build nodes
-from C, receive `on-click` actions, add string tables or open a screen of
-its own. Drive the HUD through components and bindings as above. The C
-builder (`kly_gui_build_begin`, `kly_gui_b_open`, `kly_gui_b_text`,
-`kly_gui_b_bind`, ...), `kly_gui_load_kui`, world-space panels
-(`kly_gui_panel_new`) and `kly_runtime_ui_set_event_handler` are there
-for C code that embeds the runtime itself (as the character creator's
-screen does; see [The character creator](look/characters)). The runtime
-also loads no string tables of the project's, so a `loc=` key shows the
-key itself.
+**One font per game, for now.** The `font` property names a font, but
+the game only has the one made from `ui/fonts/`, so there are no
+per-widget typefaces yet.
 :::
+
+## What the editor can't do yet
+
+- A slider's range is 0 to 1, and the panel has no field for a widget's
+  `min`, `max` or `step`, for `disabled`, or for an image's texture or a
+  button's click action. The Stamina script uses 0 to 1 for that reason.
+- Scripts have no UI calls: a script can't build widgets, react to a
+  button click or open a screen of its own. Drive the HUD through
+  component fields and bindings as above.
+- Translated text (`loc` keys and string tables) isn't loaded from the
+  project yet: a `loc` key shows the key itself.
+
+The `.kui` and `.kstyle` file formats are in [Reference >
+Formats](reference/formats#kui).
 
 ## Troubleshooting
 
-**A bound text stays empty.** The path doesn't resolve yet: check the
-entity name (`player` for the spawned player), the component's exact
-name, and that its module is loaded (`--modules`; without it the log shows
-`skipping unknown component` for the module's components in zone files).
-A path with fewer than three parts logs
-`kgui: binding path '...' must be entity.Component.field`.
+**A bound text stays empty.** The path doesn't resolve: check the entity
+name (`player` for the player), the component's exact name, and that its
+script built (the **Problems** panel lists errors). A path with fewer
+than three parts logs `kgui: binding path '...' must be entity.Component.field`.
 
-**The HUD doesn't appear at all.** The game UI needs a window: check that
-you didn't pass `--headless` or `--no-ui`, and that the file is exactly
-`ui/hud.kui`. Parse errors are logged as `kgui: ui/hud.kui:LINE: message`,
-for example `unknown node type 'label'`, `text can't have children`,
-`bind-prop/format without bind` or `unknown bind-prop 'colour'`; the HUD
-is then not built.
+**The HUD doesn't appear.** The file must be exactly `ui/hud.kui`. If it
+can't be read, the **Console** shows `kgui: ui/hud.kui:LINE: message` and
+UI Preview shows the error.
 
-**A style sheet has no effect.** Errors in a sheet are logged as
-`kgui: NAME:LINE: message` (`expected 'style', got '...'`,
-`style needs a selector`). Check the selector's specificity: an inline
-property in the `.kui` beats every sheet.
+**A style rule has no effect.** Check the selector, and that the widget
+doesn't set the same property itself: a widget's own property beats every
+style sheet. Errors in a sheet are logged as `kgui: NAME:LINE: message`.
 
-**`klyto-player: can't read font FILE`.** The path given to `--font`
-doesn't exist (relative paths are from the current directory). A file
-that isn't a font logs `runtime: UI font NAME did not load`.
+**A font file is ignored.** The **Console** shows
+`runtime: UI font NAME did not load`: the file isn't a font the engine can
+read.
 
 ## Next
 
-- [10. The HUD](walkthrough/hud): the example's HUD in the walkthrough.
+- [10. The HUD](walkthrough/hud): the example's HUD in the walkthrough
 - [Components and systems](gameplay/components): the components a HUD
-  binds to.
-- [The character creator](look/characters): a full kgui screen embedded
-  in a game.
-- [Settings and performance](ship/performance): the options screen the
-  runtime generates.
-- [Credits and attribution](ship/credits): what the credits line is for.
+  binds to
+- [Settings and performance](ship/performance): the options screen every
+  game gets
+- [Credits and attribution](ship/credits): what the credits line is for

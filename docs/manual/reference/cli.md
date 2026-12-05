@@ -1,126 +1,173 @@
 ---
 title: Command line
-summary: Every flag of klyto-player, klyto-editor, klyto-example-jac, klyto-charbase and klyto-screenshots, with defaults, exit codes and the environment variables the engine reads.
+summary: Every flag of klyto-editor, klyto-build and klyto-player (and the tools of a source checkout), with defaults, exit codes and the environment variables the engine reads.
 ---
 
-`zig build` installs the executables into `zig-out/bin/` (`.exe` on
-Windows). `klyto-screenshots` is the exception: it is built and run by
-`zig build screenshots` and not installed (see [Build steps](reference/build)).
+You never need a terminal to make a game: the editor builds, plays and
+packages it. The command-line tools are for automation (a CI job that
+builds your game every night), headless test runs and replays, and for
+working on the engine itself.
 
-Arguments are parsed exactly as written below: a flag that takes a value
-takes the next argument (`--ticks 600`, not `--ticks=600`), except
-`klyto-screenshots --slangc=PATH`.
+An installed editor has `klyto-editor` and `klyto-build` in its `bin/`
+folder, and a `klyto-player` for each target under `players/`. A source
+checkout builds them all into `zig-out/bin/` (see
+[Build steps](reference/build)). On Windows each has the `.exe`
+extension.
 
-## klyto-player {#player}
+A flag that takes a value takes the next argument (`--ticks 600`, not
+`--ticks=600`). Every tool prints its version with `--version`.
 
-Runs a project: the game as a player would see it, or headless for tests,
-recordings and benchmarks. `apps/player/main.c` only forwards to
-`kly_player_main` (`engine/runtime/runtime_cli.c`), so the editor's play
-mode and the tests drive the same code.
+## klyto-editor {#klyto-editor}
 
-```text
-klyto-player [PROJECT] [--headless] [--ticks N] [--workers N]
-             [--record FILE | --replay FILE [--verify]] [--load SAVE] [--save SAVE]
-             [--modules [--hot-reload]] [--no-ui] [--font FILE]... [--tick-while-lost]
-             [--bench] [--quiet]
-```
-
-| Argument | Default | What it does |
-| --- | --- | --- |
-| `PROJECT` | none | The project directory (the one holding `project.kproj`). The first argument that doesn't start with `-`. Without it the runtime runs an in-memory scaffold, not a project. |
-| `--headless` | off | No window, no renderer, no audio, no game UI. Runs `--ticks` ticks as fast as it can and exits. |
-| `--ticks N` | headless: 600; replay: to the end of the recording; windowed: no limit | Stop after N simulation ticks. With a window it stops once the tick index reaches N. |
-| `--workers N` | the runtime's default | Worker threads for the job system. `0` runs everything on the calling thread. Results are the same on any count. |
-| `--record FILE` | off | Record the session: `FILE` holds the input actions per tick, `FILE.khash` the per-tick state digests. Cannot be combined with `--replay`. |
-| `--replay FILE` | off | Play a recorded session back instead of reading the keyboard and gamepad. |
-| `--verify` | off | With `--replay`: compare the state digest every tick against the recording and report the first divergence. Needs `--replay`. |
-| `--load SAVE` | new game | Start from a save file instead of a new game. |
-| `--save SAVE` | off | Write a save file when the run ends. |
-| `--modules` | off | Build the project's game modules (`module` nodes in `project.kproj`) with `zig cc` and load them. Without it, components defined by game code are skipped with a warning. |
-| `--hot-reload` | off | Implies `--modules`; rebuilds and swaps a module when its sources change. |
-| `--no-ui` | off | No game UI (HUD, options screen) even with a window. |
-| `--font FILE` | the project's `ui/fonts` | A font file for the game UI. Repeat for up to four fonts. |
-| `--tick-while-lost` | off | When the display server goes away, keep ticking without a window while reconnecting, instead of pausing. Same as `KLY_RECONNECT_TICK=1`. |
-| `--bench` | off | Print `N ticks, X ms per tick` at the end. |
-| `--quiet` | off | Log warnings and errors only, and don't print the tick count or `replay verified`. |
-
-A replay must start the way its recording did: a new game, or the same
-`--load SAVE`.
-
-In a window, **Esc** opens and closes the options screen (unless
-`--no-ui`); closing the window ends the run.
-
-**Output and exit codes.** A normal run ends by printing `N ticks`. A
-verified replay prints `replay verified: N ticks`. Exit codes: `0` success,
-`1` error (bad arguments, the project failed to load, a file couldn't be
-read or written), `2` replay divergence:
+The editor.
 
 ```text
-klyto-player: replay diverged at tick TICK: COMPONENT of entity GUID (expected HASH, got HASH)
-```
-
-Messages from argument parsing:
-
-| Message | Cause |
-| --- | --- |
-| `klyto-player: bad argument "X"` | An unknown flag, a flag missing its value, or a second `PROJECT`. The usage text follows. |
-| `klyto-player: --record and --replay are exclusive` | Both given. |
-| `klyto-player: --verify needs --replay` | `--verify` alone. |
-| `klyto-player: no window; use --headless` | No display or no Vulkan window could be created. |
-| `klyto-player: could not start a new game` | The project has no zone to start in (`runtime: the project has no zone to start in`). |
-| `klyto-player: could not start SAVE` | The save named by `--load` didn't load. |
-| `klyto-player: the display was lost; reconnecting (up to 30 s, paused)` | The X server went away; see `KLY_RECONNECT_SECONDS`. |
-
-Examples:
-
-```sh
-zig-out/bin/klyto-player examples/jac                        # play in a window
-zig-out/bin/klyto-player examples/jac --headless --ticks 600 --bench
-KLY_INCLUDE_DIR=include zig-out/bin/klyto-player examples/jac --hot-reload
-zig-out/bin/klyto-player examples/jac --headless --ticks 600 --record session.rec
-zig-out/bin/klyto-player examples/jac --headless --replay session.rec --verify
-zig-out/bin/klyto-player examples/jac --headless --ticks 300 --save slot1.ksave
-zig-out/bin/klyto-player examples/jac --headless --load slot1.ksave --ticks 300
-```
-
-## klyto-editor {#editor}
-
-The editor (`apps/editor/main.c`).
-
-```text
-klyto-editor [--project DIR] [--safe-mode] [--light] [--theme FILE]
+klyto-editor [PROJECT | --project DIR] [--safe-mode] [--light] [--theme FILE]
+klyto-editor --build-game PROJECT [klyto-build options]
+klyto-editor --self-test WORK_DIR
 klyto-editor --screenshot OUT.png [--project DIR] [--frames N]
-klyto-editor --play-child SHM
+klyto-editor --version
 ```
 
 | Argument | Default | What it does |
 | --- | --- | --- |
-| `--project DIR` | none: the welcome screen | Open this project at start. |
-| `--safe-mode` | off | Load no extensions. The welcome screen says *Safe mode: extensions are disabled* and the Extensions panel *Safe mode: every extension is disabled.* |
-| `--light` | dark | Start with the light theme. **Tools > Toggle Light / Dark** switches at any time; the choice is saved in `editor.kdl`, and once it is saved it takes precedence over `--light` at the next start. |
-| `--theme FILE` | the built-in `editor_theme.kstyle` | A theme file to use instead of the built-in one. A missing file logs `editor: theme FILE not found, using the built-in theme`; one that doesn't parse logs `editor: theme: LINE: ...; using the built-in theme`. Either way the editor carries on. |
-| `--screenshot OUT.png` | off | Render the editor offscreen (no window) at 1280 x 800 after `--frames` frames, write a PNG and print the frame statistics. Exits 1 if there is no Vulkan device (`klyto-editor: no Vulkan device for offscreen rendering`). |
-| `--frames N` | 3 | Frames to build before `--screenshot` captures. |
-| `--play-child SHM` | | Internal: the play-mode child process the editor starts itself, attached to the shared memory `SHM`. You never run this by hand. |
+| `PROJECT`, `--project DIR` | none: the welcome screen | Open this project at start. `PROJECT` may also be the path of its `project.kproj` (what opening the file from a file manager passes). |
+| `--safe-mode` | off | Load no editor extensions. The welcome screen says *Safe mode: extensions are disabled*. |
+| `--light` | dark | Start with the light theme. **Tools > Toggle Light / Dark** switches at any time; the choice is kept, and once kept it wins over `--light`. |
+| `--theme FILE` | the built-in theme | A theme file ([.kstyle](reference/formats#kstyle) with `theme` nodes) to use instead. A missing or broken file logs why and the built-in theme is used. |
+| `--build-game PROJECT ...` | | Build a game, exactly as [klyto-build](#klyto-build) does, with the same options. This is what **File > Build Game...** runs in a separate process. |
+| `--self-test WORK_DIR` | | Checks an installed editor end to end without a window: finds the bundled toolchain, headers, players and example; opens a copy of the example in `WORK_DIR`, compiles its scripts, plays it, builds it as a game, runs the game and compares its state with the editor's, then makes a new project with a script. Prints a line per step; exits 0 when everything passed. |
+| `--screenshot OUT.png` | off | Render the editor offscreen (no window) at 1280 x 800 after `--frames` frames, write a PNG and print frame statistics. Exits 1 without a Vulkan device. |
+| `--frames N` | 3 | Frames to run before `--screenshot` captures. |
+| `--play-child SHM` | | Internal: the play-mode process the editor starts itself. |
 
-Any other argument prints the usage line and exits with code 2.
+Any other argument prints the usage and exits with code 2.
 
 Where the editor keeps its files:
 
 | What | Where |
 | --- | --- |
-| Recent projects and the theme choice | `editor.kdl` in the config directory: `$XDG_CONFIG_HOME/klytotech`, else `~/.config/klytotech` on Linux; `%APPDATA%\Klytotech` on Windows |
-| Extensions | `<directory of the executable>/../extensions` (`zig-out/extensions/` after a build) |
-| Extension copies while loaded | `ext-cache` in the config directory |
-| The dock layout of a project | `<project>/.klyto/editor_layout.kdl` |
+| Recent projects, theme choice, the Code panel's external editor | `editor.kdl` in the config folder: `$XDG_CONFIG_HOME/klytotech` (else `~/.config/klytotech`) on Linux, `%APPDATA%\Klytotech` on Windows |
+| New projects and your copy of the example | `Klytotech Projects` in your Documents folder (else your home folder) |
+| Extensions | `extensions/` next to the `bin/` folder |
+| Extension copies while loaded | `ext-cache` in the config folder |
+| A project's layout, build settings and caches | `<project>/.klyto/` (see [Generated files](reference/formats#generated)) |
 
-The **Location** field of New Project starts at the config directory; type
-another path there for your projects.
+## klyto-build {#klyto-build}
 
-## klyto-example-jac {#example-jac}
+Builds a game from a project: the same build as **File > Build Game...**
+in the editor, for scripts and CI. The result is described in
+[Game builds](reference/build#game-builds).
 
-Regenerates the example project (`apps/example-jac/main.c`,
-`examples/jac/gen_jac.c`).
+```text
+klyto-build PROJECT [-o DIR] [--target linux|windows] [--debug] [--zip]
+            [--player FILE] [--workers N] [--log FILE] [--progress] [--quiet]
+```
+
+| Argument | Default | What it does |
+| --- | --- | --- |
+| `PROJECT` | required | The project folder. |
+| `-o DIR`, `--output DIR` | `PROJECT/builds` | Where the game folder (and zip) go. The folder is `DIR/<Game>-<version>-<target>/`. |
+| `--target T` | this system | `linux` or `windows` (also `x86_64-linux`, `x86_64-windows`). Either builds from either system. |
+| `--debug` | release | Compile the game's scripts and modules without optimisation, with debug info and undefined-behaviour checks. `--release` is the default. Both use the same optimised player. |
+| `--zip` | off | Also write `DIR/<Game>-<version>-<target>.zip`. |
+| `--player FILE` | found (below) | The `klyto-player` executable to ship for the target. |
+| `--workers N` | CPU count - 1 | Threads for cooking assets. |
+| `--log FILE` | none | Append every line of the build log to `FILE` as the build goes; it ends with `@result ok <executable>` (and `@zip <path>`) or `@result failed <errors>`. |
+| `--progress` | off | Print `@progress <fraction> <stage>` lines (and write them to the log). |
+| `--quiet` | off | Print errors only. |
+
+Exit codes: `0` built, `1` the build failed (the errors are printed as
+`error: ...` lines and are in the log), `2` bad arguments, such as
+`klyto-build: unknown target "mac" (linux or windows)`.
+
+```sh
+klyto-build ~/games/MyGame                                # this system, release, into MyGame/builds
+klyto-build ~/games/MyGame --target windows --zip -o ~/releases
+klyto-build ~/games/MyGame --debug --log build.log
+```
+
+What a build looks up:
+
+| What | Where |
+| --- | --- |
+| The player for the target | `--player`, else `$KLY_PLAYERS_DIR/<target>/klyto-player`, else `players/<target>/` of the install, else (for this system only) `klyto-player` next to `klyto-build` |
+| Zig, to compile scripts and modules | `$ZIG`, else the install's `toolchain/zig`, else `zig` on `PATH` |
+| The engine headers | `$KLY_INCLUDE_DIR`, else the install's `include/` |
+| slangc, for shader graphs and custom shift effects | `$KLY_SLANGC`, else the install's `toolchain/slang`, else `slangc` on `PATH` |
+| The engine's licence files | `$KLY_LICENSES_DIR`, else the install's `share/klytotech/licenses` |
+
+## klyto-player {#klyto-player}
+
+Runs a game: a game build, or a project straight from its folder. Players
+of your game start it with no arguments (renamed to your game's name, it
+finds its `data/` folder next to itself). With arguments it runs headless
+tests, records and verifies replays and benchmarks.
+
+```text
+klyto-player [PROJECT] [--headless] [--ticks N] [--workers N]
+             [--record FILE | --replay FILE [--verify]] [--load SAVE] [--save SAVE]
+             [--modules [--hot-reload]] [--no-ui] [--font FILE]... [--tick-while-lost]
+             [--bench] [--quiet] [--digest]
+```
+
+| Argument | Default | What it does |
+| --- | --- | --- |
+| `PROJECT` | the game build next to the executable | A project folder, or a game build's `data/` folder. Without one, the player runs `data/` next to itself if there is one. |
+| `--headless` | off | No window, renderer, audio or game UI. Runs `--ticks` ticks as fast as it can and exits. |
+| `--ticks N` | headless: 600; replay: the whole recording; window: no limit | Stop after N ticks. |
+| `--workers N` | the default for the machine | Worker threads. `0` runs everything on one thread. The results are the same on any count. |
+| `--record FILE` | off | Record the session: `FILE` holds the input actions per tick, `FILE.khash` the state digest per tick. |
+| `--replay FILE` | off | Play a recording back instead of reading the keyboard and gamepads. |
+| `--verify` | off | With `--replay`: compare the state every tick and report the first difference (see [Determinism rules](reference/determinism#verify)). |
+| `--load SAVE` | new game | Start from a save file. A replay must start the way its recording did. |
+| `--save SAVE` | off | Write a save file when the run ends. |
+| `--modules` | off | Build the project's `scripts/` and game modules with Zig and load them. Without it, components defined by game code are skipped with a warning. Not for game builds, whose code is prebuilt. |
+| `--hot-reload` | off | `--modules`, and rebuild and reload the code when its files change. |
+| `--no-ui` | off | No game UI (HUD, options screen) even with a window. |
+| `--font FILE` | the project's `ui/fonts` | A font for the game UI. Up to four. |
+| `--tick-while-lost` | off | When the display goes away (a remote session drops), keep ticking without a window while it reconnects, instead of pausing. Same as `KLY_RECONNECT_TICK=1`. |
+| `--bench` | off | Print `N ticks, X ms per tick` at the end. |
+| `--quiet` | off | Log warnings and errors only; don't print the tick count or `replay verified`. |
+| `--digest` | off | Print the state digest at the end: `digest TICK HASH`. |
+
+In a window, **Esc** opens and closes the options screen (unless
+`--no-ui`); closing the window ends the run. A game build keeps the
+player's settings in the user's config folder
+(`%APPDATA%\<Game>\settings.user`, `~/.config/<Game>/settings.user`); a
+project run keeps them in the project's `settings.user`.
+
+**Exit codes and messages.** A normal run ends by printing `N ticks`; a
+verified replay prints `replay verified: N ticks`.
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Success. |
+| `1` | An error: bad arguments (`klyto-player: bad argument "X"`, then the usage), the project didn't load, `klyto-player: could not start a new game` (no start zone) or `could not start SAVE`, a file couldn't be read or written, or `klyto-player: no window; use --headless`. |
+| `2` | A replay diverged: `klyto-player: replay diverged at tick TICK: COMPONENT of entity GUID (expected HASH, got HASH)`. Also a game build that is incomplete or for another system: the player says what is missing (in a message box when it has a window). |
+
+`--record` with `--replay`, and `--verify` without `--replay`, are refused
+with a message saying so.
+
+```sh
+klyto-player MyGame                                              # play the project in a window
+klyto-player MyGame --modules --hot-reload                       # ... with its scripts, reloaded on save
+klyto-player MyGame --modules --headless --ticks 600 --bench
+klyto-player MyGame --modules --record session.rec
+klyto-player MyGame --modules --headless --replay session.rec --verify
+klyto-player MyGame --modules --headless --ticks 300 --save slot1.ksave
+klyto-player builds/MyGame-0.1.0-x86_64-linux/data --headless --replay session.rec --verify
+```
+
+## Tools of a source checkout
+
+These come with a source checkout of the engine (`zig build`), not with
+the installed editor.
+
+### klyto-example-jac {#klyto-example-jac}
+
+Writes the example project, *Jac's First Session*, from its generator
+(`examples/jac/gen_jac.c`).
 
 ```text
 klyto-example-jac [DIR]
@@ -129,95 +176,88 @@ klyto-example-jac --art DIR DEP=PATH...
 
 | Form | What it does |
 | --- | --- |
-| `klyto-example-jac` | Writes the example into `examples/jac` (relative to the working directory) and prints `wrote examples/jac`. |
+| `klyto-example-jac` | Writes the example into `examples/jac` (relative to the working folder) and prints `wrote examples/jac`. |
 | `klyto-example-jac DIR` | Writes it into `DIR`. |
-| `klyto-example-jac --art DIR DEP=PATH...` | Installs fetched art packs into `DIR/assets/thirdparty`: each `DEP=PATH` names a pack and the directory it was fetched to. This is what `zig build example-assets -Dfetch-art` runs; you don't normally run it yourself. |
+| `klyto-example-jac --art DIR DEP=PATH...` | Installs fetched art packs into `DIR/assets/thirdparty`. `zig build example-assets -Dfetch-art` runs this. |
 
-Exit codes: `0` written, `1` a file couldn't be written
-(`klyto-example-jac: failed to write DIR`) or a pack failed to install,
-`2` a malformed `DEP=PATH`.
+Exit codes: `0` written, `1` a file couldn't be written or a pack failed
+to install, `2` a malformed `DEP=PATH`.
 
 :::warn
-**Regenerating overwrites the example.** Edits you made to
-`examples/jac` in the editor are replaced by what `gen_jac.c` writes.
+**Regenerating overwrites the example.** Changes you made to
+`examples/jac` are replaced by what the generator writes. Work in a copy.
 :::
 
-## klyto-charbase {#charbase}
+### klyto-charbase {#klyto-charbase}
 
-Generates the character creator's base files (`apps/charbase/main.c`).
-`zig build charbase` runs it and installs the result into
-`zig-out/share/klytotech/character`; the files are never committed.
+Generates the character creator's base files. `zig build charbase` runs
+it and installs the result into `zig-out/share/klytotech/character`; the
+installed editor ships them.
 
 ```text
-klyto-charbase <out-dir> [--seed N] [--variation MM]
+klyto-charbase OUT_DIR [--seed N] [--variation MM]
 ```
 
 | Argument | Default | What it does |
 | --- | --- | --- |
-| `<out-dir>` | required | Created if missing. Receives `humanoid.kcbase` (template, skeleton, shape and expression targets) and `humanoid_anatomy.kcbase` (the anatomy targets, loaded by games only when nudity is enabled). |
-| `--seed N` | 0 (no variation) | Seed of the template's surface variation. Decimal, or hexadecimal with `0x`. |
-| `--variation MM` | 0 (none) | Amplitude of that variation in millimetres. |
+| `OUT_DIR` | required | Created if missing. Receives `humanoid.kcbase` (the template, skeleton and shape targets) and `humanoid_anatomy.kcbase` (anatomy targets, loaded only by games that allow nudity). |
+| `--seed N` | 0 | Seed of the template's surface variation (decimal, or hexadecimal with `0x`). |
+| `--variation MM` | 0 | Amplitude of that variation in millimetres. |
 
-It prints the vertex, triangle, joint and target counts and a hash. The
-same seed and generator version give the same bytes on every platform.
-Exit codes: `0` written, `1` the directory or files couldn't be written,
-`2` usage error.
+It prints the vertex, triangle, joint and target counts and a hash; the
+same seed gives the same bytes on every platform. Exit codes: `0`
+written, `1` couldn't write, `2` usage error.
 
-## klyto-screenshots {#screenshots}
+### klyto-screenshots {#klyto-screenshots}
 
-Renders the screenshots of the README and this manual offscreen
-(`apps/screenshots/main.c`). It is a developer tool built beside the tests;
-run it through `zig build screenshots` or `tools/screenshots.sh`.
+Renders the screenshots of the README and of this manual offscreen. It is
+built and run by `zig build screenshots` (or `tools/screenshots.sh`) and
+not installed.
 
 ```text
-klyto-screenshots OUT_DIR [--example DIR] [--only NAME] [--slangc=PATH] [--look VIEW]
+klyto-screenshots OUT_DIR [--set readme|docs] [--example DIR] [--only NAMES] [--slangc=PATH]
+                  [--look "WORLD CELL_X EX EY EZ AX AY AZ"]
 ```
 
 | Argument | Default | What it does |
 | --- | --- | --- |
-| `OUT_DIR` | required | Where the PNG files go. `zig build screenshots` passes `-Dshots-dir`, default `docs/images`. |
-| `--example DIR` | `examples/jac` | The project to render. It is copied to `$TMPDIR/klyto-screenshots` first (without `.klyto/` and `settings.user`), so its caches never land in the repository. |
-| `--only NAME` | all | One shot: `meadow`, `nature`, `hall`, `sky`, `pond`, `characters`, `editor`, `shader-graph` or `timeline`. |
-| `--slangc=PATH` | `slangc` on `PATH` | The shader compiler, for the shader-graph shots. Sets `KLY_SLANGC`. |
-| `--look "WORLD CELL_X EX EY EZ AX AY AZ"` | off | Render one extra view instead of the shots: eye `EX EY EZ` looking at `AX AY AZ` (zone-local metres in the zone at cell `(CELL_X, 0, 0)` of `WORLD`), saved as `NAME.png` with `--only`, else `look.png`. |
-
-Review variables, read only by this tool: `KLY_SHOT_FRAMES=n` (time n more
-frames), `KLY_SHOT_BARE=1`, `KLY_SHOT_HAIR`, `KLY_SHOT_SHAPE`,
-`KLY_SHOT_POSE`, `KLY_SHOT_VIEWS` and `KLY_SHOT_SUN` (other looks and
-cameras for the character lineup; their formats are in the comments of
-`apps/screenshots/main.c`).
+| `OUT_DIR` | required | Where the PNG files go. |
+| `--set S` | `readme` | `docs`: the manual's shots (`apps/screenshots/docs_*.c`, framed as `docs/manual/images/WANTED-*.md` describes). |
+| `--example DIR` | `examples/jac` | The project to render, copied to `$TMPDIR/klyto-screenshots` first. |
+| `--only NAMES` | all | Shot names separated by commas; `NAME*` matches by prefix. |
+| `--slangc=PATH` | `$KLY_SLANGC` or `PATH` | The shader compiler, for shader-graph shots. |
+| `--look "..."` | off | Render one view instead: eye `EX EY EZ` looking at `AX AY AZ`, zone-local metres in the zone at cell `(CELL_X, 0, 0)` of `WORLD`. |
 
 ## Environment variables {#environment}
 
-Variables the engine and its executables read (`getenv` in `engine/` and
-`apps/`). The scripts in `tools/` read more; see
-[Build steps](reference/build#scripts).
+Variables the engine and its programs read. You rarely need any of them
+with an installed editor, which finds its toolchain next to itself.
 
 | Variable | Read by | Meaning |
 | --- | --- | --- |
-| `ZIG` | runtime, editor play mode | The `zig` used to build game modules. Default: `zig` on `PATH`. |
-| `KLY_INCLUDE_DIR` | runtime, editor play mode | The engine's `include/` directory, for game module builds. Without it the player logs `runtime: no engine include directory for module builds (set KLY_INCLUDE_DIR)`; the editor falls back to `<prefix>/include` next to its executable (`zig-out/include`). |
-| `CC` | module builds with clang | Used when it names clang; else `clang`. The runtime and editor build with `zig cc`, so this rarely matters. |
-| `KLY_SLANGC` | runtime, editor, tools | The Slang compiler for shader graphs and custom world-shift composites. Default: `slangc` on `PATH`. Without one the Shader Graph panel shows *Generated (slangc not found: set KLY_SLANGC to compile)*. |
-| `KLY_CHAR_BASE_DIR` | runtime, editor | A directory holding `humanoid.kcbase` (and `humanoid_anatomy.kcbase`), used when the project has no cooked character base. Without either the base is generated in the background. |
+| `ZIG` | script and module builds | The `zig` that compiles scripts and game modules. Default: the install's `toolchain/zig`, else `zig` on `PATH`. |
+| `KLY_INCLUDE_DIR` | script and module builds | The engine's `include/` folder. Default: the install's (or `zig-out/include`). Without one the player logs `runtime: no engine include directory for module builds (set KLY_INCLUDE_DIR)`. |
+| `KLY_SLANGC` | shader graphs, custom shift effects, game builds | The Slang compiler. Default: the install's `toolchain/slang`, else `slangc` on `PATH`. Without one the Shader Graph panel says *slangc not found: set KLY_SLANGC to compile*. |
+| `KLY_PLAYERS_DIR` | game builds | A folder of players, `<target>/klyto-player[.exe]`. |
+| `KLY_LICENSES_DIR` | game builds | The engine licence folder a build ships. |
+| `KLY_CHAR_BASE_DIR` | runtime, editor | A folder holding `humanoid.kcbase`, used when the project has no cooked character base. Without either, the base is generated in the background. |
 | `KLY_BLENDER` | asset import | The Blender executable that exports `.blend` files. Default: `blender` on `PATH`. |
-| `KLY_BLENDER_SCRIPT` | asset import | The export script. Default: `tools/blender/blend_export.py` under the project or the working directory (or up to three levels above it). |
-| `KLY_HEADLESS` | platform | `1` forces SDL's offscreen video driver: no window ever opens. |
-| `KLY_NATIVE_FULLSCREEN` | platform | `1` asks for a real X11 full-screen switch on WSLg, where full screen is otherwise emulated with a borderless window (see [Known issues](reference/known-issues)). |
-| `KLY_RHI_VALIDATION` | Vulkan device | `1` turns the Khronos validation layer on, `0` off. Debug builds ask for it by default; it is used only if installed (else `rhi: VK_LAYER_KHRONOS_validation requested but not installed`). |
-| `KLY_RECONNECT_SECONDS` | klyto-player | How long to wait for a lost display to come back. Default 30; 0 quits at once. |
-| `KLY_RECONNECT_TICK` | klyto-player | Anything but empty or `0`: keep ticking while the display is lost (`--tick-while-lost`). |
-| `KLY_PLAY_SHM` | play-mode child | The shared memory name when `--play-child` is given none. Internal. |
-| `XDG_CONFIG_HOME`, `HOME`, `APPDATA` | klyto-editor | Where the config directory is. |
-| `TMPDIR` (`TEMP` on Windows) | klyto-screenshots, shader compiles | Scratch directory; default `/tmp`. |
+| `KLY_BLENDER_SCRIPT` | asset import | The export script. Default: the install's `share/klytotech/blender/blend_export.py`, or `tools/blender/blend_export.py` in a checkout. |
+| `CC` | module builds with clang | Used when it names clang. Builds use `zig cc`, so this rarely matters. |
+| `KLY_HEADLESS` | platform | `1`: never open a window (SDL's offscreen driver). |
+| `KLY_NATIVE_FULLSCREEN` | platform | `1`: real full screen on WSLg, where full screen is otherwise a borderless window (see [Known issues](reference/known-issues)). |
+| `KLY_RHI_VALIDATION` | Vulkan device | `1` turns the Khronos validation layer on, `0` off. Debug builds ask for it when it is installed. |
+| `KLY_RECONNECT_SECONDS` | klyto-player | How long to wait for a lost display. Default 30; `0` quits at once. |
+| `KLY_RECONNECT_TICK` | klyto-player | Anything but empty or `0`: `--tick-while-lost`. |
+| `XDG_CONFIG_HOME`, `HOME`, `APPDATA` | editor, game builds | Where the config folder is. |
+| `TMPDIR` (`TEMP` on Windows) | shader compiles, klyto-screenshots | Scratch folder; default `/tmp`. |
+| `KLY_PLAY_SHM` | play-mode process | Internal. |
 
-Vulkan's own variables work as usual: `VK_ICD_FILENAMES` picks a driver
-(for example Mesa's lavapipe for CPU rendering), as the test notes in
-[Conventions](contrib/conventions) describe.
+Vulkan's own variables work as usual: `VK_ICD_FILENAMES` picks a driver,
+for example Mesa's lavapipe for rendering on the CPU.
 
 ## Next
 
-- [Install and run the example](start/install): the commands above in order.
-- [Deterministic replays](gameplay/replays): recording and verifying sessions.
-- [Build steps](reference/build): `zig build` steps, options and the scripts in `tools/`.
-- [Hot reload](gameplay/hot-reload): what `--hot-reload` does to your module.
+- [Determinism rules](reference/determinism): recording and verifying replays.
+- [Build steps](reference/build): building the engine, and what a game build contains.
+- [File formats](reference/formats): the files these tools read and write.

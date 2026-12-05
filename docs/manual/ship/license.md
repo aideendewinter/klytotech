@@ -1,250 +1,121 @@
 ---
 title: The license, explained
-summary: What the GPL and the game linking exception let you do with a game made in Klytotech, worked through with concrete cases.
-time: 15 minutes
+summary: What Klytotech's licence lets you do with your game, what you have to ship with it, and the few things it doesn't cover, in plain words.
+time: 10 minutes
 needs: Nothing
 ---
 
-Klytotech is licensed under the GNU General Public License, version 3 or
-(at your option) any later version (`GPL-3.0-or-later`, the `LICENSE` file).
-The **Klytotech Game Linking Exception** (the `LINKING-EXCEPTION` file) adds
-a permission on top of it. This page explains, in plain words and through
-examples, what the two together mean for a game you ship.
+Klytotech is free and open source. The engine is under the GNU General
+Public License, version 3 or later (the GPL), with an extra permission
+written for games: the **Klytotech Game Linking Exception**. Together they
+mean that **your game is yours**: sell it, keep its code closed, license
+it however you like. The engine itself stays open.
 
 :::warn
-**This page is not legal advice.** It is a reading of the two files in the
-engine's repository. The texts of `LICENSE` and `LINKING-EXCEPTION` are the
-authority, and where this page and the texts differ, the texts win. If a lot
-depends on the answer (a publisher deal, a console port, a lawsuit), ask a
-lawyer who knows free software licenses.
+**This page is not legal advice.** It explains the two licence files,
+`LICENSE` and `LINKING-EXCEPTION`, which come with the editor and are in
+every game you build. Where this page and those texts differ, the texts
+win. If a lot depends on the answer (a publisher deal, a console port),
+ask a lawyer who knows free software licences.
 :::
 
 ## The short version
 
-The README's table, restated:
-
 | | |
 | --- | --- |
-| **Your game** | Ship it under any license you choose, closed source and commercial included. You don't have to publish its code or content. |
-| **Royalties and fees** | None. |
-| **Your content** | Art, audio, levels, zone and world files, UI layouts and scripts are yours, whatever tools made them. |
-| **The engine** | Stays under the GPL. When you distribute a game, you make the engine's source available, including any changes you made to it. |
+| **Your game** | Any licence you choose: commercial, closed source, free, open. You don't have to publish its code or its content. |
+| **Royalties and fees** | None. No revenue share, no splash screen required. |
+| **Your content** | Art, audio, levels, worlds and zones, UI layouts, characters, materials and scripts are yours, whatever tools made them, the editor included. |
+| **The engine** | Stays under the GPL. When you give people your game, they must be able to get the engine's source code, including any changes you made to the engine. |
+| **What to ship** | The licence texts and notices. **Build Game** puts them in the game's `licenses/` folder for you. |
 
-The rest of this page explains why, and where the edges are.
+## What counts as your game
 
-## The words that matter
+The exception calls your work "a Game": your game, its scripts and game
+modules, zone generators and other gameplay code, as long as they use the
+engine only through its public API (the headers your scripts include,
+`kly/script.h` and the other `kly/*.h` files). Code the headers put into
+your scripts when they compile (macros such as `KLY_SCRIPT` and small
+inline functions) is fine.
 
-The exception defines four terms. Everything else follows from them.
+Everything your game uses as content is also not part of the engine:
+art, audio, levels, world and zone files, UI layouts and scripts.
 
-**The Engine** is "the source code in this repository and any object code
-built from it, including versions you have modified." `klyto-player`,
-`libklytotech.a` and a launcher executable that links the engine all contain
-the Engine.
+So a normal project, made in the editor with component scripts and your
+own assets, is entirely yours.
 
-**The Public Interface** is "the declarations in the Engine's public headers
-(the files under include/), and the entry points the Engine uses to load
-game modules (kly_module_load and kly_module_unload)." In practice that is
-`include/kly/*.h`, the headers your game module includes, and the two
-functions every module exports.
+## What you have to do
 
-**A Game** is "a work, such as a game, a game module, a zone generator or
-other gameplay code, that uses the Engine only through its Public Interface
-and that contains no part of the Engine, modified or not, other than what
-compiling against or linking with the Public Interface puts into it." The
-inline functions and macros from the headers (`KLY_COMPONENT`, `KLY_MOD_GET`,
-`kly_v3` and so on) end up in your compiled code, and that is allowed. The
-same definition says content is not part of the Engine: "art, audio, levels,
-zone and world files, UI layouts and scripts ... whatever tools made it."
+When you hand the game to anyone (sell it, put it on a store or a website,
+give a copy to a friend), two things are needed for the engine part.
 
-**A Combined Work** is "a Game linked with the Engine, statically or
-dynamically, or loaded by it". The folder you ship, with the player and your
-module, is one.
+**Ship the licence texts.** The game must come with the GPL, the linking
+exception and the notices of the libraries inside the engine. **Build
+Game** copies all of them into the game's `licenses/` folder, so if you
+ship that folder as it is, this is done. See
+[Credits and attribution](ship/credits) for what's in it.
 
-## The permission and its two conditions
+**Let players get the engine's source.** The engine in your game is GPL
+software, so the people who get your game must be able to get the source
+of that engine version. Only the engine's source: never your game's.
 
-Section 2 of the exception lets you convey a Combined Work "under terms of
-your choice", provided that:
+- If you use Klytotech as released, its source is public. Say which
+  version you used (**Help > About Klytotech** shows it) and where its
+  source is, for example on your game's download page or in your
+  `CREDITS.md`, next to the game: "Made with Klytotech 0.1.0. Klytotech is
+  free software under the GPL; its source is at https://klytotech.dev".
+  Keep pointing at that exact version, not just the project's front page,
+  for as long as you offer the game.
+- If you changed the engine itself (its C source, its build), publish
+  your changed version's source the same way, under the GPL. Your game
+  stays yours.
 
-1. **(a)** your Game's code and content may be under any license, and you
-   don't have to provide their source; and
-2. **(b)** the Engine part stays under the GPLv3. When you convey the Engine
-   as object code (an executable), you must make its Corresponding Source
-   available as GPLv3 section 6 requires, "including any modifications you
-   made to the Engine."
+## Things the exception doesn't cover
 
-Two exclusions follow. The permission does not cover "works that copy or
-adapt Engine source code outside the Public Interface", which fall under the
-GPL alone. And "Tools built on the Engine, such as editors or editor
-extensions, are not Games unless they are distributed solely as part of a
-Game."
+**Copying engine code into your game.** Copying or adapting the engine's
+own source (anything outside the public headers) into your scripts makes
+that code GPL, and your scripts with it. Write your own code against the
+API instead, or ask for what you need to be added to the API.
 
-## What "make the source available" means
+**Editor tools sold on their own.** An editor extension is a tool, not a
+game. If you sell or give it away separately from a game, it falls under
+the plain GPL: its users get its source. One that you only ship inside
+your game counts as part of the game.
 
-When you hand someone `klyto-player` (or your own launcher, which contains
-the engine), GPLv3 section 6 applies to the engine part. In short, you must
-do two things:
+**Removing the exception.** If you modify the engine, you may keep the
+exception in your version or remove it. Without it, games combined with
+your version fall under the plain GPL. Keep it if you want your games to
+stay closed.
 
-- **Give the license.** Include `LICENSE` (the GPL's text) and
-  `LINKING-EXCEPTION` with the game. A `licenses/` folder in the package
-  works (see [Package your game](ship/package)).
-- **Give access to the engine's Corresponding Source**, meaning the source of
-  the exact engine you built, with your changes and the scripts to build it
-  (`build.zig`, `build.zig.zon`, `build_deps.zig` and the rest of the
-  repository). Section 6 offers several ways. The common ones for a
-  downloadable game are to put the source archive next to the download, or
-  to offer it from a server, with clear directions next to the game, for as
-  long as you offer the game. A `SOURCE.txt` in the package that names the
-  place and the commit is a good habit.
+## Common cases
 
-Your game module's source, your assets and your project files are not part
-of this. Condition (a) covers them.
+**A commercial, closed-source game made in the editor.** Fine. Build it
+with **Build Game**, ship the `licenses/` folder that comes with it, and
+say which Klytotech version you used and where its source is.
 
-:::note
-**Pin the commit.** "The exact engine you built" means a specific commit of
-the engine, plus your changes if you made any. Write down the commit you
-built the player from (`git rev-parse HEAD`) when you package. Pointing at
-the upstream repository's front page isn't enough once the engine moves on.
-:::
+**A game that started from the example project.** Your changes and
+additions are yours. The example's architecture kit (its walls, floors,
+doors, lamps and paintings) is part of Klytotech and shares its licence
+and exception: ship it in your game the way you ship the engine (the kit
+itself stays under the GPL, and its source is Klytotech's). The furniture
+packs are CC0. Keep the example's `CREDITS.md` entries for what you
+kept.
 
-## Cases
+**Starter content.** The packs **File > Add Starter Content...** copies
+into your project are free to use in your games under any licence; adding
+one writes its credit into your project's `CREDITS.md`, which ships with
+the game.
 
-### A closed-source commercial game
+**A game on an engine you modified.** Your game is still yours. Your
+engine changes are GPL: publish their source alongside the game, as
+above.
 
-You make a game with the example project's layout: worlds, zones, a tileset,
-a `src/my_game/` module and your own art. You build `klyto-player` from an
-unmodified engine checkout and sell the game on a store.
-
-- **Your module** includes only `kly/*.h` and exports `kly_module_load` and
-  `kly_module_unload`, so it is a Game. You can keep its source closed and
-  sell it under your own EULA.
-- **Your content**, meaning the `.kworld`, `.kzone`, `.ktiles`, `.kui`,
-  `.kchar` and `.kgraph` files, textures, models and audio, is yours. The
-  editor made some of it, but that doesn't make it part of the Engine.
-- **The player** is the Engine in object code. Include `LICENSE` and
-  `LINKING-EXCEPTION`, and give access to the source of the commit you
-  built.
-- **Charging money** is fine. The GPL doesn't forbid selling, and the
-  exception lets the whole package be under your terms, apart from the
-  engine part, which stays under the GPL.
-
-If you ship route A from [Package your game](ship/package), you also ship
-Zig and the engine headers. The headers are part of the Engine, and their
-source is the source. Zig has its own license (MIT): see
-[Credits and attribution](ship/credits).
-
-### A game on a modified engine
-
-You change the engine: you fix a bug in `engine/render/`, add a function to
-`include/kly/runtime.h`, or add your own launcher to the `apps` list in
-`build.zig` as route B of [Package your game](ship/package) does.
-
-- **Your changes are the Engine.** They stay under the GPL. When you ship
-  the game, the Corresponding Source you offer must include them. This
-  covers a one-line change to `build.zig` too.
-- **Your game is still a Game** as long as it uses the engine only through
-  the headers under `include/`. The exception defines the Engine as
-  including "versions you have modified", and the Public Interface as the
-  declarations in the Engine's public headers. Read literally, a
-  declaration you add to `include/kly/` is part of your version's Public
-  Interface. The texts are the authority here; if your game depends on such
-  an addition, check the wording yourself.
-- **Section 3** says you may extend the exception to your modified version,
-  but you don't have to. If you delete the exception from your version,
-  your version is plain GPL, and so is any game combined with it. Keep the
-  exception if you want your own game to stay closed.
-- **The launcher's `main.c`** from route B includes `kly/*.h` and calls
-  `kly_runtime_create`, `kly_platform_create` and so on. It uses only the
-  Public Interface, so it can be yours. Writing it yourself is what keeps it
-  out of the GPL; see the next case.
-
-### Code copied from the engine
-
-You need something the engine does internally, so you copy a function from
-`engine/runtime/runtime_cli.c` into your module, or adapt a shader from
-`shaders/`.
-
-- That code is Engine source "outside the Public Interface". The exception
-  says such works "are covered by the GPLv3 alone". Your module would then
-  not be a Game, and its source would have to be released under the GPL
-  when you ship.
-- Write it yourself against the headers instead, or ask for the function
-  to be added to the public API.
-
-### An editor extension sold separately
-
-You write an editor extension, a shared library like
-`apps/editor/extensions/` loaded through `kly/editor_ext.h`, and sell it on
-its own to other Klytotech users.
-
-- The exception says tools "such as editors or editor extensions, are not
-  Games unless they are distributed solely as part of a Game." Sold on its
-  own, your extension is not covered by the exception. The plain GPL is what
-  applies to it together with the editor.
-- In practice, that means licensing the extension under GPL terms and giving
-  its source to the people you sell it to. Selling GPL software is allowed;
-  keeping its source closed is not.
-- If the extension only exists inside one game's project and you ship it
-  only as part of that game, the exception's wording ("distributed solely
-  as part of a Game") covers it like the rest of the game.
-
-### A zone generator
-
-You write a zone generator in your project's `src/`, gameplay code that
-`kly/zonegen.h` calls to fill zones (see
-[Write a zone generator](worlds/generators)).
-
-- Zone generators are named in the exception's definition of a Game: "a
-  game, a game module, a zone generator or other gameplay code". If it uses
-  only the public headers, it is yours to license however you like, closed
-  included.
-- The zones it generates are content and are yours too.
-- The editor runs generators to preview them. That doesn't change what the
-  generator is, because you ship it as part of your game.
-
-### An upscaler built on a vendor SDK
-
-The engine's own upscalers are the spatial and temporal ones in
-`engine/render/`. `include/kly/render.h` notes that vendor SDKs "can't ship
-in this GPL engine", and that a game can supply one as a plugin
-(`kly_renderer_set_upscaler_plugin`, selected with `render.aa.upscaler =
-plugin`) "built on a vendor SDK it ships itself under that SDK's terms."
-Your plugin uses the public header, so it is Game code. The vendor SDK comes
-under its own license, which you also have to follow.
-
-### Using the example project as a starting point
-
-`examples/jac/CREDITS.md` says the example's architecture kit (walls,
-floors, doors, the crate, lamps, paintings and their textures under
-`assets/kit/`) "is made by its generator, `gen_jac.c`, and shares
-Klytotech's license". If you ship those files as they are, treat them as
-GPL-licensed. The furniture packs it can fetch are CC0, and the example's
-credits ask you to keep crediting them (see
-[Credits and attribution](ship/credits)). Replace the kit with your own art
-if you want everything in the game under your terms.
-
-## Questions the text doesn't settle
-
-These are open as far as the two files go. Check with the project before you
-rely on an answer.
-
-- **Code from this manual.** The manual's C examples live in the repository
-  (`docs/manual/snippets/`), and the exception defines the Engine as "the
-  source code in this repository". The text doesn't say whether copying an
-  example into your module counts as copying Engine source. The examples
-  only call the Public Interface. The safe course is to write your own code
-  from what they show.
-- **Generated engine data.** The character base files (`humanoid.kcbase`,
-  generated by `klyto-charbase`) and the shader-graph SPIR-V in your
-  project's `shaders/compiled/` are made by engine code from engine and
-  project inputs. The exception treats content as yours "whatever tools made
-  it". The base, though, comes from the engine's own generator rather than
-  from your project.
+**An upscaler built on a vendor's SDK.** Vendor SDKs can't be part of the
+GPL engine, but a game can bring one as a plugin under the SDK's own
+terms. The plugin is part of your game; follow the SDK's licence too.
 
 ## Next
 
-- [Package your game](ship/package): where `LICENSE`, `LINKING-EXCEPTION`
-  and `SOURCE.txt` go.
-- [Credits and attribution](ship/credits): the third-party libraries and
-  content inside the engine, and their notices.
-- [Editor extensions](gameplay/extensions): what an extension is.
-- [Write a zone generator](worlds/generators).
+- [Package your game](ship/package): building the game folder.
+- [Credits and attribution](ship/credits): what's in `licenses/`, and
+  crediting what you add.
