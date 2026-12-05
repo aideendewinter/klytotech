@@ -410,6 +410,10 @@ typedef struct KlyRuntimeDesc {
     bool ui;
     const struct KlyRuntimeFont *fonts; /* faces for the text backend (copied) */
     uint32_t font_count;
+    /* The project's default settings as text, read instead of its
+     * KLY_SETTINGS_DEFAULT_FILE (the editor's unsaved ones in Play); NULL =
+     * the file, "" = none. */
+    const char *settings_default_text;
 } KlyRuntimeDesc;
 
 /* NULL (logged) if the project can't be loaded. */

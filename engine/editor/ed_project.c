@@ -443,6 +443,7 @@ static void begin_project(KlyEditor *ed, const char *root) {
     ed_recents_touch(ed, kly_project_name(ed->project), root);
     ed->modules = ed_modules_create(ed); /* built in the background; zones keep their data meanwhile */
     ed_input_open(ed); /* before the ledger: input.kdl is one of the editor's files */
+    ed_player_settings_open(ed); /* settings.default, likewise */
     ed_files_open(ed); /* the baseline zones are loaded against (ed_files.c) */
     KlyZoneKey start = kly_project_start_zone(ed->project);
     KlyWorld *w = NULL;
@@ -615,6 +616,7 @@ void kly_editor_close_project(KlyEditor *ed) {
     ed_tileset_free(ed);
     ed_settings_free(ed); /* after the undo history (deleted worlds' commands) */
     ed_input_close(ed);
+    ed_player_settings_close(ed);
     ed_material_close(ed);
     ed_ui_close(ed);
     ed_gpu_set_assets(ed->gpu, NULL, 0); /* the renderer's zones go before the database */

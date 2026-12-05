@@ -28,6 +28,7 @@
 #include "kly/rhi.h"
 #include "kly/runtime.h"
 #include "kly/serial.h"
+#include "kly/settings.h"
 #include "kly/terrain.h"
 #include "kly/thread.h"
 #include "kly/world.h"
@@ -163,11 +164,19 @@ static bool start_runtime(Child *c, KlyStr text) {
     c->replaying = rep != NULL;
     char include_dir[700] = { 0 };
     snprintf(include_dir, sizeof include_dir, "%s", h ? kly_kdl_as_str(kly_kdl_get_prop(h, "engine_include"), "") : "");
+    /* the player's settings: the editor's per-project file (an older
+     * snapshot without one plays with none, as before) */
+    char settings[700] = { 0 };
+    snprintf(settings, sizeof settings, "%s", h ? kly_kdl_as_str(kly_kdl_get_prop(h, "settings"), "") : "");
+    /* and the game's defaults as the editor holds them (unsaved edits play) */
+    const KlyKdlNode *sd = kly_kdl_child(&doc.root, "settings_default");
+    const char *defaults = sd ? kly_kdl_as_str(kly_kdl_get_arg(sd, 0), NULL) : NULL;
     atomic_store(&c->sh->stage, ED_STAGE_RUNTIME);
     uint64_t t0 = kly_time_ns(); // determinism: startup timing for the log (presentation only)
-    c->rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = c->root, .renderer = true, .settings_path = "",
+    c->rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = c->root, .renderer = true, .settings_path = settings,
                                                   .build_modules = true, .hot_reload = true, .ui = true,
-                                                  .engine_include = include_dir[0] ? include_dir : NULL });
+                                                  .engine_include = include_dir[0] ? include_dir : NULL,
+                                                  .settings_default_text = defaults });
     if (!c->rt) {
         kly_log_error("play: cannot start the runtime on %s", c->root);
         kly_kdl_free(&doc);
@@ -297,13 +306,19 @@ static void answer_read(Child *c, const uint8_t *buf) {
     const char *comp = (const char *)buf + 8;
     bool terrain = strncmp(comp, "@terrain ", 9) == 0, ui = strcmp(comp, "@ui") == 0;
     bool env = strncmp(comp, "@environment ", 13) == 0;
-    terrain |= env; /* not an entity's either */
+    bool settings = strcmp(comp, "@settings") == 0;
+    terrain |= env | settings; /* not an entity's either */
     KlyEntity e = terrain || ui ? 0 : kly_entity_by_guid(c->ecs, guid);
     KlyId id = terrain || ui ? 0 : kly_component_lookup(c->ecs, comp);
     const void *v = e && id ? kly_get_id(c->ecs, e, id) : NULL;
     KlyStrBuf text = { 0 };
     KlyEnvironmentDesc ed;
-    if (env) {
+    if (settings) {
+        /* the player's settings as the game holds them (settings.user's text) */
+        KlySettings *st = kly_runtime_settings(c->rt);
+        if (st) kly_settings_write_kdl(st, &text);
+        else kly_sb_append_c(&text, "(missing)");
+    } else if (env) {
         if (kly_runtime_world_environment(c->rt, comp + 13, &ed)) {
             KlyKdlDoc doc;
             kly_kdl_init(&doc);
@@ -337,6 +352,8 @@ static void answer_read(Child *c, const uint8_t *buf) {
     kly_sb_free(&text);
 }
 
+static void apply_settings(Child *c, const char *fields);
+
 /* Field edits, between ticks (commands() runs before the tick): fields as
  * children ("pos 1.0 2.0 3.0", ED_MSG_WRITE) or a whole node with them as
  * properties and children (ED_MSG_WRITE_NODE). */
@@ -345,6 +362,10 @@ static void apply_write(Child *c, const uint8_t *buf, bool node) {
     memcpy(&guid, buf, 8);
     const char *comp = (const char *)buf + 8;
     const char *fields = comp + strlen(comp) + 1;
+    if (!node && strcmp(comp, "@settings") == 0) {
+        apply_settings(c, fields);
+        return;
+    }
     KlyEntity e = kly_entity_by_guid(c->ecs, guid);
     KlyId id = kly_component_lookup(c->ecs, comp);
     void *v = e && id ? kly_get_mut_id(c->ecs, e, id) : NULL;
@@ -363,6 +384,31 @@ static void apply_write(Child *c, const uint8_t *buf, bool node) {
     kly_kdl_free(&doc);
     kly_sb_free(&text);
 }
+
+/* Player settings changed from the editor ("@settings", ED_MSG_WRITE: one
+ * `key value` line each, as settings.user writes them), as the options
+ * screen would; the runtime saves them at the next frame boundary. */
+static void apply_settings(Child *c, const char *fields) {
+    KlySettings *st = kly_runtime_settings(c->rt);
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    if (st && kly_kdl_parse(&doc, kly_str(fields))) {
+        kly_kdl_foreach_child(&doc.root, n) {
+            const KlyKdlValue *v = kly_kdl_get_arg(n, 0);
+            int32_t i = kly_settings_find(st, n->name);
+            KlySettingInfo info;
+            bool ok = v && i >= 0 && kly_settings_info(st, (uint32_t)i, &info);
+            if (ok && info.type == KLY_SETTING_ENUM) ok = kly_setting_set_enum(st, n->name, kly_kdl_as_str(v, ""));
+            else if (ok && info.type == KLY_SETTING_BOOL) ok = kly_setting_set_bool(st, n->name, kly_kdl_as_bool(v, false));
+            else if (ok) ok = kly_setting_set(st, n->name, kly_kdl_as_float(v, 0));
+            if (!ok) kly_log_warn("play: setting %s not changed", n->name);
+        }
+    } else {
+        kly_log_warn("play: bad settings edit: %s", doc.error);
+    }
+    kly_kdl_free(&doc);
+}
+
 
 /* A world's environment edited in the editor (presentation only). */
 static void apply_environment(Child *c, const uint8_t *buf) {

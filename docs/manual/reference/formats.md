@@ -72,8 +72,8 @@ and `.klyto`; the first script you add creates `scripts/`.
 | `.kfx` | **Effects** panel |
 | `.kui`, `.kstyle`, `.kstrings` | **UI Layout** panel |
 | `scripts/*.c`, `scripts/*.h` | You, in the **Code** panel (**Add Component > New Script...**, **File > New Script...**) |
-| `settings.user` | The game's options screen, whenever a setting changes and when the game exits |
-| `settings.default` | You: a `settings.user` copied and renamed (see [Settings and performance](ship/performance#ship-your-own-defaults)) |
+| `settings.user` | The game's options screen, whenever a setting changes and when the game exits (Play in the editor: `.klyto/settings.user`) |
+| `settings.default` | **Project Settings > Default player settings** (see [Settings and performance](ship/performance#ship-your-own-defaults)) |
 | save files, recordings | The game (`klyto-player --save`, `--record`) |
 
 ## project.kproj {#kproj}
@@ -779,7 +779,8 @@ every value that differs from it, sorted by key. The game writes it
 whenever a setting changes (the options screen, a script) and when it
 exits. A game build keeps it in the player's config folder; `klyto-player`
 run on the project keeps it in the project folder (not committed). Play in
-the editor neither reads nor writes it.
+the editor keeps its own, `.klyto/settings.user`, read when a session
+starts and written like a game's.
 
 ```kdl
 settings version=1 preset="high"

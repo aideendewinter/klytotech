@@ -1548,7 +1548,14 @@ static void load_settings(KlyRuntime *rt) {
     kly_settings_set_caps(rt->settings, caps, KLY_ARRAY_COUNT(caps));
     /* the game's own defaults (settings.default, shipped with a build),
      * then the player's choices over them */
-    if (rt->project_path) {
+    if (rt->desc.settings_default_text) {
+        const char *text = rt->desc.settings_default_text;
+        KlyStrBuf warn = { 0 };
+        if (text[0] && !kly_settings_read_kdl(rt->settings, kly_str(text), &warn))
+            kly_log_warn("runtime: the default settings are not valid KDL");
+        if (warn.len) kly_log_warn("runtime: settings: %s", kly_sb_cstr(&warn));
+        kly_sb_free(&warn);
+    } else if (rt->project_path) {
         KlyStrBuf def = { 0 };
         kly_path_join(&def, rt->project_path, KLY_SETTINGS_DEFAULT_FILE);
         if (kly_fs_exists(kly_sb_cstr(&def))) {
@@ -1719,6 +1726,7 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
                                                      .world_seed = seed, .synchronous = rt->desc.agents_synchronous });
     kly_agents_attach_save(rt->agents, rt->save);
     load_settings(rt);
+    rt->desc.settings_default_text = NULL; /* borrowed: read once, above */
     load_input(rt);
     rt->physics = kly_physics_create(&(KlyPhysicsDesc){ .jobs = rt->jobs });
     if (!rt->physics) {

@@ -140,6 +140,9 @@ static void snapshot(KlyEditor *ed, const char *include, KlyStrBuf *out, KlyStrB
     kly_kdl_prop(&doc, h, "root", kly_kdl_str(&doc, ed->root));
     kly_kdl_prop(&doc, h, "world", kly_kdl_str(&doc, kly_world_key(ed->zones.world)));
     kly_kdl_prop(&doc, h, "engine_include", kly_kdl_str(&doc, include));
+    char settings[700];
+    ed_play_settings_path(ed, settings, sizeof settings);
+    kly_kdl_prop(&doc, h, "settings", kly_kdl_str(&doc, settings));
     if (ed->play && ed->play->record != KLY_PLAY_RECORD_NONE) {
         char rec[700];
         ed_play_recording_path(ed, rec, sizeof rec);
@@ -176,6 +179,10 @@ static void snapshot(KlyEditor *ed, const char *include, KlyStrBuf *out, KlyStrB
         kly_kdl_arg(&doc, n, kly_kdl_str(&doc, kly_world_key(w)));
         kly_kdl_arg(&doc, n, kly_kdl_str(&doc, kly_sb_cstr(&t)));
     }
+    /* the default player settings as the editor holds them (unsaved too) */
+    kly_sb_clear(&t);
+    ed_player_settings_text(ed, &t);
+    kly_kdl_arg(&doc, kly_kdl_add(&doc, &doc.root, "settings_default"), kly_kdl_str(&doc, kly_sb_cstr(&t)));
     kly_sb_clear(&t);
     kly_project_write_links(ed->project, &t);
     kly_kdl_arg(&doc, kly_kdl_add(&doc, &doc.root, "klinks"), kly_kdl_str(&doc, kly_sb_cstr(&t)));
@@ -352,6 +359,13 @@ bool ed_play_start_at(KlyEditor *ed, KlyZoneKey zone) {
 
 void ed_play_recording_path(const KlyEditor *ed, char *out, size_t cap) {
     snprintf(out, cap, "%s/.klyto/replays/last.krec", ed->root);
+}
+
+/* The player's settings in Play: the project's own settings.user beside
+ * the editor's state (never shipped, ignored by version control), read and
+ * written by the child like a game's. */
+void ed_play_settings_path(const KlyEditor *ed, char *out, size_t cap) {
+    snprintf(out, cap, "%s/.klyto/settings.user", ed->root);
 }
 
 static bool start_with(KlyEditor *ed, KlyPlayRecordMode mode) {

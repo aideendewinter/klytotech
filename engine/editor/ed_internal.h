@@ -73,6 +73,7 @@ typedef struct EdChar EdChar;
 typedef struct EdShader EdShader;
 typedef struct EdSettings EdSettings;
 typedef struct EdInput EdInput;
+typedef struct EdPlayerSettings EdPlayerSettings;
 typedef struct EdMaterial EdMaterial;
 typedef struct EdUi EdUi;
 typedef struct EdCode EdCode;
@@ -944,6 +945,8 @@ bool ed_open_project_file(KlyEditor *ed, const char *project_rel);
 void ed_new_source_draw(KlyEditor *ed);
 /* <project>/.klyto/replays/last.krec: Record's file, Replay's input. */
 void ed_play_recording_path(const KlyEditor *ed, char *out, size_t cap);
+/* The player's settings Play reads and writes (<project>/.klyto/settings.user). */
+void ed_play_settings_path(const KlyEditor *ed, char *out, size_t cap);
 
 /* ---- console ---- */
 
@@ -1019,6 +1022,7 @@ struct KlyEditor {
     EdShader *shader;               /* Shader Graph panel (ed_shader.c) */
     EdSettings *settings;           /* Project / World Settings, Environment (ed_settings.c) */
     EdInput *input;                 /* Input Map panel, input.kdl (ed_input.c) */
+    EdPlayerSettings *player_settings; /* Default player settings, settings.default (ed_player_settings.c) */
     EdMaterial *material;           /* Material panel, the open .kmat (ed_material.c) */
     EdUi *ui;                       /* UI Layout panel, .kui / .kstyle (ed_ui.c) */
     KlyGraphRegistry *graphs;
@@ -1216,6 +1220,15 @@ bool ed_input_capture_event(KlyEditor *ed, const KlyEvent *ev);
 void ed_input_panel(KlyEditor *ed, void *user);
 /* The default map new projects get (the walkthrough's actions). */
 const char *ed_input_default_text(void);
+
+/* Default player settings (ed_player_settings.c): settings.default as the
+ * editor holds it. */
+void ed_player_settings_open(KlyEditor *ed);
+void ed_player_settings_close(KlyEditor *ed);
+/* The editor's settings.default (false: the project has none). */
+bool ed_player_settings_text(KlyEditor *ed, KlyStrBuf *out);
+/* Project Settings' "Default player settings" section. */
+void ed_player_settings_section(KlyEditor *ed);
 
 /* Character documents (ed_char.c): a .kchar asset edited in the Character
  * panel, saved with the documents. */

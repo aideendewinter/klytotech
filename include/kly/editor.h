@@ -643,6 +643,21 @@ bool kly_editor_input_remove_binding(KlyEditor *ed, uint32_t action, uint32_t i)
 bool kly_editor_input_capture(KlyEditor *ed, uint32_t action, uint32_t i);
 bool kly_editor_input_capturing(const KlyEditor *ed);
 
+/* ---- default player settings (Project Settings) ------------------------------------------
+ * The project's settings.default (kly/runtime.h, KLY_SETTINGS_DEFAULT_FILE):
+ * the preset and values a game starts its players on, held in a settings
+ * registry of the editor's (every capability granted), one undo step per
+ * call, written on save. A project without the file gets one at its first
+ * change. Play starts from them (unsaved ones too); a change drops the
+ * options an earlier Play kept. */
+struct KlySettings;
+/* Read only: change them through the calls below. */
+struct KlySettings *kly_editor_default_settings(KlyEditor *ed);
+/* value as text: a number, "true"/"false", or an option's name. */
+bool kly_editor_set_default_setting(KlyEditor *ed, const char *key, const char *value);
+bool kly_editor_set_default_preset(KlyEditor *ed, const char *preset); /* "low" ... "ultra", "custom" */
+bool kly_editor_reset_default_settings(KlyEditor *ed);
+
 /* ---- commands --------------------------------------------------------------------- */
 
 /* Runs a registered command by name ("edit.undo", "file.save",
