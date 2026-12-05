@@ -232,9 +232,10 @@ KLY_TEST(example_renders_offscreen) {
     /* the far wall (in shade) in the middle, the wooden floor below */
     KLY_EXPECT(c[0] > 10 && c[0] >= c[2]);
     const uint8_t *f = &px[((H - 4) * W + W / 2) * 4];
-    /* (the sky's blue ambient softens the wood's warmth) */
-    if (!(f[0] > 45 && f[0] > f[2] + 10)) fprintf(stderr, "    floor %u %u %u, wall %u %u %u\n", f[0], f[1], f[2], c[0], c[1], c[2]);
-    KLY_EXPECT(f[0] > 45 && f[0] > f[2] + 10);
+    /* (the sky's blue ambient softens the wood's warmth; at the world's
+     * plain exposure of 1 it is a ratio, not a margin) */
+    if (!(f[0] > 45 && f[0] * 20 > f[2] * 23)) fprintf(stderr, "    floor %u %u %u, wall %u %u %u\n", f[0], f[1], f[2], c[0], c[1], c[2]);
+    KLY_EXPECT(f[0] > 45 && f[0] * 20 > f[2] * 23);
     kly_free(px);
     KLY_EXPECT(st.hlod_baked > 0); /* far zones baked in the background */
     kly_runtime_destroy(rt);
