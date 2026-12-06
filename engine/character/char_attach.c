@@ -61,17 +61,18 @@ static void grid_cell_of(const TriGrid *g, KlyVec3 p, int *x, int *y, int *z) {
     *z = (int)floorf((p.z - g->lo.z) / g->cell);
 }
 
-/* A quad abcd as triangles abc and acd. */
-static void grid_add(TriGrid *g, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+/* Quad abcd as triangles abc and acd, written as the grid's quad q (its
+ * arrays sized for it). */
+static void grid_put(TriGrid *g, uint32_t q, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
     uint32_t ids[6] = { a, b, c, a, c, d };
-    for (int k = 0; k < 6; ++k) kly_vec_push(&g->tri, ids[k]);
+    memcpy(&g->tri.data[6 * q], ids, sizeof ids);
     KlyVec3 lo = kly_v3_min(kly_v3_min(g->p[a], g->p[b]), kly_v3_min(g->p[c], g->p[d]));
     KlyVec3 hi = kly_v3_max(kly_v3_max(g->p[a], g->p[b]), kly_v3_max(g->p[c], g->p[d]));
     {
         KlyVec3 m = kly_v3_scale(kly_v3_add(lo, hi), 0.5f);
         float r2 = fmaxf(fmaxf(kly_v3_len2(kly_v3_sub(m, g->p[a])), kly_v3_len2(kly_v3_sub(m, g->p[b]))),
                          fmaxf(kly_v3_len2(kly_v3_sub(m, g->p[c])), kly_v3_len2(kly_v3_sub(m, g->p[d]))));
-        kly_vec_push(&g->sphere, kly_v4(m.x, m.y, m.z, sqrtf(r2) * 1.0001f + 1e-6f));
+        g->sphere.data[q] = kly_v4(m.x, m.y, m.z, sqrtf(r2) * 1.0001f + 1e-6f);
     }
     int x0, y0, z0, x1, y1, z1;
     grid_cell_of(g, lo, &x0, &y0, &z0);
@@ -79,7 +80,15 @@ static void grid_add(TriGrid *g, uint32_t a, uint32_t b, uint32_t c, uint32_t d)
     x0 = KLY_MAX(x0, 0), y0 = KLY_MAX(y0, 0), z0 = KLY_MAX(z0, 0);
     x1 = KLY_MIN(x1, g->nx - 1), y1 = KLY_MIN(y1, g->ny - 1), z1 = KLY_MIN(z1, g->nz - 1);
     int32_t sp[6] = { x0, y0, z0, x1, y1, z1 };
-    for (int k = 0; k < 6; ++k) kly_vec_push(&g->span, sp[k]);
+    memcpy(&g->span.data[6 * q], sp, sizeof sp);
+}
+/* A quad abcd as triangles abc and acd. */
+static void grid_add(TriGrid *g, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+    uint32_t q = g->sphere.len;
+    kly_vec_resize(&g->tri, 6 * (q + 1));
+    kly_vec_resize(&g->sphere, q + 1);
+    kly_vec_resize(&g->span, 6 * (q + 1));
+    grid_put(g, q, a, b, c, d);
 }
 
 /* The cell table from the added quads (counting sort). */
@@ -132,6 +141,107 @@ static void grid_build(TriGrid *g, const CharBase *b, const KlyVec3 *p, uint32_t
         grid_add(g, q[0], q[1], q[2], q[3]);
     }
     grid_finish(g);
+}
+
+/* A grid of the mesh's faces `faces` (n, ascending) over bounds, on the
+ * job system's workers when there is one: the quads filled by ranges, the
+ * cell table counted by GRID_PARTS fixed ranges of quads and filled with
+ * each cell's quads in quad order (each range's after the ranges before
+ * it): the same table as grid_add one quad after another, then
+ * grid_finish. */
+#define GRID_PARTS 8
+typedef struct GridJob {
+    TriGrid *g;
+    const CharBase *b;
+    const uint32_t *faces;
+    uint32_t n, cells;
+    uint32_t *cnt; /* GRID_PARTS x cells: counts, then each part's next slot */
+    uint32_t sum[GRID_PARTS + 1];
+} GridJob;
+static uint32_t grid_part_lo(const GridJob *j, uint32_t k) { return (uint32_t)((uint64_t)j->n * k / GRID_PARTS); }
+static void grid_job_count(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    GridJob *j = ctx;
+    KLY_UNUSED(chunk);
+    TriGrid *g = j->g;
+    for (uint32_t k = begin; k < end; ++k) {
+        uint32_t *cnt = j->cnt + (size_t)k * j->cells;
+        for (uint32_t i = grid_part_lo(j, k); i < grid_part_lo(j, k + 1); ++i) {
+            const uint32_t *q = &j->b->quads[4 * j->faces[i]];
+            grid_put(g, i, q[0], q[1], q[2], q[3]);
+            const int32_t *sp = &g->span.data[6 * i];
+            for (int z = sp[2]; z <= sp[5]; ++z)
+                for (int y = sp[1]; y <= sp[4]; ++y)
+                    for (int x = sp[0]; x <= sp[3]; ++x) cnt[cell_index(g, x, y, z)]++;
+        }
+    }
+}
+/* cells by GRID_PARTS ranges: their totals, then (after the ranges'
+ * prefix) each cell's start and each part's first slot in it */
+static uint32_t grid_cell_lo(const GridJob *j, uint32_t r) { return (uint32_t)((uint64_t)j->cells * r / GRID_PARTS); }
+static void grid_job_sum(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    GridJob *j = ctx;
+    KLY_UNUSED(chunk);
+    for (uint32_t r = begin; r < end; ++r) {
+        uint32_t s = 0;
+        for (uint32_t c = grid_cell_lo(j, r); c < grid_cell_lo(j, r + 1); ++c)
+            for (uint32_t k = 0; k < GRID_PARTS; ++k) s += j->cnt[(size_t)k * j->cells + c];
+        j->sum[r + 1] = s;
+    }
+}
+static void grid_job_offsets(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    GridJob *j = ctx;
+    KLY_UNUSED(chunk);
+    for (uint32_t r = begin; r < end; ++r) {
+        uint32_t at = j->sum[r];
+        for (uint32_t c = grid_cell_lo(j, r); c < grid_cell_lo(j, r + 1); ++c) {
+            j->g->cell_start[c] = at;
+            for (uint32_t k = 0; k < GRID_PARTS; ++k) {
+                uint32_t *e = &j->cnt[(size_t)k * j->cells + c], n = *e;
+                *e = at, at += n;
+            }
+        }
+    }
+}
+static void grid_job_fill(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    GridJob *j = ctx;
+    KLY_UNUSED(chunk);
+    TriGrid *g = j->g;
+    for (uint32_t k = begin; k < end; ++k) {
+        uint32_t *next = j->cnt + (size_t)k * j->cells;
+        for (uint32_t i = grid_part_lo(j, k); i < grid_part_lo(j, k + 1); ++i) {
+            const int32_t *sp = &g->span.data[6 * i];
+            for (int z = sp[2]; z <= sp[5]; ++z)
+                for (int y = sp[1]; y <= sp[4]; ++y)
+                    for (int x = sp[0]; x <= sp[3]; ++x) g->cell_tri[next[cell_index(g, x, y, z)]++] = i;
+        }
+    }
+}
+static void grid_build_faces(TriGrid *g, const CharBase *b, const KlyVec3 *p, KlyAabb bounds, float cell, const uint32_t *faces, uint32_t n,
+                             KlyJobSystem *jobs) {
+    grid_init(g, p, bounds, cell);
+    kly_vec_resize(&g->tri, 6 * n);
+    kly_vec_resize(&g->sphere, n);
+    kly_vec_resize(&g->span, 6 * n);
+    GridJob j = { g, b, faces, n, (uint32_t)((size_t)g->nx * g->ny * g->nz), NULL, { 0 } };
+    j.cnt = kly_calloc((size_t)GRID_PARTS * j.cells + 1, sizeof(uint32_t));
+    kly_job_parallel_for(jobs, GRID_PARTS, 1, grid_job_count, &j);
+    kly_job_parallel_for(jobs, GRID_PARTS, 1, grid_job_sum, &j);
+    for (uint32_t r = 0; r < GRID_PARTS; ++r) j.sum[r + 1] += j.sum[r];
+    g->cell_start = kly_alloc(sizeof(uint32_t) * ((size_t)j.cells + 1));
+    g->cell_start[j.cells] = j.sum[GRID_PARTS];
+    g->cell_tri = kly_alloc(sizeof(uint32_t) * ((size_t)j.sum[GRID_PARTS] + 1));
+    kly_job_parallel_for(jobs, GRID_PARTS, 1, grid_job_offsets, &j);
+    kly_job_parallel_for(jobs, GRID_PARTS, 1, grid_job_fill, &j);
+    kly_free(j.cnt);
+    g->stamp = kly_calloc(n ? n : 1, sizeof(uint32_t));
+    g->query = 0;
+}
+/* The mesh's faces a full push grid holds. */
+static uint32_t push_faces(const CharBase *b, const uint8_t *removed, uint32_t *faces) {
+    uint32_t n = 0;
+    for (uint32_t f = 0; f < b->nf; ++f)
+        if (!(removed && removed[f]) && !(b->ftag[f].flags & FL_ANALYTIC)) faces[n++] = f;
+    return n;
 }
 
 static void grid_free(TriGrid *g) {
@@ -754,18 +864,20 @@ void attach_push_out(CharPartVec *parts, const CharPose *ps, const uint8_t *face
              * between equally near triangles break as in the full grid) */
             uint8_t *in = kly_alloc(b->nv ? b->nv : 1);
             for (uint32_t v = 0; v < b->nv; ++v) in[v] = (uint8_t)dirty_has(&region, ps->p[v]);
-            grid_init(&pg.part, ps->p, bb, PUSH_GRID_CELL);
+            uint32_t *fl = kly_alloc(sizeof(uint32_t) * (b->nf ? b->nf : 1)), nfl = 0;
             for (uint32_t f = 0; f < b->nf; ++f) {
                 if ((face_removed && face_removed[f]) || (b->ftag[f].flags & FL_ANALYTIC)) continue;
                 const uint32_t *qd = &b->quads[4 * f];
-                if (!(in[qd[0]] | in[qd[1]] | in[qd[2]] | in[qd[3]])) continue;
-                grid_add(&pg.part, qd[0], qd[1], qd[2], qd[3]);
+                if (in[qd[0]] | in[qd[1]] | in[qd[2]] | in[qd[3]]) fl[nfl++] = f;
             }
-            grid_finish(&pg.part);
+            grid_build_faces(&pg.part, b, ps->p, bb, PUSH_GRID_CELL, fl, nfl, jobs);
             pg.have_part = true;
+            kly_free(fl);
             kly_free(in);
         } else {
-            grid_build(&pg.full, b, ps->p, 0xffffffffu, face_removed, PUSH_GRID_CELL);
+            uint32_t *fl = kly_alloc(sizeof(uint32_t) * (b->nf ? b->nf : 1));
+            grid_build_faces(&pg.full, b, ps->p, bb, PUSH_GRID_CELL, fl, push_faces(b, face_removed, fl), jobs);
+            kly_free(fl);
             pg.have_full = true;
         }
     }
@@ -792,7 +904,11 @@ void attach_push_out(CharPartVec *parts, const CharPose *ps, const uint8_t *face
     uint32_t ndef = 0;
     for (uint32_t k = 0; k < ntodo; ++k) ndef += defer[k];
     if (ndef) {
-        if (!pg.have_full) grid_build(&pg.full, b, ps->p, 0xffffffffu, face_removed, PUSH_GRID_CELL);
+        if (!pg.have_full) {
+            uint32_t *fl = kly_alloc(sizeof(uint32_t) * (b->nf ? b->nf : 1));
+            grid_build_faces(&pg.full, b, ps->p, bb, PUSH_GRID_CELL, fl, push_faces(b, face_removed, fl), jobs);
+            kly_free(fl);
+        }
         pg.have_full = true;
         uint32_t *dk = kly_alloc(sizeof(uint32_t) * ndef);
         uint32_t *dp = kly_alloc(sizeof(uint32_t) * ndef), *di = kly_alloc(sizeof(uint32_t) * ndef);
