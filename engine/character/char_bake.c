@@ -986,14 +986,15 @@ static void rigid_gen_add(KlyCharBaker *bk, const CharPose *ps, int kind, int li
 }
 
 /* Whether target t (its support marked in in_s) moves anything generator
- * g places its parts from: the landmarks and eyeball radius it reads, or
+ * g places its parts from: the landmarks, joints and eyeball radius it reads, or
  * (a limb cap) the body vertices. */
 static bool rigid_gen_reads(const RigidGen *g, const CharTarget *t, const uint8_t *in_s, const CharBase *b) {
 #define LM_(l) (t->dl[l].x != 0 || t->dl[l].y != 0 || t->dl[l].z != 0)
+#define JM_(j) (t->dj[j].x != 0 || t->dj[j].y != 0 || t->dj[j].z != 0)
     switch (g->kind) {
-    case RG_EYES: return t->deye != 0;
+    case RG_EYES: return t->deye != 0 || JM_(J_EYE_L) || JM_(J_EYE_R);
     case RG_MOUTH: return LM_(L_MOUTH) || LM_(L_MOUTH_L) || LM_(L_MOUTH_R);
-    case RG_GLASSES: return t->deye != 0 || LM_(L_NOSE_BRIDGE) || LM_(L_EAR_L) || LM_(L_EAR_R);
+    case RG_GLASSES: return t->deye != 0 || JM_(J_EYE_L) || JM_(J_EYE_R) || LM_(L_NOSE_BRIDGE) || LM_(L_EAR_L) || LM_(L_EAR_R);
     case RG_HEARING: return LM_(L_EAR_L) || LM_(L_EAR_R);
     case RG_GENITAL: return LM_(L_PUBIS);
     case RG_PROSTHESIS: return LM_(L_HEEL_L) || LM_(L_HEEL_R) || LM_(L_TOETIP_L) || LM_(L_TOETIP_R);
@@ -1007,6 +1008,7 @@ static bool rigid_gen_reads(const RigidGen *g, const CharTarget *t, const uint8_
     }
     default: return false;
     }
+#undef JM_
 #undef LM_
 }
 
@@ -2702,16 +2704,18 @@ static void live_rigid(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t, 
     const CharBase *b = bk->b;
     float S = bk->scale;
     CharPartVec tmp = { 0 };
-    KlyVec3 land[L_COUNT];
+    KlyVec3 land[L_COUNT], joint[J_COUNT];
     bool have_land = false;
     for (uint32_t gi = 0; gi < bk->nrgen; ++gi) {
         const RigidGen *g = &bk->rgen[gi];
         if (!rigid_gen_reads(g, t, ms->in_s, b)) continue;
         if (!have_land) {
+            /* the landmarks and joints it moves (the eyes sit on theirs) */
             for (int l = 0; l < L_COUNT; ++l) land[l] = kly_v3_add(bk->lw[l], kly_v3_scale(t->dl[l], S));
+            for (int j = 0; j < J_COUNT; ++j) joint[j] = kly_v3_add(bk->jw[j], kly_v3_scale(t->dj[j], S));
             have_land = true;
         }
-        CharPose ps = { b, bk->pw, bk->nw, bk->jw, land, (bk->eu + t->deye) * S, S };
+        CharPose ps = { b, bk->pw, bk->nw, joint, land, (bk->eu + t->deye) * S, S };
         for (uint32_t i = 0; i < tmp.len; ++i) part_free(&tmp.data[i]);
         kly_vec_clear(&tmp);
         rigid_gen_eval(b, g, &ps, ms->dw, ms->in_s, &tmp);
