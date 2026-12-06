@@ -201,9 +201,17 @@ typedef struct MhStage {
  * end, target path (without ".target") and factor. */
 uint32_t mh_slider_count(void);
 void mh_slider_row(uint32_t i, int *sp, int *side, const char **path, float *factor);
-/* The face variation sliders (face_pca.c): the face_pc_* parameters'
- * targets from the package's folded macro corners. */
+/* The face variation sliders (face_pca.c): midface_projection,
+ * face_breadth and feature_width's targets from the package's folded
+ * macro corners. */
 bool mh_face_pcs(const MhStage *s);
+/* Their count, slider i's parameter, and its orientation reference: for a
+ * rest point p of the body (metres) and the base's rest landmarks, the
+ * axis (0 x, 1 y, 2 z) whose mean over the reference region's skin the
+ * slider's +1 end moves positive, or -1 when p is outside the region. */
+uint32_t mh_face_pc_count(void);
+int mh_face_pc_param(uint32_t i);
+int mh_face_pc_ref(uint32_t i, const KlyVec3 *land, KlyVec3 p);
 /* The face units package (mh_face_units.c): its 52 targets as TK_EXPRESSION
  * targets named as char_expression_names, with the jaw's fit. dir: the
  * package root or its targets/faceunits folder. */

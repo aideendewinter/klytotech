@@ -11,8 +11,9 @@
  * bake's uniform scale; chest_size is the breast macro's cup axis
  * (TK_ANATOMY_MACRO) and chest_shape its firmness axis. The rest have no
  * row here: posture turns the spine in the bake (posture_apply),
- * genital_size scales the genital part (parts_genital) and the face_pc_*
- * sliders are face_pca.c's. ear_point becomes the pointed ears part;
+ * genital_size scales the genital part (parts_genital) and the face
+ * variation sliders (midface_projection, face_breadth, feature_width) are
+ * face_pca.c's. ear_point becomes the pointed ears part;
  * until then it uses MakeHuman's pointed ear shape. */
 
 /* body */

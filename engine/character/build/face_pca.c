@@ -1,6 +1,6 @@
-/* Face variation sliders (face_pc_1 .. face_pc_4): the principal
- * components of head and face shape in the MakeHuman package's folded
- * macro corners.
+/* Face variation sliders (midface_projection, face_breadth,
+ * feature_width): the principal components of head and face shape in the
+ * MakeHuman package's folded macro corners, largest first.
  *
  * Samples: for each gender and age of the package, the three corners
  * mh_build.c folds at an equal mix (macrodetails/<x>-<gender>-<age>), each
@@ -19,9 +19,11 @@
  * weighted by the head's falloff (1 above the chin, a smoothstep to 0 down
  * the neck), by cyclic Jacobi with a fixed number of sweeps. A component
  * is the samples combined by its eigenvector, +1 being two standard
- * deviations of the samples along it, its largest delta positive; the
- * falloff is applied to it afterwards (C1, no cut), and it is made exactly
- * mirror symmetric. The eyeballs, teeth, tongue and the joint cubes move
+ * deviations of the samples along it, its sign fixed by its geometric
+ * reference (mh_face_pc_ref: +1 moves the reference region's mean the
+ * named way, by at least REF_MIN, or the import fails, so a package
+ * update can't flip a slider); the falloff is applied to it afterwards
+ * (C1, no cut), and it is made exactly mirror symmetric. The eyeballs, teeth, tongue and the joint cubes move
  * rigidly with the face around them (the mean delta within RIGID_REACH of
  * their centre), so the eyes, mouth parts and joints follow.
  *
@@ -43,7 +45,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static const int g_pcs[] = { SP_face_pc_1, SP_face_pc_2, SP_face_pc_3, SP_face_pc_4 };
+static const int g_pcs[] = { SP_midface_projection, SP_face_breadth, SP_feature_width };
 #define PC_COUNT ((int)(sizeof g_pcs / sizeof g_pcs[0]))
 
 #define SMOOTH_ITERS 100
@@ -51,6 +53,35 @@ static const int g_pcs[] = { SP_face_pc_1, SP_face_pc_2, SP_face_pc_3, SP_face_p
 #define JACOBI_SWEEPS 40
 #define DUP_COS 0.7
 #define RIGID_REACH 0.03
+#define REF_MIN 0.0001 /* metres */
+
+uint32_t mh_face_pc_count(void) { return (uint32_t)PC_COUNT; }
+
+int mh_face_pc_param(uint32_t i) { return i < (uint32_t)PC_COUNT ? g_pcs[i] : -1; }
+
+/* The references, from the base's landmarks (rest, metres):
+ *  - midface_projection, +Z: the subnasale, the skin within 2 cm of the
+ *    midpoint of the nose tip and the mouth;
+ *  - face_breadth, +X: the left cheek and jaw, the skin outward of 60% of
+ *    the jaw angle's width, between the chin's and the brow's heights and
+ *    in front of the ear's centre;
+ *  - feature_width, +X: the left nose wing (alar), the skin within 1 cm of
+ *    the point at 60% of the mouth corner's width, the nose tip's height
+ *    and halfway between the nose tip's and the mouth corner's depths. */
+int mh_face_pc_ref(uint32_t i, const KlyVec3 *land, KlyVec3 p) {
+    KlyVec3 tip = land[L_NOSE_TIP], m = land[L_MOUTH], ml = land[L_MOUTH_L];
+    if (i == 0) {
+        KlyVec3 c = kly_v3((tip.x + m.x) * 0.5f, (tip.y + m.y) * 0.5f, (tip.z + m.z) * 0.5f);
+        return kly_v3_len2(kly_v3_sub(p, c)) < 0.02f * 0.02f ? 2 : -1;
+    }
+    if (i == 1)
+        return p.x > 0.6f * land[L_JAW_L].x && p.y > land[L_CHIN].y && p.y < land[L_BROW].y && p.z > land[L_EAR_L].z ? 0 : -1;
+    if (i == 2) {
+        KlyVec3 c = kly_v3(0.6f * ml.x, tip.y, (tip.z + ml.z) * 0.5f);
+        return kly_v3_len2(kly_v3_sub(p, c)) < 0.01f * 0.01f ? 0 : -1;
+    }
+    return -1;
+}
 
 static double smooth(double e0, double e1, double x) {
     double t = (x - e0) / (e1 - e0);
@@ -301,6 +332,7 @@ bool mh_face_pcs(const MhStage *s) {
     for (uint32_t v = 0; v < no; ++v) w[v] = s->map[v] >= 0 ? smooth(chin_y - 0.06, chin_y - 0.01, s->pos[v].y) : 0.0;
     Mesh mesh = { 0 };
     mesh_build(s, w, &mesh);
+    int32_t body = mh_obj_group(o, "body");
     for (uint32_t v = 0; v < no; ++v)
         if (!mesh.ok[v]) w[v] = 0;
     double wsum = 0, hc[3] = { 0, 0, 0 };
@@ -470,10 +502,23 @@ bool mh_face_pcs(const MhStage *s) {
         /* the falloff, the sign, the rigid parts, mirror symmetry */
         for (uint32_t v = 0; v < no; ++v)
             for (int c = 0; c < 3; ++c) comp[3 * (size_t)v + (size_t)c] *= w[v];
-        size_t big = 0;
-        for (size_t j = 1; j < n3; ++j)
-            if (fabs(comp[j]) > fabs(comp[big])) big = j;
-        if (comp[big] < 0)
+        /* the sign: the reference's mean over the body's skin */
+        double rsum = 0;
+        uint32_t rn = 0;
+        for (uint32_t v = 0; v < no; ++v) {
+            if (!mesh.ok[v] || o->vgroup[v] != body) continue;
+            int ax = mh_face_pc_ref((uint32_t)pi, b->l0, s->pos[v]);
+            if (ax < 0) continue;
+            rsum += comp[3 * (size_t)v + (size_t)ax];
+            rn++;
+        }
+        double rmean = rn ? rsum / (double)rn : 0;
+        if (!(fabs(rmean) >= REF_MIN)) {
+            snprintf(s->err, s->errn, "face variation %s: its reference moves %.5f m (%u vertices)", char_shape_param_id(g_pcs[pi]), rmean, rn);
+            ok = false;
+            break;
+        }
+        if (rmean < 0)
             for (size_t j = 0; j < n3; ++j) comp[j] = -comp[j];
         for (uint32_t gi = 0; gi < o->ngroups; ++gi) {
             const char *gn = o->gname[gi];
@@ -514,7 +559,7 @@ bool mh_face_pcs(const MhStage *s) {
         /* smooth enough? */
         double bd = bend(s, &mesh, comp);
         if (!(bd <= bound)) {
-            snprintf(s->err, s->errn, "face variation %d bends the face by %.4f (the nose sliders' median: %.4f)", pi + 1, bd, bound);
+            snprintf(s->err, s->errn, "face variation %s bends the face by %.4f (the nose sliders' median: %.4f)", char_shape_param_id(g_pcs[pi]), bd, bound);
             ok = false;
             break;
         }

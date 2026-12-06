@@ -171,10 +171,9 @@ typedef enum KlyCharParamFlags {
     X(chin_width, "Chin width", JAW, -1, 1, 0, KLY_CHAR_MO, "Pointed", "Square")                          \
     X(cheekbones, "Cheekbones", CHEEKS, -1, 1, 0, KLY_CHAR_MO, "Soft", "Prominent")                       \
     X(cheek_fullness, "Cheeks", CHEEKS, -1, 1, 0, KLY_CHAR_MO, "Hollow", "Full")                         \
-    X(face_pc_1, "Face variation 1", FACE, -1, 1, 0, KLY_CHAR_SK, "A", "B")                              \
-    X(face_pc_2, "Face variation 2", FACE, -1, 1, 0, KLY_CHAR_SK, "A", "B")                              \
-    X(face_pc_3, "Face variation 3", FACE, -1, 1, 0, KLY_CHAR_SK, "A", "B")                              \
-    X(face_pc_4, "Face variation 4", FACE, -1, 1, 0, KLY_CHAR_SK, "A", "B")
+    X(midface_projection, "Mid-face projection", FACE, -1, 1, 0, KLY_CHAR_SK, "Flat", "Forward")          \
+    X(face_breadth, "Face breadth", FACE, -1, 1, 0, KLY_CHAR_SK, "Narrow", "Broad")                       \
+    X(feature_width, "Feature width", FACE, -1, 1, 0, KLY_CHAR_SK, "Fine", "Wide")
 
 /* Anatomy: continuous parts. Chest form is adult-only; genital parameters
  * also need nudity. */
