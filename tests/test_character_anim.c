@@ -348,7 +348,7 @@ KLY_TEST(character_anim_expression_channels) {
     kly_clip_init(&clip, "talk");
     kly_fcurve_insert(&kly_clip_channel(&clip, "morph:jawOpen", 0)->curve, kly_keyframe_interp(0, 0, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
     kly_fcurve_insert(&kly_clip_channel(&clip, "morph:jawOpen", 0)->curve, kly_keyframe_interp(1, 1, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
-    const char *names[KLY_ANIM_MAX_MORPHS];
+    static const char *names[KLY_ANIM_MAX_MORPHS];
     uint32_t mc = kly_anim_mesh_morph_count(m);
     for (uint32_t i = 0; i < mc; ++i) names[i] = kly_anim_mesh_morph(m, i)->name;
     KlyRig *rig = kly_rig_create(&(KlyRigDesc){ s, names, mc });
