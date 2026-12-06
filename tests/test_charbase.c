@@ -593,9 +593,9 @@ KLY_TEST(charbase_kcb2_round_trip_small) {
     KLY_EXPECT(memcmp(l->sj, b->sj, sizeof(*b->sj) * 10) == 0 && memcmp(l->sw, b->sw, sizeof(*b->sw) * 10) == 0);
     KLY_EXPECT(memcmp(l->j0, b->j0, sizeof b->j0) == 0 && memcmp(l->l0, b->l0, sizeof b->l0) == 0 && l->eye_r0 == b->eye_r0);
     KLY_EXPECT(l->source_hash == 0x1234 && l->ftag[1].flags == FL_SIDE_R && l->f_chart[5] == 1);
-    KLY_EXPECT(l->vf_start && l->vf_start[8] == 24 && l->body0.joint[J_HEAD].x == b->j0[J_HEAD].x);
+    KLY_EXPECT(l->vf_start && l->vf_start[8] == 24 && l->rest0.joint[J_HEAD].x == b->j0[J_HEAD].x);
     KLY_EXPECT(l->rings[RING_NECK].loop.len == 4 && l->rings[RING_NECK].loop.data[1] == 2 && l->rings[RING_NECK].far.len == 1);
-    KLY_EXPECT(l->rings[RING_WAIST].loop.len == 0 && l->loops[CUT_ARM_L_ROOT].len == 0 && l->cut_band[CUT_LEG_R_DIST] == 3);
+    KLY_EXPECT(l->rings[RING_WAIST].loop.len == 0 && l->loops[CUT_ARM_L_ROOT].len == 0);
     /* targets: fields as written, deltas within half a quantum, the
      * vertex whose delta quantises to zero dropped */
     const CharTarget *t = &l->targets[0];
@@ -994,17 +994,16 @@ KLY_TEST_SLOW(charbase_mh_deterministic) {
     /* and klyto-charbase's, from the build (another process and build mode) */
     const char *dir = env_dir("KLY_TEST_CHAR_BASE");
     if (!dir) return;
-    static const char *const names[3] = { "humanoid.kcb2", "humanoid_anatomy.kcb2", "humanoid_young.kcb2" };
     const KlyCharBytes *mine[3] = { &s->core, &s->anat, &s->young };
     for (int i = 0; i < 3; ++i) {
         char path[700];
-        snprintf(path, sizeof path, "%s/%s", dir, names[i]);
+        snprintf(path, sizeof path, "%s/%s", dir, kly_char_base_file_names[i]);
         size_t n = 0;
         char *data = kly_fs_read(path, &n);
         KLY_EXPECT(data != NULL);
         if (!data) continue;
         if (n != mine[i]->len || memcmp(data, mine[i]->data, n) != 0)
-            kly_test_fail(__FILE__, __LINE__, "%s differs from this process's build", names[i]);
+            kly_test_fail(__FILE__, __LINE__, "%s differs from this process's build", kly_char_base_file_names[i]);
         kly_free(data);
     }
 }

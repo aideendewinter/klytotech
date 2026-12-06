@@ -30,18 +30,35 @@ static void shared_base(void) {
 /* The shared base as the project's cooked base files (what a shipped game reads). */
 static void install_base(const char *root) {
     shared_base();
-    static const char *const names[2] = { "humanoid.kcbase", "humanoid_anatomy.kcbase" };
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < 3; ++i) {
         char src[700], dst[900];
-        snprintf(src, sizeof src, "%s/%s", g_base_dir, names[i]);
+        snprintf(src, sizeof src, "%s/%s", g_base_dir, kly_char_base_file_names[i]);
         snprintf(dst, sizeof dst, "%s/.klyto/cooked/character", root);
         kly_fs_mkdirs(dst);
-        snprintf(dst, sizeof dst, "%s/.klyto/cooked/character/%s", root, names[i]);
+        snprintf(dst, sizeof dst, "%s/.klyto/cooked/character/%s", root, kly_char_base_file_names[i]);
         size_t n = 0;
         char *d = kly_fs_read(src, &n);
         KLY_CHECK(d && kly_fs_write(dst, d, n));
         kly_free(d);
     }
+}
+
+/* The shared base as $KLY_CHAR_BASE_DIR (none cooked in the project). */
+static void base_from_env(void) {
+    shared_base();
+#ifdef _WIN32
+    _putenv_s("KLY_CHAR_BASE_DIR", g_base_dir);
+#else
+    setenv("KLY_CHAR_BASE_DIR", g_base_dir, 1);
+#endif
+}
+
+static void base_env_clear(void) {
+#ifdef _WIN32
+    _putenv_s("KLY_CHAR_BASE_DIR", "");
+#else
+    unsetenv("KLY_CHAR_BASE_DIR");
+#endif
 }
 
 static KlyRuntime *runtime_at(const char *root, uint32_t workers, bool assets) {
@@ -463,6 +480,7 @@ KLY_TEST(runtime_char_gates_and_saves) {
 KLY_TEST(runtime_char_assets_cook_and_hot_reload) {
     char root[512];
     rf_line_project(rf_dir("char_assets", root, sizeof root));
+    base_from_env(); /* what the runtime cooks into the project */
     KlyCharacter c;
     gallery_character(2, &c);
     KlyStrBuf sb = { 0 };
@@ -483,6 +501,8 @@ KLY_TEST(runtime_char_assets_cook_and_hot_reload) {
     snprintf(p, sizeof p, "%s/.klyto/cooked/character/humanoid.kcbase", root);
     KLY_EXPECT(kly_fs_exists(p));
     snprintf(p, sizeof p, "%s/.klyto/cooked/character/humanoid_anatomy.kcbase", root);
+    KLY_EXPECT(kly_fs_exists(p));
+    snprintf(p, sizeof p, "%s/.klyto/cooked/character/humanoid_young.kcbase", root);
     KLY_EXPECT(kly_fs_exists(p));
     KlyEcs *ecs = kly_runtime_ecs(rt);
     KlyEntity e = start(rt);
@@ -524,20 +544,18 @@ KLY_TEST(runtime_char_assets_cook_and_hot_reload) {
     KLY_EXPECT_NEAR(kly_get(ecs, e, KlyCharacter)->skin.tone, 0.9, 1e-6);
     kly_char_fini(&c);
     kly_runtime_destroy(rt);
+    base_env_clear();
 }
 
 
-/* Without cooked base files the base is generated on a job: the ticks
- * that need it don't wait, the character shows a stand-in on the same
- * skeleton meanwhile, and the real bake replaces it once the base is in. */
-KLY_TEST(runtime_char_base_generates_in_the_background) {
+/* The base files (here from $KLY_CHAR_BASE_DIR, none cooked) load on a
+ * job: the ticks that need them don't wait, the character shows a
+ * stand-in on the same skeleton meanwhile, and the real bake replaces it
+ * once the base is in. */
+KLY_TEST(runtime_char_base_loads_in_the_background) {
     char root[512];
     rf_line_project(rf_dir("char_async_base", root, sizeof root));
-#ifdef _WIN32
-    _putenv_s("KLY_CHAR_BASE_DIR", "");
-#else
-    unsetenv("KLY_CHAR_BASE_DIR");
-#endif
+    base_from_env();
     KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 3, .settings_path = "",
                                                           .agents_synchronous = true });
     KLY_REQUIRE(rt != NULL);
@@ -547,12 +565,12 @@ KLY_TEST(runtime_char_base_generates_in_the_background) {
     gallery_character(1, &c);
     set_character(rt, p, &c);
     uint64_t t0 = kly_time_ns();
-    kly_runtime_tick(rt); /* asks for the base: generation starts, a stand-in is made */
+    kly_runtime_tick(rt); /* asks for the base: the load starts, a stand-in is made */
     kly_runtime_tick(rt); /* the stand-in is applied */
     double ms = (double)(kly_time_ns() - t0) / 1e6; // determinism: test timing only
     KlyRuntimeCharStats st = kly_runtime_char_stats(rt);
-    fprintf(stderr, "    note: two ticks while the base generates: %.1f ms\n", ms);
-    KLY_EXPECT(st.base_generating && !st.base_loaded);
+    fprintf(stderr, "    note: two ticks while the base loads: %.1f ms\n", ms);
+    KLY_EXPECT(!st.base_loaded);
     KLY_EXPECT_EQ_INT(st.stand_ins, 1);
     KLY_EXPECT_EQ_INT(st.bakes, 0);
     const KlySkinnedMesh *sm = kly_get(ecs, p, KlySkinnedMesh);
@@ -572,21 +590,21 @@ KLY_TEST(runtime_char_base_generates_in_the_background) {
         uint64_t a = kly_time_ns(); // determinism: test timing only
         kly_runtime_tick(rt);
         double d = (double)(kly_time_ns() - a) / 1e6; // determinism: test timing only
-        if (kly_runtime_char_stats(rt).base_generating) worst = d > worst ? d : worst;
+        if (kly_runtime_char_stats(rt).base_loading) worst = d > worst ? d : worst;
         kly_thread_sleep_ms(10);
     }
     st = kly_runtime_char_stats(rt);
-    fprintf(stderr, "    note: longest tick while generating %.1f ms\n", worst);
+    fprintf(stderr, "    note: longest tick while loading %.1f ms\n", worst);
     KLY_EXPECT(st.base_loaded && st.bakes == 1 && st.stand_ins == 0);
     KLY_EXPECT(kly_anim_mesh_find_morph(kly_anim_library_mesh(lib, kly_get(ecs, p, KlySkinnedMesh)->mesh), "jawOpen") >= 0);
+    base_env_clear();
     kly_char_fini(&c);
     kly_runtime_destroy(rt);
 }
 /* Without cooked base files the stand-ins switch to real bakes when the
- * background generation finishes; a recorded session notes that tick, and
- * replays switch at exactly that tick (one with another generation's
- * timing, one without threads), so the animation state matches tick for
- * tick. */
+ * background load finishes; a recorded session notes that tick, and
+ * replays switch at exactly that tick (one with another load's timing,
+ * one without threads), so the animation state matches tick for tick. */
 static uint32_t record_switch(const char *root, const char *path, uint64_t *hashes, uint32_t cap, uint32_t *switch_tick) {
     KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 3, .settings_path = "",
                                                           .agents_synchronous = true });
@@ -617,14 +635,9 @@ static uint32_t record_switch(const char *root, const char *path, uint64_t *hash
 KLY_TEST_SLOW(runtime_char_stand_in_switch_replays) {
     char root[512], path[700];
     rf_line_project(rf_dir("char_switch_replay", root, sizeof root));
-#ifdef _WIN32
-    _putenv_s("KLY_CHAR_BASE_DIR", "");
-#else
-    unsetenv("KLY_CHAR_BASE_DIR");
-#endif
+    base_from_env();
     snprintf(path, sizeof path, "%s/session.krec", root);
-    /* ticks recorded at most while the base generates (5 ms apart): in
-     * Debug on a busy machine generation has taken over 3600 of them */
+    /* ticks recorded at most while the base loads (5 ms apart) */
     enum { CAP = 16000 };
     uint64_t *want = kly_alloc(sizeof(uint64_t) * CAP), *got = kly_alloc(sizeof(uint64_t) * CAP);
     uint32_t switch_tick = 0, n = record_switch(root, path, want, CAP, &switch_tick);
@@ -659,6 +672,7 @@ KLY_TEST_SLOW(runtime_char_stand_in_switch_replays) {
     }
     kly_free(want);
     kly_free(got);
+    base_env_clear();
 }
 
 /* ---- on the GPU (lavapipe; skipped without a Vulkan device) ----

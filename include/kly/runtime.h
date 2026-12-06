@@ -480,20 +480,21 @@ KlyAnimLibrary *kly_runtime_anim_library(const KlyRuntime *rt);
  * KlyCharacterAsset fills KlyCharacter from a .kchar asset. Gates: the
  * project's `content` flags and the player's "content.nudity" setting.
  * Saves store the parameters; characters re-bake after a load. The base
- * files are read from the project's cooked folder (written there when the
- * runtime cooks assets), else from $KLY_CHAR_BASE_DIR, else generated on
- * a background job (never blocking a tick) while characters show a
- * stand-in mannequin with their proportions (kly_char_proxy_update), which
- * the real bake replaces once the base is ready. */
+ * files are read from the project's cooked folder (copied there when the
+ * runtime cooks assets), else from $KLY_CHAR_BASE_DIR, else from the
+ * install's share/klytotech/character, on a background job (never
+ * blocking a tick) while characters show a stand-in mannequin with their
+ * proportions (kly_char_proxy_update), which the real bake replaces once
+ * the base is in. Without any base the stand-ins stay. */
 typedef struct KlyCharBase KlyCharBase;
 typedef struct KlyCharBake KlyCharBake;
 typedef struct KlyCharGates KlyCharGates;
-/* The base (loaded or generated on first use, waiting for a background
- * generation; NULL if that failed). */
+/* The base (loaded on first use, waiting for a background load; NULL if
+ * there is none). */
 const KlyCharBase *kly_runtime_char_base(KlyRuntime *rt);
 bool kly_runtime_char_gates(const KlyRuntime *rt, KlyCharGates *out);
 /* The bake last applied to an entity's character (the stand-in while the
- * base generates), NULL if none yet. With workers bakes are interactive
+ * base loads), NULL if none yet. With workers bakes are interactive
  * and their refinement lands in the background (runtime_char.c): the
  * live shapes' morph deltas are then presentation data (what a tick sees
  * of them depends on thread timing); everything else is the same at any
@@ -504,7 +505,7 @@ typedef struct KlyRuntimeCharStats {
     uint32_t bakes;           /* bakes applied so far */
     uint32_t texture_uploads;
     bool base_loaded;
-    bool base_generating;     /* the base is being generated in the background */
+    bool base_loading;        /* the base is loading in the background */
     uint32_t stand_ins;       /* characters showing a stand-in until it is ready */
     uint32_t refined;         /* background refinements landed (meshes re-baked in place) */
     uint32_t in_place;        /* bakes whose mesh was re-baked in place (same topology) */

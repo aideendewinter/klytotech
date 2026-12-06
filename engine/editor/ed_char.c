@@ -14,7 +14,7 @@
  * Preview: the viewport draws every character entity as its real skinned
  * mesh (ed_char_scene_skin): baked through the runtime's path with live
  * shape morphs (the project's cooked base, else $KLY_CHAR_BASE_DIR, else
- * generated), with the bake's skin, eye and hair textures, lit by the
+ * the install's share/klytotech/character), with the bake's skin, eye and hair textures, lit by the
  * engine renderer, in the animation preview's pose when the entity is the
  * one being animated, the hair and leg contact simulated on that pose
  * every editor frame (kly_char_secondary_step), so edits in this panel and
@@ -34,6 +34,7 @@
 #include "kly/editor_undo.h"
 #include "kly/fs.h"
 #include "kly/job.h"
+#include "kly/log.h"
 #include "kly/world.h"
 
 #include <float.h>
@@ -178,25 +179,24 @@ static KlyCharGates gates_of(const KlyEditor *ed) {
 
 static KlyCharBase *load_base(KlyEditor *ed, EdChar *c) {
     if (c->base || c->base_failed) return c->base;
-    char core[700], anat[700];
-    snprintf(core, sizeof core, "%s/.klyto/cooked/character/humanoid.kcbase", ed->root);
-    snprintf(anat, sizeof anat, "%s/.klyto/cooked/character/humanoid_anatomy.kcbase", ed->root);
-    const char *env = getenv("KLY_CHAR_BASE_DIR");
-    char installed[700];
-    if ((!env || !env[0]) && kly_module_install_path("share/klytotech/character", true, installed, sizeof installed))
-        env = installed; /* the editor install's generated base */
-    if (!kly_fs_exists(core) && env && env[0]) {
-        snprintf(core, sizeof core, "%s/humanoid.kcbase", env);
-        snprintf(anat, sizeof anat, "%s/humanoid_anatomy.kcbase", env);
+    char dir[1024], installed[700], path[1200];
+    const char *inst = kly_module_install_path("share/klytotech/character", true, installed, sizeof installed) ? installed : NULL;
+    if (kly_char_base_find(ed->root, inst, dir, sizeof dir)) {
+        snprintf(path, sizeof path, "%s/%s", dir, kly_char_base_file_names[0]);
+        c->base = kly_char_base_read(path);
     }
-    c->base = kly_fs_exists(core) ? kly_char_base_read(core) : NULL;
     if (c->base) {
-        size_t n = 0;
-        char *d = kly_fs_read(anat, &n);
-        if (d) kly_char_base_load_anatomy(c->base, d, n);
-        kly_free(d);
+        /* the editor shows every body the project allows: the extra files too */
+        for (int i = 1; i < 3; ++i) {
+            snprintf(path, sizeof path, "%s/%s", dir, kly_char_base_file_names[i]);
+            size_t n = 0;
+            char *d = kly_fs_read(path, &n);
+            if (d) (void)(i == 1 ? kly_char_base_load_anatomy(c->base, d, n) : kly_char_base_load_young(c->base, d, n));
+            kly_free(d);
+        }
     } else {
-        c->base = kly_char_base_generate(&(KlyCharBaseDesc){ .anatomy = true });
+        kly_log_error("editor: no character base (.klyto/cooked/character, $KLY_CHAR_BASE_DIR or the install's "
+                      "share/klytotech/character); run klyto-charbase");
     }
     c->base_failed = c->base == NULL;
     return c->base;

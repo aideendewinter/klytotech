@@ -41,5 +41,5 @@ ChartRect char_caps_rect(const CharBase *b) {
         ChartRect r = b->chart_rect[CH_CAPS];
         if (r.u1 > r.u0 && r.v1 > r.v0) return r;
     }
-    return (ChartRect){ 0.885f, 0.665f, 0.995f, 0.835f }; /* the KCB1 atlas's (char_template.c) */
+    return (ChartRect){ 0.885f, 0.665f, 0.995f, 0.835f }; /* (the old procedural atlas's strip) */
 }

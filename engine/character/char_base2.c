@@ -479,6 +479,7 @@ static bool get_target(KlyBinReader *r, uint32_t nvh, uint32_t kinds, CharTarget
         if ((uint64_t)t->count + n > nvh) return false;
         t->count += n;
         for (uint32_t v = s; v < s + n; ++v) kly_vec_push(&b->t_idx, v);
+        t->nb += s < b->nv ? KLY_MIN(n, b->nv - s) : 0;
     }
     if ((uint64_t)t->count * 6 > kly_bin_remaining(r)) return false;
     float q = ldexpf(1.0f, -k);
@@ -790,12 +791,17 @@ static void finish(CharBase *b, const void *data, size_t size) {
             b->vf_list[b->vf_start[v] + fill[v]++] = f;
         }
     kly_free(fill);
+    /* fixed: the vertices inside the analytic surfaces (all their faces
+     * the eye sockets', the mouth's inside or the nostrils') */
     b->vfixed = kly_calloc(b->nv, 1);
-    memcpy(b->body0.joint, b->j0, sizeof b->j0);
-    memcpy(b->body0.tail, b->jt0, sizeof b->jt0);
-    memcpy(b->body0.land, b->l0, sizeof b->l0);
-    b->body0.eye_radius = b->eye_r0;
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        bool fixed = b->vf_start[v + 1] > b->vf_start[v];
+        for (uint32_t i = b->vf_start[v]; fixed && i < b->vf_start[v + 1]; ++i)
+            fixed = (b->ftag[b->vf_list[i]].flags & FL_ANALYTIC) != 0;
+        b->vfixed[v] = fixed;
+    }
     b->hash = kly_hash_bytes(data, size, HASH_SEED);
+    base_finish(b);
 }
 
 #define CORE_KINDS ((1u << TK_SHAPE) | (1u << TK_EXPRESSION) | (1u << TK_CORRECTIVE) | (1u << TK_MACRO))
@@ -851,5 +857,6 @@ bool char_base2_load_extra(CharBase *b, const void *data, size_t size) {
         b->nt_anatomy += added;
         b->has_anatomy = true;
     }
+    base_transpose(b);
     return true;
 }

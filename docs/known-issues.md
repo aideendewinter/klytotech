@@ -6,6 +6,19 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 ## Not implemented yet
 
 **Character creator** (`engine/character/`, `engine/charui/`, `runtime_char.c`, `ed_char.c`)
+- Anatomy on the MakeHuman base: the procedural generator's anatomy body
+  targets (the chest detail and the vulva form) went with it, and the
+  MakeHuman assets have no CC0 female genital mesh, so a nude body shows
+  neither; the penis is still the part placed from the pubis landmark
+  (`parts_genital`, `char_parts.c`), and the breast is MakeHuman's breast
+  macro (cup from chest size, firmness from chest shape), gated as the
+  chest form was. MakeHuman's helper genital shape and its three penis
+  targets are not used yet. The breast macro is never a live shape: a
+  chest slider re-bakes.
+- Stand-ins (`char_proxy.c`) are a capsule per bone on the young adult's
+  skeleton at the body's presentation and height (`char_proxy_rest.inc`,
+  regenerated with `klyto-charbase --emit-proxy-table`); they don't follow
+  build or age.
 - Skeletal slider re-bakes with long hair meet the 8 ms goal only with
   workers (`kly_char_baker_set_jobs`: the editor's bakers have a job
   system of their own, the runtime's use its workers when it has some).

@@ -900,7 +900,7 @@ layout):
 
 | Path | What it is |
 | --- | --- |
-| `.klyto/cooked/` | Cooked assets (`<guid>-<cook key>.kc`) and the character base (`character/humanoid.kcbase`). |
+| `.klyto/cooked/` | Cooked assets (`<guid>-<cook key>.kc`) and the character base (`character/humanoid.kcbase` and its anatomy and young files). |
 | `.klyto/bin/` | Compiled scripts and modules (`scripts.1.so`, `scripts.2.so`, ...: each build gets a new number, for hot reload). |
 | `.klyto/gen/scripts_module.c` | The generated glue that registers your scripts. |
 | `.klyto/shaders/` | Compiled custom shaders. |
@@ -910,9 +910,11 @@ layout):
 | `.klyto/anim_editor.kdl` | The animation editor's settings. |
 | `.klyto/trash/` | The folders of worlds deleted in Project Settings, moved here when you save. |
 
-`.kcbase` files (the character creator's base: template mesh, skeleton
-and shape targets) are binary, made by `klyto-charbase`, and ship with
-the editor.
+`.kcbase` files (the character creator's base: mesh, skeleton, skin and
+targets, compiled from the MakeHuman assets) are binary, made by
+`klyto-charbase`, and ship with the editor; `humanoid.kcbase`,
+`humanoid_anatomy.kcbase` and `humanoid_young.kcbase` are cooked into a
+project's `.klyto/cooked/character/`.
 
 ## Next
 
