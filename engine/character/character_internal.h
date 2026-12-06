@@ -176,6 +176,30 @@ typedef struct CharBody {
 } CharBody;
 
 void body_eval(const float *sp, CharBody *out);
+
+/* ---- rest skeleton and body field (KCB2) ------------------------------------
+ * CharRest is the part of CharBody that attachments read (joints, bone
+ * tails, landmarks, eye radius); CharField replaces the primitive field
+ * with the base mesh's own surface (char_field.c). */
+typedef struct CharRest {
+    KlyVec3 joint[J_COUNT];
+    KlyVec3 tail[J_COUNT];
+    KlyVec3 land[L_COUNT];
+    float eye_radius;
+} CharRest;
+
+typedef struct CharField CharField;
+/* Built once per base from the default rest triangles; group[f] is each
+ * face's G_* group (masks select groups as body_sdf's do). Deterministic. */
+CharField *char_field_build(const KlyVec3 *v, const uint32_t *quads, uint32_t nf, const uint8_t *group);
+void char_field_free(CharField *f);
+/* Signed distance to the masked faces (negative inside); valid within
+ * about 10 cm of the masked region. */
+float field_sdf(const CharField *f, KlyVec3 p, uint32_t mask);
+KlyVec3 field_grad(const CharField *f, KlyVec3 p, uint32_t mask);
+/* First crossing from inside to outside along a ray, as body_ray. */
+bool field_ray(const CharField *f, KlyVec3 o, KlyVec3 d, uint32_t mask, float tmax, KlyVec3 *out);
+
 /* The toes (the left foot's, the big toe first): x from the ankle,
  * height, tip along the foot from the ankle and radius, at foot size 1. */
 #define CHAR_TOES 5
@@ -293,11 +317,29 @@ typedef struct CharTarget {
     uint8_t drv_n;
     int8_t drv[2];
     float drv_lo[2], drv_peak[2], drv_hi[2];
+    /* TK_MACRO, TK_ANATOMY_MACRO (KCB2): the corner on each macro axis
+     * (MACRO_*), as an index into the axis' corners (MACRO_*_CORNERS);
+     * MACRO_ANY where the target doesn't vary along the axis. The weight is
+     * the product of the axes' corner factors. */
+    uint8_t macro[6];
+    /* TK_EXPRESSION (KCB2): the jaw's rotation about the J_JAW hinge
+     * (radians, about +X) fitted to the chin, and the remaining
+     * translation; the lower teeth and tongue follow it rigidly. */
+    float jaw_rot;
+    KlyVec3 jaw_t;
 } CharTarget;
 
+/* TK_MACRO .. TK_ANATOMY_MACRO are KCB2 kinds (the MakeHuman base). */
 enum { TK_SHAPE, TK_AGE_CHILD, TK_EXPRESSION, TK_ANATOMY_CHEST, TK_ANATOMY_SHAPE, TK_ANATOMY_DETAIL, TK_ANATOMY_VULVA,
-       TK_CORRECTIVE };
-#define TK_IS_ANATOMY(k) ((k) >= TK_ANATOMY_CHEST && (k) <= TK_ANATOMY_VULVA)
+       TK_CORRECTIVE, TK_MACRO, TK_ANATOMY_MACRO };
+#define TK_IS_ANATOMY(k) (((k) >= TK_ANATOMY_CHEST && (k) <= TK_ANATOMY_VULVA) || (k) == TK_ANATOMY_MACRO)
+
+/* Macro axes of the MakeHuman base and their corners. */
+enum { MACRO_GENDER, MACRO_AGE, MACRO_MUSCLE, MACRO_WEIGHT, MACRO_CUP, MACRO_FIRMNESS, MACRO_AXES };
+#define MACRO_ANY 0xffu
+enum { MACRO_GENDER_FEMALE, MACRO_GENDER_MALE };
+enum { MACRO_AGE_BABY, MACRO_AGE_CHILD, MACRO_AGE_YOUNG, MACRO_AGE_OLD };
+enum { MACRO_LEVEL_MIN, MACRO_LEVEL_AVG, MACRO_LEVEL_MAX }; /* muscle, weight, cup, firmness */
 
 /* UV charts. */
 enum {
@@ -415,13 +457,26 @@ typedef struct CharSkinW {
 /* Binding of an attachment vertex to the body: to a welded vertex (kind 0,
  * offset along its normal in off.x) or to a body triangle (kind 1,
  * barycentrics u, v and an offset in the triangle's frame: normal, first
- * edge, their cross product). Offsets are template metres. */
+ * edge, their cross product). Offsets are template metres.
+ * Kind 2 (BIND_MHCLO, authored wear and parts): a, b, c are body or
+ * hidden helper vertices with weights u, v, w; the position is
+ * u a + v b + w c + off, off scaled per axis by the asset's reference
+ * distances (CharBindScale). */
+enum { BIND_VERTEX, BIND_TRIANGLE, BIND_MHCLO };
 typedef struct CharBind {
     uint32_t kind;
     uint32_t a, b, c;
     float u, v;
     KlyVec3 off;
+    float w;
 } CharBind;
+
+/* An MHCLO asset's per-axis offset scale: the distance between two base
+ * vertices over its rest value (x_scale, y_scale, z_scale lines). */
+typedef struct CharBindScale {
+    uint32_t a[3], b[3];
+    float d0[3];
+} CharBindScale;
 
 /* PART_STRAND: skinned to the hair rig; follows morphs by its guide's root
  * binding (bind), never pushed out of the body. */

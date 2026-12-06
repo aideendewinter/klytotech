@@ -32,6 +32,20 @@ never collided with. The example ships its own
 | [KayKit Furniture Bits 1.0](https://kaylousberg.itch.io/furniture-bits) ([source](https://github.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0), commit `96d5930`) | [Kay Lousberg](https://www.kaylousberg.com) | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | Couch, armchairs, tables, chairs, lamps, rugs, cabinets, shelves, books, cacti and a standing picture frame in the Entrance Hall, the Gallery and the Library |
 | [KayKit Medieval Hexagon Pack 1.0](https://kaylousberg.itch.io/kaykit-medieval-hexagon) ([source](https://github.com/KayKit-Game-Assets/KayKit-Medieval-Hexagon-Pack-1.0), commit `84fa4e9`) | [Kay Lousberg](https://www.kaylousberg.com) | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | Barrel, crates, sack, bucket, wheelbarrow, lumber, rocks, stumps and trees around the Meadow; its pines and stones also scattered over the Outdoors as model foliage |
 
+## Character base
+
+`klyto-charbase` compiles the character creator's base body, its shape and
+expression targets, eyes, teeth, tongue and the starter clothes and hair
+from these packs when the engine is built (`share/klytotech/character`).
+Only their assets are used; the importer reimplements MakeHuman's file
+formats and uses none of its code.
+
+| Pack | Author | License | What we use |
+| --- | --- | --- | --- |
+| [MakeHuman 1.x](https://github.com/makehumancommunity/makehuman) (commit `a8bc2d5`) | The MakeHuman team | Assets [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | The base mesh, the macro and modelling targets, the skeleton's joint positions and skin weights |
+| [MakeHuman extra targets](https://github.com/makehumancommunity/extra-targets) (commit `7eaba34`) | The MakeHuman community | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | The 52 face units (`faceunits01`) behind the expressions |
+| [MakeHuman-2 asset repository](https://github.com/Makehuman-2/MH2_Asset_Repository_CCO), hm08 system assets | The MakeHuman community | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | Eyes, teeth, tongue, eyebrows, eyelashes and the starter clothes and hair |
+
 ## Data
 
 Built into the engine.

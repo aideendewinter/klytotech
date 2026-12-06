@@ -181,6 +181,9 @@ typedef struct KlyAnimMeshDesc {
     uint32_t morph_count;
     /* Influences five to eight (vertex_count entries, or NULL): needs skin. */
     const KlyVertexSkin *skin2;
+    /* Rest centre of rotation per vertex (vertex_count entries, or NULL):
+     * used by KLY_SKINNING_CENTER_OF_ROTATION; needs skin. */
+    const KlyVec3 *centers;
 } KlyAnimMeshDesc;
 
 #define KLY_ANIM_MAX_JOINTS 1024u
@@ -222,6 +225,7 @@ const char *kly_anim_mesh_name(const KlyAnimMesh *m);
 KlyMeshData kly_anim_mesh_geometry(const KlyAnimMesh *m);
 const KlyVertexSkin *kly_anim_mesh_skin(const KlyAnimMesh *m); /* NULL if rigid */
 const KlyVertexSkin *kly_anim_mesh_skin2(const KlyAnimMesh *m); /* influences 5-8, NULL if none */
+const KlyVec3 *kly_anim_mesh_centers(const KlyAnimMesh *m);     /* NULL if none */
 uint32_t kly_anim_mesh_joint_count(const KlyAnimMesh *m);
 const char *kly_anim_mesh_joint_name(const KlyAnimMesh *m, uint32_t joint);
 const KlyMat4 *kly_anim_mesh_inverse_binds(const KlyAnimMesh *m); /* NULL = from the skeleton */
@@ -278,6 +282,11 @@ typedef enum KlySkinningMode {
      * uniform scale (kly_mat4_uniform_scale) blended linearly and applied
      * first (shear and non-uniform scale are dropped) */
     KLY_SKINNING_DUAL_QUATERNION,
+    /* optimized centres of rotation (Le and Hodgins 2016): the vertex
+     * turns by the blended joint rotation about its rest centre
+     * (KlyAnimMeshDesc.centers), which moves with the linear blend; meshes
+     * without centres skin linearly */
+    KLY_SKINNING_CENTER_OF_ROTATION,
 } KlySkinningMode;
 
 /* Skinning palette: one matrix per joint, from mesh space to the output

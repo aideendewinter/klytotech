@@ -314,16 +314,26 @@ void kly_char_init(KlyCharacter *c) { defaults_into(c); }
 
 void kly_char_fini(KlyCharacter *c) {
     kly_vec_free(&c->garments);
+    kly_vec_free(&c->parts);
+    kly_vec_free(&c->wear);
     memset(c, 0, sizeof *c);
 }
 
 void kly_char_copy(KlyCharacter *dst, const KlyCharacter *src) {
     if (dst == src) return;
     KlyCharGarmentVec g = dst->garments;
+    KlyCharPartVec pa = dst->parts;
+    KlyCharWearVec we = dst->wear;
     *dst = *src;
     dst->garments = g;
+    dst->parts = pa;
+    dst->wear = we;
     kly_vec_clear(&dst->garments);
+    kly_vec_clear(&dst->parts);
+    kly_vec_clear(&dst->wear);
     for (uint32_t i = 0; i < src->garments.len; ++i) kly_vec_push(&dst->garments, src->garments.data[i]);
+    for (uint32_t i = 0; i < src->parts.len; ++i) kly_vec_push(&dst->parts, src->parts.data[i]);
+    for (uint32_t i = 0; i < src->wear.len; ++i) kly_vec_push(&dst->wear, src->wear.data[i]);
 }
 
 /* Field-by-field (padding never compared or hashed). */

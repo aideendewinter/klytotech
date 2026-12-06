@@ -337,6 +337,29 @@ typedef struct KlyCharGarment {
 
 typedef KlyVec(KlyCharGarment) KlyCharGarmentVec;
 
+/* A body part from the parts library (share/klytotech/character/parts):
+ * pointed ears, horns, a tail, digitigrade legs. Parameters are the
+ * part's own (its .kpart file), in declaration order. */
+#define KLY_CHAR_PART_ID_MAX 32
+#define KLY_CHAR_PART_PARAMS 4
+typedef struct KlyCharPart {
+    char id[KLY_CHAR_PART_ID_MAX];
+    float params[KLY_CHAR_PART_PARAMS];
+    KlyVec3 color; /* sRGB; parts with their own material (horns) */
+} KlyCharPart;
+
+typedef KlyVec(KlyCharPart) KlyCharPartVec;
+
+/* An authored clothing or hair item from the wear library
+ * (share/klytotech/character/wear). */
+#define KLY_CHAR_WEAR_ID_MAX 48
+typedef struct KlyCharWear {
+    char id[KLY_CHAR_WEAR_ID_MAX];
+    KlyVec3 tint; /* sRGB multiplier, (1, 1, 1) keeps the item's colours */
+} KlyCharWear;
+
+typedef KlyVec(KlyCharWear) KlyCharWearVec;
+
 typedef struct KlyCharacter {
     uint64_t seed;            /* placement of procedural skin features */
     KlyCharShape shape;
@@ -347,6 +370,8 @@ typedef struct KlyCharacter {
     KlyCharLimb limbs[KLY_CHAR_LIMB_COUNT];
     KlyCharAccessories accessories;
     KlyCharGarmentVec garments; /* any order; drawn by layer */
+    KlyCharPartVec parts;     /* at most one per id; conflicts resolved by kly_char_sanitize */
+    KlyCharWearVec wear;      /* any order; drawn by the item's layer */
     int32_t shading;          /* KlyCharShading */
     /* This character may appear without clothing when the project and the
      * player allow nudity. Default false. */

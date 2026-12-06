@@ -67,6 +67,13 @@ CONTENT_LICENSES = {
                                   "addons/kaykit_furniture_bits/Assets/LICENSE.txt", "publicdomain/zero/1.0"),
     "art_kaykit_medieval_hexagon": ("CC0-1.0", "https://kaylousberg.itch.io/kaykit-medieval-hexagon",
                                     "addons/kaykit_medieval_hexagon_pack/LICENSE.txt", "publicdomain/zero/1.0"),
+    # assets only; the repository's code (AGPL) is not built or copied
+    "art_makehuman": ("CC0-1.0", "https://github.com/makehumancommunity/makehuman",
+                      "LICENSE.ASSETS.md", "cc01.0universal"),
+    "art_makehuman_faceunits": ("CC0-1.0", "https://github.com/makehumancommunity/extra-targets",
+                                "LICENSE", "cc01.0universal"),
+    "art_makehuman_system": ("CC0-1.0", "https://github.com/Makehuman-2/MH2_Asset_Repository_CCO",
+                             "README", "alloftheseassetsarecc0"),
 }
 ACCEPTED = {"CC0-1.0", "CC-BY-3.0", "CC-BY-4.0"}
 REFUSED_TEXT = ("sharealike", "share-alike", "noncommercial", "non-commercial", "noderivatives", "-sa/", "-nc/", "-nd/")

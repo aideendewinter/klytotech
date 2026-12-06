@@ -1,0 +1,86 @@
+# Character base, part and wear files
+
+These are the binary files `klyto-charbase` writes into
+`share/klytotech/character` (and games copy into `.klyto/cooked/character`).
+They are build outputs: never committed, never edited by hand. The sources
+are the MakeHuman assets (CC0, pinned in `build.zig.zon` as `art_makehuman*`)
+and the parts under `assets/character/parts/`.
+
+## Common rules
+
+- **Byte order and types:** little-endian. `u8/u16/u32/u64`, `i16`, and IEEE `f32`.
+- **Validation:** readers check every count, index and float before using it. A truncated or corrupt file fails cleanly, with one logged error and no partial base.
+- **Determinism:** the same sources always give the same bytes. `klyto-charbase` parses numbers without `strtod`: integer mantissa, decimal exponent, then one IEEE division. It sums in a fixed order using `cm_*` math, and never depends on hash-table iteration order.
+- **Units and axes:** metres, +Y up, +Z front, +X the character's left. MakeHuman's decimetres are converted on import.
+- **Chunked layout:** a file is a header followed by chunks. Each chunk is `u32 tag, u32 size` and then `size` bytes.
+  - Unknown tags are skipped, so later chunks can be added without a version bump.
+  - A missing required chunk is an error.
+  - Chunks appear in the order listed below.
+- **Quantised deltas:** shape and expression targets store each delta as `i16 x, y, z` with a per-target power-of-two quantum `q = 2^-k` metres. Decoding is `d = (float)i * q`, one exact multiply. `k` is the largest value that keeps every component in range.
+- **Index runs:** vertex index lists are stored as runs, `u32 run_count` then `(u32 start, u32 length)` pairs, ascending and non-overlapping. Deltas follow in index order.
+
+## Core base: `humanoid.kcbase` ("KCB2")
+
+Header: `u32 magic "KCB2"`, `u32 KLY_CHAR_BASE_VERSION`, `u64 source hash`. The source hash covers the pinned package hashes and the importer's tables.
+
+Vertex numbering: the `nv` render-visible body vertices come first, then the `nh` hidden helper vertices (tights, skirt, hair, eyes, teeth, tongue, eyelashes, genital). MakeHuman's `joint-*` cubes are dropped after their means are taken. Faces only reference body vertices. Helpers exist so bindings can follow them through every target.
+
+| Tag | Contents |
+| --- | --- |
+| `TOPO` | `u32 nv, nh, nf`; `nv + nh` positions (`f32×3`, the default body); `4·nf` quad indices, counter-clockwise from outside; per face `u8 group (G_*), u8 region, u32 flags (FL_*)`; per body vertex `u32 mirror` (bit-exact match of `(-x, y, z)`; the build fails if any vertex has none). |
+| `UV` | `u32 nr` render vertices; per render vertex `u32 body vertex, f32 u, v`; `4·nf` corner render indices; per face `u8 chart`; `u32 chart_count` then per chart `f32 u0, v0, u1, v1`. These are MakeHuman's islands repacked into `u, v < 0.9`, which leaves room for caps and flare strips. |
+| `SKEL` | Per joint (`J_COUNT`, in enum order) `f32×3 head, f32×3 tail`; per landmark (`L_COUNT`) `f32×3`; `f32 eye radius`. Joints are means of MakeHuman joint cubes (`build/mh_joints.inc`). Twist joints sit at fixed fractions along their bones. The arms are reposed to the 45° A-pose. |
+| `SKIN` | Per vertex (body and helpers) `u16 joint[4], f32 weight[4]`, sorted by weight, normalised, exactly mirrored. |
+| `COR` | Per body vertex `f32×3`, the rest centre of rotation. Vertices with one influence store their own position. |
+| `RING` | `u32 ring_count`; per ring a `u8` name length and the name, `u32 n` then `n` vertex indices (a closed loop, in order), and `u32 m` then `m` face indices (the far side). Names: `cut_*` (the 12 limb cuts), `neck`, `shoulder_l/r`, `wrist_l/r`, `waist`, `hip_l/r`, `knee_l/r`, `ankle_l/r`, `head_top`, `ear_l/r`, `sacrum`. |
+| `TGTS` | `u32 target_count`; per target the CharTarget record below. |
+| `FIELD` | Head-and-neck signed distance grid: `f32×3 origin, f32 cell, u32 nx, ny, nz`, then `nx·ny·nz` `i16` distances in units of `cell / 256`. |
+
+**CharTarget record:**
+- `u8` name length and the name;
+- `i16 param` (`SP_*` or −1), `i8 side`, `u8 kind` (`TK_*`), `f32 at`;
+- `u8 macro[6]` (for macro kinds; otherwise `0xff` each);
+- `f32 deye`, `f32 jaw_rot`, `f32×3 jaw_t`;
+- `J_COUNT` joint deltas and `L_COUNT` landmark deltas (`f32×3` each);
+- for `TK_CORRECTIVE`: `u8 drv_n` and the drivers, as in KCB1;
+- `i8 k`, the index runs, and the quantised deltas.
+
+**Target kinds:** `TK_MACRO` (universal macro corners), `TK_SHAPE` (pre-summed slider ends), `TK_EXPRESSION` (face units) and `TK_CORRECTIVE`.
+
+## Anatomy: `humanoid_anatomy.kcbase` ("KCA2")
+
+Header: `u32 magic "KCA2"`, `u32 version`, `u64 core hash`. The core hash is that of the KCB2 bytes it belongs to, and the reader refuses any other. Then a `TGTS` chunk with the anatomy targets: `TK_ANATOMY_MACRO` (the breast macro corners), `TK_ANATOMY_*`. It is read only when a bake needs them, as KCA1 is.
+
+## Young ages: `humanoid_young.kcbase` ("KCY2")
+
+Same header as KCA2, then a `TGTS` chunk with the baby-age macro corners. It is read only when `young_ages` is on and a bake's age is under 11.
+
+## Parts: `parts/<id>.kpb` ("KCP1")
+
+Compiled from `assets/character/parts/<id>/part.kpart` (KDL) and its glTF.
+
+Header: `u32 magic "KCP1"`, `u32 version`, `u64 core hash`, then the `u8` id length and the id.
+
+| Tag | Contents |
+| --- | --- |
+| `META` | `u8 kind` (0 replace, 1 addon); `u8 mirror`; `u8 material`; the label; ring names; conflicting part and wear ids; parameters (`name, f32 min, max, default`, at most `KLY_CHAR_PART_PARAMS`). |
+| `VERT` | `u32 n`; per vertex `u8 type`: 0 is a seam alias (`u32` body vertex); 1 is a binding (`u32 a, b, c`, `f32 u, v`, `f32×3` offset in the triangle's frame, the triangle possibly one the part removes). Then `f32×3 normal` and `f32 u, v` UVs. |
+| `TRIS` | `u32 count`, then `3·count` part vertex indices. |
+| `SKIN` | Per vertex `u16 joint[4], f32 weight[4]`. Joint indices at or above `J_COUNT` name the part's bones in `BONE` order. |
+| `BONE` | `u32 n`; per bone the name, `i16 parent` (a `J_*` or an earlier part bone), its head and tail as bindings, `u8 chain` (verlet chain id, or 0xff). |
+| `JOVR` | Joint overrides: `u32 n`; per override the `u16 J_*` index and its new head and tail as bindings. |
+| `TGTS` | The part's parameter targets, in the CharTarget record form, indexed into part vertices. |
+
+## Wear: `wear/<id>.kwear` ("KCW1")
+
+Converted from MakeHuman `.mhclo` files listed in `tools/charbase/wear.list`.
+
+Header: `u32 magic "KCW1"`, `u32 version`, `u64 core hash`, then the id.
+
+| Tag | Contents |
+| --- | --- |
+| `META` | The label, `u8 kind` (0 clothing, 1 hair, 2 eyebrows, 3 eyelashes), `u8 layer` (from `z_depth`), the author and licence lines, and the texture file names (diffuse, normal, opacity: siblings of the `.kwear` file). |
+| `VERT` | `u32 n`; per vertex `u32 a, b, c`, `f32 wa, wb, wc`, `f32×3` offset (BIND_MHCLO), and `f32 u, v`. |
+| `SCAL` | Per axis `u32 a, b`, `f32 d0` (the reference distance). |
+| `TRIS` | `u32 count` then `3·count` indices (MHCLO quads split along the shorter diagonal). |
+| `HIDE` | Body faces this item hides (`delete_verts` mapped to faces), as index runs. |

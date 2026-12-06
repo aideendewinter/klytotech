@@ -789,6 +789,8 @@ KlyMeshData kly_anim_mesh_geometry(const KlyAnimMesh *m) {
 }
 const KlyVertexSkin *kly_anim_mesh_skin(const KlyAnimMesh *m) { return m->skin; }
 const KlyVertexSkin *kly_anim_mesh_skin2(const KlyAnimMesh *m) { return m->skin2; }
+/* Stub until centre-of-rotation skinning lands (KlyAnimMeshDesc.centers). */
+const KlyVec3 *kly_anim_mesh_centers(const KlyAnimMesh *m) { (void)m; return NULL; }
 
 /* Influence k (0..7) of vertex v: joint and weight (rigid meshes: joint 0). */
 static inline float influence(const KlyAnimMesh *m, uint32_t v, int k, uint32_t *joint) {
