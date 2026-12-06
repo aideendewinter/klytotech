@@ -3,7 +3,7 @@
 kpart 1
 part "tail" label="Tail" kind="replace"
 mesh "tail.glb"
-anchor 10842 10866 4231
+anchor 10841 10866 4231
 ring "sacrum"
 joints "Hips" "Tail1" "Tail2" "Tail3" "Tail4" "Tail5" "Tail6" "Tail7" "Tail8"
 bone "Tail1" parent="Hips" chain=0
