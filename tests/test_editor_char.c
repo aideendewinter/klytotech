@@ -33,13 +33,12 @@ static void shared_base(void) {
 /* The shared base as the project's cooked base files (what a shipped game reads). */
 static void install_base(const char *root) {
     shared_base();
-    static const char *const names[2] = { "humanoid.kcbase", "humanoid_anatomy.kcbase" };
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < 3; ++i) {
         char src[700], dst[900];
-        snprintf(src, sizeof src, "%s/%s", g_base_dir, names[i]);
+        snprintf(src, sizeof src, "%s/%s", g_base_dir, kly_char_base_file_names[i]);
         snprintf(dst, sizeof dst, "%s/.klyto/cooked/character", root);
         kly_fs_mkdirs(dst);
-        snprintf(dst, sizeof dst, "%s/.klyto/cooked/character/%s", root, names[i]);
+        snprintf(dst, sizeof dst, "%s/.klyto/cooked/character/%s", root, kly_char_base_file_names[i]);
         size_t n = 0;
         char *d = kly_fs_read(src, &n);
         KLY_CHECK(d && kly_fs_write(dst, d, n));

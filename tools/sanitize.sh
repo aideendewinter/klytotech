@@ -113,6 +113,31 @@ for m in "${tp_macros[@]}"; do flags+=(-D"$m=1"); done
 # Prebuilt libraries from build_deps.zig (kly_dep_libs: the text stack) link the same way.
 tp_libs=("${kly_dep_libs[@]}" "$tp/lib/libkly_third_party.a" "$tp/lib/libSDL3.a")
 
+# The character base the suites read (tests/char_base.h): compiled once by
+# zig from the MakeHuman packages (klyto-charbase, which also fetches them),
+# unless KLY_TEST_CHAR_BASE already names one.
+if [[ -z "${KLY_TEST_CHAR_BASE:-}" ]]; then
+    "$ZIG" build charbase --build-file "$root/build.zig" --prefix "$out/charbase" \
+        --cache-dir "$zig_cache" >/dev/null
+    export KLY_TEST_CHAR_BASE="$out/charbase/share/klytotech/character"
+fi
+# The MakeHuman packages test_charbase imports (KLY_TEST_MH*, as
+# tests/test_main.c's --mh= arguments set them): the fetched lazy
+# dependencies, unless already set.
+mh_pkg() { # build.zig.zon dependency name
+    local h
+    h=$(grep -A3 "\.$1 = " "$root/build.zig.zon" | grep -oE '"N-V-[^"]+"' | tr -d '"' || true)
+    [[ -n "$h" && -d "$root/zig-pkg/$h" ]] && echo "$root/zig-pkg/$h"
+    return 0
+}
+for v in "KLY_TEST_MH art_makehuman" "KLY_TEST_MH_FACEUNITS art_makehuman_faceunits" "KLY_TEST_MH_SYSTEM art_makehuman_system"; do
+    read -r var dep <<<"$v"
+    if [[ -z "${!var:-}" ]]; then
+        dir="$(mh_pkg "$dep")"
+        [[ -n "$dir" ]] && export "$var=$dir"
+    fi
+done
+
 # Rebuild everything when any header changed since the last run (headers
 # are shared widely; per-file dependency tracking isn't worth it here).
 stamp="$out/.headers-stamp"
@@ -138,6 +163,15 @@ compile() { # source (absolute), object[, kind]: queued in the pool when stale
     pool_run compile_one "$1" "$2" "$kind"
 }
 for s in "${srcs[@]}"; do compile "$root/$s" "$out/obj/${s//\//_}.o"; done
+# The MakeHuman importer (build.zig's charbuild_files: tool-only, not in the
+# engine library) for test_charbase, which drives it on external files.
+mapfile -t cb_srcs < <(sed -n '/^const charbuild_files/,/};/p' "$root/build.zig" | grep -oE '"engine/[^"]+\.c"' | tr -d '"')
+cb_objs=()
+for s in "${cb_srcs[@]}"; do
+    compile "$root/$s" "$out/obj/${s//\//_}.o"
+    unset 'objs[-1]'
+    cb_objs+=("$out/obj/${s//\//_}.o")
+done
 for s in "${kly_dep_c[@]}" "${kly_dep_cxx[@]}"; do compile "$s" "$out/obj/deps/$(basename "$s").o"; done
 # ---- Jolt and the physics backend ----
 # The wrapper is compiled under the sanitizers like the rest. Jolt itself is
@@ -187,9 +221,10 @@ logs="$out/logs"
 rm -rf "$logs"
 mkdir -p "$logs"
 run_suite() { # suite: build, run, then print its output whole
-    local suite="$1" exe="$out/test_$1" log="$logs/$1.log" st=0
+    local suite="$1" exe="$out/test_$1" log="$logs/$1.log" st=0 extra=()
+    [[ "$suite" == charbase ]] && extra=("${cb_objs[@]}")
     {
-        "$cc" "${flags[@]}" "$root/tests/test_$suite.c" "$root/tests/test_main.c" "${objs[@]}" \
+        "$cc" "${flags[@]}" "$root/tests/test_$suite.c" "$root/tests/test_main.c" "${extra[@]}" "${objs[@]}" \
             "${tp_libs[@]}" -o "$exe" "${libs[@]}" &&
         # The Vulkan loader unloads the drivers at vkDestroyInstance; memory a
         # driver still points at from its own globals then looks leaked

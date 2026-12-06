@@ -524,7 +524,7 @@ static void shot_characters(Ctx *c) {
     kly_runtime_tick(rt);
     for (int i = 0; i < 12000; ++i) {
         KlyRuntimeCharStats st = kly_runtime_char_stats(rt);
-        if (st.base_loaded && !st.base_generating) break;
+        if (st.base_loaded && !st.base_loading) break;
         kly_thread_sleep_ms(10);
     }
     KlyEntity cam = look(rt, "Outdoors", kly_iv3(0, 0, 0), "shot_cam", kly_v3(32.0f, 1.6f, 35.6f), kly_v3(32.0f, 1.0f, 30.0f), 42.0f);

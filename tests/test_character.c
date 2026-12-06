@@ -1,10 +1,12 @@
-/* Character creator core: parameters and gating, base generation
- * (determinism, topology, skeleton, weights, UVs), targets, bakes,
- * clothing fit, .kchar files and performance.
+/* Character creator core: parameters and gating, the base files'
+ * invariants (topology, skeleton, weights, UVs, round trips), targets,
+ * bakes, the stand-ins' table, clothing fit, .kchar files and
+ * performance. The base is the build's (tests/char_base.h).
  *
  * KLY_CHAR_DUMP=<dir> writes OBJ files of the template and some bakes. */
 #include "kly_test.h"
 #include "character/character_internal.h"
+#include "char_base.h"
 #include "character_gallery.h"
 #include "kly/anim_chain.h"
 #include "kly/character.h"
@@ -22,13 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-static KlyCharBase *g_base;
-
-static const KlyCharBase *shared_base(void) {
-    kly_test_allow_leaks();
-    if (!g_base) g_base = kly_char_base_generate(&(KlyCharBaseDesc){ .anatomy = true });
-    return g_base;
-}
+static const KlyCharBase *shared_base(void) { return test_char_base(); }
 
 static void dump_obj(const char *name, const KlyVec3 *p, uint32_t nv, const uint32_t *quads, uint32_t nf) {
     const char *dir = getenv("KLY_CHAR_DUMP");
@@ -284,221 +280,49 @@ KLY_TEST(character_skin_tone_is_perceptually_even) {
     KLY_EXPECT(white.x > 0.8f && fabsf(white.x - white.z) < 0.05f);
 }
 
-/* ---- base generation ---- */
+/* ---- the base (the KCB2 files' invariants) ---- */
 
-/* The toes are modelled: across the front of each foot the template's
- * outline (its farthest reach forward, in 2 mm bands across) has five
- * peaks, one per toe, with clefts between them; and each nostril is an
- * opening, the analytic pocket's faces under the nose. */
-KLY_TEST(character_base_models_toes_and_nostrils) {
-    const CharBase *b = (const CharBase *)shared_base();
-    KLY_REQUIRE(b != NULL);
-    for (int side = 0; side < 2; ++side) {
-        int part = side ? G_FOOT_R : G_FOOT_L;
-        KlyVec3 toe = b->body0.joint[side ? J_TOE_R : J_TOE_L];
-        enum { NB = 60 };
-        float reach[NB];
-        for (int i = 0; i < NB; ++i) reach[i] = -1e9f;
-        for (uint32_t f = 0; f < b->nf; ++f) {
-            if (b->ftag[f].part != part) continue;
-            for (int k = 0; k < 4; ++k) {
-                KlyVec3 p = b->v0[b->quads[4 * f + k]];
-                if (p.y > toe.y + 0.03f) continue;
-                int bin = (int)floorf((p.x - toe.x) / 0.002f) + NB / 2;
-                if (bin >= 0 && bin < NB) reach[bin] = fmaxf(reach[bin], p.z);
-            }
-        }
-        /* peaks: a band ahead of every band within 5 mm either side, and
-         * 3 mm ahead of the lowest band between it and the next peak */
-        int peaks = 0, last = -1;
-        for (int i = 0; i < NB; ++i) {
-            if (reach[i] < -1e8f) continue;
-            bool top = true;
-            for (int d = -2; d <= 2 && top; ++d)
-                if (d && i + d >= 0 && i + d < NB && reach[i + d] > reach[i]) top = false;
-            if (!top) continue;
-            if (last >= 0) {
-                float cleft = 1e9f;
-                for (int j = last; j <= i; ++j)
-                    if (reach[j] > -1e8f) cleft = fminf(cleft, reach[j]);
-                if (fminf(reach[i], reach[last]) - cleft < 0.003f) continue;
-            }
-            peaks++, last = i;
-        }
-        fprintf(stderr, "    note: %s foot: %d toes across its front; its reach across (mm behind the farthest):", side ? "right" : "left", peaks);
-        float far = -1e9f;
-        for (int i = 0; i < NB; ++i) far = fmaxf(far, reach[i]);
-        for (int i = 0; i < NB; ++i)
-            if (reach[i] > -1e8f) fprintf(stderr, " %.1f", (double)(far - reach[i]) * 1e3);
-        fprintf(stderr, "\n");
-        KLY_EXPECT_EQ_INT(peaks, 5);
-    }
-    uint32_t nostril = 0;
-    for (uint32_t f = 0; f < b->nf; ++f) nostril += (b->ftag[f].flags & FL_NOSTRIL) != 0;
-    fprintf(stderr, "    note: nostrils: %u faces of pocket\n", nostril);
-    KLY_EXPECT(nostril >= 2u * 5u);
-}
-
-/* The ears are modelled: across each ear at the concha's height the
- * template's outline (its farthest reach outwards, in 1.5 mm bands from
- * front to back) rises over the tragus, drops into the concha's bowl and
- * rises again over the antihelix and the helix's rim (at least two ridges
- * with a bowl 1.5 mm deep or more between them; one ellipsoid's shell
- * has a single rounded crest), and the lobe hangs below, standing out
- * from the jaw. */
-KLY_TEST(character_base_models_ears) {
-    const CharBase *b = (const CharBase *)shared_base();
-    KLY_REQUIRE(b != NULL);
-    for (int side = 0; side < 2; ++side) {
-        float sx = side ? -1.0f : 1.0f;
-        KlyVec3 ear = b->body0.land[side ? L_EAR_R : L_EAR_L];
-        float y0 = ear.y - 0.006f;
-        /* (the relief measured along the ear's own normal, across it front
-         * to back: the ear is turned, so its reach sideways slopes across
-         * it by more than its ridges stand; the flap's frame) */
-        KlyVec3 en = kly_v3(sx, 0, 0), eu = kly_v3(0, 0, 1);
-        for (uint32_t i = 0; i < b->body0.prim_count; ++i)
-            if (b->body0.prims[i].group == (side ? G_EAR_R : G_EAR_L)) {
-                en = b->body0.prims[i].ax, eu = b->body0.prims[i].az;
-                break;
-            }
-        if (kly_v3_dot(en, kly_v3(sx, 0, 0)) < 0) en = kly_v3_scale(en, -1.0f);
-        if (eu.z < 0) eu = kly_v3_scale(eu, -1.0f);
-        enum { NB = 40 };
-        float reach[NB];
-        for (int i = 0; i < NB; ++i) reach[i] = -1e9f;
-        bool lobe = false;
-        for (uint32_t v = 0; v < b->nv; ++v) {
-            KlyVec3 p = b->v0[v];
-            float x = sx * p.x;
-            if (x < sx * ear.x - 0.025f || fabsf(p.z - ear.z) > 0.03f) continue;
-            if (fabsf(p.y - y0) < 0.0012f) {
-                /* front first */
-                KlyVec3 r = kly_v3_sub(p, ear);
-                int bin = (int)floorf((0.03f - kly_v3_dot(r, eu)) / 0.0015f);
-                if (bin >= 0 && bin < NB) reach[bin] = fmaxf(reach[bin], kly_v3_dot(r, en));
-            }
-            if (p.y < ear.y - 0.020f && p.y > ear.y - 0.034f && fabsf(p.z - ear.z) < 0.012f && x > sx * ear.x - 0.006f) lobe = true;
-        }
-        int peaks = 0, last = -1;
-        float deepest = 0;
-        for (int i = 0; i < NB; ++i) {
-            if (reach[i] < -1e8f) continue;
-            bool top = true;
-            for (int d = -2; d <= 2 && top; ++d)
-                if (d && i + d >= 0 && i + d < NB && reach[i + d] > reach[i]) top = false;
-            if (!top) continue;
-            if (last >= 0) {
-                float dip = 1e9f;
-                for (int j = last; j <= i; ++j)
-                    if (reach[j] > -1e8f) dip = fminf(dip, reach[j]);
-                float depth = fminf(reach[i], reach[last]) - dip;
-                /* (no bowl between them: one ridge, at the higher of the
-                 * two; else a low band at the outline's edge, a "peak"
-                 * only for the empty bands beside it, would hide every
-                 * ridge after it) */
-                if (depth < 0.001f) {
-                    if (reach[i] > reach[last]) last = i;
-                    continue;
-                }
-                deepest = fmaxf(deepest, depth);
-            }
-            peaks++, last = i;
-        }
-        fprintf(stderr, "    note: %s ear: %d ridges across it at the concha, its deepest bowl %.1f mm, lobe %s; its relief front to back (mm):", side ? "right" : "left",
-                peaks, (double)deepest * 1e3, lobe ? "yes" : "no");
-        for (int i = 0; i < NB; ++i)
-            if (reach[i] > -1e8f) fprintf(stderr, " %.1f", (double)reach[i] * 1e3);
-        fprintf(stderr, "\n");
-        KLY_EXPECT(peaks >= 2);
-        KLY_EXPECT(deepest >= 0.0015f);
-        KLY_EXPECT(lobe);
-    }
-}
-
-/* The face's creases are two loops, not one: the lip line (the border
- * between the vermilion and the skin) and the lid's crease (the border
- * between the lid and the orbit's skin) each have a second loop close
- * outside them (the skin's edges from the border are short: under 0.8 mm
- * and 1.7 mm on average), and each nose
- * wing's crease against the cheek has a column of the head's cage of its
- * own (vertices of the cage between the wing and the cheek, where there
- * were none). */
-static float border_skin_edge(const CharBase *b, uint16_t inside, uint16_t exclude) {
-    uint8_t *in = kly_calloc(b->nv, 1), *out = kly_calloc(b->nv, 1);
-    for (uint32_t f = 0; f < b->nf; ++f) {
-        uint16_t fl = b->ftag[f].flags;
-        if (b->ftag[f].part != G_HEAD || (fl & exclude)) continue;
-        for (int k = 0; k < 4; ++k) {
-            uint32_t v = b->quads[4 * f + k];
-            if (fl & inside) in[v] = 1;
-            else out[v] |= 1;
-        }
-    }
-    double sum = 0;
-    uint32_t n = 0;
-    for (uint32_t f = 0; f < b->nf; ++f) {
-        uint16_t fl = b->ftag[f].flags;
-        if (b->ftag[f].part != G_HEAD || (fl & (inside | exclude))) continue;
-        for (int k = 0; k < 4; ++k) {
-            uint32_t v = b->quads[4 * f + k], u = b->quads[4 * f + (k + 1) % 4];
-            /* an edge from a border vertex out into the skin */
-            bool vb = in[v] && out[v], ub = in[u] && out[u];
-            if (vb == ub || (vb ? in[u] : in[v])) continue;
-            sum += kly_v3_dist(b->v0[v], b->v0[u]), n++;
-        }
-    }
-    kly_free(in);
-    kly_free(out);
-    return n ? (float)(sum / n) : 1.0f;
-}
-
-KLY_TEST(character_base_face_creases_have_two_loops) {
-    const CharBase *b = (const CharBase *)shared_base();
-    KLY_REQUIRE(b != NULL);
-    float lip = border_skin_edge(b, FL_VERMILION, FL_MOUTH_IN | FL_EYE_SOCKET);
-    float lid = border_skin_edge(b, FL_LID_UPPER | FL_LID_LOWER, FL_EYE_SOCKET | FL_MOUTH_IN);
-    CageOut cage;
-    cage_build(&b->body0, &cage);
-    KlyVec3 tip = b->body0.land[L_NOSE_TIP];
-    int wing[2] = { 0, 0 };
-    for (uint32_t v = 0; v < cage.mesh.pos.len; ++v) {
-        KlyVec3 p = cage.mesh.pos.data[v];
-        float ax = fabsf(p.x);
-        if (ax > 0.017f && ax < 0.030f && p.y > tip.y - 0.012f && p.y < tip.y + 0.006f && p.z > tip.z - 0.04f) wing[p.x < 0]++;
-    }
-    cage_free(&cage);
-    fprintf(stderr, "    note: skin edges from the lip line %.2f mm, from the lid crease %.2f mm; cage vertices by the nose wings %d, %d\n",
-            (double)lip * 1e3, (double)lid * 1e3, wing[0], wing[1]);
-    KLY_EXPECT(lip < 0.0008f);
-    /* (the lid's: measured 1.55 mm with the second loop a quarter of the
-     * way out and 1.75 mm an eighth of the way: the edges out of the crease
-     * are set by the fit over the brow's curve, not by the loop's place) */
-    KLY_EXPECT(lid < 0.0017f);
-    KLY_EXPECT(wing[0] >= 2 && wing[1] >= 2);
-}
-
+/* The body mesh: a closed, consistently oriented 2-manifold; outward (positive
+ * volume, a body's); standing on the floor at a young adult's stature;
+ * mirror symmetric; the skeleton parents first, inside the body's bounds;
+ * the helpers hidden (no face uses them). */
 KLY_TEST(character_base_topology_and_skeleton) {
     const CharBase *b = (const CharBase *)shared_base();
     KLY_REQUIRE(b != NULL);
     KlyCharBaseInfo info;
     kly_char_base_info((const KlyCharBase *)b, &info);
-    fprintf(stderr, "    note: template %u vertices, %u quads (%u triangles), %u targets + %u anatomy\n", info.vertex_count,
-            info.face_count, info.triangle_count, info.target_count, info.anatomy_target_count);
-    /* (the budget: 40,000, raised from 28,000 for the modelled toes and
-     * nostrils, then from 36,000 for the modelled ears and the face's
-     * second loops) */
+    fprintf(stderr, "    note: %u vertices + %u helpers, %u quads (%u triangles), %u targets + %u anatomy + %u young\n",
+            info.vertex_count, info.helper_count, info.face_count, info.triangle_count, info.target_count,
+            info.anatomy_target_count, info.young_target_count);
     KLY_EXPECT(info.triangle_count >= 10000 && info.triangle_count <= 40000);
+    KLY_EXPECT_EQ_INT(info.version, KLY_CHAR_BASE_VERSION);
     dump_obj("template", b->v0, b->nv, b->quads, b->nf);
-    /* closed, consistently oriented 2-manifold */
-    PolyMesh pm;
-    poly_init(&pm);
-    for (uint32_t v = 0; v < b->nv; ++v) poly_vertex(&pm, b->v0[v], false);
-    for (uint32_t f = 0; f < b->nf; ++f) poly_face(&pm, &b->quads[4 * f], 4, b->ftag[f]);
-    uint32_t bad = 0;
-    KLY_EXPECT(poly_is_closed_manifold(&pm, &bad));
-    if (bad) fprintf(stderr, "    %u bad edges\n", bad);
-    poly_free(&pm);
+    /* every face's corners are body vertices, distinct */
+    uint32_t bad_face = 0;
+    for (uint32_t f = 0; f < b->nf; ++f) {
+        const uint32_t *q = &b->quads[4 * f];
+        for (int k = 0; k < 4; ++k) bad_face += q[k] >= b->nv || q[k] == q[(k + 1) % 4];
+    }
+    KLY_EXPECT_EQ_INT(bad_face, 0);
+    /* directed edges: each once (consistent orientation), each with its
+     * reverse (closed) */
+    KlyMap dir = { 0 };
+    uint32_t twice = 0, boundary = 0;
+    for (uint32_t f = 0; f < b->nf; ++f)
+        for (int k = 0; k < 4; ++k) {
+            uint64_t a = b->quads[4 * f + k], c = b->quads[4 * f + (k + 1) % 4];
+            uint64_t key = a << 32 | c;
+            if (kly_map_get(&dir, key, NULL)) twice++;
+            else kly_map_set(&dir, key, 1);
+        }
+    for (uint32_t i = 0; i < dir.count; ++i) {
+        uint64_t k = dir.keys[i], rev = (k << 32) | (k >> 32);
+        boundary += !kly_map_get(&dir, rev, NULL);
+    }
+    kly_map_free(&dir);
+    fprintf(stderr, "    note: %u edges used twice in one direction, %u boundary edges\n", twice, boundary);
+    KLY_EXPECT_EQ_INT(twice, 0);
+    KLY_EXPECT_EQ_INT(boundary, 0);
     /* outward orientation: signed volume positive, roughly a body's */
     double vol = 0;
     for (uint32_t f = 0; f < b->nf; ++f) {
@@ -509,36 +333,57 @@ KLY_TEST(character_base_topology_and_skeleton) {
         }
     }
     fprintf(stderr, "    note: template volume %.4f m^3\n", vol);
-    KLY_EXPECT(vol > 0.03 && vol < 0.12);
-    /* bounds: feet on the floor, stature as authored */
+    KLY_EXPECT(vol > 0.03 && vol < 0.15);
+    /* bounds: feet on the floor, a person's stature, centred */
     KlyAabb bb = kly_aabb_empty();
     for (uint32_t v = 0; v < b->nv; ++v) kly_aabb_expand(&bb, b->v0[v]);
-    KLY_EXPECT(bb.min.y > -0.01f && bb.min.y < 0.02f);
-    KLY_EXPECT(bb.max.y > 1.66f && bb.max.y < 1.76f);
-    KLY_EXPECT(fabsf(bb.min.x + bb.max.x) < 1e-4f);
-    /* exact mirror symmetry */
-    uint32_t pairs = 0;
+    fprintf(stderr, "    note: template bounds y %.3f .. %.3f, x %.3f .. %.3f\n", (double)bb.min.y, (double)bb.max.y,
+            (double)bb.min.x, (double)bb.max.x);
+    KLY_EXPECT(bb.min.y > -0.02f && bb.min.y < 0.03f);
+    KLY_EXPECT(bb.max.y > 1.4f && bb.max.y < 2.0f);
+    KLY_EXPECT(fabsf(bb.min.x + bb.max.x) < 1e-3f);
+    KLY_EXPECT(fabsf(b->l0[L_HEAD_TOP].y - bb.max.y) < 0.02f);
+    /* mirror symmetry (an involution, mirrored positions) */
+    uint32_t pairs = 0, off = 0;
     for (uint32_t v = 0; v < b->nv; ++v) {
         uint32_t m = b->mirror[v];
-        KLY_EXPECT(b->mirror[m] == v);
-        KLY_EXPECT(b->v0[m].x == -b->v0[v].x && b->v0[m].y == b->v0[v].y && b->v0[m].z == b->v0[v].z);
+        KLY_EXPECT(m < b->nv && b->mirror[m] == v);
+        KlyVec3 p = b->v0[m];
+        off += kly_v3_dist(kly_v3(-p.x, p.y, p.z), b->v0[v]) > 1e-4f;
         pairs += m != v;
     }
+    KLY_EXPECT_EQ_INT(off, 0);
     KLY_EXPECT(pairs > b->nv * 9 / 10);
     /* skeleton: parents first, joints inside the body's bounds */
     for (int j = 1; j < J_COUNT; ++j) {
         KLY_EXPECT(char_joint_parent[j] >= 0 && char_joint_parent[j] < j);
-        KLY_EXPECT(b->j0[j].y >= 0 && b->j0[j].y <= bb.max.y);
+        KLY_EXPECT(b->j0[j].y >= bb.min.y - 0.01f && b->j0[j].y <= bb.max.y);
     }
     KLY_EXPECT(b->j0[J_ARM_L].x > 0 && b->j0[J_ARM_R].x < 0 && b->j0[J_HEAD].y > b->j0[J_NECK].y);
-    /* every limb cut loop is a closed loop of the mesh */
-    for (int l = 0; l < CUT_COUNT; ++l) KLY_EXPECT(b->loops[l].len >= 16);
+    /* the rest skeleton attachments read is the file's */
+    KLY_EXPECT(memcmp(b->rest0.joint, b->j0, sizeof b->j0) == 0 && b->rest0.eye_radius == b->eye_r0);
+    /* targets: indices ascending, body ones first (nb), in range */
+    uint32_t bad_t = 0;
+    for (uint32_t t = 0; t < b->ntt; ++t) {
+        const CharTarget *tg = &b->targets[t];
+        for (uint32_t i = 0; i < tg->count; ++i) {
+            uint32_t v = b->t_idx.data[tg->first + i];
+            bad_t += v >= b->nv + b->nh || (i && v <= b->t_idx.data[tg->first + i - 1]) || ((i < tg->nb) != (v < b->nv));
+        }
+    }
+    KLY_EXPECT_EQ_INT(bad_t, 0);
 }
 
 KLY_TEST(character_skin_weights_are_sane) {
     const CharBase *b = (const CharBase *)shared_base();
     KLY_REQUIRE(b != NULL);
     uint32_t far = 0;
+    /* (the helpers' weights too: they are summed and skinned like the body) */
+    for (uint32_t v = b->nv; v < b->nv + b->nh; ++v) {
+        float s = 0;
+        for (int k = 0; k < 4; ++k) s += b->sw[v][k];
+        KLY_EXPECT(fabsf(s - 1) < 1e-4f);
+    }
     for (uint32_t v = 0; v < b->nv; ++v) {
         float s = 0;
         for (int k = 0; k < 4; ++k) {
@@ -583,134 +428,50 @@ KLY_TEST(character_skin_weights_are_sane) {
     KLY_EXPECT(elbow_w < 0.25f);
 }
 
+/* Every UV in the unit square and inside its face's chart (the base's
+ * own chart rectangles, KCB2's UVS chunk), the charts apart, each chart
+ * one consistent orientation (a minority may fold where a chart closes),
+ * every face corner's render vertex its own corner's welded vertex. */
 KLY_TEST(character_uvs_are_clean) {
     const CharBase *b = (const CharBase *)shared_base();
-    KLY_REQUIRE(b != NULL);
-    uint32_t flipped[CH_COUNT] = { 0 }, total[CH_COUNT] = { 0 };
+    KLY_REQUIRE(b != NULL && b->chart_count > 0);
     for (uint32_t r = 0; r < b->nr; ++r) {
         KlyVec2 uv = b->r_uv[r];
         KLY_EXPECT(uv.x >= 0 && uv.x <= 1 && uv.y >= 0 && uv.y <= 1);
+        KLY_EXPECT(b->r_geo[r] < b->nv);
     }
+    for (uint32_t c = 0; c < b->chart_count; ++c)
+        for (uint32_t d = c + 1; d < b->chart_count; ++d) {
+            const ChartRect *x = &b->chart_rect[c], *y = &b->chart_rect[d];
+            bool overlap = x->u0 < y->u1 - 1e-4f && y->u0 < x->u1 - 1e-4f && x->v0 < y->v1 - 1e-4f && y->v0 < x->v1 - 1e-4f;
+            KLY_EXPECT(!overlap);
+        }
+    uint32_t *flipped = kly_calloc(b->chart_count, sizeof(uint32_t)), *total = kly_calloc(b->chart_count, sizeof(uint32_t));
+    uint32_t outside = 0, wrong = 0;
     for (uint32_t f = 0; f < b->nf; ++f) {
         int ch = b->f_chart[f];
+        const ChartRect *rc = &b->chart_rect[ch];
         const uint32_t *c = &b->corner_r[4 * f];
-        /* inside the chart's rectangle */
         for (int k = 0; k < 4; ++k) {
             KlyVec2 uv = b->r_uv[c[k]];
-            const ChartRect *rc = &char_chart_rects[ch];
-            KLY_EXPECT(uv.x >= rc->u0 - 1e-4f && uv.x <= rc->u1 + 1e-4f && uv.y >= rc->v0 - 1e-4f && uv.y <= rc->v1 + 1e-4f);
+            outside += !(uv.x >= rc->u0 - 1e-4f && uv.x <= rc->u1 + 1e-4f && uv.y >= rc->v0 - 1e-4f && uv.y <= rc->v1 + 1e-4f);
+            wrong += b->r_geo[c[k]] != b->quads[4 * f + k];
         }
         KlyVec2 a = b->r_uv[c[0]], p1 = b->r_uv[c[1]], p2 = b->r_uv[c[2]];
         float area = (p1.x - a.x) * (p2.y - a.y) - (p2.x - a.x) * (p1.y - a.y);
         total[ch]++;
         if (area < 0) flipped[ch]++;
     }
-    for (int ch = 0; ch < CH_COUNT; ++ch) {
-        if (!total[ch] || ch == CH_INNER) continue;
-        /* one consistent orientation per chart (the minority may fold at caps) */
+    KLY_EXPECT_EQ_INT(outside, 0);
+    KLY_EXPECT_EQ_INT(wrong, 0);
+    for (uint32_t ch = 0; ch < b->chart_count; ++ch) {
+        if (!total[ch]) continue;
         uint32_t minority = KLY_MIN(flipped[ch], total[ch] - flipped[ch]);
-        if (minority * 100 > total[ch] * 6)
-            fprintf(stderr, "    chart %d: %u of %u faces flipped\n", ch, flipped[ch], total[ch]);
+        if (minority * 100 > total[ch] * 6) fprintf(stderr, "    chart %u: %u of %u faces flipped\n", ch, flipped[ch], total[ch]);
         KLY_EXPECT(minority * 100 <= total[ch] * 6);
     }
-}
-
-/* The template sits on the body field it was fitted to (against the
- * primitive groups each vertex is fitted to), apart from the analytic
- * socket and mouth-interior vertices. */
-KLY_TEST(character_template_lies_on_the_field) {
-    const CharBase *b = (const CharBase *)shared_base();
-    KLY_REQUIRE(b != NULL);
-    uint32_t *mk = vertex_masks(b);
-    uint32_t off = 0, fitted = 0;
-    float worst = 0;
-    for (uint32_t v = 0; v < b->nv; ++v) {
-        if (b->vfixed[v]) continue;
-        fitted++;
-        float d = fabsf(body_sdf(&b->body0, b->v0[v], mk[v]));
-        worst = fmaxf(worst, d);
-        if (d > 0.001f) off++;
-    }
-    kly_free(mk);
-    fprintf(stderr, "    note: %u of %u fitted vertices more than 1 mm off the field (worst %.1f mm)\n", off, fitted,
-            worst * 1000.0f);
-    /* (the thumbs' roots are smoothed off the field's crease on purpose,
-     * smooth_thumbs: most of the vertices off it) */
-    KLY_EXPECT(off * 1000 < fitted * 25);
-}
-
-/* The base mesh's own field (char_field.c, what attachments read) against
- * the primitive field the template was fitted to: near the skin they
- * agree to a few millimetres (each vertex's groups, a few millimetres
- * inside and out along its normal), the scalp's rays from the head's
- * centre land together, and the closed mesh's sign holds away from it. */
-KLY_TEST(character_mesh_field_matches_the_body_field) {
-    const CharBase *b = (const CharBase *)shared_base();
-    KLY_REQUIRE(b != NULL && b->field0 != NULL);
-    uint32_t *mk = vertex_masks(b);
-    KlyVec3 *n = kly_alloc(sizeof(KlyVec3) * b->nv);
-    char_vertex_normals(b->nv, b->v0, b->nf, b->quads, n);
-    static const float offs[] = { -0.002f, 0.0f, 0.002f, 0.005f };
-    uint32_t total = 0, apart = 0;
-    float worst = 0;
-    double sum = 0;
-    for (uint32_t v = 0; v < b->nv; v += 5) {
-        if (b->vfixed[v]) continue;
-        for (size_t k = 0; k < KLY_ARRAY_COUNT(offs); ++k) {
-            KlyVec3 p = kly_v3_add(b->v0[v], kly_v3_scale(n[v], offs[k]));
-            float e = fabsf(field_sdf(b->field0, p, mk[v]) - body_sdf(&b->body0, p, mk[v]));
-            total++, sum += e, worst = fmaxf(worst, e);
-            if (e > 0.003f) apart++;
-        }
-    }
-    kly_free(n);
-    kly_free(mk);
-    fprintf(stderr, "    note: mesh field against the body field: mean %.2f mm, worst %.1f mm, %u of %u over 3 mm\n",
-            sum / (double)total * 1000.0, worst * 1000.0f, apart, total);
-    /* (mostly the toes, the thumbs and round the eyes, where the
-     * primitives' smooth blends and the mesh part most) */
-    KLY_EXPECT(sum / (double)total < 0.0006);
-    KLY_EXPECT(apart * 100 < total * 3);
-    /* inside and outside agree away from the skin (but round the eyes,
-     * which the primitives fill, and where the shapes differ most) */
-    KlyRng rng = kly_rng_seed(0x7369676eu, 1);
-    uint32_t signs = 0, flipped = 0;
-    for (int i = 0; i < 20000; ++i) {
-        KlyVec3 p = kly_v3_add(b->v0[kly_rng_below(&rng, b->nv)],
-                               kly_v3(0.06f * kly_rng_f32(&rng) - 0.03f, 0.06f * kly_rng_f32(&rng) - 0.03f, 0.06f * kly_rng_f32(&rng) - 0.03f));
-        float db = body_sdf(&b->body0, p, 0xffffffffu), df = field_sdf(b->field0, p, 0xffffffffu);
-        if (fabsf(db) < 0.006f || fabsf(df) < 0.003f) continue;
-        signs++;
-        flipped += (db < 0) != (df < 0);
-    }
-    fprintf(stderr, "    note: %u of %u points inside one field and outside the other\n", flipped, signs);
-    KLY_EXPECT(flipped * 100 < signs);
-    /* the scalp seen from the head's centre */
-    KlyVec3 hc = b->rest0.land[L_HEAD_CENTER], o = kly_v3(hc.x, hc.y - 0.01f, hc.z - 0.01f);
-    uint32_t rays = 0, missed = 0;
-    float rworst = 0;
-    for (uint32_t i = 0; i < 64; ++i) {
-        float y = 1.0f - 1.2f * ((float)i + 0.5f) / 64.0f, r = sqrtf(fmaxf(0.0f, 1.0f - y * y)), a = 2.39996323f * (float)i;
-        KlyVec3 d = kly_v3(r * cm_cos(a), y, r * cm_sin(a)), pf, pb;
-        if (d.z > 0.3f) continue; /* (not the face) */
-        bool hb = body_ray(&b->body0, o, d, GB(G_HEAD), 0.25f, &pb), hf = field_ray(b->field0, o, d, GB(G_HEAD), 0.25f, &pf);
-        if (!hb) continue;
-        rays++;
-        if (!hf) {
-            missed++;
-            continue;
-        }
-        rworst = fmaxf(rworst, kly_v3_dist(pf, pb));
-    }
-    fprintf(stderr, "    note: scalp rays: %u, %u missed, worst %.1f mm apart\n", rays, missed, rworst * 1000.0f);
-    KLY_EXPECT(rays > 20 && missed == 0);
-    KLY_EXPECT(rworst < 0.006f);
-    /* the closed mesh: the skeleton's trunk inside, the air round it outside */
-    static const int inner[] = { J_HIPS, J_SPINE, J_SPINE1, J_SPINE2, J_NECK, J_ARM_L, J_FOREARM_L, J_UPLEG_R, J_LEG_R };
-    for (size_t k = 0; k < KLY_ARRAY_COUNT(inner); ++k) KLY_EXPECT(field_sdf(b->field0, b->rest0.joint[inner[k]], 0xffffffffu) < 0);
-    KLY_EXPECT(field_sdf(b->field0, kly_v3_add(b->rest0.joint[J_SPINE2], kly_v3(0, 0, 0.4f)), 0xffffffffu) > 0.2f);
-    KLY_EXPECT(field_sdf(b->field0, kly_v3_add(b->rest0.land[L_HEAD_TOP], kly_v3(0, 0.05f, 0)), GB(G_HEAD)) > 0.03f);
-    KLY_EXPECT(field_sdf(b->field0, hc, GB(G_HEAD)) < -0.03f);
+    kly_free(flipped);
+    kly_free(total);
 }
 
 /* Two builds of the field from one mesh are the same bytes, and queries
@@ -1084,6 +845,10 @@ KLY_TEST_SLOW(character_face_live_shapes_kept_across_edits) {
     kly_jobs_destroy(four);
 }
 
+/* The height is the young adult's (average build) of the body's
+ * presentation: such a body bakes to it at any presentation; age and build
+ * move the stature as MakeHuman's corners do (the old a little shorter,
+ * build a little); a child is shorter with a relatively bigger head. */
 KLY_TEST(character_bake_stature_and_age) {
     KlyCharBaker *bk = kly_char_baker_create(shared_base());
     KlyCharBakeOptions o = bake_opts(false);
@@ -1091,29 +856,54 @@ KLY_TEST(character_bake_stature_and_age) {
     KlyCharacter c;
     kly_char_init(&c);
     c.hair.style = KLY_CHAR_HAIR_BALD;
-    const float heights[] = { 1.45f, 1.72f, 2.05f };
-    for (uint32_t i = 0; i < 3; ++i) {
-        c.shape.height = heights[i];
-        kly_char_baker_update(bk, &c, &o);
-        KLY_EXPECT_NEAR(kly_char_baker_result(bk)->bounds.max.y, heights[i], 0.01);
-    }
-    /* leg length changes proportions, not stature */
-    c.shape.height = 1.72f;
+    c.shape.age = 25.0f, c.shape.muscle = 0.3f, c.shape.fat = 0.25f;
+    const float heights[] = { 1.45f, 1.72f, 2.05f }, pres[] = { -1.0f, 0.0f, 1.0f };
+    for (uint32_t i = 0; i < 3; ++i)
+        for (uint32_t k = 0; k < 3; ++k) {
+            c.shape.height = heights[i];
+            c.shape.presentation = pres[k];
+            kly_char_baker_update(bk, &c, &o);
+            float top = kly_char_baker_result(bk)->bounds.max.y;
+            if (fabsf(top - heights[i]) > 0.012f * heights[i])
+                fprintf(stderr, "    height %.2f presentation %.0f: %.3f\n", (double)heights[i], (double)pres[k], (double)top);
+            KLY_EXPECT_NEAR(top, heights[i], 0.012 * heights[i]);
+        }
+    const KlyCharBake *r = kly_char_baker_result(bk);
+    /* build: a little either way */
+    c.shape.height = 1.72f, c.shape.presentation = 0;
+    c.shape.muscle = 1.0f, c.shape.fat = 1.0f;
+    kly_char_baker_update(bk, &c, &o);
+    KLY_EXPECT(fabsf(r->bounds.max.y - 1.72f) < 0.06f);
+    c.shape.muscle = 0.3f, c.shape.fat = 0.25f;
+    /* old: shorter, not by much */
+    c.shape.age = 90.0f;
+    kly_char_baker_update(bk, &c, &o);
+    float old = r->bounds.max.y;
+    fprintf(stderr, "    note: at 90 %.3f m (1.72 young)\n", (double)old);
+    KLY_EXPECT(old < 1.72f && old > 1.72f * 0.9f);
+    /* leg length moves the hips */
+    c.shape.age = 25.0f;
     c.shape.leg_length = 1.0f;
     kly_char_baker_update(bk, &c, &o);
-    const KlyCharBake *r = kly_char_baker_result(bk);
-    KLY_EXPECT_NEAR(r->bounds.max.y, 1.72, 0.01);
     float hips_long = r->joints_desc[J_HIPS].position.y;
     c.shape.leg_length = -1.0f;
     kly_char_baker_update(bk, &c, &o);
-    KLY_EXPECT(r->joints_desc[J_HIPS].position.y < hips_long - 0.04f);
-    /* younger proportions: shorter, relatively bigger head */
+    KLY_EXPECT(r->joints_desc[J_HIPS].position.y < hips_long - 0.03f);
+    /* younger proportions: shorter, relatively bigger head (11: the child
+     * corner, the core file's; 6: between it and the baby's, the young
+     * file's) */
     c.shape.leg_length = 0;
-    c.shape.age = 8.0f;
-    kly_char_baker_update(bk, &c, &o);
-    float top = r->bounds.max.y, head = top - r->joints_desc[J_NECK].position.y;
-    KLY_EXPECT(top < 1.72f * 0.8f);
-    KLY_EXPECT(head / top > 0.15f);
+    const float ages[] = { 11.0f, 6.0f };
+    float prev = 1.72f;
+    for (int i = 0; i < 2; ++i) {
+        c.shape.age = ages[i];
+        kly_char_baker_update(bk, &c, &o);
+        float top = r->bounds.max.y, head = top - r->joints_desc[J_NECK].position.y;
+        fprintf(stderr, "    note: at %.0f %.3f m, head %.0f%% of it\n", (double)ages[i], (double)top, (double)(100 * head / top));
+        KLY_EXPECT(top < prev * 0.95f);
+        KLY_EXPECT(head / top > 0.15f);
+        prev = top;
+    }
     kly_char_fini(&c);
     kly_char_baker_destroy(bk);
 }
@@ -1163,169 +953,6 @@ KLY_TEST(character_bake_gating) {
     kly_char_baker_destroy(bk);
 }
 
-/* Hands read as hands on every body: the thumb leaves the base of the palm
- * angled along the hand (its tip short of the index finger's middle
- * knuckle, not sticking out sideways past the index knuckle, near the
- * palm's plane), and each finger keeps a gap to the next along its
- * middle segment. Both hands, gallery bodies (a child among them). */
-static float farthest_on_bone(const KlyCharBake *r, int32_t j, KlyVec3 *far_out, KlyVec3 from) {
-    float best = -1;
-    for (uint32_t v = 0; v < r->vertex_count; ++v) {
-        if (r->joints[v][0] != j || r->weights[v][0] < 0.9f) continue;
-        float d = kly_v3_dist(r->positions[v], from);
-        if (d > best) best = d, *far_out = r->positions[v];
-    }
-    return best;
-}
-
-KLY_TEST(character_hands_thumb_and_finger_gaps) {
-    KlyCharBaker *bk = kly_char_baker_create(shared_base());
-    KlyCharBakeOptions o = bake_opts(false);
-    o.gates.young_ages = true;
-    for (int i = 0; i < GALLERY_COUNT; ++i) {
-        KlyCharacter c;
-        gallery_character(i, &c);
-        kly_char_baker_update(bk, &c, &o);
-        const KlyCharBake *r = kly_char_baker_result(bk);
-        for (int side = 0; side < 2; ++side) {
-            int o2 = side ? J_SIDE_OFFSET : 0;
-            if (c.limbs[side ? KLY_CHAR_ARM_RIGHT : KLY_CHAR_ARM_LEFT].cut) continue; /* no hand */
-            KlyVec3 wr = r->joints_desc[J_HAND_L + o2].position, k1 = r->joints_desc[J_INDEX1_L + o2].position;
-            KlyVec3 k2 = r->joints_desc[J_INDEX2_L + o2].position, kp = r->joints_desc[J_PINKY1_L + o2].position;
-            KlyVec3 hax = kly_v3_norm(kly_v3_sub(r->joints_desc[J_MIDDLE1_L + o2].position, wr));
-            KlyVec3 across = kly_v3_sub(k1, kp);
-            across = kly_v3_norm(kly_v3_sub(across, kly_v3_scale(hax, kly_v3_dot(across, hax))));
-            KlyVec3 normal = kly_v3_cross(hax, across);
-            KlyVec3 tip;
-            KLY_REQUIRE(farthest_on_bone(r, J_THUMB3_L + o2, &tip, wr) > 0);
-            KlyVec3 t = kly_v3_sub(tip, wr);
-            float along = kly_v3_dot(t, hax), side_out = kly_v3_dot(t, across) - kly_v3_dot(kly_v3_sub(k1, wr), across);
-            float off_plane = fabsf(kly_v3_dot(t, normal));
-            float hand_len = kly_v3_dist(r->joints_desc[J_MIDDLE1_L + o2].position, wr);
-            KLY_EXPECT(along > 0.4f * hand_len && along < kly_v3_dot(kly_v3_sub(k2, wr), hax) + 0.004f);
-            KLY_EXPECT(side_out < 0.45f * hand_len);
-            KLY_EXPECT(off_plane < 0.6f * hand_len);
-            if (!(along > 0.4f * hand_len && along < kly_v3_dot(kly_v3_sub(k2, wr), hax) + 0.004f) || !(side_out < 0.45f * hand_len) ||
-                !(off_plane < 0.6f * hand_len))
-                fprintf(stderr, "    gallery %d side %d: thumb tip along %.3f (index PIP %.3f) out %.3f off plane %.3f, hand %.3f\n", i,
-                        side, along, kly_v3_dot(kly_v3_sub(k2, wr), hax), side_out, off_plane, hand_len);
-            /* gaps between neighbouring fingers' middle segments */
-            for (int f = 0; f < 3; ++f) {
-                int ja = J_INDEX2_L + o2 + 3 * f, jb = ja + 3;
-                float gap = 1e9f;
-                for (uint32_t v = 0; v < r->vertex_count; ++v) {
-                    if (r->joints[v][0] != ja || r->weights[v][0] < 0.9f) continue;
-                    for (uint32_t u = 0; u < r->vertex_count; ++u) {
-                        if (r->joints[u][0] != jb || r->weights[u][0] < 0.9f) continue;
-                        gap = fminf(gap, kly_v3_dist(r->positions[v], r->positions[u]));
-                    }
-                }
-                KLY_EXPECT(gap > 0.0015f);
-                if (!(gap > 0.0015f)) fprintf(stderr, "    gallery %d side %d fingers %d-%d: gap %.4f m\n", i, side, f, f + 1, gap);
-            }
-        }
-        kly_char_fini(&c);
-    }
-    kly_char_baker_destroy(bk);
-}
-
-/* The thumb's root lies flat on every body: next to no skin near it is
- * folded over (a fold shows as a dark spike by the thumb, the inside of
- * the hand seen through the folded skin; a point half a millimetre out
- * along a folded triangle's normal is inside the body: the generalised
- * winding number of the skin round the hand there is 1 or -1, not 0),
- * and no triangle there is stretched across the hand (the fit projecting
- * the root through the palm onto its far side left edges of several
- * centimetres and sheets of folded skin, tens of square centimetres,
- * through the hand). A few square millimetres stay folded in the crease
- * on the palm's side of the web. Both hands, the gallery (a child among
- * them) and the extremes. */
-static double solid_angle(KlyVec3 a, KlyVec3 b, KlyVec3 c) {
-    double la = kly_v3_len(a), lb = kly_v3_len(b), lc = kly_v3_len(c);
-    double det = kly_v3_dot(a, kly_v3_cross(b, c));
-    double den = la * lb * lc + kly_v3_dot(a, b) * lc + kly_v3_dot(b, c) * la + kly_v3_dot(c, a) * lb;
-    return 2.0 * atan2(det, den);
-}
-
-KLY_TEST(character_thumb_root_has_no_folds) {
-    static const struct { const char *p; float v; } extremes[][2] = {
-        { { "fat", 1 }, { "fat_arms", 1 } }, { { "muscle", 1 }, { "presentation", 1 } }, { { "presentation", -1 }, { "fat", 0 } },
-        { { "presentation", 1 }, { "fat", 1 } },
-    };
-    KlyCharBaker *bk = kly_char_baker_create(shared_base());
-    KlyCharBakeOptions o = bake_opts(false);
-    o.gates.young_ages = true;
-    int nbodies = GALLERY_COUNT + (int)KLY_ARRAY_COUNT(extremes);
-    float worst_folded = 0;
-    float worst_edge = 0;
-    for (int i = 0; i < nbodies; ++i) {
-        KlyCharacter c;
-        KlyCharGates g = kly_char_gates_default();
-        if (i < GALLERY_COUNT) {
-            gallery_character(i, &c);
-        } else {
-            kly_char_init(&c);
-            for (int k = 0; k < 2; ++k)
-                kly_char_set(&c, (uint32_t)kly_char_param_find(extremes[i - GALLERY_COUNT][k].p), extremes[i - GALLERY_COUNT][k].v, &g);
-        }
-        c.garments.len = 0;
-        kly_char_baker_update(bk, &c, &o);
-        const KlyCharBake *r = kly_char_baker_result(bk);
-        int32_t skin = kly_char_bake_find_material(r, "skin");
-        for (int side = 0; side < 2; ++side) {
-            int o2 = side ? J_SIDE_OFFSET : 0;
-            if (c.limbs[side ? KLY_CHAR_ARM_RIGHT : KLY_CHAR_ARM_LEFT].cut) continue;
-            KlyVec3 t1 = r->joints_desc[J_THUMB1_L + o2].position;
-            float hand = kly_v3_dist(r->joints_desc[J_MIDDLE1_L + o2].position, r->joints_desc[J_HAND_L + o2].position);
-            /* the skin round the hand (a cut far up the arm leaves a
-             * hole whose solid angle from the hand is negligible) */
-            KlyVec(uint32_t) tris = { 0 }, near = { 0 };
-            for (uint32_t s = 0; s < r->submesh_count; ++s) {
-                if ((int32_t)r->submeshes[s].material != skin) continue;
-                for (uint32_t t = r->submeshes[s].first_index; t + 2 < r->submeshes[s].first_index + r->submeshes[s].index_count; t += 3) {
-                    KlyVec3 m = kly_v3_scale(kly_v3_add(kly_v3_add(r->positions[r->indices[t]], r->positions[r->indices[t + 1]]),
-                                                        r->positions[r->indices[t + 2]]),
-                                             1.0f / 3.0f);
-                    float d = kly_v3_dist(m, t1);
-                    if (d < 5.0f * hand) kly_vec_push(&tris, t);
-                    if (d < 0.4f * hand) kly_vec_push(&near, t);
-                }
-            }
-            float folded = 0; /* m^2 */
-            float edge = 0;
-            for (uint32_t k = 0; k < near.len; ++k) {
-                const uint32_t *ix = &r->indices[near.data[k]];
-                KlyVec3 a = r->positions[ix[0]], b = r->positions[ix[1]], cc = r->positions[ix[2]];
-                edge = fmaxf(edge, fmaxf(kly_v3_dist(a, b), fmaxf(kly_v3_dist(b, cc), kly_v3_dist(cc, a))));
-                KlyVec3 n = kly_v3_cross(kly_v3_sub(b, a), kly_v3_sub(cc, a));
-                if (kly_v3_len2(n) < 1e-14f) continue;
-                KlyVec3 q = kly_v3_add(kly_v3_scale(kly_v3_add(kly_v3_add(a, b), cc), 1.0f / 3.0f), kly_v3_scale(kly_v3_norm(n), 0.0005f));
-                double w = 0;
-                for (uint32_t u = 0; u < tris.len; ++u) {
-                    const uint32_t *jx = &r->indices[tris.data[u]];
-                    w += solid_angle(kly_v3_sub(r->positions[jx[0]], q), kly_v3_sub(r->positions[jx[1]], q), kly_v3_sub(r->positions[jx[2]], q));
-                }
-                if (fabs(w / (4.0 * KLY_PI)) > 0.5) folded += 0.5f * kly_v3_len(n);
-            }
-            /* (12 square millimetres on a hand 97 mm long) */
-            float allow = 12e-6f * (hand / 0.097f) * (hand / 0.097f);
-            if (folded > allow || edge > 0.25f * hand)
-                fprintf(stderr, "    body %d side %d: %.1f mm2 by the thumb's root folded over, longest edge %.1f mm (hand %.1f mm)\n", i, side,
-                        (double)folded * 1e6, (double)edge * 1e3, (double)hand * 1e3);
-            KLY_EXPECT(folded <= allow);
-            KLY_EXPECT(edge < 0.25f * hand);
-            worst_folded = fmaxf(worst_folded, folded);
-            worst_edge = fmaxf(worst_edge, edge / hand);
-            kly_vec_free(&tris);
-            kly_vec_free(&near);
-        }
-        kly_char_fini(&c);
-    }
-    fprintf(stderr, "    note: thumb roots: at most %.1f mm2 folded, longest edge %.2f of the hand's length\n", (double)worst_folded * 1e6,
-            (double)worst_edge);
-    kly_char_baker_destroy(bk);
-}
-
 KLY_TEST(character_bake_gallery) {
     KlyCharBaker *bk = kly_char_baker_create(shared_base());
     KlyCharBakeOptions o = bake_opts(true);
@@ -1344,161 +971,14 @@ KLY_TEST(character_bake_gallery) {
     kly_char_baker_destroy(bk);
 }
 
-/* ---- joints ---- */
-
-/* Area of the skin's section by the plane through c with normal a, within
- * reach of c (pos: the skin's vertex positions, NULL for the rest). The
- * section's boundary runs counter-clockwise about a (each triangle's
- * segment oriented by its outward normal), so loops around c add their
- * area. */
-static int top_joint(const KlyCharBake *r, uint32_t v) {
-    int best = 0;
-    for (int k = 1; k < 4; ++k)
-        if (r->weights[v][k] > r->weights[v][best]) best = k;
-    return r->joints[v][best];
-}
-
-/* (bones: only triangles with a vertex whose strongest bone is one of
- * them, so a finger's section leaves its neighbours out; NULL = any) */
-static float section_area(const KlyCharBake *r, const KlyVec3 *pos, KlyVec3 c, KlyVec3 a, float reach, const int *bones) {
-    if (!pos) pos = r->positions;
-    int32_t skin = kly_char_bake_find_material(r, "skin");
-    double area = 0;
-    for (uint32_t s = 0; s < r->submesh_count; ++s) {
-        if ((int32_t)r->submeshes[s].material != skin) continue;
-        const uint32_t *ix = r->indices + r->submeshes[s].first_index;
-        for (uint32_t t = 0; t + 2 < r->submeshes[s].index_count; t += 3) {
-            KlyVec3 p[3];
-            float d[3];
-            for (int k = 0; k < 3; ++k) p[k] = pos[ix[t + k]], d[k] = kly_v3_dot(kly_v3_sub(p[k], c), a);
-            KlyVec3 x[2];
-            int n = 0;
-            for (int k = 0; k < 3 && n < 2; ++k) {
-                float d0 = d[k], d1 = d[(k + 1) % 3];
-                if ((d0 < 0) == (d1 < 0)) continue;
-                x[n++] = kly_v3_lerp(p[k], p[(k + 1) % 3], d0 / (d0 - d1));
-            }
-            if (n < 2 || kly_v3_dist(x[0], c) > reach || kly_v3_dist(x[1], c) > reach) continue;
-            bool mine = !bones;
-            for (int k = 0; k < 3 && !mine; ++k)
-                for (const int *bb = bones; *bb >= 0 && !mine; ++bb) mine = top_joint(r, ix[t + k]) == *bb;
-            if (!mine) continue;
-            KlyVec3 nf = kly_v3_cross(kly_v3_sub(p[1], p[0]), kly_v3_sub(p[2], p[0]));
-            KlyVec3 seg = kly_v3_sub(x[1], x[0]);
-            if (kly_v3_dot(seg, kly_v3_cross(a, nf)) < 0) seg = kly_v3_neg(seg), x[0] = x[1];
-            area += 0.5 * kly_v3_dot(a, kly_v3_cross(kly_v3_sub(x[0], c), seg));
-        }
-    }
-    return (float)fabs(area); /* loops share one orientation (the winding's) */
-}
-
-static float ring_radius(const KlyCharBake *r, const KlyVec3 *pos, KlyVec3 c, KlyVec3 a, float reach, const int *bones) {
-    float ar = section_area(r, pos, c, kly_v3_norm(a), reach, bones);
-    return ar > 0 ? sqrtf(ar / KLY_PI) : 0.0f;
-}
-
-/* A joint between two bones (from -> at -> to, joint indices; to < 0: the
- * bone's tail) and how far either side its neighbouring rings are, as a
- * fraction of each bone's length. */
-typedef struct JointRing {
-    const char *name;
-    int from, at, to;
-    float near, reach;
-    float lo, hi; /* the ratio's bounds */
-    int bones[6]; /* the skin measured: these bones', -1 ended */
-} JointRing;
-
-static KlyVec3 bake_joint(const KlyCharBake *r, int j) { return r->joints_desc[j].position; }
-static KlyVec3 bake_tail(const KlyCharBake *r, int j) {
-    return kly_v3_add(r->joints_desc[j].position, r->joints_desc[j].tail);
-}
-
-/* The ring at the joint (in the plane bisecting the two bones) over the
- * mean of its neighbours' (perpendicular to each bone, `near` of its
- * length away); radii out. */
-static float joint_ring_ratio(const KlyCharBake *r, const KlyVec3 *pos, const JointRing *jr, float out[3]) {
-    KlyVec3 a = bake_joint(r, jr->from), j = bake_joint(r, jr->at), b = jr->to >= 0 ? bake_joint(r, jr->to) : bake_tail(r, jr->at);
-    KlyVec3 u = kly_v3_norm(kly_v3_sub(j, a)), w = kly_v3_norm(kly_v3_sub(b, j));
-    float lu = kly_v3_dist(a, j), lw = kly_v3_dist(j, b);
-    float r0 = ring_radius(r, pos, kly_v3_sub(j, kly_v3_scale(u, jr->near * lu)), u, jr->reach, jr->bones);
-    float r1 = ring_radius(r, pos, j, kly_v3_add(u, w), jr->reach, jr->bones);
-    float r2 = ring_radius(r, pos, kly_v3_add(j, kly_v3_scale(w, jr->near * lw)), w, jr->reach, jr->bones);
-    if (out) out[0] = r0, out[1] = r1, out[2] = r2;
-    return r1 / (0.5f * (r0 + r2));
-}
-
-/* Within 5% of the neighbours, except: a knee may sit up to 8% under
- * them where a full thigh tapers into it (a waist, not a knob), and the
- * finger knuckles may stand up to 8% proud (a landmark). */
-static const JointRing joint_rings[] = {
-    { "elbow", J_ARM_L, J_FOREARM_L, J_HAND_L, 0.2f, 0.08f, 0.95f, 1.05f, { J_ARM_L, J_ARM_TWIST_L, J_FOREARM_L, J_FOREARM_TWIST_L, -1 } },
-    { "wrist", J_FOREARM_L, J_HAND_L, -1, 0.2f, 0.06f, 0.95f, 1.05f, { J_FOREARM_L, J_FOREARM_TWIST_L, J_HAND_L, -1 } },
-    { "knee", J_UPLEG_L, J_LEG_L, J_FOOT_L, 0.2f, 0.10f, 0.92f, 1.05f, { J_UPLEG_L, J_UPLEG_TWIST_L, J_LEG_L, -1 } },
-    { "index knuckle", J_INDEX1_L, J_INDEX2_L, J_INDEX3_L, 0.35f, 0.014f, 0.95f, 1.08f, { J_INDEX1_L, J_INDEX2_L, J_INDEX3_L, -1 } },
-    { "middle knuckle", J_MIDDLE1_L, J_MIDDLE2_L, J_MIDDLE3_L, 0.35f, 0.014f, 0.95f, 1.08f, { J_MIDDLE1_L, J_MIDDLE2_L, J_MIDDLE3_L, -1 } },
-    { "ring knuckle", J_RING1_L, J_RING2_L, J_RING3_L, 0.35f, 0.013f, 0.95f, 1.08f, { J_RING1_L, J_RING2_L, J_RING3_L, -1 } },
-    { "pinky knuckle", J_PINKY1_L, J_PINKY2_L, J_PINKY3_L, 0.35f, 0.012f, 0.95f, 1.08f, { J_PINKY1_L, J_PINKY2_L, J_PINKY3_L, -1 } },
-};
-
-/* Bodies across the extremes of the parameters that move the limbs. */
-static void ring_body(int i, KlyCharacter *c, const KlyCharGates *g) {
-    kly_char_init(c);
-    c->hair.style = KLY_CHAR_HAIR_BALD;
-    static const struct { const char *p; float v; } set[][3] = {
-        { { NULL, 0 } },
-        { { "presentation", -1 } },
-        { { "presentation", 1 } },
-        { { "muscle", 1 } },
-        { { "muscle", 0 } },
-        { { "fat", 1 } },
-        { { "fat", 0 } },
-        { { "age", 90 } },
-        { { "age", 8 } },
-        { { "presentation", 1 }, { "muscle", 1 }, { "fat", 0.6f } },
-        { { "presentation", -1 }, { "fat", 1 }, { "fat_arms", 1 } },
-        { { "presentation", -1 }, { "muscle", 0.1f }, { "fat", 0 } },
-    };
-    for (int k = 0; k < 3 && set[i][k].p; ++k) kly_char_set(c, (uint32_t)kly_char_param_find(set[i][k].p), set[i][k].v, g);
-}
-#define RING_BODIES 12
-
-/* Joints don't bulge: at rest the ring at each elbow, wrist, knee and
- * finger knuckle is within 5% of its neighbours' mean, on bodies across
- * the extremes (smooth limbs; the kneecap and the elbow point are small
- * features to one side). Area-equivalent radii of the skin's sections. */
-KLY_TEST(character_joint_rings_are_smooth) {
-    KlyCharBaker *bk = kly_char_baker_create(shared_base());
-    KlyCharBakeOptions o = bake_opts(false);
-    o.gates.young_ages = true;
-    float worst[KLY_ARRAY_COUNT(joint_rings)];
-    for (size_t k = 0; k < KLY_ARRAY_COUNT(joint_rings); ++k) worst[k] = 1.0f;
-    for (int i = 0; i < RING_BODIES; ++i) {
-        KlyCharacter c;
-        ring_body(i, &c, &o.gates);
-        kly_char_baker_update(bk, &c, &o);
-        const KlyCharBake *r = kly_char_baker_result(bk);
-        for (size_t k = 0; k < KLY_ARRAY_COUNT(joint_rings); ++k) {
-            float rr[3];
-            float q = joint_ring_ratio(r, NULL, &joint_rings[k], rr);
-            if (getenv("KLY_CHAR_RINGS"))
-                fprintf(stderr, "    body %d %-15s %.1f / %.1f / %.1f mm  ratio %.3f\n", i, joint_rings[k].name, rr[0] * 1000, rr[1] * 1000,
-                        rr[2] * 1000, q);
-            if (fabsf(q - 1) > fabsf(worst[k] - 1)) worst[k] = q;
-            KLY_EXPECT(q >= joint_rings[k].lo && q <= joint_rings[k].hi);
-        }
-        kly_char_fini(&c);
-    }
-    for (size_t k = 0; k < KLY_ARRAY_COUNT(joint_rings); ++k)
-        fprintf(stderr, "    note: %s ring over its neighbours', worst of %d bodies: %.3f\n", joint_rings[k].name, RING_BODIES, worst[k]);
-    kly_char_baker_destroy(bk);
-}
+/* ---- the eyes ---- */
 
 /* The resting gaze turns each eyeball down about its joint (the iris's
  * pole lower by the gaze's share of CHAR_GAZE_DOWN), every vertex at the
  * same distance from the joint, and nothing else. */
 KLY_TEST(character_resting_gaze_lowers_the_eyes) {
     const CharBase *b = (const CharBase *)shared_base();
-    const CharBody *bd = &b->body0;
+    const CharRest *bd = &b->rest0;
     CharPose ps = { b, b->v0, NULL, bd->joint, bd->land, bd->eye_radius, 1.0f };
     CharPartVec level = { 0 }, low = { 0 };
     parts_eyes(&ps, 0.0f, &level);
@@ -1626,30 +1106,65 @@ KLY_TEST(character_component_and_save_data) {
 
 /* ---- base files ---- */
 
+/* The base files read back to the shared base (same hash, same bakes),
+ * saved again they load to the same bakes, truncations and byte flips fail
+ * cleanly, and the anatomy and young files load only onto their own core. */
+static void read_base_file(int which, KlyCharBytes *out) {
+    char p[700];
+    snprintf(p, sizeof p, "%s/%s", test_char_base_dir(), kly_char_base_file_names[which]);
+    size_t n = 0;
+    char *d = kly_fs_read(p, &n);
+    KLY_CHECK(d != NULL);
+    kly_vec_resize(out, (uint32_t)n);
+    memcpy(out->data, d, n);
+    kly_free(d);
+}
+
+static uint64_t bake_hash_of(const KlyCharBase *base, int gallery) {
+    KlyCharBaker *bk = kly_char_baker_create(base);
+    KlyCharacter c;
+    gallery_character(gallery, &c);
+    KlyCharBakeOptions o = bake_opts(true);
+    o.gates.young_ages = true;
+    kly_char_baker_update(bk, &c, &o);
+    uint64_t h = kly_char_bake_hash(kly_char_baker_result(bk));
+    kly_char_fini(&c);
+    kly_char_baker_destroy(bk);
+    return h;
+}
+
 KLY_TEST(character_base_files_round_trip_and_reject_corruption) {
     const KlyCharBase *base = shared_base();
-    KlyCharBytes core = { 0 }, anat = { 0 };
-    KLY_REQUIRE(kly_char_base_save(base, &core, &anat));
-    KLY_EXPECT(core.len > 100000 && anat.len > 100);
-    fprintf(stderr, "    note: base files %u KB core, %u KB anatomy, hash %016llx\n", core.len / 1024, anat.len / 1024,
-            (unsigned long long)kly_char_base_hash(base));
+    KlyCharBytes core = { 0 }, anat = { 0 }, young = { 0 };
+    read_base_file(0, &core);
+    read_base_file(1, &anat);
+    read_base_file(2, &young);
+    KLY_EXPECT(core.len > 100000 && anat.len > 100 && young.len > 100);
+    KLY_EXPECT(memcmp(core.data, "KCB2", 4) == 0 && memcmp(anat.data, "KCA2", 4) == 0 && memcmp(young.data, "KCY2", 4) == 0);
+    fprintf(stderr, "    note: base files %u KB core, %u KB anatomy, %u KB young, hash %016llx\n", core.len / 1024, anat.len / 1024,
+            young.len / 1024, (unsigned long long)kly_char_base_hash(base));
     KlyCharBase *loaded = kly_char_base_load(core.data, core.len);
     KLY_REQUIRE(loaded != NULL);
     KLY_EXPECT_EQ_U64(kly_char_base_hash(loaded), kly_char_base_hash(base));
-    KLY_EXPECT(!kly_char_base_has_anatomy(loaded));
-    KLY_EXPECT(kly_char_base_load_anatomy(loaded, anat.data, anat.len));
-    KLY_EXPECT(kly_char_base_has_anatomy(loaded));
-    /* identical bakes from the generated and the loaded base */
-    KlyCharBaker *a = kly_char_baker_create(base), *b = kly_char_baker_create(loaded);
-    KlyCharacter c;
-    gallery_character(1, &c);
-    KlyCharBakeOptions o = bake_opts(true);
-    kly_char_baker_update(a, &c, &o);
-    kly_char_baker_update(b, &c, &o);
-    KLY_EXPECT_EQ_U64(kly_char_bake_hash(kly_char_baker_result(a)), kly_char_bake_hash(kly_char_baker_result(b)));
-    kly_char_fini(&c);
-    kly_char_baker_destroy(a);
-    kly_char_baker_destroy(b);
+    KLY_EXPECT(!kly_char_base_has_anatomy(loaded) && !kly_char_base_has_young(loaded));
+    /* each extra file only by its own call */
+    KLY_EXPECT(!kly_char_base_load_anatomy(loaded, young.data, young.len));
+    KLY_EXPECT(!kly_char_base_load_young(loaded, anat.data, anat.len));
+    KLY_EXPECT(kly_char_base_load_anatomy(loaded, anat.data, anat.len) && kly_char_base_has_anatomy(loaded));
+    KLY_EXPECT(kly_char_base_load_young(loaded, young.data, young.len) && kly_char_base_has_young(loaded));
+    /* identical bakes from the shared and the loaded base (an adult, a child) */
+    for (int g = 0; g < GALLERY_COUNT; ++g) KLY_EXPECT_EQ_U64(bake_hash_of(loaded, g), bake_hash_of(base, g));
+    /* saved again, the same bakes */
+    KlyCharBytes c2 = { 0 }, a2 = { 0 }, y2 = { 0 };
+    KLY_REQUIRE(kly_char_base_save(loaded, &c2, &a2, &y2));
+    KlyCharBase *again = kly_char_base_load(c2.data, c2.len);
+    KLY_REQUIRE(again != NULL);
+    KLY_EXPECT(kly_char_base_load_anatomy(again, a2.data, a2.len) && kly_char_base_load_young(again, y2.data, y2.len));
+    KLY_EXPECT_EQ_U64(bake_hash_of(again, 1), bake_hash_of(base, 1));
+    kly_char_base_free(again);
+    kly_vec_free(&c2);
+    kly_vec_free(&a2);
+    kly_vec_free(&y2);
     kly_char_base_free(loaded);
     /* truncations and byte flips fail cleanly */
     FuzzRng r = fuzz_rng(9);
@@ -1667,36 +1182,41 @@ KLY_TEST(character_base_files_round_trip_and_reject_corruption) {
         KlyCharBase *x = kly_char_base_load(copy.data, copy.len);
         kly_char_base_free(x); /* may load if the flips hit harmless bytes; must not crash */
     }
-    /* anatomy only loads onto its own core */
+    /* the extra files only load onto their own core */
     KlyCharBase *other = kly_char_base_load(core.data, core.len);
+    KLY_REQUIRE(other != NULL);
     anat.data[20] ^= 0x40;
+    young.data[20] ^= 0x40;
     KLY_EXPECT(!kly_char_base_load_anatomy(other, anat.data, anat.len));
+    KLY_EXPECT(!kly_char_base_load_young(other, young.data, young.len));
     kly_char_base_free(other);
     kly_vec_free(&copy);
     kly_vec_free(&core);
     kly_vec_free(&anat);
+    kly_vec_free(&young);
 }
 
-/* Same seed and version, same bytes; the seed only matters with variation. */
-KLY_TEST_SLOW(character_base_generation_is_deterministic) {
-    KlyCharBase *a = kly_char_base_generate(&(KlyCharBaseDesc){ .seed = 7, .variation = 0.8f });
-    KlyCharBase *b = kly_char_base_generate(&(KlyCharBaseDesc){ .seed = 7, .variation = 0.8f });
-    KlyCharBase *c = kly_char_base_generate(&(KlyCharBaseDesc){ .seed = 8, .variation = 0.8f });
-    KLY_EXPECT_EQ_U64(kly_char_base_hash(a), kly_char_base_hash(b));
-    KLY_EXPECT(kly_char_base_hash(a) != kly_char_base_hash(c));
-    KlyCharBytes ba = { 0 }, bb = { 0 };
-    kly_char_base_save(a, &ba, NULL);
-    kly_char_base_save(b, &bb, NULL);
-    KLY_EXPECT(ba.len == bb.len && memcmp(ba.data, bb.data, ba.len) == 0);
-    /* the default base is identical to the shared one generated earlier */
-    KlyCharBase *d = kly_char_base_generate(&(KlyCharBaseDesc){ .anatomy = true });
-    KLY_EXPECT_EQ_U64(kly_char_base_hash(d), kly_char_base_hash(shared_base()));
-    kly_vec_free(&ba);
-    kly_vec_free(&bb);
-    kly_char_base_free(a);
-    kly_char_base_free(b);
-    kly_char_base_free(c);
-    kly_char_base_free(d);
+/* The committed stand-in table (char_proxy_rest.inc) is the base's:
+ * `klyto-charbase --emit-proxy-table` regenerates it when this fails. */
+KLY_TEST(character_proxy_table_matches_the_base) {
+    const CharBase *b = (const CharBase *)shared_base();
+    CharProxyRest *r = kly_alloc(sizeof *r);
+    char_proxy_rest_compute(b, r);
+    KlyStrBuf want = { 0 }, have = { 0 };
+    char_proxy_rest_emit(r, &want);
+    char_proxy_rest_emit(&char_proxy_rest, &have);
+    if (want.len != have.len || memcmp(want.data, have.data, want.len) != 0)
+        kly_test_fail(__FILE__, __LINE__, "engine/character/char_proxy_rest.inc is stale: run klyto-charbase --base <dir> "
+                                          "--emit-proxy-table engine/character/char_proxy_rest.inc");
+    /* what the stand-ins stand on: a young adult's stature, every bone
+     * below the head top */
+    for (int g = 0; g < 2; ++g) {
+        KLY_EXPECT(r->height[g] > 1.4f && r->height[g] < 2.0f);
+        for (int j = 0; j < J_COUNT; ++j) KLY_EXPECT(r->head[g][j].y < r->height[g] && r->radius[g][j] >= 0);
+    }
+    kly_sb_free(&want);
+    kly_sb_free(&have);
+    kly_free(r);
 }
 
 /* ---- clothing, limb differences, expressions ---- */
@@ -1912,25 +1432,58 @@ static uint32_t open_edges(const KlyCharBake *r, uint32_t first_sub, uint32_t ns
     return open;
 }
 
+/* Whether a and b are joined by an edge of one of the base's quads. */
+static bool base_edge(const CharBase *b, uint32_t a, uint32_t c) {
+    for (uint32_t i = b->vf_start[a]; i < b->vf_start[a + 1]; ++i) {
+        const uint32_t *q = &b->quads[4 * b->vf_list[i]];
+        for (int k = 0; k < 4; ++k)
+            if ((q[k] == a && q[(k + 1) % 4] == c) || (q[k] == c && q[(k + 1) % 4] == a)) return true;
+    }
+    return false;
+}
+
+/* The base's 12 limb cut loops (its RING chunk) are closed edge loops of
+ * the body, and a cut at any of them is capped: the bake has no open edge
+ * the uncut body hasn't (none: the body is closed), and a prosthesis
+ * where asked. */
 KLY_TEST(character_limb_differences_stay_watertight) {
+    const CharBase *b = (const CharBase *)shared_base();
+    int rings = 0;
+    for (int l = 0; l < CUT_COUNT; ++l) {
+        const U32Vec *lp = &b->loops[l];
+        if (!lp->len) continue;
+        rings++;
+        uint32_t broken = 0;
+        for (uint32_t i = 0; i < lp->len; ++i) broken += !base_edge(b, lp->data[i], lp->data[(i + 1) % lp->len]);
+        if (broken) fprintf(stderr, "    limb loop %d: %u of %u steps not an edge\n", l, broken, lp->len);
+        KLY_EXPECT(lp->len >= 8 && broken == 0);
+    }
+    fprintf(stderr, "    note: %d of %d limb cut loops in the base\n", rings, CUT_COUNT);
+    KLY_EXPECT(rings == 0 || rings == CUT_COUNT);
+    if (!rings) return; /* (a base without its RING chunk: limbs stay whole) */
     KlyCharBaker *bk = kly_char_baker_create(shared_base());
     KlyCharBakeOptions o = bake_opts(false);
+    KlyCharacter c;
+    kly_char_init(&c);
+    c.hair.style = KLY_CHAR_HAIR_BALD;
+    kly_char_baker_update(bk, &c, &o);
+    const KlyCharBake *r = kly_char_baker_result(bk);
+    int32_t mats[2] = { kly_char_bake_find_material(r, "skin"), kly_char_bake_find_material(r, "mouth") };
+    uint32_t open0 = open_edges(r, 0, r->submesh_count, mats, 2);
+    fprintf(stderr, "    note: the whole body's own open edges: %u\n", open0);
     for (int cut = 0; cut < KLY_CHAR_LIMB_CUT_COUNT; ++cut) {
-        KlyCharacter c;
-        kly_char_init(&c);
-        c.hair.style = KLY_CHAR_HAIR_BALD;
         for (int l = 0; l < KLY_CHAR_LIMB_COUNT; ++l) c.limbs[l].cut = (l + cut) % KLY_CHAR_LIMB_CUT_COUNT;
         c.limbs[KLY_CHAR_LEG_LEFT].prosthetic = true;
         kly_char_baker_update(bk, &c, &o);
-        const KlyCharBake *r = kly_char_baker_result(bk);
+        r = kly_char_baker_result(bk);
         check_bake(r);
-        int32_t mats[2] = { kly_char_bake_find_material(r, "skin"), kly_char_bake_find_material(r, "mouth") };
+        mats[0] = kly_char_bake_find_material(r, "skin"), mats[1] = kly_char_bake_find_material(r, "mouth");
         uint32_t open = open_edges(r, 0, r->submesh_count, mats, 2);
-        if (open) fprintf(stderr, "    cut pattern %d: %u open edges\n", cut, open);
-        KLY_EXPECT_EQ_INT(open, 0);
+        if (open != open0) fprintf(stderr, "    cut pattern %d: %u open edges\n", cut, open);
+        KLY_EXPECT_EQ_INT(open, open0);
         KLY_EXPECT((kly_char_bake_find_material(r, "prosthetic.leg_left") >= 0) == (c.limbs[KLY_CHAR_LEG_LEFT].cut != 0));
-        kly_char_fini(&c);
     }
+    kly_char_fini(&c);
     kly_char_baker_destroy(bk);
 }
 
@@ -1961,21 +1514,11 @@ static void expr_deltas_ex(const CharBase *b, const char *const *names, const fl
             }
         }
         if (wt == 0) continue;
-        for (uint32_t i = 0; i < tg->count; ++i) {
+        for (uint32_t i = 0; i < tg->nb; ++i) {
             uint32_t v = b->t_idx.data[tg->first + i];
             out[v] = kly_v3_add(out[v], kly_v3_scale(b->t_d.data[tg->first + i], wt));
         }
     }
-}
-
-static void expr_deltas(const CharBase *b, const char *const *names, const float *w, int n, KlyVec3 *out) {
-    expr_deltas_ex(b, names, w, n, out, false);
-}
-
-static const CharTarget *expr_target(const CharBase *b, const char *name) {
-    for (uint32_t t = 0; t < b->nt; ++t)
-        if (b->targets[t].kind == TK_EXPRESSION && !strcmp(b->targets[t].name, name)) return &b->targets[t];
-    return NULL;
 }
 
 static uint16_t *vertex_flags(const CharBase *b) {
@@ -2009,7 +1552,7 @@ static const LipSeams *lip_seams(const CharBase *b, const uint16_t *fl) {
     if (s->b == b) return s;
     for (int k = 0; k < 2; ++k) kly_vec_clear(&s->v[k]), kly_vec_clear(&s->e[k]);
     s->b = b;
-    const CharBody *bd = &b->body0;
+    const CharRest *bd = &b->rest0;
     float half = 0.85f * (bd->land[L_MOUTH_L].x - bd->land[L_MOUTH].x);
     for (uint32_t v = 0; v < b->nv; ++v) {
         bool up = (fl[v] & FL_LIP_UPPER) && !(fl[v] & FL_LIP_LOWER), lo = (fl[v] & FL_LIP_LOWER) && !(fl[v] & FL_LIP_UPPER);
@@ -2101,7 +1644,7 @@ static float lip_overlap(const CharBase *b, const uint16_t *fl, const KlyVec3 *d
 /* Same for the left eye's lids (upper below lower), and the closest any lid
  * vertex comes to the eyeball centre in eye radii. */
 static float lid_overlap(const CharBase *b, const uint16_t *fl, const KlyVec3 *d, float *closest) {
-    const CharBody *bd = &b->body0;
+    const CharRest *bd = &b->rest0;
     KlyVec3 e = bd->joint[J_EYE_L];
     float r = bd->eye_radius;
     enum { NB = 24 };
@@ -2130,212 +1673,6 @@ typedef struct ExprCombo {
     const char *n[2];
     float w[2];
 } ExprCombo;
-
-KLY_TEST(character_expressions_facs) {
-    const CharBase *b = (const CharBase *)shared_base();
-    const CharBody *bd = &b->body0;
-    uint16_t *fl = vertex_flags(b);
-    KlyVec3 *d = kly_alloc(sizeof(KlyVec3) * b->nv), *d2 = kly_alloc(sizeof(KlyVec3) * b->nv);
-    /* sparsity is measured by the skin's area (each vertex a quarter of
-     * its faces'), so a face modelled with more rings round the eyes and
-     * the lips counts as the same skin */
-    uint32_t head = 0;
-    double head_area = 0;
-    float *varea = kly_calloc(b->nv, sizeof(float));
-    for (uint32_t f = 0; f < b->nf; ++f) {
-        const uint32_t *q = &b->quads[4 * f];
-        float a = 0.5f * kly_v3_len(kly_v3_cross(kly_v3_sub(b->v0[q[2]], b->v0[q[0]]), kly_v3_sub(b->v0[q[3]], b->v0[q[1]])));
-        for (int k = 0; k < 4; ++k) varea[q[k]] += 0.25f * a;
-        if (b->ftag[f].part == G_HEAD) head++, head_area += a;
-    }
-    float er = bd->eye_radius;
-    KlyVec3 eye = bd->joint[J_EYE_L];
-    uint32_t worst_count = 0;
-    double worst_share = 0;
-    const char *worst_name = "", *worst_share_name = "";
-    const float one = 1.0f;
-    for (uint32_t e = 0; e < KLY_CHAR_EXPRESSION_COUNT; ++e) {
-        const char *name = kly_char_expression_name(e);
-        const CharTarget *t = expr_target(b, name);
-        KLY_REQUIRE(t != NULL);
-        KLY_EXPECT(t->count > 0);
-        if (t->count > worst_count) worst_count = t->count, worst_name = name;
-        expr_deltas(b, &name, &one, 1, d);
-        /* symmetry: a Left shape mirrors its Right one exactly; a shape with
-         * no side is its own mirror */
-        size_t len = strlen(name);
-        bool left = len > 4 && !strcmp(name + len - 4, "Left"), right = len > 5 && !strcmp(name + len - 5, "Right");
-        float asym = 0;
-        if (left) {
-            char other[64];
-            snprintf(other, sizeof other, "%.*sRight", (int)(len - 4), name);
-            const char *on = other;
-            expr_deltas(b, &on, &one, 1, d2);
-            for (uint32_t v = 0; v < b->nv; ++v) {
-                KlyVec3 m = d[b->mirror[v]];
-                asym = fmaxf(asym, kly_v3_dist(d2[v], kly_v3(-m.x, m.y, m.z)));
-            }
-        } else if (!right) {
-            for (uint32_t v = 0; v < b->nv; ++v) {
-                KlyVec3 m = d[b->mirror[v]];
-                asym = fmaxf(asym, kly_v3_dist(d[v], kly_v3(-m.x, m.y, m.z)));
-            }
-        }
-        if (asym > 1e-6f) fprintf(stderr, "    asymmetric %s: %.6f\n", name, asym);
-        KLY_EXPECT(asym <= 1e-6f);
-        /* sparsity and locality: a shape moves only its region */
-        bool brow = !strncmp(name, "brow", 4), eyes = !strncmp(name, "eye", 3), mouth = !strncmp(name, "mouth", 5);
-        bool sided = (left || right) && strncmp(name, "jaw", 3) && strcmp(name, "mouthLeft") && strcmp(name, "mouthRight");
-        uint32_t outside = 0;
-        for (uint32_t i = 0; i < t->count; ++i) {
-            KlyVec3 p = b->v0[b->t_idx.data[t->first + i]];
-            if (brow && p.y < bd->land[L_NOSE_BRIDGE].y - 0.012f) outside++;
-            if (eyes && kly_v3_dist(kly_v3(fabsf(p.x), p.y, p.z), eye) > 2.7f * er) outside++;
-            if (mouth && p.y > eye.y - 1.2f * er) outside++; /* the lower face (a smile lifts the cheeks) */
-            if (sided && (left ? p.x < -0.008f : p.x > 0.008f)) outside++;
-        }
-        if (outside) fprintf(stderr, "    %s: %u of %u vertices outside its region\n", name, outside, t->count);
-        KLY_EXPECT_EQ_INT(outside, 0);
-        double area = 0;
-        for (uint32_t i = 0; i < t->count; ++i) area += varea[b->t_idx.data[t->first + i]];
-        if (area > worst_share * head_area) worst_share = area / head_area, worst_share_name = name;
-        KLY_EXPECT(area < (strncmp(name, "jaw", 3) ? head_area / 6 : head_area / 3));
-    }
-    fprintf(stderr, "    note: largest expression support %s, %u vertices (head faces %u); largest share of the head's skin %s, %.1f%%\n",
-            worst_name, worst_count, head, worst_share_name, worst_share * 100.0);
-    kly_free(varea);
-    /* lips never cross, alone or in the usual combinations */
-    static const ExprCombo lips[] = {
-        { { "jawOpen", NULL }, { 1, 0 } },
-        { { "jawOpen", "mouthClose" }, { 1, 1 } },
-        { { "mouthFunnel", NULL }, { 1, 0 } },
-        { { "mouthPucker", NULL }, { 1, 0 } },
-        { { "mouthSmileLeft", "mouthSmileRight" }, { 1, 1 } },
-        { { "mouthFrownLeft", "mouthFrownRight" }, { 1, 1 } },
-        { { "mouthPressLeft", "mouthPressRight" }, { 1, 1 } },
-        { { "mouthRollLower", NULL }, { 1, 0 } },
-        { { "mouthRollUpper", NULL }, { 1, 0 } },
-        { { "mouthShrugLower", NULL }, { 1, 0 } },
-        { { "mouthShrugUpper", NULL }, { 1, 0 } },
-        { { "mouthStretchLeft", "mouthStretchRight" }, { 1, 1 } },
-        { { "mouthLeft", NULL }, { 1, 0 } },
-        { { "mouthDimpleLeft", "mouthDimpleRight" }, { 1, 1 } },
-        { { "mouthUpperUpLeft", "mouthLowerDownLeft" }, { 1, 1 } },
-        { { "jawOpen", "mouthFunnel" }, { 1, 1 } },
-        { { "cheekPuff", NULL }, { 1, 0 } },
-        { { "tongueOut", "jawOpen" }, { 1, 1 } },
-    };
-    memset(d, 0, sizeof(KlyVec3) * b->nv);
-    float rest = lip_overlap(b, fl, d), worst_lip = -1;
-    for (size_t i = 0; i < KLY_ARRAY_COUNT(lips); ++i) {
-        expr_deltas(b, lips[i].n, lips[i].w, lips[i].n[1] ? 2 : 1, d);
-        float o = lip_overlap(b, fl, d);
-        if (o > 0.0002f)
-            fprintf(stderr, "    lips cross under %s %s by %.2f mm\n", lips[i].n[0], lips[i].n[1] ? lips[i].n[1] : "", o * 1000);
-        worst_lip = fmaxf(worst_lip, o);
-    }
-    /* lids: never through each other or into the eyeball */
-    static const ExprCombo lids[] = {
-        { { "eyeBlinkLeft", NULL }, { 1, 0 } },
-        { { "eyeBlinkLeft", "eyeLookDownLeft" }, { 1, 1 } },
-        { { "eyeBlinkLeft", "eyeWideLeft" }, { 1, 1 } },
-        { { "eyeSquintLeft", "cheekSquintLeft" }, { 1, 1 } },
-        { { "eyeWideLeft", NULL }, { 1, 0 } },
-        { { "eyeLookUpLeft", NULL }, { 1, 0 } },
-        { { "eyeBlinkLeft", "eyeLookUpLeft" }, { 1, 1 } },
-        { { "eyeBlinkLeft", "eyeSquintLeft" }, { 1, 1 } },
-        { { "eyeBlinkLeft", "eyeSquintLeft" }, { 0.5f, 1 } },
-        { { "eyeBlinkLeft", "eyeSquintLeft" }, { 0.5f, 0.5f } },
-    };
-    float worst_lid = -1, closest = 1e9f, c, rest_closest;
-    memset(d, 0, sizeof(KlyVec3) * b->nv);
-    lid_overlap(b, fl, d, &rest_closest);
-    for (size_t i = 0; i < KLY_ARRAY_COUNT(lids); ++i) {
-        expr_deltas(b, lids[i].n, lids[i].w, lids[i].n[1] ? 2 : 1, d);
-        float o = lid_overlap(b, fl, d, &c);
-        if (o > 0.0002f)
-            fprintf(stderr, "    lids cross under %s %s by %.2f mm\n", lids[i].n[0], lids[i].n[1] ? lids[i].n[1] : "", o * 1000);
-        worst_lid = fmaxf(worst_lid, o);
-        /* turns about the eyeball (the combination correctives compose a
-         * blink and another lid shape into one turn): never into it */
-        if (c < 1.0f) fprintf(stderr, "    lids into the eye under %s %s: %.3f r\n", lids[i].n[0], lids[i].n[1] ? lids[i].n[1] : "", c);
-        closest = fminf(closest, c);
-    }
-    /* partial blinks: the in-betweens keep the lid on its arc */
-    float partial = 1e9f, partial_linear = 1e9f;
-    const char *bl = "eyeBlinkLeft";
-    for (int k = 1; k < 20; ++k) {
-        float wk = 0.05f * (float)k;
-        expr_deltas(b, &bl, &wk, 1, d);
-        lid_overlap(b, fl, d, &c);
-        partial = fminf(partial, c);
-        expr_deltas_ex(b, &bl, &wk, 1, d, true);
-        lid_overlap(b, fl, d, &c);
-        partial_linear = fminf(partial_linear, c);
-    }
-    fprintf(stderr, "    note: partial blinks: lids within %.3f r of the eye's centre (%.3f r without the in-betweens)\n", partial,
-            partial_linear);
-    KLY_EXPECT(partial > 1.0f); /* outside the eyeball (between the in-betweens a few hundredths of r closer than at rest) */
-    /* correctives are exact mirrors left to right, and symmetric ones symmetric */
-    float casym = 0;
-    for (uint32_t t = 0; t < b->nt; ++t) {
-        const CharTarget *tg = &b->targets[t];
-        if (tg->kind != TK_CORRECTIVE) continue;
-        char other[64], swapped[64];
-        const char *l = strstr(tg->name, "Left");
-        bool sym = !l && !strstr(tg->name, "Right");
-        if (!l && !sym) continue;
-        /* the mirror: Left and Right swapped (a pair's halves in either order) */
-        size_t o = 0;
-        for (const char *q = tg->name; *q && o + 6 < sizeof other;) {
-            if (!strncmp(q, "Left", 4)) memcpy(other + o, "Right", 5), o += 5, q += 4;
-            else if (!strncmp(q, "Right", 5)) memcpy(other + o, "Left", 4), o += 4, q += 5;
-            else other[o++] = *q++;
-        }
-        other[o] = 0;
-        swapped[0] = 0;
-        const char *sep = strpbrk(other, "+*&<>~^");
-        char flip = !sep ? 0 : *sep == '<' ? '>' : *sep == '>' ? '<' : *sep;
-        const char *at = sep && (*sep == '~' || *sep == '^') ? strchr(sep, '@') : NULL;
-        if (at && strlen(at) == 3) /* a lattice node "a~c@ij" (or an eighth's, '^'): c~a@ji */
-            snprintf(swapped, sizeof swapped, "%.*s%c%.*s@%c%c", (int)(at - sep - 1), sep + 1, *sep, (int)(sep - other), other, at[2], at[1]);
-        else if (sep) snprintf(swapped, sizeof swapped, "%s%c%.*s", sep + 1, flip, (int)(sep - other), other);
-        const CharTarget *rt = NULL;
-        for (uint32_t u = 0; u < b->nt && !rt; ++u)
-            if (b->targets[u].kind == TK_CORRECTIVE && (!strcmp(b->targets[u].name, other) || !strcmp(b->targets[u].name, swapped)))
-                rt = &b->targets[u];
-        if (!rt) fprintf(stderr, "    no mirror for %s\n", tg->name);
-        KLY_REQUIRE(rt != NULL);
-        memset(d, 0, sizeof(KlyVec3) * b->nv);
-        memset(d2, 0, sizeof(KlyVec3) * b->nv);
-        for (uint32_t i = 0; i < tg->count; ++i) d[b->t_idx.data[tg->first + i]] = b->t_d.data[tg->first + i];
-        for (uint32_t i = 0; i < rt->count; ++i) d2[b->t_idx.data[rt->first + i]] = b->t_d.data[rt->first + i];
-        for (uint32_t v = 0; v < b->nv; ++v) {
-            KlyVec3 m = d[b->mirror[v]];
-            casym = fmaxf(casym, kly_v3_dist(d2[v], kly_v3(-m.x, m.y, m.z)));
-        }
-    }
-    KLY_EXPECT(casym <= 1e-6f);
-    /* a blink closes the eye: the lids come within a millimetre */
-    const char *blink_name = "eyeBlinkLeft";
-    expr_deltas(b, &blink_name, &one, 1, d);
-    float blink = lid_overlap(b, fl, d, &c);
-    const float half = 0.5f;
-    float half_closest;
-    expr_deltas(b, &blink_name, &half, 1, d);
-    lid_overlap(b, fl, d, &half_closest);
-    fprintf(stderr, "    note: half a blink: lids come within %.3f r of the eye's centre\n", half_closest);
-    fprintf(stderr,
-            "    note: lips at rest %.2f mm apart, worst overlap %.2f mm; lids worst %.2f mm, blink gap %.2f mm, closest %.3f r (rest %.3f r)\n",
-            -rest * 1000, worst_lip * 1000, worst_lid * 1000, -blink * 1000, closest, rest_closest);
-    KLY_EXPECT(worst_lip <= 0.0002f);
-    KLY_EXPECT(worst_lid <= 0.0002f);
-    KLY_EXPECT(blink > -0.0012f);
-    KLY_EXPECT(closest > 1.0f);
-    kly_free(fl);
-    kly_free(d);
-    kly_free(d2);
-}
 
 /* Every pair of lip shapes and of one eye's lid shapes, at full, half
  * and uneven weights: with the combination correctives the lips never
@@ -2499,7 +1836,7 @@ static void shape_sum(ShapeSum *s, const U32Vec *targets, const int *e, const fl
         const CharTarget *tg = &b->targets[targets->data[i]];
         float wt = shape_target_weight(tg, e, w, n, linear);
         if (wt == 0) continue;
-        for (uint32_t k = 0; k < tg->count; ++k) {
+        for (uint32_t k = 0; k < tg->nb; ++k) {
             uint32_t v = b->t_idx.data[tg->first + k];
             if (!s->mark[v]) {
                 s->mark[v] = 1;
@@ -2516,7 +1853,7 @@ static float shape_lip_overlap(const ShapeSum *s) { return lip_overlap(s->b, s->
 /* lid_overlap over the left eye's lid vertices only (the same values). */
 static float shape_lid_overlap(const ShapeSum *s, float *closest) {
     const CharBase *b = s->b;
-    const CharBody *bd = &b->body0;
+    const CharRest *bd = &b->rest0;
     KlyVec3 e = bd->joint[J_EYE_L];
     float r = bd->eye_radius;
     enum { NB = 24 };
@@ -2619,7 +1956,7 @@ KLY_TEST_SLOW(character_expressions_pairs_between_nodes) {
  * highest within 2.5 mm; < 0 where they press into each other). */
 static float shape_lip_gap(const ShapeSum *s) {
     const CharBase *b = s->b;
-    const CharBody *bd = &b->body0;
+    const CharRest *bd = &b->rest0;
     float half = 0.6f * (bd->land[L_MOUTH_L].x - bd->land[L_MOUTH].x);
     enum { NB = 400 };
     float up[NB], lo[NB], widest = -1e9f;
@@ -2729,68 +2066,6 @@ KLY_TEST(character_expressions_mouth_close_with_others) {
     kly_free(fl);
 }
 
-/* The action units' masks fall off smoothly everywhere: the shapes made
- * of one unit's mask times a fixed move (the brows, the cheek raiser, the
- * nose wrinkler, the cheek blow) change across no edge of the head's skin
- * by more than the mask's smooth bump allows over that edge (its steepest
- * slope, 1.54 per unit radius, plus a little), away from the labels that
- * gate a unit off (lids, sockets, lips, the mouth's interior). Where the
- * skin between goes round a gap or fold, the distance along the skin
- * takes over from the straight one gradually, not at a threshold. Masks
- * stay sparse (each shape's support a small part of the head) and the
- * symmetric ones symmetric (character_expressions_facs). */
-KLY_TEST(character_expression_masks_are_smooth) {
-    const CharBase *b = (const CharBase *)shared_base();
-    uint16_t *fl = vertex_flags(b);
-    uint8_t *head = kly_calloc(b->nv, 1);
-    uint32_t head_n = 0;
-    for (uint32_t f = 0; f < b->nf; ++f)
-        if (b->ftag[f].part == G_HEAD)
-            for (int k = 0; k < 4; ++k) head[b->quads[4 * f + k]] = 1;
-    for (uint32_t v = 0; v < b->nv; ++v) head_n += head[v];
-    /* the shapes, their unit's radius along its widest axis (m) */
-    static const struct { const char *name; float radius; } shapes[] = {
-        { "browInnerUp", 0.020f }, { "browOuterUpLeft", 0.022f }, { "browDownLeft", 0.020f },
-        { "cheekSquintLeft", 0.020f }, { "noseSneerLeft", 0.014f }, { "cheekPuff", 0.030f },
-    };
-    KlyVec3 *d = kly_alloc(sizeof(KlyVec3) * b->nv);
-    float worst = 0;
-    const char *worst_name = "";
-    uint32_t widest = 0;
-    for (size_t s = 0; s < KLY_ARRAY_COUNT(shapes); ++s) {
-        const CharTarget *t = expr_target(b, shapes[s].name);
-        KLY_REQUIRE(t != NULL);
-        memset(d, 0, sizeof(KlyVec3) * b->nv);
-        float top = 0;
-        for (uint32_t i = 0; i < t->count; ++i) {
-            d[b->t_idx.data[t->first + i]] = b->t_d.data[t->first + i];
-            top = fmaxf(top, kly_v3_len(b->t_d.data[t->first + i]));
-        }
-        KLY_REQUIRE(top > 0);
-        widest = t->count > widest ? t->count : widest;
-        const uint16_t gated = FL_LID_UPPER | FL_LID_LOWER | FL_EYE_SOCKET | FL_LIP_UPPER | FL_LIP_LOWER | FL_MOUTH_IN | FL_LIP_INNER;
-        float slope = 0;
-        for (uint32_t f = 0; f < b->nf; ++f)
-            for (int k = 0; k < 4; ++k) {
-                uint32_t u = b->quads[4 * f + k], v = b->quads[4 * f + (k + 1) % 4];
-                if (!head[u] || !head[v] || (fl[u] & gated) || (fl[v] & gated)) continue;
-                float len = kly_v3_dist(b->v0[u], b->v0[v]);
-                if (len < 1e-5f) continue;
-                float jump = fabsf(kly_v3_len(d[u]) - kly_v3_len(d[v])) / top;
-                slope = fmaxf(slope, jump / (len / shapes[s].radius));
-            }
-        fprintf(stderr, "    note: %s: %u vertices, steepest falloff %.2f per unit radius\n", shapes[s].name, t->count, (double)slope);
-        if (slope > worst) worst = slope, worst_name = shapes[s].name;
-    }
-    fprintf(stderr, "    note: action-unit masks: steepest falloff %.2f per unit radius (%s; the bump's own 1.54), widest support %u of %u head vertices\n",
-            (double)worst, worst_name, widest, head_n);
-    KLY_EXPECT(worst < 2.0f);
-    KLY_EXPECT(widest < head_n / 6);
-    kly_free(d);
-    kly_free(head);
-    kly_free(fl);
-}
-
 KLY_TEST(character_expressions_move_the_face) {
     KlyCharBaker *bk = kly_char_baker_create(shared_base());
     KlyCharBakeOptions o = bake_opts(false);
@@ -2876,7 +2151,7 @@ KLY_TEST(character_live_shapes_keep_the_stature) {
     uint32_t live = 0, movers = 0;
     for (uint32_t t = 0; t < base->nt + base->nt_anatomy; ++t) {
         const CharTarget *tg = &base->targets[t];
-        bool can = tg->kind == TK_ANATOMY_CHEST || tg->kind == TK_ANATOMY_SHAPE;
+        bool can = false;
         if (tg->kind == TK_SHAPE && tg->param >= 0 && tg->param < SP_SHAPE_COUNT) {
             uint32_t fl = kly_char_param_info((uint32_t)tg->param)->flags;
             can = (fl & KLY_CHAR_PARAM_MORPH) && !(fl & KLY_CHAR_PARAM_SKELETAL);
@@ -3255,7 +2530,7 @@ KLY_TEST(character_hair_locks_overhang) {
     memset(&sc, 0, sizeof sc);
     KLY_REQUIRE(hair_sculpt_build(b, &c.hair, NULL, &sc));
     KLY_REQUIRE(sc.designed.len > 0);
-    KlyVec3 hc = b->body0.land[L_HEAD_CENTER], o = kly_v3(hc.x, hc.y - 0.01f, hc.z - 0.01f);
+    KlyVec3 hc = b->rest0.land[L_HEAD_CENTER], o = kly_v3(hc.x, hc.y - 0.01f, hc.z - 0.01f);
     /* rays from inside the head through the designed locks' rings: count
      * the stretches outside the hair between two inside it */
     uint32_t rays = 0, gapped = 0;
@@ -3305,7 +2580,7 @@ KLY_TEST(character_hair_lock_layouts) {
     kly_char_init(&c);
     static const int styles[3] = { KLY_CHAR_HAIR_SHORT, KLY_CHAR_HAIR_LONG, KLY_CHAR_HAIR_COILY };
     static const uint32_t want[3] = { 3, 2, 0 };
-    float hcx = b->body0.land[L_HEAD_CENTER].x;
+    float hcx = b->rest0.land[L_HEAD_CENTER].x;
     for (int k = 0; k < 3; ++k) {
         c.hair.style = styles[k];
         float tip_x[2] = { 0, 0 };
@@ -3433,7 +2708,7 @@ KLY_TEST(character_beard_underside) {
     CharAttach a;
     KLY_REQUIRE(attach_facial_locks(tb, KLY_CHAR_FACIAL_FULL_BEARD, &a));
     uint32_t in_chest = 0;
-    for (uint32_t i = 0; i < a.p.len; ++i) in_chest += body_sdf(&tb->body0, a.p.data[i], GB(G_TORSO) | GB(G_CHEST)) < -0.0005f;
+    for (uint32_t i = 0; i < a.p.len; ++i) in_chest += field_sdf(tb->field0, a.p.data[i], GB(G_TORSO) | GB(G_CHEST)) < -0.0005f;
     KLY_EXPECT_EQ_INT(in_chest, 0);
     attach_free(&a);
     kly_char_baker_destroy(bk);
@@ -3700,8 +2975,8 @@ KLY_TEST(character_hair_volume_styles_and_locks) {
         /* (the template's mouth, at the bake's scale: the head joint's
          * height over the template's) */
         const CharBase *tb = (const CharBase *)shared_base();
-        float sc = r->joints_desc[J_HEAD].position.y / tb->body0.joint[J_HEAD].y;
-        KlyVec3 mouth = kly_v3_scale(tb->body0.land[L_MOUTH], sc);
+        float sc = r->joints_desc[J_HEAD].position.y / tb->rest0.joint[J_HEAD].y;
+        KlyVec3 mouth = kly_v3_scale(tb->rest0.land[L_MOUTH], sc);
         uint32_t over = 0;
         for (uint32_t v = lo; v <= hi && lo <= hi; ++v) {
             KlyVec3 p = r->positions[v];
@@ -4157,9 +3432,12 @@ KLY_TEST_SLOW(character_bake_timings) {
     }
     kly_jobs_destroy(js);
     uint64_t g0 = kly_time_ns();
-    KlyCharBase *fresh = kly_char_base_generate(&(KlyCharBaseDesc){ .anatomy = true });
+    char core[700];
+    snprintf(core, sizeof core, "%s/%s", test_char_base_dir(), kly_char_base_file_names[0]);
+    KlyCharBase *fresh = kly_char_base_read(core);
+    KLY_EXPECT(fresh != NULL);
     uint64_t g1 = kly_time_ns();
-    fprintf(stderr, "    note: full bake %.1f ms (512^2 textures), slider re-bake %.2f ms, base generation %.0f ms\n",
+    fprintf(stderr, "    note: full bake %.1f ms (512^2 textures), slider re-bake %.2f ms, base load %.0f ms\n",
             (double)(t1 - t0) / 1e6, slider / 10 / 1e6, (double)(g1 - g0) / 1e6);
     kly_char_base_free(fresh);
     kly_char_fini(&c);

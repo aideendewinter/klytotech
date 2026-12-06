@@ -49,7 +49,7 @@ Shots the look/ pages need that are not captured yet. Each is framed in `example
 - Shows: the Character panel with a freshly added default character: the "Character asset | new character name | + New Character" row and the **Seed** field at the top, the toolbar (Randomize, preset name field, Save as preset, "Presets:" with the `jac` button), the front preview of the character, and the Body section open with its sliders; the viewport beside it showing the same character standing in the room.
 - Panels: Viewport, Outliner, Inspector, Character (open it with `kly_editor_show_panel(ed, "Character", true)`; it is closed by default).
 - World/zone/camera: examples/jac, world Main, zone `x+0000.y+0000.z+0000` (Entrance Hall), the editor camera's default view of the sitting room.
-- State: run the command `edit.create_entity` (Edit > Create Entity) so a new entity named `Entity` is created 10 m in front of the camera and selected; then click the widget labelled `Add character` in the Character panel. Wait for the character base (generated or from `KLY_CHAR_BASE_DIR`) and the bake so the preview and viewport show the real character, not the stand-in. Expand the `Body` section header if it isn't open.
+- State: run the command `edit.create_entity` (Edit > Create Entity) so a new entity named `Entity` is created 10 m in front of the camera and selected; then click the widget labelled `Add character` in the Character panel. Wait for the character base (loaded from the install or `KLY_CHAR_BASE_DIR`) and the bake so the preview and viewport show the real character, not the stand-in. Expand the `Body` section header if it isn't open.
 - Captured: docs_look.c shot_characters
 
 ## look-characters-randomized

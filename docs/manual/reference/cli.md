@@ -194,23 +194,27 @@ to install, `2` a malformed `DEP=PATH`.
 
 ### klyto-charbase {#klyto-charbase}
 
-Generates the character creator's base files. `zig build charbase` runs
-it and installs the result into `zig-out/share/klytotech/character`; the
+Compiles the character creator's base files from the MakeHuman assets
+(CC0 packages pinned in `build.zig.zon`). `zig build charbase` runs it
+and installs the result into `zig-out/share/klytotech/character`; the
 installed editor ships them.
 
 ```text
-klyto-charbase OUT_DIR [--seed N] [--variation MM]
+klyto-charbase OUT_DIR --mh DIR --faceunits DIR --system DIR [--emit-proxy-table FILE]
+klyto-charbase --base DIR --emit-proxy-table FILE
 ```
 
 | Argument | Default | What it does |
 | --- | --- | --- |
-| `OUT_DIR` | required | Created if missing. Receives `humanoid.kcbase` (the template, skeleton and shape targets) and `humanoid_anatomy.kcbase` (anatomy targets, loaded only by games that allow nudity). |
-| `--seed N` | 0 | Seed of the template's surface variation (decimal, or hexadecimal with `0x`). |
-| `--variation MM` | 0 | Amplitude of that variation in millimetres. |
+| `OUT_DIR` | required | Created if missing. Receives `humanoid.kcbase` (mesh, skeleton, skin and core targets), `humanoid_anatomy.kcbase` (anatomy targets, loaded only when a body needs them) and `humanoid_young.kcbase` (the youngest ages, loaded only when young ages are on). |
+| `--mh`, `--faceunits`, `--system` | required | The MakeHuman package, its face units and its system assets. |
+| `--emit-proxy-table FILE` | none | Also writes the stand-ins' rest table (`engine/character/char_proxy_rest.inc`, committed) from the base. |
+| `--base DIR` | none | With `--emit-proxy-table`: read the base from `DIR` instead of compiling one. |
 
-It prints the vertex, triangle, joint and target counts and a hash; the
-same seed gives the same bytes on every platform. Exit codes: `0`
-written, `1` couldn't write, `2` usage error.
+It prints the vertex, face and target counts, the file sizes and a hash;
+the same packages give the same bytes on every platform. Exit codes: `0`
+written, `1` failed (a missing package, an unwritable file), `2` usage
+error.
 
 ### klyto-screenshots {#klyto-screenshots}
 
@@ -244,7 +248,7 @@ with an installed editor, which finds its toolchain next to itself.
 | `KLY_SLANGC` | shader graphs, custom shift effects, game builds | The Slang compiler. Default: the install's `toolchain/slang`, else `slangc` on `PATH`. Without one the Shader Graph panel says *slangc not found: set KLY_SLANGC to compile*. |
 | `KLY_PLAYERS_DIR` | game builds | A folder of players, `<target>/klyto-player[.exe]`. |
 | `KLY_LICENSES_DIR` | game builds | The engine licence folder a build ships. |
-| `KLY_CHAR_BASE_DIR` | runtime, editor | A folder holding `humanoid.kcbase`, used when the project has no cooked character base. Without either, the base is generated in the background. |
+| `KLY_CHAR_BASE_DIR` | runtime, editor | A folder holding `humanoid.kcbase` (and its anatomy and young files), used when the project has no cooked character base. Without either, the install's `share/klytotech/character`; with none at all, characters stay stand-ins and one error is logged. |
 | `KLY_BLENDER` | asset import | The Blender executable that exports `.blend` files when the editor's **Tools > Blender Location...** is empty. Default: found on `PATH` and in the usual install places. |
 | `KLY_BLENDER_SCRIPT` | asset import | The export script. Default: the install's `share/klytotech/blender/blend_export.py`, or `tools/blender/blend_export.py` in a checkout. |
 | `CC` | module builds with clang | Used when it names clang. Builds use `zig cc`, so this rarely matters. |
