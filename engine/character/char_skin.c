@@ -74,7 +74,7 @@ static float gauss(float d2, float r) { return cm_exp(-d2 / (r * r)); }
 
 typedef struct SkinCtx {
     const CharBase *b;
-    const CharBody *bd;
+    const CharRest *bd;
     const KlyCharacter *c;
     const CharTexel *g;
     uint32_t size;
@@ -106,7 +106,7 @@ static float seg_d(KlyVec3 p, KlyVec3 a, KlyVec3 b) {
     return kly_v3_dist(p, kly_v3_add(a, kly_v3_scale(ab, t)));
 }
 
-static float hairline_y(const CharBody *bd, KlyVec3 p) { return char_hairline(bd, p); }
+static float hairline_y(const CharRest *bd, KlyVec3 p) { return char_hairline(bd, p); }
 
 /* Lines across a bone at a joint: a sum of narrow grooves at the given
  * offsets along the axis (metres), within `reach` of the axis and on the
@@ -141,7 +141,7 @@ static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out
     const SkinCtx *s = ctxp;
     const CharTexel *t = &s->g[(size_t)y * s->size + x];
     if (!t->set) return false;
-    const CharBody *bd = s->bd;
+    const CharRest *bd = s->bd;
     const KlyCharacter *c = s->c;
     KlyVec3 p = t->p, col = s->base;
     float tx = paint_texel_size(s->g, s->size, x, y);
@@ -659,7 +659,7 @@ void skin_texture(const CharBase *b, const CharTexel *g, uint32_t size, const Kl
                   KlyJobSystem *jobs, CharMaps *out) {
     SkinCtx s;
     memset(&s, 0, sizeof s);
-    s.b = b, s.bd = &b->body0, s.c = c, s.g = g, s.size = size, s.nudity = nudity, s.chest = chest;
+    s.b = b, s.bd = &b->rest0, s.c = c, s.g = g, s.size = size, s.nudity = nudity, s.chest = chest;
     s.seed = (uint32_t)(c->seed ^ (c->seed >> 32)) * 2654435761u + 17u;
     KlyVec3 lab = kly_char_skin_lab(c->skin.tone, (KlyCharUndertone)c->skin.undertone, c->skin.undertone_strength);
     float L = lab.x, deep = cm_saturate((70.0f - L) / 46.0f);

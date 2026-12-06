@@ -34,6 +34,8 @@ static void base_clear(CharBase *b) {
     kly_vec_free(&b->t_d);
     kly_free(b->vf_start);
     kly_free(b->vf_list);
+    char_field_free(b->field0);
+    b->field0 = NULL;
 }
 
 void kly_char_base_free(KlyCharBase *kb) {
@@ -178,6 +180,15 @@ void base_finish(CharBase *b) {
     float sp[SP_COUNT];
     body_default_params(sp);
     body_eval(sp, &b->body0);
+    memcpy(b->rest0.joint, b->body0.joint, sizeof b->rest0.joint);
+    memcpy(b->rest0.tail, b->body0.tail, sizeof b->rest0.tail);
+    memcpy(b->rest0.land, b->body0.land, sizeof b->rest0.land);
+    b->rest0.eye_radius = b->body0.eye_radius;
+    uint8_t *group = kly_alloc(b->nf ? b->nf : 1);
+    char_field_groups(b->ftag, b->nf, group);
+    char_field_free(b->field0);
+    b->field0 = char_field_build(b->v0, b->quads, b->nf, group);
+    kly_free(group);
     KlyBinWriter w = { 0 };
     write_core(b, &w);
     b->hash = kly_hash_bytes(w.bytes.data, w.bytes.len, 0x6b63686172626173ull);

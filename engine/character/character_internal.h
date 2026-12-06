@@ -192,13 +192,31 @@ typedef struct CharField CharField;
 /* Built once per base from the default rest triangles; group[f] is each
  * face's G_* group (masks select groups as body_sdf's do). Deterministic. */
 CharField *char_field_build(const KlyVec3 *v, const uint32_t *quads, uint32_t nf, const uint8_t *group);
+/* The field's group of each face: its part, but the eye sockets G_EYE, the
+ * mouth's inside G_MOUTH and the nostrils G_NOSE (the head's group closed
+ * over its cavities, as the primitives' was). */
+struct FaceTag;
+void char_field_groups(const struct FaceTag *ftag, uint32_t nf, uint8_t *out);
 void char_field_free(CharField *f);
 /* Signed distance to the masked faces (negative inside); valid within
- * about 10 cm of the masked region. */
+ * about 10 cm of the masked region (the region closed by extending its
+ * border outwards). */
 float field_sdf(const CharField *f, KlyVec3 p, uint32_t mask);
+/* The outward unit normal at the closest point, interpolated across its
+ * triangle from the vertices' pseudonormals (smooth across the facets,
+ * unlike the exact distance's gradient). */
 KlyVec3 field_grad(const CharField *f, KlyVec3 p, uint32_t mask);
+/* Both from one query. */
+float field_sdf_grad(const CharField *f, KlyVec3 p, uint32_t mask, KlyVec3 *grad);
+/* Whether a masked face lies within r of p (unsigned; cheap when none
+ * does: the search never looks further). */
+bool field_near(const CharField *f, KlyVec3 p, uint32_t mask, float r);
 /* First crossing from inside to outside along a ray, as body_ray. */
 bool field_ray(const CharField *f, KlyVec3 o, KlyVec3 d, uint32_t mask, float tmax, KlyVec3 *out);
+/* The triangles it holds; a hash of its built data (two builds of one
+ * mesh: the same). */
+uint32_t char_field_triangles(const CharField *f);
+uint64_t char_field_hash(const CharField *f);
 
 /* The toes (the left foot's, the big toe first): x from the ankle,
  * height, tip along the foot from the ankle and radius, at foot size 1. */
@@ -384,6 +402,10 @@ typedef struct CharBase {
     uint32_t *vf_start, *vf_list; /* vertex -> faces */
     uint64_t hash;
     CharBody body0;             /* body model at the defaults */
+    /* what attachments read: the rest skeleton (from body0 until KCB2)
+     * and the field of v0's surface (char_field.c) */
+    CharRest rest0;
+    CharField *field0;
 } CharBase;
 
 /* Builds derived data (adjacency, hash, default body) after generate/load. */
@@ -562,7 +584,7 @@ bool attach_facial_hair(const CharBase *b, int facial, CharAttach *out);
 bool attach_garment(const CharBase *b, KlyCharGarmentKind kind, uint32_t rank, CharAttach *out);
 /* Where a garment covers the template (> 0) at c on body part `part`
  * (G_*); about metres from its hem (along an arm: arm lengths). */
-float char_garment_field(const CharBody *bd, KlyCharGarmentKind kind, int part, KlyVec3 c);
+float char_garment_field(const CharRest *bd, KlyCharGarmentKind kind, int part, KlyVec3 c);
 /* The free strips of the atlas a skirt's and a coat's flares (index 0, 1)
  * map to. */
 void char_flare_uv(int which, float s, float t, KlyVec2 *uv);
@@ -830,7 +852,7 @@ typedef struct HairRig {
 void hair_shell_skin(const HairRig *rig, const KlyVec3 *tp, const CharBind *bind, uint32_t first_joint, CharPart *part);
 /* A beard's mass under the chin onto the neck and upper chest (template
  * positions `tp`), not the jaw. */
-void beard_hang_skin(const CharBody *bd, const KlyVec3 *tp, CharPart *part);
+void beard_hang_skin(const CharRest *bd, const KlyVec3 *tp, CharPart *part);
 typedef struct HairJoint {
     KlyVec3 pos, tail;
     int32_t parent;
@@ -871,7 +893,8 @@ uint32_t body_colliders(const CharBase *b, const CharPose *ps, const BodyParts *
  * scalp (away from the parting and the crown, down, or towards a tie),
  * the volume's lift over the scalp, the locks' size and their curl. */
 typedef struct HairVol {
-    const CharBody *bd;
+    const CharRest *bd;
+    const CharField *fd;
     int style;
     float length, volume; /* 0..1 */
     KlyVec3 hc, crown;    /* head centre; the whorl at the back of the crown */
@@ -891,22 +914,21 @@ typedef struct HairVol {
     float part, fringe, top, front;
     /* how far the template's head mesh lies outside the body field (by
      * bearing from the head centre: 24 bands of elevation, 48 of azimuth),
-     * so what is grown on the field sits on the mesh's cap (char_locks.c) */
+     * so what is grown on the field sits on the mesh's cap (char_locks.c;
+     * nil since the field is the mesh's own, CharField) */
     float bias[24][48];
     bool biased;
     uint32_t seed;
 } HairVol;
-void hair_vol_init(HairVol *v, const CharBody *bd, const KlyCharHair *h);
+void hair_vol_init(HairVol *v, const CharRest *bd, const CharField *fd, const KlyCharHair *h);
 /* The head mesh's offset from the body field by bearing (char_locks.c):
  * fills v->bias; hair_vol_bias_at reads it at p (0 before). */
 void hair_vol_bias(HairVol *v, const CharBase *b);
 float hair_vol_bias_at(const HairVol *v, KlyVec3 p);
-/* body_ray for hair: sphere-traced by the field, bisected (char_locks.c). */
-bool hair_fast_ray(const CharBody *bd, KlyVec3 o, KlyVec3 d, uint32_t mask, float tmax, KlyVec3 *out);
 /* The hairline's height at p's bearing around the head: the plain one
  * (char_hairline: brow, temples, above the ears, the nape) with the
  * temples' recession and an irregular wander. */
-float char_hairline(const CharBody *bd, KlyVec3 p);
+float char_hairline(const CharRest *bd, KlyVec3 p);
 float hair_vol_hairline(const HairVol *v, KlyVec3 p);
 /* The scalp's under-layer (the cap shell) at p: its offset over the
  * scalp away from its hem (template metres). */
@@ -938,8 +960,8 @@ bool attach_facial_locks(const CharBase *b, int facial, CharAttach *out);
 /* Where facial hair of `kind` grows on the template (> 0 inside, about
  * metres from its edge); neck: on the neck. The region alone leaves the
  * lips in it. */
-float char_beard_field(const CharBody *bd, KlyVec3 c, int kind, bool neck);
-float char_beard_region(const CharBody *bd, KlyVec3 c, int kind, bool neck);
+float char_beard_field(const CharRest *bd, KlyVec3 c, int kind, bool neck);
+float char_beard_region(const CharRest *bd, KlyVec3 c, int kind, bool neck);
 /* A beard's sculpted mass (char_beard.c) appended to out (template; col,
  * dir), each vertex's root on the skin (it binds there) in roots; NULL
  * when the kind has none. Its height over the skin at p (0: none). */
@@ -979,7 +1001,7 @@ bool hair_sculpt_build(const CharBase *b, const KlyCharHair *h, struct KlyJobSys
 float hair_sculpt_field(const HairSculpt *s, KlyVec3 p);
 /* A ponytail's guide (HAIR_PTS points, template), as the strand rig grows
  * it; false when it finds no root. */
-bool hair_ponytail_guide(const CharBody *bd, const KlyCharHair *h, KlyVec3 *pts);
+bool hair_ponytail_guide(const CharRest *bd, const CharField *fd, const KlyCharHair *h, KlyVec3 *pts);
 /* A ponytail's tail: HAIR_TAIL_LOCKS sculpted locks bundled round its
  * guide (radius R0 at its fullest), each ring's place along the guide
  * (gs, points 0 .. HAIR_PTS - 1); their first rings join the mass. */
