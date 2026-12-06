@@ -81,8 +81,9 @@ void char_bend(uint32_t i, CharBend *out) {
         { SIDE_, 45 * D, 0, 90 * D, 0 },  { SIDE_, 90 * D, 45 * D, 135 * D, 0 },  { SIDE_, 135 * D, 90 * D, 135 * D, 0 },
         { HIP_, 45 * D, 0, 90 * D, 0 },   { HIP_, 90 * D, 45 * D, 135 * D, 0 },   { HIP_, 135 * D, 90 * D, 135 * D, 0 },
         /* the forward raise fades as the arm goes on overhead (the side
-         * raise's correctives take over there) */
-        { FRONT_, 45 * D, 0, 90 * D, 0 }, { FRONT_, 90 * D, 45 * D, 90 * D, 2.6f },
+         * raise's correctives take over there); the chest in front of the
+         * joint is its tube's other half (each fitted, char_bake.c) */
+        { FRONT_, 45 * D, 0, 90 * D, 0, true }, { FRONT_, 90 * D, 45 * D, 90 * D, 2.6f, true },
         /* the armpit (made raised to the side, driven by the elevation) */
         { J_ARM_L, J_SHOULDER_L, -1, J_ARM_L, J_FOREARM_L, { 0, 1, 0 }, 0.060f, true, false, CB_AXILLA, 90 * D, 0, 90 * D, 0 },
         { BACK_, 45 * D, 0, 45 * D, 0 },

@@ -942,9 +942,13 @@ corners' shapes and their blend in a pass over the choices (the left
 limbs; the right take their shapes), their halves stopping where they
 meet; at the shoulder only the arm's share of the
 skin, the torso round the joint keeping its own shape; the forward raise's
-fades again as the arm goes on overhead, where the side raise's takes
-over; and the armpit's hollow, driven by the arm's elevation however it
-is raised, none at the rest pose's 45 degrees and full from 105: made
+fitted alike (its axis going on into the chest as the tube's other half,
+the arm's skin stopping where it meets the chest's, the choices scored on
+the upper arm's signed sections a quarter and half way down it, so the
+chest's skin no longer folds back against the raised arm) and fading
+again as the arm goes on overhead, where the side raise's takes over;
+and the armpit's hollow, driven by the arm's elevation however it is
+raised, none at the rest pose's 45 degrees and full from 105: made
 with the arm raised to the side, the skin under the joint drawn up into
 the armpit between the pectoral fold in front and the latissimus fold
 behind, the chest and back beyond them left alone), so a bent elbow or knee keeps its sections
