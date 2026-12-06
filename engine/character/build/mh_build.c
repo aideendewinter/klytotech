@@ -15,7 +15,7 @@
 #include <string.h>
 
 /* Bump on any change to the importer's output. */
-#define MH_IMPORTER_VERSION 5u
+#define MH_IMPORTER_VERSION 6u
 /* The arms' rest: 45 degrees below horizontal (radians). */
 #define ARM_REST_ANGLE 0.785398163f
 
@@ -72,6 +72,11 @@ static const char *const g_gender[2] = { "female", "male" };
 static const char *const g_age[4] = { "baby", "child", "young", "old" };
 static const char *const g_level[3] = { "min", "average", "max" };
 static const char *const g_level_short[3] = { "min", "avg", "max" };
+
+uint32_t mh_slider_count(void) { return (uint32_t)(sizeof g_sliders / sizeof g_sliders[0]); }
+void mh_slider_row(uint32_t i, int *sp, int *side, const char **path, float *factor) {
+    *sp = g_sliders[i].sp, *side = g_sliders[i].side, *path = g_sliders[i].path, *factor = g_sliders[i].factor;
+}
 
 const char *mh_gender_name(int g) { return g >= 0 && g < 2 ? g_gender[g] : "?"; }
 const char *mh_age_name(int a) { return a >= 0 && a < 4 ? g_age[a] : "?"; }
@@ -801,6 +806,12 @@ static CharTarget *stage_emit(void *ctx, const char *name, int kind) {
     return &c->b->targets[c->b->nt + c->b->nt_anatomy + c->b->nt_young - 1];
 }
 
+static CharTarget *stage_emit_param(void *ctx, const char *name, int sp, int side, float at) {
+    Ctx *c = ctx;
+    emit(c, name, sp, side, TK_SHAPE, at, NULL);
+    return &c->b->targets[c->b->nt + c->b->nt_anatomy + c->b->nt_young - 1];
+}
+
 static bool run(Ctx *c, const MhBuildDesc *d, MhBuild *out) {
     /* the package root or its makehuman/data folder */
     kly_path_join(&c->data, d->mh, "makehuman/data");
@@ -869,7 +880,9 @@ static bool run(Ctx *c, const MhBuildDesc *d, MhBuild *out) {
     for (int a = MACRO_AGE_CHILD; a <= MACRO_AGE_OLD; ++a)
         if (!macro_targets(c, a)) return false;
     if (!slider_targets(c)) return false;
-    MhStage st = { b, c->obj, c->map, c->no, c->acc, stage_emit, c, &c->hash, c->err, c->errn };
+    MhStage st = { b, c->obj, c->map, c->no, c->acc, stage_emit, stage_emit_param, c, kly_sb_cstr(&c->data), c->pos, c->omirror,
+                   &c->hash, c->err, c->errn };
+    if (!mh_face_pcs(&st)) return false;
     if ((d->faceunits && !mh_face_units(&st, d->faceunits)) || (d->system && !mh_system(&st, d->system))) return false;
     b->has_anatomy = true;
     if (!breast_targets(c)) return false;

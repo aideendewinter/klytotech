@@ -181,12 +181,25 @@ typedef struct MhStage {
     /* Adds acc as a core target (re-posed; joint, landmark and eye deltas
      * from their vertex sets) and returns it. */
     CharTarget *(*emit)(void *ctx, const char *name, int kind);
+    /* Adds acc as a TK_SHAPE target of slider end `side` of parameter sp
+     * at weight `at` and returns it. */
+    CharTarget *(*emit_param)(void *ctx, const char *name, int sp, int side, float at);
     void *ctx;
+    const char *data;        /* makehuman/data */
+    const KlyVec3 *pos;      /* original vertices (metres, re-posed) */
+    const uint32_t *omirror; /* original vertex -> its mirror (UINT32_MAX: none) */
     uint64_t *hash;          /* the source hash: every file read is folded in */
     char *err;
     size_t errn;
 } MhStage;
 
+/* The shape sliders' table (mh_sliders.inc): row i's parameter, slider
+ * end, target path (without ".target") and factor. */
+uint32_t mh_slider_count(void);
+void mh_slider_row(uint32_t i, int *sp, int *side, const char **path, float *factor);
+/* The face variation sliders (face_pca.c): the face_pc_* parameters'
+ * targets from the package's folded macro corners. */
+bool mh_face_pcs(const MhStage *s);
 /* The face units package (mh_face_units.c): its 52 targets as TK_EXPRESSION
  * targets named as char_expression_names, with the jaw's fit. dir: the
  * package root or its targets/faceunits folder. */

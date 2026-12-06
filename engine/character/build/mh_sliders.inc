@@ -9,9 +9,11 @@
  * Not here: presentation, age, muscle and fat are MakeHuman's macro axes
  * (gender, age, muscle, weight: the TK_MACRO corners); height is the
  * bake's uniform scale; chest_size is the breast macro's cup axis
- * (TK_ANATOMY_MACRO). Sliders MakeHuman has no target for (posture,
- * chest_shape, genital_size) have none yet. ear_point becomes the pointed
- * ears part; until then it uses MakeHuman's pointed ear shape. */
+ * (TK_ANATOMY_MACRO) and chest_shape its firmness axis. The rest have no
+ * row here: posture turns the spine in the bake (posture_apply),
+ * genital_size scales the genital part (parts_genital) and the face_pc_*
+ * sliders are face_pca.c's. ear_point becomes the pointed ears part;
+ * until then it uses MakeHuman's pointed ear shape. */
 
 /* body */
 MHS(SP_frame, 1, "torso/torso-scale-horiz-incr", 0.5f)

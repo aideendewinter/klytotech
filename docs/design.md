@@ -754,7 +754,9 @@ kgui) and used by designers in the editor. It produces a character asset
 
 **Faces.** Shape parameters for every feature (eyes, brows, nose, mouth, ears,
 jaw, cheeks), plus a standard set of expression blend shapes for animation and
-lip sync.
+lip sync. The face variation sliders (`face_pc_*`) are principal components of
+face shape taken at import from data inside the MakeHuman package; that data
+stays hidden: it is never a parameter, a name or a label.
 
 **Skin and hair.**
 

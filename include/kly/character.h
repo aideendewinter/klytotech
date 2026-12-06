@@ -65,7 +65,7 @@ KLY_EXTERN_C_BEGIN
 #define KLY_CHAR_MIN_AGE 6.0f   /* lowest age when KlyCharGates.young_ages is set */
 #define KLY_CHAR_MAX_AGE 90.0f
 #define KLY_CHAR_FILE_VERSION 2 /* 2: parts and wear */
-#define KLY_CHAR_BASE_VERSION 18 /* base file version: bump on any output change */
+#define KLY_CHAR_BASE_VERSION 19 /* base file version: bump on any output change */
 
 /* ---- parameters ------------------------------------------------------------
  * Continuous parameters, one float field each. The X-macro lists are the
@@ -170,7 +170,15 @@ typedef enum KlyCharParamFlags {
     X(chin_length, "Chin length", JAW, -1, 1, 0, KLY_CHAR_MO, "Short", "Long")                            \
     X(chin_width, "Chin width", JAW, -1, 1, 0, KLY_CHAR_MO, "Pointed", "Square")                          \
     X(cheekbones, "Cheekbones", CHEEKS, -1, 1, 0, KLY_CHAR_MO, "Soft", "Prominent")                       \
-    X(cheek_fullness, "Cheeks", CHEEKS, -1, 1, 0, KLY_CHAR_MO, "Hollow", "Full")
+    X(cheek_fullness, "Cheeks", CHEEKS, -1, 1, 0, KLY_CHAR_MO, "Hollow", "Full")                         \
+    X(face_pc_eyes_1, "Eye region 1", EYES, -1, 1, 0, KLY_CHAR_MO, "A", "B")                             \
+    X(face_pc_nose_1, "Nose region 1", NOSE, -1, 1, 0, KLY_CHAR_MO, "A", "B")                            \
+    X(face_pc_mouth_1, "Mouth region 1", MOUTH, -1, 1, 0, KLY_CHAR_MO, "A", "B")                         \
+    X(face_pc_mouth_2, "Mouth region 2", MOUTH, -1, 1, 0, KLY_CHAR_MO, "A", "B")                         \
+    X(face_pc_jaw_1, "Jaw region 1", JAW, -1, 1, 0, KLY_CHAR_MO, "A", "B")                               \
+    X(face_pc_jaw_2, "Jaw region 2", JAW, -1, 1, 0, KLY_CHAR_MO, "A", "B")                               \
+    X(face_pc_cheeks_1, "Cheek region 1", CHEEKS, -1, 1, 0, KLY_CHAR_MO, "A", "B")                       \
+    X(face_pc_skull_1, "Skull 1", FACE, -1, 1, 0, KLY_CHAR_SK, "A", "B")
 
 /* Anatomy: continuous parts. Chest form is adult-only; genital parameters
  * also need nudity. */
