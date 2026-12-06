@@ -229,13 +229,13 @@ KLY_TEST(runtime_char_live_weights_keep_the_mesh) {
  * as the editor reads it): the game's bake has the horn, its live length
  * and the tinted cap, and is the bake a baker gives with the library the
  * editor opens on the same recipe, also after a .kchar round trip; a new
- * length moves the weight alone. */
-KLY_TEST(runtime_char_parts_and_wear_bake_as_in_the_editor) {
+ * length moves the weight alone. Without workers the game's bakes are
+ * full ones; with two they are interactive, and once the refinement has
+ * landed the game's bake is the full one's bytes. */
+static void parts_and_wear_case(uint32_t workers, const char *name) {
     char root[512];
-    rf_line_project(rf_dir("char_parts", root, sizeof root));
-    /* (no workers: the bakes are full ones, not interactive bakes waiting
-     * for their refinement, so the game's is the baker's at once) */
-    KlyRuntime *rt = runtime_at(root, KLY_RUNTIME_NO_THREADS, false);
+    rf_line_project(rf_dir(name, root, sizeof root));
+    KlyRuntime *rt = runtime_at(root, workers, false);
     KLY_REQUIRE(rt != NULL);
     char dir[700];
     snprintf(dir, sizeof dir, "%s/.klyto/cooked/character", root);
@@ -254,6 +254,21 @@ KLY_TEST(runtime_char_parts_and_wear_bake_as_in_the_editor) {
     c.wear.data[0].tint = kly_v3(0.2f, 0.4f, 0.6f);
     set_character(rt, p, &c);
     kly_runtime_run_ticks(rt, 3);
+    if (workers != KLY_RUNTIME_NO_THREADS) {
+        /* a skeletal slider edit (an interactive bake), then its
+         * refinement lands */
+        c.shape.hip_width = 0.2f;
+        kly_get_mut(ecs, p, KlyCharacter)->shape.hip_width = 0.2f;
+        kly_runtime_run_ticks(rt, 2);
+        for (int k = 0; k < 2000 && kly_runtime_char_stats(rt).refining; ++k) {
+            kly_thread_sleep_ms(2);
+            kly_runtime_tick(rt);
+        }
+        KLY_EXPECT_EQ_INT(kly_runtime_char_stats(rt).refining, 0);
+        KLY_EXPECT(kly_runtime_char_stats(rt).refined > 0);
+    } else {
+        KLY_EXPECT_EQ_INT(kly_runtime_char_stats(rt).refined, 0);
+    }
     const KlyCharBake *rb = kly_runtime_char_bake(rt, p);
     KLY_REQUIRE(rb != NULL);
     KLY_EXPECT(kly_char_bake_find_material(rb, "part.test_horn") >= 0);
@@ -298,6 +313,11 @@ KLY_TEST(runtime_char_parts_and_wear_bake_as_in_the_editor) {
     kly_char_fini(&c);
     kly_runtime_destroy(rt);
     kly_char_library_close(lib);
+}
+
+KLY_TEST(runtime_char_parts_and_wear_bake_as_in_the_editor) {
+    parts_and_wear_case(KLY_RUNTIME_NO_THREADS, "char_parts");
+    parts_and_wear_case(2, "char_parts_threads");
 }
 
 /* Live shape sliders (weights only, no re-bake of the mesh) move the

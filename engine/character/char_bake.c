@@ -4028,6 +4028,35 @@ static bool wear_has(const KlyCharBaker *bk, uint8_t kind) {
     return false;
 }
 
+/* Whether worn clothes hide every body face garment a covers (worn: per
+ * body face, 1 where an item's HIDE has it; NULL: nothing worn). */
+static bool garment_covered(const CharAttach *a, const uint8_t *worn) {
+    if (!worn || a->tri_face.len * 3 != a->tri.len) return false;
+    bool any = false;
+    for (uint32_t t = 0; t < a->tri_face.len; ++t) {
+        uint32_t f = a->tri_face.data[t];
+        if (f == UINT32_MAX) continue;
+        if (!worn[f]) return false;
+        any = true;
+    }
+    return any;
+}
+
+/* Garment part p (attach_eval of a) without the triangles over body faces
+ * worn clothes hide, in order (its vertices stay, so the bindings, morphs
+ * and creases that index them are unchanged). */
+static void garment_uncover(const CharAttach *a, const uint8_t *worn, CharPart *p) {
+    if (a->tri_face.len * 3 != a->tri.len || p->tri.len != a->tri.len) return;
+    uint32_t n = 0;
+    for (uint32_t t = 0; t < a->tri_face.len; ++t) {
+        uint32_t f = a->tri_face.data[t];
+        if (f != UINT32_MAX && worn[f]) continue;
+        for (int k = 0; k < 3; ++k) p->tri.data[3 * n + (uint32_t)k] = p->tri.data[3 * t + (uint32_t)k];
+        n++;
+    }
+    kly_vec_resize(&p->tri, 3 * n);
+}
+
 /* A bound part from BIND_MHCLO bindings (a wear item, the system
  * eyelashes): placed on the body and its helpers, skinned as the vertices
  * it is bound to, never pushed out (MakeHuman fits them, and they hide
@@ -4095,8 +4124,21 @@ static void wear_textures(KlyCharBaker *bk, WearCache *e, uint32_t size) {
         KlyCharBytes *px = k ? &e->maps.normal : &e->maps.albedo;
         uint32_t w = 0, h = 0, mips = 0;
         CharPngKind kind = k ? CHAR_PNG_NORMAL : e->w->desc.kind == KLY_CHAR_WEAR_CLOTHING ? CHAR_PNG_COLOR : CHAR_PNG_COVERAGE;
-        bool ok = png && char_png_maps(png, n, size, true, kind, px, &w, &h, &mips);
+        /* the colour's alpha times the opacity map, where the item has one */
+        void *op = NULL;
+        size_t on = 0;
+        if (!k && e->w->desc.opacity[0]) {
+            KlyStrBuf odir = { 0 }, opath = { 0 };
+            kly_sb_append(&odir, kly_path_dirname(kly_str(lw->path)));
+            kly_path_join(&opath, kly_sb_cstr(&odir), e->w->desc.opacity);
+            op = kly_fs_read(kly_sb_cstr(&opath), &on);
+            if (!op) kly_log_warn("character wear %s: opacity map %s doesn't read", e->id, kly_sb_cstr(&opath));
+            kly_sb_free(&odir);
+            kly_sb_free(&opath);
+        }
+        bool ok = png && char_png_maps_opacity(png, n, op, on, size, true, kind, px, &w, &h, &mips);
         if (!ok) kly_log_warn("character wear %s: texture %s doesn't read", e->id, kly_sb_cstr(&path));
+        kly_free(op);
         kly_free(png);
         kly_sb_free(&path);
         if (!ok) {
@@ -5456,6 +5498,15 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         wear[KLY_CHAR_GARMENT_BRIEFS] = true;
         if (c.cover_top) wear[KLY_CHAR_GARMENT_TOP] = true;
     }
+    /* the body faces worn clothes hide: a garment over them loses those
+     * triangles, and a garment left with none of its own is not drawn */
+    uint8_t *worn = NULL;
+    for (uint32_t k = 0; k < bk->wear_n; ++k) {
+        const CharWear *w = bk->wcache.data[bk->wear_of[k]].w;
+        if (!w->nhide) continue;
+        if (!worn) worn = kly_calloc(b->nf ? b->nf : 1, 1);
+        for (uint32_t i = 0; i < w->nhide; ++i) worn[w->hide[i]] = 1;
+    }
     uint32_t rank = 0;
     for (int g = 0; g < KLY_CHAR_GARMENT_COUNT; ++g) bk->garment_part[g] = bk->follow_part[g] = -1;
     for (uint32_t layer = 0; layer < 3; ++layer)
@@ -5469,12 +5520,14 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
                 bk->bind_gen++;
             }
             rank++;
-            if (!bk->garment_ok[g]) continue;
+            if (!bk->garment_ok[g] || garment_covered(&bk->garment[g], worn)) continue;
             CharPart *gp = kly_vec_push_zero(&bk->parts);
             bk->garment_part[g] = (int32_t)(bk->parts.len - 1);
             bk->follow_part[g] = bk->garment_part[g];
             attach_eval(&bk->garment[g], &ps, gp);
+            if (worn) garment_uncover(&bk->garment[g], worn, gp);
         }
+    kly_free(worn);
     if (c.accessories.glasses != KLY_CHAR_GLASSES_NONE) rigid_gen_add(bk, &ps, RG_GLASSES, 0, 0, c.accessories.glasses, 0);
     if (c.accessories.hearing_aids != KLY_CHAR_HEARING_NONE) rigid_gen_add(bk, &ps, RG_HEARING, 0, 0, c.accessories.hearing_aids, 0);
     if (nudity && c.anatomy.genitals == KLY_CHAR_GENITALS_PENIS)

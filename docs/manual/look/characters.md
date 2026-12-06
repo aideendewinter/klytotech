@@ -112,8 +112,8 @@ In **Accessories**, pick **Glasses** (None, Round, Rectangular) and
 Shorts, Trousers, Skirt, Shoes and Coat. Tick one and a colour for it
 appears (**Trousers colour**) with its fabric beside it (**Trousers
 fabric**: Knit, Weave, Denim, Leather or Linen). Garments fit any body.
-They are drawn as well as any worn clothes from **Wear**, so pick one or
-the other for a part of the body.
+Under worn clothes from **Wear**, the parts of a garment the worn item
+covers aren't drawn.
 
 ### Try Randomize
 Click **Randomize**. Body, face, skin, hair and clothing are redrawn, each
