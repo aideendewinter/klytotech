@@ -233,7 +233,9 @@ KLY_TEST(runtime_char_live_weights_keep_the_mesh) {
 KLY_TEST(runtime_char_parts_and_wear_bake_as_in_the_editor) {
     char root[512];
     rf_line_project(rf_dir("char_parts", root, sizeof root));
-    KlyRuntime *rt = runtime_at(root, 2, false);
+    /* (no workers: the bakes are full ones, not interactive bakes waiting
+     * for their refinement, so the game's is the baker's at once) */
+    KlyRuntime *rt = runtime_at(root, KLY_RUNTIME_NO_THREADS, false);
     KLY_REQUIRE(rt != NULL);
     char dir[700];
     snprintf(dir, sizeof dir, "%s/.klyto/cooked/character", root);
