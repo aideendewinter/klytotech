@@ -15,7 +15,7 @@
 #include <string.h>
 
 /* Bump on any change to the importer's output. */
-#define MH_IMPORTER_VERSION 14u
+#define MH_IMPORTER_VERSION 15u
 /* Our rest pose (the procedural body's, which the clips, the creator's
  * poses and the retargeting assume), radians: the arms 45 degrees below
  * horizontal; the forearm all but continuing the upper arm (bent 5.4

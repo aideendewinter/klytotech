@@ -94,6 +94,8 @@ typedef struct CharBend {
     float angle;     /* the bend it is made at (radians, weight 1) */
     float lo, hi;    /* the direction's previous and next samples (lo 0 for the first, hi = angle for the last) */
     float fade;      /* past the last sample: the weight fades out by this bend (0: stays 1) */
+    bool through;    /* no bone above: the bone's axis continues through the joint into the torso, whose side of the
+                      * joint is the tube's other half (the forward raise: the chest in front of the shoulder) */
 } CharBend;
 #define CHAR_BEND_SIDE 20 /* bends per side */
 #define CHAR_BEND_AXILLA 14 /* the armpit's hollow (driven by the arm's elevation, char_axilla_weight) */

@@ -942,9 +942,13 @@ corners' shapes and their blend in a pass over the choices (the left
 limbs; the right take their shapes), their halves stopping where they
 meet; at the shoulder only the arm's share of the
 skin, the torso round the joint keeping its own shape; the forward raise's
-fades again as the arm goes on overhead, where the side raise's takes
-over; and the armpit's hollow, driven by the arm's elevation however it
-is raised, none at the rest pose's 45 degrees and full from 105: made
+fitted alike (its axis going on into the chest as the tube's other half,
+the arm's skin stopping where it meets the chest's, the choices scored on
+the upper arm's signed sections a quarter and half way down it, so the
+chest's skin no longer folds back against the raised arm) and fading
+again as the arm goes on overhead, where the side raise's takes over;
+and the armpit's hollow, driven by the arm's elevation however it is
+raised, none at the rest pose's 45 degrees and full from 105: made
 with the arm raised to the side, the skin under the joint drawn up into
 the armpit between the pectoral fold in front and the latissimus fold
 behind, the chest and back beyond them left alone), so a bent elbow or knee keeps its sections
@@ -1077,8 +1081,12 @@ What is sculpted from it:
   2024, and Dove and Unilever's "Code My Crown", 2022) are their own forms
   on the cap: cornrows (braided tubes on the scalp along their parting
   lines, the scalp showing between them), box braids, locs and twists
-  (tubes from parted sections over the crown down to where the rig's
-  tubes hang), bantu knots (coiled knots on their sections), each with a
+  (round tubes from parted sections over the crown, lying on the cap,
+  down to where the rig's tubes hang: as thick as those, radii of 5.2 mm
+  for box braids, 6.8 for locs and 6.4 for twists at the middle clump;
+  the hanging ones start down the head in three layers, each row's roots
+  and fall over the row below, and pair up into loose clumps towards
+  their tips), bantu knots (coiled knots on their sections), each with a
   relief in its geometry: box braids and braids the classic stylized
   braid's interlocking lobes (chevrons down it), twists two ropes wound
   round each other, locs rope-like with an irregular thickness; laid
