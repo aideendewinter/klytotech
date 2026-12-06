@@ -74,6 +74,8 @@ typedef struct MorphSink {
     MorphVec m;
     U32Vec idx;
     V3Vec pos, nrm;
+    const struct MorphCache *hit; /* the morph is this cache's output (idx, pos, nrm unused) */
+    uint32_t base;                /* where its entries go in the bake's arrays */
 } MorphSink;
 /* Dense morph scratch of one chunk of targets beyond the first (whose
  * scratch is the baker's s_ arrays); left cleared by every target. */
@@ -255,6 +257,13 @@ struct KlyCharBaker {
     MorphSink *msink;
     uint32_t msink_cap;
     KlyVec(uint64_t) morder; /* the morph tasks by cost */
+    /* the expressions' and correctives' layout in the morph arrays the
+     * last bake left (chunks_end): per task its key, first entry and
+     * entry count; pl_end: where they end */
+    KlyVec(uint64_t) pl_key;
+    KlyVec(uint32_t) pl_base, pl_count;
+    uint32_t pl_end;
+    bool pl_valid;
     KlyCharMaterial o_mat[MAT_COUNT];
     char mat_names[MAT_COUNT][64];
     KlyCharTexture o_tex[KLY_CHAR_MAX_TEXTURES];
@@ -813,6 +822,9 @@ void kly_char_baker_destroy(KlyCharBaker *bk) {
         kly_vec_free(&bk->msink[i].nrm);
     }
     kly_free(bk->msink);
+    kly_vec_free(&bk->pl_key);
+    kly_vec_free(&bk->pl_base);
+    kly_vec_free(&bk->pl_count);
     kly_vec_free(&bk->morder);
     kly_free(bk->part_first);
     for (uint32_t i = 0; i < bk->lp_parts.len; ++i) part_free(&bk->lp_parts.data[i]);
@@ -1315,6 +1327,62 @@ static void compute_tangents(KlyCharBaker *bk) {
 
 static void tangents_job(void *arg) { compute_tangents(arg); }
 
+/* The output vertices of the geometry stage: item i < blocks is the body's
+ * render vertices [i GEO_BLOCK, (i + 1) GEO_BLOCK), the rest one part each. */
+#define GEO_BLOCK 4096
+typedef struct GeoJob {
+    KlyCharBaker *bk;
+    const uint32_t *part_first;
+    uint32_t blocks;
+} GeoJob;
+static void geo_skin(KlyCharBaker *bk, uint32_t o, uint32_t n) {
+    for (uint32_t v = o; v < o + n; ++v)
+        for (int k = 0; k < 4; ++k) {
+            bk->o_j[v][k] = bk->o_skin.data[v].j[k];
+            bk->o_w[v][k] = bk->o_skin.data[v].w[k];
+        }
+}
+static void geo_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    GeoJob *g = ctx;
+    KlyCharBaker *bk = g->bk;
+    const CharBase *b = bk->b;
+    KLY_UNUSED(chunk);
+    for (uint32_t it = begin; it < end; ++it) {
+        if (it < g->blocks) {
+            uint32_t r0 = it * GEO_BLOCK, r1 = r0 + GEO_BLOCK < b->nr ? r0 + GEO_BLOCK : b->nr;
+            for (uint32_t r = r0; r < r1; ++r) {
+                uint32_t v = b->r_geo[r];
+                CharSkinW *s = &bk->o_skin.data[r];
+                for (int k = 0; k < 4; ++k) s->j[k] = b->sj[v][k], s->w[k] = b->sw[v][k];
+                bk->o_pos.data[r] = bk->pw[v];
+                bk->o_nrm.data[r] = bk->nw[v];
+                bk->o_uv.data[r] = b->r_uv[r];
+                bk->o_vcol.data[r] = kly_v4(1, 1, 1, 1);
+                bk->o_dir.data[r] = kly_v3(0, 0, 0);
+            }
+            geo_skin(bk, r0, r1 - r0);
+            continue;
+        }
+        uint32_t i = it - g->blocks;
+        const CharPart *p = &bk->parts.data[i];
+        uint32_t o = g->part_first[i], n = p->p.len;
+        memcpy(&bk->o_pos.data[o], p->p.data, sizeof(KlyVec3) * n);
+        memcpy(&bk->o_nrm.data[o], p->n.data, sizeof(KlyVec3) * n);
+        memcpy(&bk->o_uv.data[o], p->uv.data, sizeof(KlyVec2) * n);
+        memcpy(&bk->o_skin.data[o], p->skin.data, sizeof(CharSkinW) * n);
+        /* hair without data of its own: open, neutral, covered */
+        bool hairm = p->material == MAT_HAIR || p->material == MAT_HAIR_CARDS || p->material == MAT_HAIR_LOCKS || p->material == MAT_HAIR_TIPS ||
+                     p->material == MAT_LASHES ||
+                     (p->material >= MAT_WEAR && p->material < MAT_PART && bk->wcache.data[bk->wear_of[p->material - MAT_WEAR]].w->desc.kind != KLY_CHAR_WEAR_CLOTHING);
+        KlyVec4 dc = hairm ? kly_v4(1, 0.5f, 0.5f, 1) : kly_v4(1, 1, 1, 1);
+        for (uint32_t k = 0; k < n; ++k) {
+            bk->o_vcol.data[o + k] = p->col.len == n ? p->col.data[k] : dc;
+            bk->o_dir.data[o + k] = p->dir.len == n ? p->dir.data[k] : kly_v3(0, 0, 0);
+        }
+        geo_skin(bk, o, n);
+    }
+}
+
 static uint64_t hash_bytes(uint64_t h, const void *p, size_t n) { return kly_hash_combine(h, kly_hash_bytes(p, n, 0)); }
 
 /* What changed between bakes (KlyCharBake's dirty bits) is found by
@@ -1383,6 +1451,7 @@ typedef struct MorphScratch {
      * interactive bake's taken over from the last bake that made them */
     CreaseCarry *rec;
     const CreaseCarry *use;
+    MorphSink *sink; /* the sink om and the others are (a cache hit is left in the cache) */
 } MorphScratch;
 
 /* The welded vertices (body or helpers) a binding reads, each once, in
@@ -4505,6 +4574,11 @@ static bool morph_cache_take(KlyCharBaker *bk, MorphScratch *ms, const CharTarge
     for (uint32_t i = 0; i < mc->c_reads.len; ++i)
         if (bk->mn_moved[mc->c_reads.data[i]]) return false;
     uint32_t first = ms->oidx->len, n = mc->c_idx.len;
+    if (ms->sink) {
+        /* copied once, straight into the bake's arrays (chunks_end) */
+        ms->sink->hit = mc;
+        n = 0;
+    }
     kly_vec_resize(ms->oidx, first + n);
     kly_vec_resize(ms->opos, first + n);
     kly_vec_resize(ms->onrm, first + n);
@@ -4518,7 +4592,7 @@ static bool morph_cache_take(KlyCharBaker *bk, MorphScratch *ms, const CharTarge
     m.kind = tk->kind;
     m.param = -1;
     m.weight = tk->weight;
-    m.count = n;
+    m.count = mc->c_idx.len;
     m.indices = (const uint32_t *)(uintptr_t)first; /* fixed up once the arrays stop growing */
     kly_vec_push(ms->om, m);
     return true;
@@ -4572,7 +4646,7 @@ static void morph_task_run(KlyCharBaker *bk, MorphScratch *ms, const MorphTask *
 
 typedef struct MorphJob {
     KlyCharBaker *bk;
-    MorphScratch *ms; /* per chunk */
+    MorphScratch *ms;       /* per chunk */
     const MorphTask *tasks;
     uint32_t ntasks, nchunks, out_nv;
     const uint32_t *part_first;
@@ -4595,33 +4669,27 @@ static void morph_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk)
         kly_vec_clear(&sk->idx);
         kly_vec_clear(&sk->pos);
         kly_vec_clear(&sk->nrm);
-        ms->om = &sk->m, ms->oidx = &sk->idx, ms->opos = &sk->pos, ms->onrm = &sk->nrm;
+        sk->hit = NULL;
+        ms->om = &sk->m, ms->oidx = &sk->idx, ms->opos = &sk->pos, ms->onrm = &sk->nrm, ms->sink = sk;
         morph_task_run(j->bk, ms, &j->tasks[i], j->part_first, j->out_nv);
     }
 }
 
-/* Builds the tasks' morphs into ms's arrays, in task order. With workers
- * the targets are built by chunks (each with its own scratch, every
- * target on its own: a target reads nothing another writes) into one sink
- * each, appended in order after: the same bytes as one after another. */
-static void build_morphs(KlyCharBaker *bk, MorphScratch *ms, const MorphTask *tasks, uint32_t n, const uint32_t *part_first,
-                         uint32_t out_nv) {
+/* The chunks' scratch for n tasks (the shared tables, read only, and each
+ * chunk's own arrays; the first chunk's are ms's) and n sinks; the chunk
+ * count. */
+static uint32_t chunks_begin(KlyCharBaker *bk, const MorphScratch *ms, MorphScratch *cms, uint32_t n, uint32_t out_nv) {
     uint32_t nchunks = bk->jobs ? kly_jobs_worker_count(bk->jobs) + 1 : 1;
     if (nchunks > MORPH_CHUNKS) nchunks = MORPH_CHUNKS;
     if (nchunks > n) nchunks = n;
-    if (nchunks <= 1) {
-        for (uint32_t i = 0; i < n; ++i) morph_task_run(bk, ms, &tasks[i], part_first, out_nv);
-        return;
-    }
+    if (!nchunks) nchunks = 1;
     const CharBase *b = bk->b;
     if (bk->msink_cap < n) {
         bk->msink = kly_realloc(bk->msink, sizeof(MorphSink) * n);
         memset(bk->msink + bk->msink_cap, 0, sizeof(MorphSink) * (n - bk->msink_cap));
         bk->msink_cap = n;
     }
-    MorphScratch cms[MORPH_CHUNKS];
     for (uint32_t c = 0; c < nchunks; ++c) {
-        /* the shared tables (read only) and this chunk's own scratch */
         MorphScratch *x = &cms[c];
         *x = *ms;
         memset(&x->sup, 0, sizeof x->sup);
@@ -4655,6 +4723,118 @@ static void build_morphs(KlyCharBaker *bk, MorphScratch *ms, const MorphTask *ta
         x->ro = mc->ro, x->rn = mc->rn, x->rm = mc->rm, x->bmark = mc->bmark;
         x->cd = chunk_cd(bk, c);
     }
+    return nchunks;
+}
+
+/* The sinks' entries copied to their places in the arrays (each to its
+ * own range); with `fresh_only`, only those of targets made this bake (a
+ * cache hit's are in place already). */
+typedef struct SinkCopy {
+    const MorphSink *sink;
+    MorphScratch *ms;
+    bool fresh_only;
+} SinkCopy;
+static void sink_copy(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    SinkCopy *c = ctx;
+    KLY_UNUSED(chunk);
+    for (uint32_t i = begin; i < end; ++i) {
+        const MorphSink *sk = &c->sink[i];
+        if (!sk->m.len || (c->fresh_only && sk->hit)) continue;
+        const uint32_t *idx = sk->hit ? sk->hit->c_idx.data : sk->idx.data;
+        const KlyVec3 *pos = sk->hit ? sk->hit->c_pos.data : sk->pos.data, *nrm = sk->hit ? sk->hit->c_nrm.data : sk->nrm.data;
+        uint32_t k = sk->hit ? sk->hit->c_idx.len : sk->idx.len;
+        if (!k) continue;
+        memcpy(c->ms->oidx->data + sk->base, idx, sizeof(uint32_t) * k);
+        memcpy(c->ms->opos->data + sk->base, pos, sizeof(KlyVec3) * k);
+        memcpy(c->ms->onrm->data + sk->base, nrm, sizeof(KlyVec3) * k);
+    }
+}
+
+/* A plain task's identity in the kept layout. */
+static uint64_t plain_key(const MorphTask *tk) {
+    return (uint64_t)tk->t | (uint64_t)(uint32_t)tk->kind << 32 | (uint64_t)(uint16_t)tk->expr << 40;
+}
+
+/* The chunks' scratch freed and the n sinks' morphs added to ms's arrays
+ * in task order. With `plain` (the bake's expressions and correctives,
+ * first in its arrays): when the last bake left the same targets there
+ * with the same entry counts, only the targets made again are written
+ * over their old places (a cache hit's entries are its last output, which
+ * is what that place holds: a target's cache changes only when the target
+ * is made, and then its place is written too); else every target's are
+ * copied, and the layout kept for the next bake. Either way the same
+ * bytes. */
+static void chunks_end(KlyCharBaker *bk, MorphScratch *ms, MorphScratch *cms, uint32_t nchunks, const MorphTask *tasks, uint32_t n,
+                       bool plain) {
+    for (uint32_t c = 0; c < nchunks; ++c) {
+        kly_vec_free(&cms[c].sup);
+        kly_vec_free(&cms[c].ring);
+        kly_vec_free(&cms[c].faces);
+        kly_vec_free(&cms[c].touched);
+        kly_vec_free(&cms[c].marked);
+        kly_vec_free(&cms[c].sort_tmp);
+    }
+    bool patch = plain && bk->pl_valid && ms->oidx->len == 0 && n == bk->pl_key.len && ms->oidx->cap >= bk->pl_end &&
+                 ms->opos->cap >= bk->pl_end && ms->onrm->cap >= bk->pl_end;
+    for (uint32_t i = 0; i < n && patch; ++i) {
+        const MorphSink *sk = &bk->msink[i];
+        patch = sk->m.len && bk->pl_key.data[i] == plain_key(&tasks[i]) &&
+                bk->pl_count.data[i] == (sk->hit ? sk->hit->c_idx.len : sk->idx.len);
+    }
+    uint32_t at = ms->oidx->len;
+    if (patch) {
+        for (uint32_t i = 0; i < n; ++i) bk->msink[i].base = bk->pl_base.data[i];
+        /* (the arrays' contents up to there are the last bake's: no clearing) */
+        ms->oidx->len = ms->opos->len = ms->onrm->len = bk->pl_end;
+    } else {
+        for (uint32_t i = 0; i < n; ++i) {
+            MorphSink *sk = &bk->msink[i];
+            sk->base = at;
+            if (sk->m.len) at += sk->hit ? sk->hit->c_idx.len : sk->idx.len;
+        }
+        kly_vec_resize(ms->oidx, at);
+        kly_vec_resize(ms->opos, at);
+        kly_vec_resize(ms->onrm, at);
+    }
+    SinkCopy sc = { bk->msink, ms, patch };
+    kly_job_parallel_for(bk->jobs, n, 16, sink_copy, &sc);
+    for (uint32_t i = 0; i < n; ++i) {
+        const MorphSink *sk = &bk->msink[i];
+        if (!sk->m.len) continue; /* a cancelled refinement's (dropped) */
+        KlyCharMorph m = sk->m.data[0];
+        m.indices = (const uint32_t *)(uintptr_t)sk->base;
+        kly_vec_push(ms->om, m);
+    }
+    if (plain && !patch) {
+        bk->pl_valid = bk->msink[0].base == 0;
+        kly_vec_resize(&bk->pl_key, n);
+        kly_vec_resize(&bk->pl_base, n);
+        kly_vec_resize(&bk->pl_count, n);
+        for (uint32_t i = 0; i < n; ++i) {
+            const MorphSink *sk = &bk->msink[i];
+            bk->pl_valid = bk->pl_valid && sk->m.len;
+            bk->pl_key.data[i] = plain_key(&tasks[i]);
+            bk->pl_base.data[i] = sk->base;
+            bk->pl_count.data[i] = sk->hit ? sk->hit->c_idx.len : sk->idx.len;
+        }
+        bk->pl_end = at;
+    }
+}
+
+/* Builds the tasks' morphs into ms's arrays, in task order (`plain`: see
+ * chunks_end). With workers the targets are built by chunks (each with
+ * its own scratch, every target on its own: a target reads nothing
+ * another writes) into one sink each, added in order after: the same
+ * bytes as one after another. */
+static void build_morphs(KlyCharBaker *bk, MorphScratch *ms, const MorphTask *tasks, uint32_t n, const uint32_t *part_first,
+                         uint32_t out_nv, bool plain) {
+    if (!n) {
+        if (plain) bk->pl_valid = false;
+        return;
+    }
+    MorphScratch cms[MORPH_CHUNKS];
+    uint32_t nchunks = chunks_begin(bk, ms, cms, n, out_nv);
+    const CharBase *b = bk->b;
     /* live shapes (pushes in creases), then the rest, larger supports first */
     kly_vec_resize(&bk->morder, n);
     for (uint32_t i = 0; i < n; ++i) {
@@ -4665,33 +4845,12 @@ static void build_morphs(KlyCharBaker *bk, MorphScratch *ms, const MorphTask *ta
     uint32_t *order = kly_alloc(sizeof(uint32_t) * n);
     for (uint32_t i = 0; i < n; ++i) order[i] = 0xfffffu - (uint32_t)(bk->morder.data[i] & 0xfffffu);
     MorphJob j = { bk, cms, tasks, n, nchunks, out_nv, part_first, order, 0 };
-    kly_job_parallel_for(bk->jobs, nchunks, 1, morph_chunk, &j);
+    if (nchunks > 1) kly_job_parallel_for(bk->jobs, nchunks, 1, morph_chunk, &j);
+    else morph_chunk(&j, 0, n, 0);
     kly_free(order);
-    for (uint32_t c = 0; c < nchunks; ++c) {
-        kly_vec_free(&cms[c].sup);
-        kly_vec_free(&cms[c].ring);
-        kly_vec_free(&cms[c].faces);
-        kly_vec_free(&cms[c].touched);
-        kly_vec_free(&cms[c].marked);
-        kly_vec_free(&cms[c].sort_tmp);
-    }
-    for (uint32_t i = 0; i < n; ++i) {
-        const MorphSink *sk = &bk->msink[i];
-        if (!sk->m.len) continue; /* a cancelled refinement's (dropped) */
-        uint32_t base = ms->oidx->len, k = sk->idx.len;
-        kly_vec_resize(ms->oidx, base + k);
-        kly_vec_resize(ms->opos, base + k);
-        kly_vec_resize(ms->onrm, base + k);
-        if (k) {
-            memcpy(ms->oidx->data + base, sk->idx.data, sizeof(uint32_t) * k);
-            memcpy(ms->opos->data + base, sk->pos.data, sizeof(KlyVec3) * k);
-            memcpy(ms->onrm->data + base, sk->nrm.data, sizeof(KlyVec3) * k);
-        }
-        KlyCharMorph m = sk->m.data[0];
-        m.indices = (const uint32_t *)(uintptr_t)((uint32_t)(uintptr_t)m.indices + base);
-        kly_vec_push(ms->om, m);
-    }
+    chunks_end(bk, ms, cms, nchunks, tasks, n, plain);
 }
+
 
 #define HASH_ARRAYS 11
 typedef struct HashJob {
@@ -4946,7 +5105,7 @@ static void refine_run(KlyCharBaker *bk) {
         kly_vec_push(&bk->r_target, bk->morph_target.data[i]);
     }
     for (uint32_t i = 0; i < tasks.len; ++i) kly_vec_push(&bk->r_target, tasks.data[i].t);
-    build_morphs(bk, &ms, tasks.data, tasks.len, part_first, out_nv);
+    build_morphs(bk, &ms, tasks.data, tasks.len, part_first, out_nv, false);
     kly_vec_free(&tasks);
     if (!atomic_load(&bk->r_cancel)) {
         if (!bk->lp_valid || bk->lp_w.len != bk->ntt || memcmp(bk->lp_w.data, bk->wl, sizeof(float) * bk->ntt) != 0) live_push_prepare(bk);
@@ -5011,6 +5170,7 @@ static void morph_tangents(KlyCharBaker *bk) {
 static uint32_t refine_land(KlyCharBaker *bk) {
     MorphVec m = bk->o_morph;
     bk->o_morph = bk->r_morph, bk->r_morph = m;
+    bk->pl_valid = false; /* (other arrays now) */
     U32Vec u = bk->o_midx;
     bk->o_midx = bk->r_midx, bk->r_midx = u;
     u = bk->morph_target, bk->morph_target = bk->r_target, bk->r_target = u;
@@ -5380,32 +5540,16 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     kly_vec_resize(&bk->o_vcol, out_nv);
     kly_vec_resize(&bk->o_dir, out_nv);
     kly_vec_resize(&bk->o_skin, out_nv);
-    for (uint32_t r = 0; r < b->nr; ++r) {
-        uint32_t v = b->r_geo[r];
-        CharSkinW *s = &bk->o_skin.data[r];
-        for (int k = 0; k < 4; ++k) s->j[k] = b->sj[v][k], s->w[k] = b->sw[v][k];
-        bk->o_pos.data[r] = bk->pw[v];
-        bk->o_nrm.data[r] = bk->nw[v];
-        bk->o_uv.data[r] = b->r_uv[r];
-        bk->o_vcol.data[r] = kly_v4(1, 1, 1, 1);
-        bk->o_dir.data[r] = kly_v3(0, 0, 0);
+    if (bk->o_jcap < out_nv) {
+        bk->o_jcap = out_nv + out_nv / 4;
+        bk->o_j = kly_realloc(bk->o_j, sizeof(*bk->o_j) * bk->o_jcap);
+        bk->o_w = kly_realloc(bk->o_w, sizeof(*bk->o_w) * bk->o_jcap);
     }
-    for (uint32_t i = 0; i < bk->parts.len; ++i) {
-        const CharPart *p = &bk->parts.data[i];
-        uint32_t o = part_first[i], n = p->p.len;
-        memcpy(&bk->o_pos.data[o], p->p.data, sizeof(KlyVec3) * n);
-        memcpy(&bk->o_nrm.data[o], p->n.data, sizeof(KlyVec3) * n);
-        memcpy(&bk->o_uv.data[o], p->uv.data, sizeof(KlyVec2) * n);
-        memcpy(&bk->o_skin.data[o], p->skin.data, sizeof(CharSkinW) * n);
-        /* hair without data of its own: open, neutral, covered */
-        bool hairm = p->material == MAT_HAIR || p->material == MAT_HAIR_CARDS || p->material == MAT_HAIR_LOCKS || p->material == MAT_HAIR_TIPS ||
-                     p->material == MAT_LASHES ||
-                     (p->material >= MAT_WEAR && p->material < MAT_PART && bk->wcache.data[bk->wear_of[p->material - MAT_WEAR]].w->desc.kind != KLY_CHAR_WEAR_CLOTHING);
-        KlyVec4 dc = hairm ? kly_v4(1, 0.5f, 0.5f, 1) : kly_v4(1, 1, 1, 1);
-        for (uint32_t k = 0; k < n; ++k) {
-            bk->o_vcol.data[o + k] = p->col.len == n ? p->col.data[k] : dc;
-            bk->o_dir.data[o + k] = p->dir.len == n ? p->dir.data[k] : kly_v3(0, 0, 0);
-        }
+    /* the body's render vertices in fixed blocks, then each part (on the
+     * workers: each item writes its own vertices only) */
+    {
+        GeoJob gj = { bk, part_first, (b->nr + GEO_BLOCK - 1) / GEO_BLOCK };
+        kly_job_parallel_for(bk->jobs, gj.blocks + bk->parts.len, 1, geo_chunk, &gj);
     }
     uint32_t total_idx = 0, slot_first[MAT_COUNT];
     for (int m = 0; m < MAT_COUNT; ++m) slot_first[m] = total_idx, total_idx += mat_n[m];
@@ -5470,16 +5614,6 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     KlyJobCounter tanc = { 0 };
     if (bk->jobs) kly_job_submit(bk->jobs, tangents_job, bk, KLY_JOB_HIGH, &tanc);
     else compute_tangents(bk);
-    if (bk->o_jcap < out_nv) {
-        bk->o_jcap = out_nv + out_nv / 4;
-        bk->o_j = kly_realloc(bk->o_j, sizeof(*bk->o_j) * bk->o_jcap);
-        bk->o_w = kly_realloc(bk->o_w, sizeof(*bk->o_w) * bk->o_jcap);
-    }
-    for (uint32_t v = 0; v < out_nv; ++v)
-        for (int k = 0; k < 4; ++k) {
-            bk->o_j[v][k] = bk->o_skin.data[v].j[k];
-            bk->o_w[v][k] = bk->o_skin.data[v].w[k];
-        }
 
     /* 7. skeleton: rest pose with identity orientations (the hair rig after
      * the standard joints) */
@@ -5600,10 +5734,10 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
      * it; the output is the same arrays as one stage over every task) */
     uint32_t n_plain = 0;
     while (n_plain < tasks.len && tasks.data[n_plain].kind != KLY_CHAR_MORPH_SHAPE) n_plain++;
-    build_morphs(bk, &ms, tasks.data, n_plain, part_first, out_nv);
+    build_morphs(bk, &ms, tasks.data, n_plain, part_first, out_nv, true);
     if (any_live && bk->jobs) kly_job_wait(bk->jobs, &lrc);
     else if (any_live) live_rigs(bk, bk->strand_vn);
-    build_morphs(bk, &ms, tasks.data + n_plain, tasks.len - n_plain, part_first, out_nv);
+    build_morphs(bk, &ms, tasks.data + n_plain, tasks.len - n_plain, part_first, out_nv, false);
     kly_vec_free(&tasks);
     if (any_live && bk->jobs) kly_job_wait(bk->jobs, &lpc);
     else if (any_live) live_push_prepare(bk);

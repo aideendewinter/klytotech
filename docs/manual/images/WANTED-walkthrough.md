@@ -90,7 +90,7 @@ The existing shots the walkthrough reuses: `hall`, `meadow`, `pond`,
 - Page: walkthrough/character
 - Shows: the Character panel with Jac's look: the front view of Jac (curly
   dark hair, blue T-shirt, dark trousers, pale shoes) and the Body group
-  open (Height 1.70, Muscle 0.40); the viewport showing the same figure.
+  open (Height 1.65, Muscle 0.40); the viewport showing the same figure.
 - Panels: Character open and in front.
 - World / zone: Main, active zone `x+0000.y+0000.z+0000`.
 - Setup: a temporary entity at (17, 0.2, 14) given a character with "Add

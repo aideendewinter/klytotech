@@ -680,12 +680,12 @@ A character from the character creator: every slider and choice of the
 ```kdl
 kchar version=2
 character seed=4866371 shading="soft" nudity=#false cover_top=#false live_morphs=#false aligned_rest=#false {
-    shape presentation=0.0 height=1.7 age=30.0 muscle=0.4 fat=0.25 ...
+    shape presentation=0.25 height=1.65 age=30.0 muscle=0.4 fat=0.25 ...
     skin tone=0.62 freckles=0.25 undertone="warm" ...
-    hair length=0.35 coil=0.6 melanin=0.85 style="curly" facial="none" dyed=#false {
+    hair length=0.3 volume=0.35 coil=0.6 fringe=0.0 melanin=0.85 style="curly" facial="none" dyed=#false {
         dye 0.55 0.2 0.65
     }
-    eyes gaze=0.4 heterochromia=#false {
+    eyes gaze=0.15 heterochromia=#false {
         iris 0.36 0.24 0.12
     }
     parts {
