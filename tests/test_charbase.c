@@ -1763,18 +1763,20 @@ KLY_TEST_SLOW(charbase_mh_wear) {
     KLY_EXPECT(suit->desc.author[0] && !strncmp(suit->desc.licence, "CC0", 3) && strstr(suit->desc.label, "Sport"));
     KLY_EXPECT(suit->nv > 1000 && suit->ntri > 1000 && suit->nhide > 1000 && suit->nhide < b->nf);
     KLY_EXPECT(strstr(kly_sb_cstr(&w.licences), "female_sportsuit01") && strstr(kly_sb_cstr(&w.licences), "Copyright"));
-    /* following the body's skinning: the hair rides the head, the suit's
-     * vertices the joints of the skin they're bound to */
-    uint32_t head = 0;
+    /* following the body's skinning: the hair rides the head and, at the
+     * nape where it is bound to the neck's skin, the neck (short03: 97% of
+     * its vertices over 0.9 on the two, the head the largest share on 94%) */
+    uint32_t head = 0, head_most = 0;
     for (uint32_t v = 0; v < hair->nv; ++v) {
         CharSkinW sk;
         char_wear_skin(b, &hair->bind[v], &sk);
         float sum = sk.w[0] + sk.w[1] + sk.w[2] + sk.w[3], hw = 0;
         KLY_EXPECT(fabsf(sum - 1.0f) < 1e-4f && sk.w[0] >= sk.w[1] && sk.w[1] >= sk.w[2] && sk.w[2] >= sk.w[3]);
-        for (int k = 0; k < 4; ++k) hw += sk.j[k] == J_HEAD ? sk.w[k] : 0;
+        for (int k = 0; k < 4; ++k) hw += sk.j[k] == J_HEAD || sk.j[k] == J_NECK ? sk.w[k] : 0;
         head += hw > 0.9f;
+        head_most += sk.j[0] == J_HEAD;
     }
-    KLY_EXPECT(head >= hair->nv * 9 / 10);
+    KLY_EXPECT(head >= hair->nv * 95 / 100 && head_most >= hair->nv * 9 / 10);
     /* following a morph: the shape target that moves the hair's bound
      * vertices most; each hair vertex moves with them (the binding on the
      * moved body less on the rest), within a quarter of the largest move
@@ -1927,9 +1929,13 @@ KLY_TEST_SLOW(charbase_mh_wear_bake) {
     kly_char_baker_set_library(bk, lib);
     KlyCharacter c;
     kly_char_init(&c);
-    c.shape.fat = 0.7f;
-    c.shape.muscle = 0.6f;
-    c.shape.hip_width = 0.4f;
+    /* shape sliders that are live morphs (body fat, muscle and the
+     * skeletal ones aren't): the suit, bound to the tights helper, moves
+     * up to about 24 mm with them */
+    c.shape.chest_width = 0.8f;
+    c.shape.waist_width = -0.6f;
+    c.shape.fat_hips = 0.7f;
+    c.shape.fat_abdomen = 0.6f;
     kly_char_baker_update(bk, &c, &opt);
     const KlyCharBake *o = kly_char_baker_result(bk);
     KLY_REQUIRE(o);
@@ -1980,7 +1986,7 @@ KLY_TEST_SLOW(charbase_mh_wear_bake) {
     }
     KLY_EXPECT_EQ_U64(skin_bad, 0);
     /* following the live shapes: the live bake with its morphs applied is
-     * where the plain bake puts the suit */
+     * where the plain bake puts the suit (measured: within a micrometre) */
     KlyVec3 *plain = kly_alloc(sizeof(KlyVec3) * o->vertex_count);
     memcpy(plain, o->positions, sizeof(KlyVec3) * o->vertex_count);
     uint32_t nplain = o->vertex_count;
