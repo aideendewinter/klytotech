@@ -123,12 +123,19 @@ KLY_TEST(anim_cor_centers_on_the_axis_and_deterministic) {
     /* the second stream counts like the first: weights split over both */
     static KlyVertexSkin s1[TUBE_VC], s2[TUBE_VC];
     for (uint32_t v = 0; v < t.vc; v++) {
-        float w0 = t.skin[v].weights[0], w1 = t.skin[v].weights[1];
+        /* each joint's weight by joint, not by slot (the top cap's vertex
+         * names the tip in slot 0) */
+        float w0 = 0.0f, w1 = 0.0f;
+        for (int k = 0; k < 4; k++) {
+            if (t.skin[v].joints[k] == 0) w0 += t.skin[v].weights[k];
+            else w1 += t.skin[v].weights[k];
+        }
         s1[v] = (KlyVertexSkin){ { 1, 0, 0, 0 }, { 0.5f * w1, w0, 0, 0 } };
         s2[v] = (KlyVertexSkin){ { 1, 0, 0, 0 }, { 0.5f * w1, 0, 0, 0 } };
     }
     KLY_REQUIRE(kly_anim_compute_centers(t.pos, t.vc, t.idx, t.ic, s1, s2, 0.0f, again));
-    for (uint32_t v = 0; v < t.vc; v++) KLY_EXPECT(kly_v3_near(again[v], t.centers[v], 1e-5f));
+    /* (the same sorted, merged influences: the same bytes) */
+    KLY_EXPECT(memcmp(again, t.centers, sizeof again) == 0);
     /* bad input */
     uint32_t bad[3] = { 0, 1, TUBE_VC };
     KLY_EXPECT(!kly_anim_compute_centers(t.pos, t.vc, bad, 3, t.skin, NULL, 0.0f, again));
