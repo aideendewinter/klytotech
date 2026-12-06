@@ -102,6 +102,14 @@ bool mh_face_units(const MhStage *s, const char *dir) {
             a[0] += t.d[i].x, a[1] += t.d[i].y, a[2] += t.d[i].z;
         }
         mh_target_free(&t);
+        /* an eye's unit moves its own side only: MakeHuman's also nudge
+         * hidden vertices across the mid-plane (the other socket's inside,
+         * the palate) by up to 9 mm */
+        const char *nm = char_expression_names[e];
+        size_t nl = strlen(nm);
+        int side = strncmp(nm, "eye", 3) ? 0 : nl > 4 && !strcmp(nm + nl - 4, "Left") ? 1 : nl > 5 && !strcmp(nm + nl - 5, "Right") ? -1 : 0;
+        for (uint32_t v = 0; side && v < s->no; ++v)
+            if (s->map[v] >= 0 && !(side * b->v0[s->map[v]].x > 0)) memset(&s->acc[3 * (size_t)v], 0, 3 * sizeof(double));
         CharTarget *ct = s->emit(s->ctx, char_expression_names[e], TK_EXPRESSION);
         memset(ct->dj, 0, sizeof ct->dj);
         memset(ct->dl, 0, sizeof ct->dl);

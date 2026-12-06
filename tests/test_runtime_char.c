@@ -1007,24 +1007,23 @@ KLY_TEST(runtime_char_first_person_body_on_the_gpu) {
     KLY_EXPECT(hair >= 0 && low_hair > 100);
     KLY_EXPECT(sl.own_headless_triangles >= st[3].own_headless_triangles + low_hair);
     /* the hanging bones are judged by the simulated pose every frame: hair
-     * flung up over the head (the body turned upside down at once: the
-     * strands keep going, towards the model's +Y, for a few ticks before
-     * their styled shape pulls them back) hides, falling back past the
-     * shoulders it shows again */
+     * hanging up over the head (the body upside down: it falls towards the
+     * model's +Y and stays there while the body is turned) hides, falling
+     * back past the shoulders it shows again */
     KLY_EXPECT(sl.own_headless_hanging > 0 && sl.own_headless_hanging_shown > 0);
     KLY_EXPECT(sl.own_headless_hanging_shown < sl.own_headless_hanging);
     KlyTransform keep = *kly_get(ecs, p, KlyTransform);
     KlyTransform flip = keep;
     flip.rot = kly_quat_mul(kly_quat_axis_angle(kly_v3(1, 0, 0), 3.14159265f), keep.rot);
     *kly_get_mut(ecs, p, KlyTransform) = flip;
-    kly_runtime_run_ticks(rt, 6);
+    kly_runtime_run_ticks(rt, 90);
     *kly_get_mut(ecs, p, KlyTransform) = keep;
     KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
     KlyRuntimeRenderStats up = kly_runtime_render_stats(rt);
     kly_runtime_run_ticks(rt, 180);
     KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
     KlyRuntimeRenderStats down = kly_runtime_render_stats(rt);
-    fprintf(stderr, "    note: hanging bones %u: shown at rest %u, flung up %u, fallen again %u\n", sl.own_headless_hanging,
+    fprintf(stderr, "    note: hanging bones %u: shown at rest %u, blown up %u, fallen again %u\n", sl.own_headless_hanging,
             sl.own_headless_hanging_shown, up.own_headless_hanging_shown, down.own_headless_hanging_shown);
     KLY_EXPECT(up.own_headless_hanging_shown < sl.own_headless_hanging_shown);
     KLY_EXPECT(down.own_headless_hanging_shown > up.own_headless_hanging_shown);
