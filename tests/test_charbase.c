@@ -10,6 +10,7 @@
 #include "kly_test.h"
 #include "character/character_internal.h"
 #include "character/build/mh_build.h"
+#include "character_gallery.h"
 #include "fuzz_mutate.h"
 #include "kly/char_anim.h"
 #include "kly/fs.h"
@@ -2374,6 +2375,188 @@ KLY_TEST_SLOW(charbase_mh_parts) {
     kly_free(ear.bind), kly_free(ear.uv), kly_free(ear.skin), kly_free(ear.tri), kly_free(ear.bone);
     kly_free(ear.tgt[0].idx), kly_free(ear.tgt[0].d), kly_free(ear.tgt);
     kly_free(horn.bind), kly_free(horn.uv), kly_free(horn.skin), kly_free(horn.tri), kly_free(horn.bone);
+    kly_char_base_free((KlyCharBase *)core);
+}
+
+/* ---- the proof parts (assets/character/parts, tools/blender/parts) ---- */
+
+static void repo_path(const char *rel, char *out, size_t cap) {
+    KlyStr tests = kly_path_dirname(kly_str(__FILE__));
+    KlyStr repo = kly_path_dirname(tests);
+    snprintf(out, cap, "%.*s%s%s", (int)repo.len, repo.ptr, repo.len ? "/" : "", rel);
+}
+
+static int joint_named(const KlyCharBake *o, const char *name) {
+    for (uint32_t j = 0; j < o->joint_count; ++j)
+        if (!strcmp(o->joints_desc[j].name, name)) return (int)j;
+    return -1;
+}
+
+/* The committed part sources compiled against the base
+ * (part_compile.c, as klyto-charbase does): each compiles the same twice
+ * and loads, with its seam on its rings and the rest bound. In the bake,
+ * on every gallery body and a young one, all four together leave no open
+ * edge the body without them doesn't have (a limb cut on a part's far side takes
+ * that side away); each parameter is a live morph that lands where a
+ * re-bake puts the part; the tail's eight bones are one swinging chain;
+ * the goat legs move the foot and toe joints on both sides and can't be
+ * worn with shoes; the horns draw in their own material. (The previews:
+ * tools/blender/parts.) */
+KLY_TEST_SLOW(charbase_mh_part_sources) {
+    NEED_MH(s);
+    char src[600], dir[700], sub[800], path[900], err[512];
+    repo_path("assets/character/parts", src, sizeof src);
+    if (!kly_fs_is_dir(src)) {
+        kly_log_info("test_charbase: no %s: case not checked", src);
+        return;
+    }
+    CharBase *core = char_base2_load(s->core.data, s->core.len);
+    KLY_REQUIRE(core && char_base2_load_extra(core, s->young.data, s->young.len));
+    static const char *const ids[4] = { "ears_pointed", "horns", "tail", "goat_legs" };
+    uint32_t part_nv[4] = { 0 };
+    snprintf(dir, sizeof dir, "%s/part_sources", kly_test_tmpdir());
+    snprintf(sub, sizeof sub, "%s/parts", dir);
+    KLY_REQUIRE(kly_fs_mkdirs(sub));
+    for (int i = 0; i < 4; ++i) {
+        char pd[700];
+        snprintf(pd, sizeof pd, "%s/%s", src, ids[i]);
+        KlyStrBuf a = { 0 }, b = { 0 };
+        bool ok = part_compile(core, pd, &a, err, sizeof err);
+        if (!ok) kly_log_info("part %s: %s", ids[i], err);
+        KLY_REQUIRE(ok && part_compile(core, pd, &b, err, sizeof err));
+        KLY_EXPECT(a.len == b.len && memcmp(a.data, b.data, a.len) == 0);
+        CharPartFile *f = char_part_load(a.data, a.len, core->hash, core->nv, NULL);
+        KLY_REQUIRE(f);
+        uint32_t seam = 0, bound = 0;
+        for (uint32_t v = 0; v < f->nv; ++v) seam += f->bind[v].kind == BIND_VERTEX, bound += f->bind[v].kind == BIND_TRIANGLE;
+        uint32_t loop = 0;
+        for (uint32_t r = 0; r < f->desc.ring_count; ++r) loop += core->rings[char_ring_find(f->desc.rings[r])].loop.len;
+        kly_log_info("part %s: %u vertices (%u on the seam), %u triangles, %u bones, %u overrides, %u targets, %zu bytes", ids[i],
+                     f->nv, seam, f->ntri, f->nbone, f->njovr, f->ntgt, (size_t)a.len);
+        KLY_EXPECT_EQ_U64(seam, f->desc.kind == KLY_CHAR_PART_REPLACE ? loop : 0);
+        KLY_EXPECT(bound > 0 && seam + bound == f->nv);
+        part_nv[i] = f->nv;
+        char_part_free(f);
+        snprintf(path, sizeof path, "%s/%s.kpb", sub, ids[i]);
+        KLY_REQUIRE(kly_fs_write(path, a.data, a.len));
+        kly_sb_free(&a);
+        kly_sb_free(&b);
+    }
+    KlyCharLibrary *lib = kly_char_library_create();
+    kly_char_library_scan(lib, dir, core->hash);
+    KLY_REQUIRE(kly_char_library_part_count(lib) == 4);
+    KLY_EXPECT(kly_char_library_conflict(lib, "goat_legs", "shoes02") && kly_char_library_conflict(lib, "goat_legs", "shoes03"));
+    const KlyCharPartDesc *ears = kly_char_library_find_part(lib, "ears_pointed");
+    KLY_EXPECT(ears && ears->mirror && ears->param_count == 1 && !strcmp(ears->params[0].name, "point"));
+
+    KlyCharGates gates = kly_char_gates_default();
+    gates.young_ages = true;
+    KlyCharBakeOptions opt = { .gates = gates, .no_textures = true };
+    KlyCharBaker *bk = kly_char_baker_create((const KlyCharBase *)core);
+    kly_char_baker_set_library(bk, lib);
+
+    /* watertight on every body */
+    for (int g = 0; g <= GALLERY_COUNT; ++g) {
+        KlyCharacter c;
+        if (g < GALLERY_COUNT) gallery_character(g, &c);
+        else {
+            kly_char_init(&c);
+            c.shape.age = 6.0f;
+        }
+        kly_char_baker_update(bk, &c, &opt);
+        uint32_t open0 = open_edges(core, kly_char_baker_result(bk));
+        for (int i = 0; i < 4; ++i) KLY_REQUIRE(kly_char_add_part(&c, lib, ids[i]));
+        kly_char_baker_update(bk, &c, &opt);
+        const KlyCharBake *o = kly_char_baker_result(bk);
+        uint32_t open1 = open_edges(core, o);
+        kly_log_info("parts: body %d: %u open edges without the parts, %u with", g, open0, open1);
+        KLY_EXPECT_EQ_U64(open1, open0);
+        KLY_EXPECT(kly_char_bake_find_material(o, "part.horns") >= 0);
+        KLY_EXPECT(joint_named(o, "Tail8") >= 0);
+        /* a leg cut (gallery 2's left) takes that goat leg away, not the other */
+        if (c.limbs[KLY_CHAR_LEG_LEFT].cut != KLY_CHAR_LIMB_FULL) {
+            uint32_t nv1 = o->vertex_count;
+            kly_vec_resize(&c.parts, 0);
+            kly_char_baker_update(bk, &c, &opt);
+            uint32_t nv0 = kly_char_baker_result(bk)->vertex_count;
+            KLY_REQUIRE(kly_char_add_part(&c, lib, "goat_legs"));
+            kly_char_baker_update(bk, &c, &opt);
+            KLY_EXPECT_EQ_U64(kly_char_baker_result(bk)->vertex_count, nv0 + part_nv[3]);
+            KLY_EXPECT(nv1 > nv0);
+        }
+        kly_char_fini(&c);
+    }
+
+    /* the parameters live, each against a re-bake at its value */
+    KlyCharacter c;
+    kly_char_init(&c);
+    for (int i = 0; i < 4; ++i) KLY_REQUIRE(kly_char_add_part(&c, lib, ids[i]));
+    static const struct {
+        const char *id;
+        int param;
+        float value;
+    } live[3] = { { "ears_pointed", 0, 0.9f }, { "horns", 0, 0.85f }, { "horns", 1, -0.6f } };
+    for (int k = 0; k < 3; ++k) {
+        KlyCharPart *cp = &c.parts.data[kly_char_find_part(&c, live[k].id)];
+        float keep = cp->params[live[k].param];
+        cp->params[live[k].param] = live[k].value;
+        c.live_morphs = false;
+        kly_char_baker_update(bk, &c, &opt);
+        const KlyCharBake *o = kly_char_baker_result(bk);
+        uint32_t nv = o->vertex_count;
+        KlyVec3 *plain = kly_alloc(sizeof(KlyVec3) * nv), *moved = kly_alloc(sizeof(KlyVec3) * nv);
+        memcpy(plain, o->positions, sizeof(KlyVec3) * nv);
+        c.live_morphs = true;
+        kly_char_baker_update(bk, &c, &opt);
+        o = kly_char_baker_result(bk);
+        KLY_REQUIRE(o->vertex_count == nv);
+        char name[96];
+        const KlyCharPartDesc *d = kly_char_library_find_part(lib, live[k].id);
+        snprintf(name, sizeof name, "part.%s.%s", live[k].id, d->params[live[k].param].name);
+        int32_t m = kly_char_bake_find_morph(o, name);
+        KLY_REQUIRE(m >= 0);
+        KLY_EXPECT(o->morphs[m].weight == live[k].value);
+        kly_char_bake_apply_morphs(o, NULL, moved);
+        float worst = 0, most = 0;
+        for (uint32_t v = 0; v < nv; ++v) {
+            worst = fmaxf(worst, kly_v3_dist(moved[v], plain[v]));
+            most = fmaxf(most, kly_v3_dist(moved[v], o->positions[v]));
+        }
+        kly_log_info("parts: %s moves the part up to %.1f mm, %.4f mm from the re-bake", name, most * 1e3f, worst * 1e3f);
+        KLY_EXPECT(most > 0.005f && worst < 0.0005f);
+        kly_free(plain);
+        kly_free(moved);
+        cp->params[live[k].param] = keep;
+    }
+    c.live_morphs = false;
+
+    /* the tail's chain and the goat legs' joints */
+    KlyCharacter bare;
+    kly_char_init(&bare);
+    kly_char_baker_update(bk, &bare, &opt);
+    const KlyCharBake *o = kly_char_baker_result(bk);
+    uint32_t strands0 = o->strand_count;
+    KlyVec3 foot0[2] = { o->joints_desc[J_FOOT_L].position, o->joints_desc[J_FOOT_R].position };
+    KlyVec3 toe0 = o->joints_desc[J_TOE_L].position;
+    kly_char_baker_update(bk, &c, &opt);
+    o = kly_char_baker_result(bk);
+    KLY_REQUIRE(o->strand_count == strands0 + 1);
+    const KlyCharStrand *st = &o->strands[strands0];
+    int t1 = joint_named(o, "Tail1");
+    KLY_EXPECT(t1 >= 0 && st->first_joint == (uint32_t)t1 && st->joint_count == 8 && o->joints_desc[t1].parent == J_HIPS);
+    KLY_EXPECT(joint_named(o, "Tail8") == t1 + 7);
+    /* the hock: higher and further back than the ankle; the right side the mirror image */
+    KlyVec3 f1 = o->joints_desc[J_FOOT_L].position, fr = o->joints_desc[J_FOOT_R].position;
+    kly_log_info("parts: the left foot joint moves from (%.3f %.3f %.3f) to (%.3f %.3f %.3f)", foot0[0].x, foot0[0].y, foot0[0].z, f1.x,
+                 f1.y, f1.z);
+    KLY_EXPECT(f1.y > foot0[0].y + 0.05f && f1.z < foot0[0].z - 0.03f);
+    KLY_EXPECT(fabsf(fr.x + f1.x) < 1e-4f && fabsf(fr.y - f1.y) < 1e-4f && fabsf(fr.z - f1.z) < 1e-4f && fr.y > foot0[1].y + 0.05f);
+    KLY_EXPECT(kly_v3_dist(o->joints_desc[J_TOE_L].position, toe0) > 0.01f);
+    KLY_EXPECT(!strcmp(o->joints_desc[J_FOOT_L].name, "LeftFoot"));
+    kly_char_fini(&bare);
+    kly_char_fini(&c);
+    kly_char_baker_destroy(bk);
+    kly_char_library_close(lib);
     kly_char_base_free((KlyCharBase *)core);
 }
 
