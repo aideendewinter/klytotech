@@ -15,7 +15,7 @@
 #include <string.h>
 
 /* Bump on any change to the importer's output. */
-#define MH_IMPORTER_VERSION 1u
+#define MH_IMPORTER_VERSION 2u
 /* The arms' rest: 45 degrees below horizontal (radians). */
 #define ARM_REST_ANGLE 0.785398163f
 
@@ -795,6 +795,12 @@ static uint64_t tables_hash(uint64_t h) {
 
 /* ---- the build ---- */
 
+static CharTarget *stage_emit(void *ctx, const char *name, int kind) {
+    Ctx *c = ctx;
+    emit(c, name, -1, 0, kind, 1.0f, NULL);
+    return &c->b->targets[c->b->nt + c->b->nt_anatomy + c->b->nt_young - 1];
+}
+
 static bool run(Ctx *c, const MhBuildDesc *d, MhBuild *out) {
     /* the package root or its makehuman/data folder */
     kly_path_join(&c->data, d->mh, "makehuman/data");
@@ -858,6 +864,8 @@ static bool run(Ctx *c, const MhBuildDesc *d, MhBuild *out) {
     for (int a = MACRO_AGE_CHILD; a <= MACRO_AGE_OLD; ++a)
         if (!macro_targets(c, a)) return false;
     if (!slider_targets(c)) return false;
+    MhStage st = { b, c->obj, c->map, c->no, c->acc, stage_emit, c, &c->hash, c->err, c->errn };
+    if ((d->faceunits && !mh_face_units(&st, d->faceunits)) || (d->system && !mh_system(&st, d->system))) return false;
     b->has_anatomy = true;
     if (!breast_targets(c)) return false;
     b->has_young = true;

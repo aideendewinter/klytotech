@@ -941,6 +941,8 @@ KLY_TEST(charbase_mh_targets) {
             for (int a = 0; a < MACRO_AXES; ++a) KLY_EXPECT(t->macro[a] < char_macro_corner_count(a));
             KLY_EXPECT(!(t->macro[MACRO_CUP] == MACRO_LEVEL_AVG && t->macro[MACRO_FIRMNESS] == MACRO_LEVEL_AVG));
             breast++;
+        } else if (t->kind == TK_EXPRESSION) {
+            KLY_EXPECT(core && t->param == -1 && kly_char_expression_find(t->name) >= 0); /* charbase_mh_face_units */
         } else {
             KLY_EXPECT(t->kind == TK_SHAPE && core && t->param >= 0 && t->param < SP_COUNT);
             char want[48];
@@ -1008,4 +1010,274 @@ KLY_TEST(charbase_mh_missing_package) {
     KLY_EXPECT(!mh_build_run(&d, &b, err, sizeof err) && err[0] && b.base == NULL);
     MhBuildDesc none = { NULL, NULL, NULL };
     KLY_EXPECT(!mh_build_run(&none, &b, err, sizeof err) && err[0]);
+}
+
+/* ---- face units and system meshes (M2) ---- */
+
+/* A BIND_MHCLO binding by hand: weights on three vertices plus an offset
+ * scaled per axis by a reference distance's stretch. */
+KLY_TEST(charbase_mhclo_binding) {
+    KlyVec3 p[8] = { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { -0.5f, 0, 0 }, { 0.5f, 0, 0 }, { 0, 0.25f, 0 }, { 0, 0.75f, 0 } };
+    CharBind bd = { .kind = BIND_MHCLO, .a = 1, .b = 2, .c = 3, .u = 0.25f, .v = 0.5f, .w = 0.25f, .off = { 0.1f, -0.2f, 0.3f } };
+    /* x: |p4 - p5| = 1 over 0.5 (stretched twice); y: |p6 - p7| = 0.5 over
+     * 0.5; z: no reference (d0 0, unscaled) */
+    CharBindScale sc = { { 4, 6, 0 }, { 5, 7, 0 }, { 0.5f, 0.5f, 0 } };
+    uint32_t v[9];
+    attach_mhclo_verts(&bd, &sc, v);
+    KLY_EXPECT(v[0] == 1 && v[1] == 2 && v[2] == 3 && v[3] == 4 && v[4] == 5 && v[5] == 6 && v[6] == 7);
+    KlyVec3 r = attach_mhclo_eval(&bd, &sc, p);
+    KLY_EXPECT(r.x == 0.25f + 0.2f && r.y == 0.5f - 0.2f && r.z == 0.25f + 0.3f);
+    /* a single vertex: exactly that vertex */
+    CharBind one = { .kind = BIND_MHCLO, .a = 6, .b = 6, .c = 6, .u = 1 };
+    KlyVec3 o = attach_mhclo_eval(&one, &sc, p);
+    KLY_EXPECT(o.x == p[6].x && o.y == p[6].y && o.z == p[6].z);
+    /* following a morph: a translation moves it along; a uniform scaling
+     * about the origin scales the offset with the reference distances */
+    KlyVec3 q[8], T = kly_v3(0.25f, -0.5f, 2.0f);
+    for (int i = 0; i < 8; ++i) q[i] = kly_v3_add(p[i], T);
+    KlyVec3 rt = attach_mhclo_eval(&bd, &sc, q);
+    KLY_EXPECT(kly_v3_dist(rt, kly_v3_add(r, T)) < 1e-6f);
+    for (int i = 0; i < 8; ++i) q[i] = kly_v3_scale(p[i], 2.0f);
+    KlyVec3 rs = attach_mhclo_eval(&bd, &sc, q);
+    KLY_EXPECT(fabsf(rs.x - 2.0f * r.x) < 1e-6f && fabsf(rs.y - 2.0f * r.y) < 1e-6f);
+    KLY_EXPECT(fabsf(rs.z - (2.0f * 0.25f + 0.3f)) < 1e-6f); /* z unscaled */
+    /* no scale: the offset as stored */
+    KlyVec3 rn = attach_mhclo_eval(&bd, NULL, p);
+    KLY_EXPECT(rn.x == 0.25f + 0.1f && rn.z == 0.25f + 0.3f);
+}
+
+/* A system mesh on the small base: its SYSM chunk round-trips, its rest
+ * positions are the bindings on v0, and broken meshes are refused. */
+KLY_TEST(charbase_sysm_round_trip_small) {
+    CharBase *b = small_base();
+    b->sys = kly_calloc(SYS_COUNT, sizeof(CharSysMesh));
+    CharSysMesh *m = &b->sys[SYS_TONGUE];
+    m->part_kind = PART_TONGUE, m->material = MAT_TONGUE, m->joint = J_JAW;
+    m->scale = (CharBindScale){ { 0, 0, 0 }, { 1, 2, 4 }, { 0.2f, 0.2f, 0.2f } }; /* each axis stretched by 1 */
+    m->nv = 3, m->ntri = 1;
+    m->bind = kly_calloc(3, sizeof(CharBind));
+    m->uv = kly_calloc(3, sizeof(KlyVec2));
+    m->tri = kly_alloc(sizeof(uint32_t) * 3);
+    for (uint32_t i = 0; i < 3; ++i) {
+        m->bind[i] = (CharBind){ .kind = BIND_MHCLO, .a = 8, .b = 9, .c = i, .u = 0.5f, .v = 0.25f, .w = 0.25f, .off = { 0.001f * (float)i, 0.002f, 0 } };
+        m->uv[i] = kly_v2(0.1f * (float)i, 0.5f);
+        m->tri[i] = i;
+    }
+    char_sys_rest(b);
+    KLY_EXPECT(m->rest && kly_v3_dist(m->rest[0], kly_v3_add(kly_v3_add(kly_v3_scale(b->v0[8], 0.5f), kly_v3_scale(b->v0[9], 0.25f)),
+                                                            kly_v3_add(kly_v3_scale(b->v0[0], 0.25f), kly_v3(0, 0.002f, 0)))) < 1e-7f);
+    KlyCharBytes core = { 0 }, anat = { 0 }, young = { 0 };
+    KLY_REQUIRE(char_base2_save(b, &core, &anat, &young));
+    CharBase *l = char_base2_load(core.data, core.len);
+    KLY_REQUIRE(l);
+    KLY_REQUIRE(l->sys);
+    const CharSysMesh *n = &l->sys[SYS_TONGUE];
+    KLY_EXPECT(n->nv == 3 && n->ntri == 1 && n->part_kind == PART_TONGUE && n->material == MAT_TONGUE && n->joint == J_JAW);
+    KLY_EXPECT(memcmp(&n->scale, &m->scale, sizeof m->scale) == 0 && memcmp(n->bind, m->bind, sizeof(CharBind) * 3) == 0);
+    KLY_EXPECT(memcmp(n->uv, m->uv, sizeof(KlyVec2) * 3) == 0 && memcmp(n->tri, m->tri, 12) == 0);
+    /* exact at rest: the loaded rest positions are the builder's bits */
+    KLY_EXPECT(memcmp(n->rest, m->rest, sizeof(KlyVec3) * 3) == 0);
+    for (int i = 0; i < SYS_COUNT; ++i) KLY_EXPECT(i == SYS_TONGUE || l->sys[i].nv == 0);
+    kly_char_base_free((KlyCharBase *)l);
+    check_round_trip(&core, &anat, &young, false);
+    check_corruption(&core, &anat, &young, 500);
+    bytes_free(&core, &anat, &young);
+    /* a binding past the vertices is refused */
+    m->bind[1].c = 10;
+    KLY_REQUIRE(char_base2_save(b, &core, &anat, &young));
+    KLY_EXPECT(char_base2_load(core.data, core.len) == NULL);
+    bytes_free(&core, &anat, &young);
+    kly_char_base_free((KlyCharBase *)b);
+}
+
+/* The base's vertices (KCB2 numbering) of base.obj group `name`, ascending. */
+static void group_verts(const MhBuild *mb, const char *name, U32Vec *out) {
+    int32_t g = mh_obj_group(&mb->obj, name);
+    for (uint32_t v = 0; v < mb->obj.nv && g >= 0; ++v)
+        if (mb->obj.vgroup[v] == g && mb->map[v] >= 0) kly_vec_push(out, (uint32_t)mb->map[v]);
+    for (uint32_t i = 1; i < out->len; ++i)
+        for (uint32_t k = i; k > 0 && out->data[k - 1] > out->data[k]; --k) {
+            uint32_t x = out->data[k];
+            out->data[k] = out->data[k - 1];
+            out->data[k - 1] = x;
+        }
+}
+
+static const CharTarget *find_target(const CharBase *b, const char *name) {
+    for (uint32_t i = 0; i < b->nt; ++i)
+        if (strcmp(b->targets[i].name, name) == 0) return &b->targets[i];
+    return NULL;
+}
+
+/* The target's delta at vertex v (zero where it has none). */
+static KlyVec3 target_delta(const CharBase *b, const CharTarget *t, uint32_t v) {
+    for (uint32_t i = 0; i < t->count; ++i)
+        if (b->t_idx.data[t->first + i] == v) return b->t_d.data[t->first + i];
+    return kly_v3(0, 0, 0);
+}
+
+/* The jaw's fitted motion applied to rest position p. */
+static KlyVec3 jaw_moved(const CharBase *b, const CharTarget *t, KlyVec3 p) {
+    KlyVec3 h = b->j0[J_JAW];
+    return kly_v3_add(kly_v3_add(h, cm_rotate(kly_v3_sub(p, h), kly_v3(1, 0, 0), t->jaw_rot)), t->jaw_t);
+}
+
+KLY_TEST(charbase_mh_face_units) {
+    NEED_MH(s);
+    if (!env_dir("KLY_TEST_MH_FACEUNITS")) return;
+    const CharBase *b = s->build.base;
+    /* every expression, by its engine name, in the core set */
+    for (int e = 0; e < KLY_CHAR_EXPRESSION_COUNT; ++e) {
+        const CharTarget *t = find_target(b, char_expression_names[e]);
+        KLY_EXPECT(t != NULL);
+        if (!t) continue;
+        KLY_EXPECT(t->kind == TK_EXPRESSION && t->count > 0 && t->deye == 0);
+        for (int j = 0; j < J_COUNT; ++j) KLY_EXPECT(t->dj[j].x == 0 && t->dj[j].y == 0 && t->dj[j].z == 0);
+        bool jaw = e == EXPR_JAW_OPEN || e == EXPR_JAW_FORWARD || e == EXPR_JAW_LEFT || e == EXPR_JAW_RIGHT;
+        if (!jaw) KLY_EXPECT(t->jaw_rot == 0 && t->jaw_t.x == 0 && t->jaw_t.y == 0 && t->jaw_t.z == 0);
+    }
+    /* the jaw opens: a positive turn about the hinge, and the lower teeth's
+     * helper (moved by the target itself) follows the fitted motion within
+     * a millimetre over its travel of centimetres */
+    const CharTarget *open = find_target(b, "jawOpen");
+    KLY_REQUIRE(open);
+    KLY_EXPECT(open->jaw_rot > 0.2f && open->jaw_rot < 0.6f);
+    U32Vec teeth = { 0 }, tongue = { 0 };
+    group_verts(&s->build, "helper-lower-teeth", &teeth);
+    group_verts(&s->build, "helper-tongue", &tongue);
+    KLY_REQUIRE(teeth.len > 10 && tongue.len > 10);
+    float travel = 0, worst = 0;
+    for (uint32_t i = 0; i < teeth.len; ++i) {
+        uint32_t v = teeth.data[i];
+        KlyVec3 d = target_delta(b, open, v), p = b->v0[v];
+        travel = fmaxf(travel, kly_v3_len(d));
+        worst = fmaxf(worst, kly_v3_dist(kly_v3_add(p, d), jaw_moved(b, open, p)));
+        KLY_EXPECT(v >= b->nv); /* a helper */
+    }
+    KLY_EXPECT(travel > 0.02f && worst < 0.001f);
+    /* the side and forward moves */
+    const CharTarget *fw = find_target(b, "jawForward"), *jl = find_target(b, "jawLeft"), *jr = find_target(b, "jawRight");
+    KLY_REQUIRE(fw && jl && jr);
+    KLY_EXPECT(fw->jaw_t.z > 0.004f && fabsf(fw->jaw_rot) < 0.05f);
+    KLY_EXPECT(jl->jaw_t.x > 0.004f && jr->jaw_t.x < -0.004f && fabsf(jl->jaw_t.x + jr->jaw_t.x) < 1e-4f);
+    /* the tongue's helper moves out with tongueOut */
+    const CharTarget *to = find_target(b, "tongueOut");
+    KLY_REQUIRE(to);
+    float out = 0;
+    for (uint32_t i = 0; i < tongue.len; ++i) out = fmaxf(out, target_delta(b, to, tongue.data[i]).z);
+    KLY_EXPECT(out > 0.01f);
+    /* the jaw's fit survives the file */
+    CharBase *l = char_base2_load(s->core.data, s->core.len);
+    KLY_REQUIRE(l);
+    const CharTarget *lo = find_target(l, "jawOpen");
+    KLY_EXPECT(lo && lo->jaw_rot == open->jaw_rot && memcmp(&lo->jaw_t, &open->jaw_t, sizeof lo->jaw_t) == 0);
+    kly_char_base_free((KlyCharBase *)l);
+    kly_vec_free(&teeth);
+    kly_vec_free(&tongue);
+}
+
+KLY_TEST(charbase_mh_system) {
+    NEED_MH(s);
+    if (!env_dir("KLY_TEST_MH_SYSTEM")) return;
+    const CharBase *b = s->build.base;
+    uint32_t nvh = b->nv + b->nh;
+    KLY_REQUIRE(b->sys);
+    static const struct {
+        int id, kind, material, joint;
+    } want[SYS_COUNT] = { { SYS_EYE_L, PART_RIGID, MAT_EYES, J_EYE_L },         { SYS_EYE_R, PART_RIGID, MAT_EYES, J_EYE_R },
+                          { SYS_TEETH_UPPER, PART_RIGID, MAT_TEETH, J_HEAD },  { SYS_TEETH_LOWER, PART_JAW, MAT_TEETH, J_JAW },
+                          { SYS_TONGUE, PART_TONGUE, MAT_TONGUE, J_JAW },     { SYS_EYELASHES, PART_BOUND, MAT_HAIR_CARDS, J_HEAD } };
+    for (int i = 0; i < SYS_COUNT; ++i) {
+        const CharSysMesh *m = &b->sys[want[i].id];
+        KLY_EXPECT(m->nv > 50 && m->ntri > 50 && m->rest);
+        KLY_EXPECT(m->part_kind == want[i].kind && m->material == want[i].material && m->joint == want[i].joint);
+        for (uint32_t v = 0; v < m->nv; ++v) {
+            const CharBind *bd = &m->bind[v];
+            KLY_EXPECT(bd->kind == BIND_MHCLO && bd->a < nvh && bd->b < nvh && bd->c < nvh);
+            KLY_EXPECT(fabsf(bd->u + bd->v + bd->w - 1.0f) < 1e-4f);
+        }
+        /* exact at rest: the rest positions are the bindings on v0 */
+        bool same = true;
+        for (uint32_t v = 0; v < m->nv; ++v) {
+            KlyVec3 r = attach_mhclo_eval(&m->bind[v], &m->scale, b->v0);
+            same = same && memcmp(&r, &m->rest[v], sizeof r) == 0;
+        }
+        KLY_EXPECT(same);
+    }
+    /* the eyes centred in their sockets: on the eye joint (the helper
+     * eyeball's centre) across, their front about one eyeball radius ahead
+     * of it, nothing farther than a radius and a quarter */
+    for (int side = 0; side < 2; ++side) {
+        const CharSysMesh *m = &b->sys[SYS_EYE_L + side];
+        KlyVec3 j = b->j0[side ? J_EYE_R : J_EYE_L], lo = kly_v3(1e9f, 1e9f, 1e9f), hi = kly_v3(-1e9f, -1e9f, -1e9f);
+        float far = 0;
+        for (uint32_t v = 0; v < m->nv; ++v) {
+            KlyVec3 p = m->rest[v];
+            lo = kly_v3(fminf(lo.x, p.x), fminf(lo.y, p.y), fminf(lo.z, p.z));
+            hi = kly_v3(fmaxf(hi.x, p.x), fmaxf(hi.y, p.y), fmaxf(hi.z, p.z));
+            far = fmaxf(far, kly_v3_dist(p, j));
+        }
+        KLY_EXPECT(fabsf(0.5f * (lo.x + hi.x) - j.x) < 0.0005f && fabsf(0.5f * (lo.y + hi.y) - j.y) < 0.0005f);
+        KLY_EXPECT(hi.z - j.z > 0.8f * b->eye_r0 && hi.z - j.z < 1.3f * b->eye_r0);
+        KLY_EXPECT(far < 1.25f * b->eye_r0);
+        KLY_EXPECT(side ? j.x < 0 : j.x > 0);
+        U32Vec h = { 0 };
+        group_verts(&s->build, side ? "helper-r-eye" : "helper-l-eye", &h);
+        KlyVec3 c = kly_v3(0, 0, 0);
+        for (uint32_t i = 0; i < h.len; ++i) c = kly_v3_add(c, b->v0[h.data[i]]);
+        if (h.len) c = kly_v3_scale(c, 1.0f / (float)h.len);
+        KLY_EXPECT(h.len > 0 && kly_v3_dist(c, j) < 0.0002f);
+        kly_vec_free(&h);
+        for (uint32_t v = 0; v < m->nv; ++v) KLY_EXPECT(m->uv[v].x >= (side ? 0.5f : 0.0f) && m->uv[v].x <= (side ? 1.0f : 0.5f));
+    }
+    /* the upper teeth above the lower */
+    float yu = 0, yl = 0;
+    for (uint32_t v = 0; v < b->sys[SYS_TEETH_UPPER].nv; ++v) yu += b->sys[SYS_TEETH_UPPER].rest[v].y;
+    for (uint32_t v = 0; v < b->sys[SYS_TEETH_LOWER].nv; ++v) yl += b->sys[SYS_TEETH_LOWER].rest[v].y;
+    KLY_EXPECT(yu / (float)b->sys[SYS_TEETH_UPPER].nv > yl / (float)b->sys[SYS_TEETH_LOWER].nv);
+    /* following a morph: on the body moved by jawOpen, the tongue (bound
+     * vertex for vertex to its helper) lands exactly on the moved helper;
+     * and everything follows a translation of the whole body. (The teeth's
+     * offsets, up to 4 cm, don't turn with the jaw: the bake moves the
+     * lower teeth rigidly with the jaw's fit instead.) */
+    const CharTarget *open = find_target(b, "jawOpen");
+    if (open) {
+        KlyVec3 *p = kly_alloc(sizeof(KlyVec3) * nvh);
+        memcpy(p, b->v0, sizeof(KlyVec3) * nvh);
+        for (uint32_t i = 0; i < open->count; ++i) {
+            uint32_t v = b->t_idx.data[open->first + i];
+            p[v] = kly_v3_add(p[v], b->t_d.data[open->first + i]);
+        }
+        const CharSysMesh *m = &b->sys[SYS_TONGUE];
+        bool exact = true;
+        float moved = 0;
+        for (uint32_t v = 0; v < m->nv; ++v) {
+            const CharBind *bd = &m->bind[v];
+            KlyVec3 q = attach_mhclo_eval(bd, &m->scale, p);
+            if (bd->a == bd->b && bd->a == bd->c && bd->u == 1.0f) exact = exact && q.x == p[bd->a].x && q.y == p[bd->a].y && q.z == p[bd->a].z;
+            moved = fmaxf(moved, kly_v3_dist(q, m->rest[v]));
+        }
+        KLY_EXPECT(exact && moved > 0.005f);
+        KlyVec3 T = kly_v3(0.01f, -0.02f, 0.03f);
+        for (uint32_t v = 0; v < nvh; ++v) p[v] = kly_v3_add(b->v0[v], T);
+        for (int i = 0; i < SYS_COUNT; ++i) {
+            const CharSysMesh *n = &b->sys[i];
+            for (uint32_t v = 0; v < n->nv; ++v)
+                if (kly_v3_dist(attach_mhclo_eval(&n->bind[v], &n->scale, p), kly_v3_add(n->rest[v], T)) > 1e-5f) {
+                    kly_test_fail(__FILE__, __LINE__, "system mesh %d vertex %u: does not follow a translation", i, v);
+                    break;
+                }
+        }
+        kly_free(p);
+    }
+    /* the meshes survive the file, their rest positions bit for bit */
+    CharBase *l = char_base2_load(s->core.data, s->core.len);
+    KLY_REQUIRE(l);
+    KLY_REQUIRE(l->sys);
+    for (int i = 0; i < SYS_COUNT; ++i) {
+        const CharSysMesh *a = &b->sys[i], *c = &l->sys[i];
+        KLY_EXPECT(a->nv == c->nv && a->ntri == c->ntri && memcmp(a->bind, c->bind, sizeof(CharBind) * a->nv) == 0);
+        KLY_EXPECT(memcmp(a->rest, c->rest, sizeof(KlyVec3) * a->nv) == 0 && memcmp(a->tri, c->tri, 12 * (size_t)a->ntri) == 0);
+    }
+    kly_char_base_free((KlyCharBase *)l);
 }

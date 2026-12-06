@@ -425,6 +425,8 @@ const charbuild_files = [_][]const u8{
     "engine/character/build/mh_target.c",
     "engine/character/build/weights.c",
     "engine/character/build/mh_build.c",
+    "engine/character/build/mh_face_units.c",
+    "engine/character/build/mh_system.c",
 };
 
 fn addCharBuild(b: *std.Build, target: std.Build.ResolvedTarget, cflags: []const []const u8) *std.Build.Step.Compile {
