@@ -653,7 +653,8 @@ KLY_TEST(character_bake_is_deterministic_and_incremental) {
     KlyCharBakeOptions oi = o;
     oi.interactive = true;
     static const char *const skeletal[] = { "hip_width", "shoulder_width", "leg_length", "hip_width" };
-    static const char *const shapes[] = { "fat", "muscle", "fat_thighs", "nose_width" };
+    /* (body fat and muscle are macro axes: they move the skeleton) */
+    static const char *const shapes[] = { "fat_abdomen", "fat_arms", "fat_thighs", "nose_width" };
     kly_char_baker_update(a, &c, &o);
     for (int step = 0; step < 4; ++step) {
         kly_char_set(&c, (uint32_t)kly_char_param_find(shapes[step]), step % 2 ? 0.7f : -0.4f, &o.gates);
@@ -881,14 +882,18 @@ KLY_TEST(character_bake_stature_and_age) {
     float old = r->bounds.max.y;
     fprintf(stderr, "    note: at 90 %.3f m (1.72 young)\n", (double)old);
     KLY_EXPECT(old < 1.72f && old > 1.72f * 0.9f);
-    /* leg length moves the hips */
+    /* leg length moves the hips, the feet stay on the floor */
     c.shape.age = 25.0f;
     c.shape.leg_length = 1.0f;
     kly_char_baker_update(bk, &c, &o);
     float hips_long = r->joints_desc[J_HIPS].position.y;
+    KLY_EXPECT(fabsf(r->bounds.min.y) < 0.01f);
     c.shape.leg_length = -1.0f;
     kly_char_baker_update(bk, &c, &o);
+    fprintf(stderr, "    note: hips at %.3f m with long legs, %.3f m with short\n", (double)hips_long,
+            (double)r->joints_desc[J_HIPS].position.y);
     KLY_EXPECT(r->joints_desc[J_HIPS].position.y < hips_long - 0.03f);
+    KLY_EXPECT(fabsf(r->bounds.min.y) < 0.01f);
     /* younger proportions: shorter, relatively bigger head (11: the child
      * corner, the core file's; 6: between it and the baby's, the young
      * file's) */
@@ -1569,7 +1574,7 @@ static const LipSeams *lip_seams(const CharBase *b, const uint16_t *fl) {
             }
         }
     for (int k = 0; k < 2; ++k) {
-        qsort(keys[k].data, keys[k].len, sizeof(uint64_t), cmp_u64_asc);
+        if (keys[k].len) qsort(keys[k].data, keys[k].len, sizeof(uint64_t), cmp_u64_asc); /* (none without lip tags) */
         for (uint32_t i = 0; i < keys[k].len; ++i) {
             if (i && keys[k].data[i] == keys[k].data[i - 1]) continue;
             kly_vec_push(&s->e[k], (uint32_t)(keys[k].data[i] >> 32));
@@ -2302,8 +2307,8 @@ KLY_TEST(character_live_shapes_place_the_parts) {
                 snprintf(names[ncase % 96], sizeof names[0], "%s %s", pi->id, end ? "max" : "min");
             } else {
                 bool full = i == kly_char_param_count();
-                k.shape.fat = full ? (end ? 1.0f : 0.8f) : 0.0f;
-                k.shape.muscle = full ? 0.8f : (end ? 1.0f : 0.0f);
+                k.shape.fat_abdomen = full ? (end ? 1.0f : 0.8f) : -1.0f;
+                k.shape.fat_arms = full ? 0.8f : (end ? 1.0f : -1.0f);
                 k.shape.fat_face = full ? 1.0f : -1.0f;
                 k.shape.face_length = end ? 0.6f : -0.6f;
                 k.shape.cheek_fullness = full ? 1.0f : -1.0f;
@@ -3240,7 +3245,7 @@ KLY_TEST(character_interactive_bakes_carry_the_crease_push) {
     KLY_EXPECT(kly_char_baker_pending(carried) && kly_char_baker_pending(bare));
     /* then live shapes, before the refinement lands (weights only) */
     kly_char_set(&c, (uint32_t)kly_char_param_find("fat_thighs"), 1.0f, &o.gates);
-    kly_char_set(&c, (uint32_t)kly_char_param_find("fat"), 0.9f, &o.gates);
+    kly_char_set(&c, (uint32_t)kly_char_param_find("fat_abdomen"), 0.9f, &o.gates);
     KLY_EXPECT_EQ_INT(kly_char_baker_update(carried, &c, &oi) & ~(uint32_t)KLY_CHAR_DIRTY_CREASES, KLY_CHAR_DIRTY_MORPH_WEIGHTS);
     KLY_EXPECT_EQ_INT(kly_char_baker_update(bare, &c, &oi) & ~(uint32_t)KLY_CHAR_DIRTY_CREASES, KLY_CHAR_DIRTY_MORPH_WEIGHTS);
     KLY_EXPECT_EQ_INT(kly_char_baker_update(full, &c, &o) & ~(uint32_t)KLY_CHAR_DIRTY_CREASES, KLY_CHAR_DIRTY_MORPH_WEIGHTS);

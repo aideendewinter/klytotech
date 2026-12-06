@@ -61,10 +61,15 @@ static void base_env_clear(void) {
 #endif
 }
 
+/* A runtime with its character base already loaded (else it loads on a
+ * job and the first bakes are stand-ins: runtime_char_base_loads_in_the_
+ * background tests that). */
 static KlyRuntime *runtime_at(const char *root, uint32_t workers, bool assets) {
     if (!assets) install_base(root); /* with assets the runtime cooks its own (tested below) */
-    return kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = workers, .settings_path = "",
-                                                 .assets = assets, .cook_assets = assets, .agents_synchronous = true });
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = workers, .settings_path = "",
+                                                          .assets = assets, .cook_assets = assets, .agents_synchronous = true });
+    if (rt) KLY_CHECK(kly_runtime_char_base(rt) != NULL);
+    return rt;
 }
 
 static KlyEntity start(KlyRuntime *rt) {
@@ -204,16 +209,16 @@ KLY_TEST(runtime_char_live_weights_keep_the_mesh) {
     const KlySkinnedMesh *sm = kly_get(ecs, p, KlySkinnedMesh);
     KLY_REQUIRE(sm != NULL);
     const KlyAnimMesh *mesh = kly_anim_library_mesh(kly_runtime_anim_library(rt), sm->mesh);
-    KLY_REQUIRE(kly_anim_mesh_find_morph(mesh, "fat+") >= 0);
-    kly_get_mut(ecs, p, KlyCharacter)->shape.fat = 0.9f;
+    KLY_REQUIRE(kly_anim_mesh_find_morph(mesh, "fat_thighs+") >= 0);
+    kly_get_mut(ecs, p, KlyCharacter)->shape.fat_thighs = 0.9f;
     kly_runtime_run_ticks(rt, 2);
     /* the same mesh, the weight on the rig */
     KLY_EXPECT(kly_anim_library_mesh(kly_runtime_anim_library(rt), sm->mesh) == mesh);
     const KlyRig *rig = kly_anim_rig(kly_runtime_anim(rt), p);
     KLY_REQUIRE(rig != NULL);
-    int32_t m = kly_rig_find_morph(rig, "fat+");
+    int32_t m = kly_rig_find_morph(rig, "fat_thighs+");
     KLY_REQUIRE(m >= 0);
-    float want = (0.9f - 0.25f) / (1.0f - 0.25f);
+    float want = 0.9f; /* (fat_thighs: default 0, the end at 1) */
     KLY_EXPECT_NEAR(kly_anim_pose(kly_runtime_anim(rt), p)->morphs[m], want, 0.02);
     kly_char_fini(&c);
     kly_runtime_destroy(rt);
@@ -737,6 +742,7 @@ KLY_TEST(runtime_char_lineup_animated_on_the_gpu) {
     install_base(root);
     KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 3, .settings_path = "", .renderer = true });
     KLY_REQUIRE(rt != NULL);
+    KLY_CHECK(kly_runtime_char_base(rt) != NULL); /* (loaded now, not in the background) */
     if (!kly_runtime_renderer(rt)) {
         fprintf(stderr, "    note: no Vulkan device, GPU test skipped\n");
         kly_runtime_destroy(rt);
@@ -800,6 +806,7 @@ KLY_TEST(runtime_char_creator_ui_on_the_gpu) {
     KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 3, .settings_path = "", .ui = true,
                                                            .fonts = &font, .font_count = 1, .renderer = true });
     KLY_REQUIRE(rt != NULL);
+    KLY_CHECK(kly_runtime_char_base(rt) != NULL); /* (loaded now, not in the background) */
     if (!kly_runtime_renderer(rt)) {
         fprintf(stderr, "    note: no Vulkan device, GPU test skipped\n");
         kly_runtime_destroy(rt);
@@ -871,6 +878,7 @@ KLY_TEST(runtime_char_hair_levels_of_detail) {
     install_base(root);
     KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 3, .settings_path = "", .renderer = true });
     KLY_REQUIRE(rt != NULL);
+    KLY_CHECK(kly_runtime_char_base(rt) != NULL); /* (loaded now, not in the background) */
     if (!kly_runtime_renderer(rt)) {
         fprintf(stderr, "    note: no Vulkan device, GPU test skipped\n");
         kly_runtime_destroy(rt);
@@ -926,6 +934,7 @@ KLY_TEST(runtime_char_first_person_body_on_the_gpu) {
     install_base(root);
     KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 3, .settings_path = "", .renderer = true });
     KLY_REQUIRE(rt != NULL);
+    KLY_CHECK(kly_runtime_char_base(rt) != NULL); /* (loaded now, not in the background) */
     if (!kly_runtime_renderer(rt)) {
         fprintf(stderr, "    note: no Vulkan device, GPU test skipped\n");
         kly_runtime_destroy(rt);

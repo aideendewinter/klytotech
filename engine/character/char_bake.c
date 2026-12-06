@@ -126,6 +126,8 @@ struct KlyCharBaker {
     KlyVec3 *pu; /* nv + nh: the helpers are summed too */
     KlyVec3 ju[J_COUNT], lu[L_COUNT];
     float eu;
+    float ground_prev; /* the last update's */
+    float ground; /* (unscaled) lift that keeps the feet on the floor: in ju and lu, added to pu when scaled */
     KlyVec3 *pw, *nw; /* pw: nv + nh, nw: nv */
     KlyVec3 *fx; /* per face: its normal on pw (area weighted, from the diagonals: nw's sums) */
     KlyVec3 jw[J_COUNT], lw[L_COUNT];
@@ -855,6 +857,18 @@ static void update_rest(KlyCharBaker *bk, bool full) {
         for (int l = 0; l < L_COUNT; ++l) bk->lu[l] = kly_v3_add(bk->lu[l], kly_v3_scale(tg->dl[l], w));
         bk->eu += tg->deye * w;
     }
+    /* the feet on the floor, as MakeHuman grounds a body: the lowest of the
+     * heels and toe tips where the base's is (a longer leg reaches down) */
+    float base_low = fminf(fminf(b->l0[L_HEEL_L].y, b->l0[L_HEEL_R].y), fminf(b->l0[L_TOETIP_L].y, b->l0[L_TOETIP_R].y));
+    float low = fminf(fminf(bk->lu[L_HEEL_L].y, bk->lu[L_HEEL_R].y), fminf(bk->lu[L_TOETIP_L].y, bk->lu[L_TOETIP_R].y));
+    bk->ground = base_low - low;
+    for (int j = 0; j < J_COUNT; ++j) bk->ju[j].y += bk->ground;
+    for (int l = 0; l < L_COUNT; ++l) bk->lu[l].y += bk->ground;
+}
+
+/* A summed (unscaled) body position at the bake's scale, grounded. */
+static inline KlyVec3 scaled_rest(const KlyCharBaker *bk, KlyVec3 pu) {
+    return kly_v3_scale(kly_v3(pu.x, pu.y + bk->ground, pu.z), bk->scale);
 }
 
 /* ---- limb differences ---- */
@@ -1745,7 +1759,7 @@ static void live_push_prepare(KlyCharBaker *bk) {
         }
     }
     for (uint32_t v = 0; v < b->nv; ++v) {
-        pw[v] = kly_v3_scale(pu[v], S);
+        pw[v] = scaled_rest(bk, pu[v]);
     }
     char_vertex_normals(b->nv, pw, b->nf, b->quads, nw);
     CharPose ps = { b, pw, nw, bk->jw, bk->lw, bk->eu * S, S };
@@ -1790,7 +1804,7 @@ static void live_push_listed(KlyCharBaker *bk, const float *w, const uint32_t *g
     KlyVec3 *pu = kly_alloc(sizeof(KlyVec3) * b->nv), *pw = kly_alloc(sizeof(KlyVec3) * b->nv), *nw = kly_alloc(sizeof(KlyVec3) * b->nv);
     live_body(bk, w, pu);
     for (uint32_t v = 0; v < b->nv; ++v) {
-        pw[v] = kly_v3_scale(pu[v], S);
+        pw[v] = scaled_rest(bk, pu[v]);
     }
     char_vertex_normals(b->nv, pw, b->nf, b->quads, nw);
     CharPose ps = { b, pw, nw, bk->jw, bk->lw, bk->eu * S, S };
@@ -3920,9 +3934,11 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     float scale_prev = bk->scale;
     float stature = char_young_height(b, mv[MACRO_GENDER]);
     bk->scale = c.shape.height / (stature > 0.5f ? stature : 1.72f);
-    bk->scale_same = bk->baked && f32_bits(bk->scale) == f32_bits(scale_prev);
+    /* (a new ground lift moves everything as a new scale does) */
+    bk->scale_same = bk->baked && f32_bits(bk->scale) == f32_bits(scale_prev) && f32_bits(bk->ground) == f32_bits(bk->ground_prev);
+    bk->ground_prev = bk->ground;
     float S = bk->scale;
-    for (uint32_t v = 0; v < b->nv + b->nh; ++v) bk->pw[v] = kly_v3_scale(bk->pu[v], S);
+    for (uint32_t v = 0; v < b->nv + b->nh; ++v) bk->pw[v] = scaled_rest(bk, bk->pu[v]);
     for (int j = 0; j < J_COUNT; ++j) bk->jw[j] = kly_v3_scale(bk->ju[j], S);
     for (int l = 0; l < L_COUNT; ++l) bk->lw[l] = kly_v3_scale(bk->lu[l], S);
     body_normals(bk);
