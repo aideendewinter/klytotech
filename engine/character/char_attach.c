@@ -27,6 +27,7 @@ void attach_free(CharAttach *a) {
     kly_vec_free(&a->dir);
     kly_vec_free(&a->tri_lod[0]);
     kly_vec_free(&a->tri_lod[1]);
+    kly_vec_free(&a->tri_face);
     memset(a, 0, sizeof *a);
 }
 
@@ -1110,6 +1111,8 @@ static void shell(const CharBase *b, CharAttach *a, VertField field, OffsetFn of
         kly_vec_push(&a->tri, id[0]);
         kly_vec_push(&a->tri, id[2]);
         kly_vec_push(&a->tri, id[3]);
+        kly_vec_push(&a->tri_face, f);
+        kly_vec_push(&a->tri_face, f);
     }
     kly_free(remap);
     kly_free(rremap);
@@ -1373,6 +1376,8 @@ static void flare(const CharField *fd, CharAttach *a, int which, float y0, float
             kly_vec_push(&a->tri, p0);
             kly_vec_push(&a->tri, p3);
             kly_vec_push(&a->tri, p1);
+            kly_vec_push(&a->tri_face, UINT32_MAX);
+            kly_vec_push(&a->tri_face, UINT32_MAX);
         }
 }
 
