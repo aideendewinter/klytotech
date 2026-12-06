@@ -983,65 +983,96 @@ static uint32_t part_family(int part) {
 typedef float (*VertField)(const CharBase *b, uint32_t f, KlyVec3 p, const void *ctx);
 typedef float (*OffsetFn)(const CharBase *b, uint32_t v, KlyVec3 p, int depth, const void *ctx);
 
-/* Copies the template faces touching the field's inside as a shell. Corners
- * outside are slid along their face edges onto the field's zero crossing,
- * so hems follow the field smoothly instead of the face grid; those
- * vertices bind to the nearest triangle, the rest to their own vertex.
- * `depth` passed to the offset is the ring distance from the hem. */
+/* One shell vertex over template point p (normal nn) on face f; v is the
+ * template vertex it belongs to (or, on a cut edge, the inside end). */
+static uint32_t shell_vertex(const CharBase *b, CharAttach *a, OffsetFn off, const void *ctx, const uint8_t *bust,
+                             KlyVec3 p, KlyVec3 nn, uint32_t v, uint32_t f, int depth, bool hem, KlyVec2 uv) {
+    float h = off(b, v, p, depth, ctx);
+    /* creases (crotch, under the chest, armpits): where the offset point
+     * would come closer to another surface than the offset, shrink it, and
+     * remember by how much for the push-out */
+    float crease = 1.0f;
+    for (int step = 0; step < 6; ++step) {
+        float t = 1.0f - 0.2f * (float)step;
+        float d = field_sdf(b->field0, kly_v3_add(p, kly_v3_scale(nn, h * t)), 0xffffffffu);
+        crease = t;
+        if (d >= 0.6f * h * t) break;
+    }
+    h *= crease;
+    uint32_t id = a->p.len;
+    kly_vec_push(&a->weld, id);
+    kly_vec_push(&a->p, kly_v3_add(p, kly_v3_scale(nn, h)));
+    /* UVs follow the body's */
+    kly_vec_push(&a->uv, uv);
+    CharBind bd = { 0 };
+    bd.kind = hem ? 1u : 0u; /* hem vertices bind to the nearest triangle */
+    /* off.y: clearance factor; off.z: 1 where another body region is near
+     * enough to reach this vertex (checked at bake time), 2 on the
+     * breasts' skin (always checked: pushed out of the skin wherever it is
+     * inside it) */
+    /* (the other regions' faces: open pieces of the skin, so how far from
+     * them, whichever side) */
+    bool others = field_near(b->field0, kly_v3_add(p, kly_v3_scale(nn, h)), 0xffffffffu & ~part_family(b->ftag[f].part), 0.035f);
+    bd.a = v, bd.off = kly_v3(h, crease, bust[v] ? 2.0f : others ? 1.0f : 0.0f);
+    kly_vec_push(&a->bind, bd);
+    return id;
+}
+
+/* A copy of shell vertex `first` on the other side of a UV seam: the same
+ * in everything but its UV (and sharing its normal: weld). */
+static uint32_t shell_copy(CharAttach *a, uint32_t first, KlyVec2 uv) {
+    uint32_t id = a->p.len;
+    kly_vec_push(&a->p, a->p.data[first]);
+    kly_vec_push(&a->uv, uv);
+    kly_vec_push(&a->bind, a->bind.data[first]);
+    kly_vec_push(&a->weld, first);
+    return id;
+}
+
+/* Copies the template faces touching the field's inside as a shell, cut
+ * along the field's zero crossing: a face the crossing runs through keeps
+ * only its inside, with a vertex where the crossing meets each of its
+ * edges, so hems follow the field's smooth line instead of the face grid
+ * (and, cut on the template, the same on every body). Vertices on the cut
+ * bind to the nearest triangle, the rest to their own vertex. `depth`
+ * passed to the offset is the ring distance from the hem. */
 static void shell(const CharBase *b, CharAttach *a, VertField field, OffsetFn off, const void *ctx) {
+    /* the field at a vertex: the largest of its faces' (a vertex on a
+     * region's border takes the value of the region that reaches it), so
+     * the faces either side of an edge cut it at the same point */
     uint8_t *sel = kly_calloc(b->nf, 1);
-    float *fv = kly_alloc(sizeof(float) * 4 * b->nf);
+    float *val = kly_alloc(sizeof(float) * (b->nv ? b->nv : 1));
+    for (uint32_t v = 0; v < b->nv; ++v) val[v] = -1e9f;
     for (uint32_t f = 0; f < b->nf; ++f) {
         if (b->ftag[f].flags & FL_ANALYTIC) continue;
         float best = -1e9f;
         for (int k = 0; k < 4; ++k) {
-            fv[4 * f + k] = field(b, f, b->v0[b->quads[4 * f + k]], ctx);
-            best = fmaxf(best, fv[4 * f + k]);
+            uint32_t v = b->quads[4 * f + k];
+            float x = field(b, f, b->v0[v], ctx);
+            val[v] = fmaxf(val[v], x);
+            best = fmaxf(best, x);
         }
         sel[f] = best > 0;
     }
-    /* hem vertices: outside corners of selected faces, moved to the crossings */
-    KlyVec3 *acc = kly_calloc(b->nv, sizeof(KlyVec3));
-    uint32_t *cnt = kly_calloc(b->nv, sizeof(uint32_t));
-    uint8_t *inside = kly_calloc(b->nv, 1);
+    /* ring distance from the hem through selected faces: the cut is 0, the
+     * inside corners of cut faces 1 */
+    int32_t *depth = kly_alloc(sizeof(int32_t) * (b->nv ? b->nv : 1));
+    for (uint32_t v = 0; v < b->nv; ++v) depth[v] = -1;
+    KlyVec(uint32_t) front = { 0 };
     for (uint32_t f = 0; f < b->nf; ++f) {
         if (!sel[f]) continue;
+        bool cut = false;
+        for (int k = 0; k < 4; ++k) cut |= val[b->quads[4 * f + k]] <= 0;
+        if (!cut) continue;
         for (int k = 0; k < 4; ++k) {
             uint32_t v = b->quads[4 * f + k];
-            float fk = fv[4 * f + k];
-            if (fk > 0) {
-                inside[v] = 1;
-                continue;
-            }
-            KlyVec3 sum = kly_v3(0, 0, 0);
-            int n = 0;
-            for (int d = 1; d <= 3; ++d) {
-                int o = (k + d) % 4;
-                if (d == 2 && n) break; /* the diagonal only when no edge neighbour is inside */
-                float fo = fv[4 * f + o];
-                if (fo <= 0) continue;
-                float t = fk / (fk - fo);
-                t = cm_clamp(t, 0.0f, 0.98f);
-                sum = kly_v3_add(sum, kly_v3_lerp(b->v0[v], b->v0[b->quads[4 * f + o]], t));
-                n++;
-            }
-            if (n) {
-                acc[v] = kly_v3_add(acc[v], kly_v3_scale(sum, 1.0f / (float)n));
-                cnt[v]++;
+            if (val[v] > 0 && depth[v] < 0) {
+                depth[v] = 1;
+                kly_vec_push(&front, v);
             }
         }
     }
-    /* ring distance from the hem through selected faces */
-    int32_t *depth = kly_alloc(sizeof(int32_t) * b->nv);
-    KlyVec(uint32_t) front = { 0 };
-    for (uint32_t v = 0; v < b->nv; ++v) {
-        depth[v] = -1;
-        if (cnt[v] && !inside[v]) {
-            depth[v] = 0;
-            kly_vec_push(&front, v);
-        }
-    }
-    for (int d = 1; d < 64 && front.len; ++d) {
+    for (int d = 2; d < 64 && front.len; ++d) {
         KlyVec(uint32_t) next = { 0 };
         for (uint32_t i = 0; i < front.len; ++i) {
             uint32_t v = front.data[i];
@@ -1050,7 +1081,7 @@ static void shell(const CharBase *b, CharAttach *a, VertField field, OffsetFn of
                 if (!sel[f]) continue;
                 for (int c = 0; c < 4; ++c) {
                     uint32_t u = b->quads[4 * f + c];
-                    if (depth[u] < 0) {
+                    if (depth[u] < 0 && val[u] > 0) {
                         depth[u] = d;
                         kly_vec_push(&next, u);
                     }
@@ -1074,82 +1105,75 @@ static void shell(const CharBase *b, CharAttach *a, VertField field, OffsetFn of
             if (kly_v3_len2(b->t_d.data[tg->first + k]) > 1e-6f) bust[b->t_idx.data[tg->first + k]] = 1;
     }
     /* one vertex per corner of the atlas (render vertex): a template
-     * vertex on a UV seam gets a copy per side, the same in everything but
-     * its UV (and sharing its normal: weld) */
+     * vertex on a UV seam gets a copy per side; likewise a cut edge on a
+     * seam (its vertex per face edge: xid) */
     uint32_t *remap = kly_alloc(sizeof(uint32_t) * b->nv), *rremap = kly_alloc(sizeof(uint32_t) * (b->nr ? b->nr : 1));
+    uint32_t *xid = kly_alloc(sizeof(uint32_t) * 4 * (b->nf ? b->nf : 1));
     for (uint32_t v = 0; v < b->nv; ++v) remap[v] = UINT32_MAX;
     for (uint32_t r = 0; r < b->nr; ++r) rremap[r] = UINT32_MAX;
+    for (uint32_t i = 0; i < 4 * b->nf; ++i) xid[i] = UINT32_MAX;
     for (uint32_t f = 0; f < b->nf; ++f) {
         if (!sel[f]) continue;
-        uint32_t id[4];
+        uint32_t poly[8];
+        int m = 0;
         for (int k = 0; k < 4; ++k) {
             uint32_t v = b->quads[4 * f + k], rv = b->corner_r[4 * f + k];
-            if (rremap[rv] != UINT32_MAX) {
-                id[k] = rremap[rv];
-                continue;
-            }
-            if (remap[v] != UINT32_MAX) {
-                uint32_t first = remap[v];
-                rremap[rv] = a->p.len;
-                kly_vec_push(&a->p, a->p.data[first]);
-                kly_vec_push(&a->uv, b->r_uv[rv]);
-                kly_vec_push(&a->bind, a->bind.data[first]);
-                kly_vec_push(&a->weld, first);
-                id[k] = rremap[rv];
-                continue;
-            }
-            {
-                bool hem = !inside[v];
-                KlyVec3 p = hem && cnt[v] ? kly_v3_scale(acc[v], 1.0f / (float)cnt[v]) : b->v0[v];
-                float h = off(b, v, p, depth[v] < 0 ? 64 : depth[v], ctx);
-                /* creases (crotch, under the chest, armpits): where the offset
-                 * point would come closer to another surface than the offset,
-                 * shrink it, and remember by how much for the push-out */
-                float crease = 1.0f;
-                for (int step = 0; step < 6; ++step) {
-                    float t = 1.0f - 0.2f * (float)step;
-                    float d = field_sdf(b->field0, kly_v3_add(p, kly_v3_scale(n[v], h * t)), 0xffffffffu);
-                    crease = t;
-                    if (d >= 0.6f * h * t) break;
+            if (val[v] > 0) {
+                if (rremap[rv] == UINT32_MAX) {
+                    if (remap[v] != UINT32_MAX)
+                        rremap[rv] = shell_copy(a, remap[v], b->r_uv[rv]);
+                    else
+                        remap[v] = rremap[rv] = shell_vertex(b, a, off, ctx, bust, b->v0[v], n[v], v, f, depth[v] < 0 ? 64 : depth[v], false, b->r_uv[rv]);
                 }
-                h *= crease;
-                remap[v] = rremap[rv] = a->p.len;
-                kly_vec_push(&a->weld, a->p.len);
-                kly_vec_push(&a->p, kly_v3_add(p, kly_v3_scale(n[v], h)));
-                /* UVs follow the body's */
-                kly_vec_push(&a->uv, b->r_uv[rv]);
-                CharBind bd = { 0 };
-                bd.kind = hem ? 1u : 0u; /* hem vertices bind to the nearest triangle */
-                /* off.y: clearance factor; off.z: 1 where another body region
-                 * is near enough to reach this vertex (checked at bake time),
-                 * 2 on the breasts' skin (always checked: pushed out of the
-                 * skin wherever it is inside it) */
-                /* (the other regions' faces: open pieces of the skin, so
-                 * how far from them, whichever side) */
-                bool others = field_near(b->field0, kly_v3_add(p, kly_v3_scale(n[v], h)), 0xffffffffu & ~part_family(b->ftag[f].part), 0.035f);
-                bd.a = v, bd.off = kly_v3(h, crease, bust[v] ? 2.0f : others ? 1.0f : 0.0f);
-                kly_vec_push(&a->bind, bd);
+                poly[m++] = rremap[rv];
             }
-            id[k] = remap[v];
+            int k2 = (k + 1) % 4;
+            uint32_t v2 = b->quads[4 * f + k2], rv2 = b->corner_r[4 * f + k2];
+            if ((val[v] > 0) == (val[v2] > 0)) continue;
+            /* the edge's crossing, from its inside end (the same from
+             * either face) */
+            bool in1 = val[v] > 0;
+            uint32_t vi = in1 ? v : v2, vo = in1 ? v2 : v, ri = in1 ? rv : rv2, ro = in1 ? rv2 : rv;
+            float t = cm_clamp(val[vi] / (val[vi] - val[vo]), 0.02f, 0.98f);
+            KlyVec2 uv = kly_v2(cm_lerp(b->r_uv[ri].x, b->r_uv[ro].x, t), cm_lerp(b->r_uv[ri].y, b->r_uv[ro].y, t));
+            uint32_t id = UINT32_MAX;
+            /* the face across the edge, if it came first */
+            for (uint32_t j = b->vf_start[v]; j < b->vf_start[v + 1] && id == UINT32_MAX; ++j) {
+                uint32_t g = b->vf_list[j];
+                if (g >= f || !sel[g]) continue;
+                for (int kk = 0; kk < 4; ++kk) {
+                    uint32_t x0 = b->quads[4 * g + kk], x1 = b->quads[4 * g + (kk + 1) % 4];
+                    if (!((x0 == v && x1 == v2) || (x0 == v2 && x1 == v)) || xid[4 * g + kk] == UINT32_MAX) continue;
+                    uint32_t other = xid[4 * g + kk];
+                    uint32_t gr0 = b->corner_r[4 * g + kk], gr1 = b->corner_r[4 * g + (kk + 1) % 4];
+                    uint32_t gi = x0 == vi ? gr0 : gr1, go = x0 == vi ? gr1 : gr0;
+                    id = gi == ri && go == ro ? other : shell_copy(a, a->weld.data[other], uv);
+                    break;
+                }
+            }
+            if (id == UINT32_MAX) {
+                KlyVec3 p = kly_v3_lerp(b->v0[vi], b->v0[vo], t);
+                KlyVec3 nn = kly_v3_norm(kly_v3_lerp(n[vi], n[vo], t));
+                id = shell_vertex(b, a, off, ctx, bust, p, nn, vi, f, 0, true, uv);
+            }
+            xid[4 * f + k] = id;
+            poly[m++] = id;
         }
-        kly_vec_push(&a->tri, id[0]);
-        kly_vec_push(&a->tri, id[1]);
-        kly_vec_push(&a->tri, id[2]);
-        kly_vec_push(&a->tri, id[0]);
-        kly_vec_push(&a->tri, id[2]);
-        kly_vec_push(&a->tri, id[3]);
-        kly_vec_push(&a->tri_face, f);
-        kly_vec_push(&a->tri_face, f);
+        /* the inside as a fan (a quad's inside cut by one line is convex) */
+        for (int j = 1; j + 1 < m; ++j) {
+            kly_vec_push(&a->tri, poly[0]);
+            kly_vec_push(&a->tri, poly[j]);
+            kly_vec_push(&a->tri, poly[j + 1]);
+            kly_vec_push(&a->tri_face, f);
+        }
     }
+    kly_free(xid);
     kly_free(remap);
     kly_free(rremap);
     kly_free(n);
     kly_free(bust);
     kly_free(depth);
-    kly_free(acc);
-    kly_free(cnt);
-    kly_free(inside);
-    kly_free(fv);
+    kly_free(val);
     kly_free(sel);
 }
 
@@ -1300,11 +1324,26 @@ static float garment_field(const CharBase *b, uint32_t f, KlyVec3 c, const void 
 float char_garment_field(const CharRest *bd, KlyCharGarmentKind kind, int part, KlyVec3 c) {
     float hips = bd->joint[J_HIPS].y, waist = bd->joint[J_SPINE].y, chest = bd->joint[J_SPINE2].y, neck = bd->joint[J_NECK].y;
     float pub = bd->land[L_PUBIS].y, upleg = bd->joint[J_UPLEG_L].y, knee = bd->joint[J_LEG_L].y, ankle = bd->joint[J_FOOT_L].y;
-    bool torso = part == G_TORSO, arm = part == G_ARM_L || part == G_ARM_R;
+    /* (the neck's base as the torso: necklines by height, not where the
+     * template's regions meet) */
+    bool torso = part == G_TORSO || part == G_NECK, arm = part == G_ARM_L || part == G_ARM_R;
     bool leg = part == G_LEG_L || part == G_LEG_R, foot = part == G_FOOT_L || part == G_FOOT_R;
-    /* neckline: a scoop at the front */
-    float scoop = c.z > 0 ? 0.035f * cm_saturate(1.0f - fabsf(c.x) / 0.08f) : 0.0f;
-    float necklimit = (neck - 0.035f - scoop) - c.y;
+    /* (hems by height reach over the legs' tops: the template's torso
+     * region ends in steps there) */
+    /* neckline: an ellipsoid round the neck's base, so it crosses the
+     * shoulders' flat tops by its width and the chest and the back by its
+     * height (a level cut wanders over the shoulders); a scoop at the
+     * front */
+    float necklimit;
+    {
+        KlyVec3 nb = bd->joint[J_NECK];
+        float dx = c.x / 0.085f, dz = (c.z - (nb.z + 0.01f)) / 0.075f;
+        float scoop = 0.035f * cm_saturate(1.0f - fabsf(c.x) / 0.08f) * cm_saturate(dz / 0.4f);
+        float dy = fminf(c.y - (neck - 0.01f) + scoop, 0.0f) / 0.027f;
+        /* (and nothing above its base: under the jaw the neck reaches
+         * past the ellipsoid's width) */
+        necklimit = fminf((sqrtf(dx * dx + dz * dz + dy * dy) - 1.0f) * 0.05f, (neck - 0.01f) - c.y);
+    }
     /* along the arm from the shoulder, in units of the arm's length */
     int o = c.x >= 0 ? 0 : J_SIDE_OFFSET;
     KlyVec3 sh = bd->joint[J_ARM_L + o], wr = bd->joint[J_HAND_L + o];
@@ -1316,12 +1355,12 @@ float char_garment_field(const CharRest *bd, KlyCharGarmentKind kind, int part, 
         return -1;
     case KLY_CHAR_GARMENT_TOP: return torso ? fminf(c.y - (chest - 0.075f), chest + 0.065f - c.y) : -1;
     case KLY_CHAR_GARMENT_TSHIRT:
-        if (torso) return fminf(c.y - (hips - 0.02f), necklimit);
+        if (torso || leg) return fminf(c.y - (hips - 0.02f), necklimit);
         if (arm) return 0.30f - along;
         return -1;
     case KLY_CHAR_GARMENT_LONGSLEEVE:
     case KLY_CHAR_GARMENT_COAT:
-        if (torso) return fminf(c.y - (hips - (kind == KLY_CHAR_GARMENT_COAT ? 0.05f : 0.02f)), necklimit);
+        if (torso || leg) return fminf(c.y - (hips - (kind == KLY_CHAR_GARMENT_COAT ? 0.05f : 0.02f)), necklimit);
         if (arm) return 0.985f - along;
         return -1;
     case KLY_CHAR_GARMENT_SHORTS:
@@ -1332,7 +1371,9 @@ float char_garment_field(const CharRest *bd, KlyCharGarmentKind kind, int part, 
         if (torso) return waist - c.y;
         if (leg) return c.y - (ankle + 0.035f);
         return -1;
-    case KLY_CHAR_GARMENT_SKIRT: return torso ? fminf(waist + 0.01f - c.y, c.y - (hips - 0.04f)) : -1;
+    /* (over the legs' tops too, where the template's torso ends above the
+     * band: the flare starts under it) */
+    case KLY_CHAR_GARMENT_SKIRT: return torso || leg ? fminf(waist + 0.01f - c.y, c.y - (hips - 0.04f)) : -1;
     case KLY_CHAR_GARMENT_SHOES:
         if (foot) return 1;
         if (leg) return (ankle + 0.03f) - c.y;
@@ -1421,7 +1462,7 @@ bool attach_garment(const CharBase *b, KlyCharGarmentKind kind, uint32_t rank, C
         flare(b->field0, out, 0, bd->joint[J_HIPS].y - 0.03f, bd->joint[J_LEG_L].y + 0.07f, off, 0.07f);
     if (kind == KLY_CHAR_GARMENT_COAT)
         flare(b->field0, out, 1, bd->joint[J_HIPS].y - 0.04f, bd->joint[J_UPLEG_L].y - 0.24f, off, 0.04f);
-    attach_bind(b, out, GB(G_TORSO) | GB(G_LEG_L) | GB(G_LEG_R) | GB(G_ARM_L) | GB(G_ARM_R) | GB(G_FOOT_L) | GB(G_FOOT_R));
+    attach_bind(b, out, GB(G_NECK) | GB(G_TORSO) | GB(G_LEG_L) | GB(G_LEG_R) | GB(G_ARM_L) | GB(G_ARM_R) | GB(G_FOOT_L) | GB(G_FOOT_R));
     return out->p.len > 0;
 }
 
