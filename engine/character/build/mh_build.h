@@ -137,7 +137,7 @@ typedef struct MhBuild {
     MhObj obj;
     int32_t *map;          /* original vertex -> KCB2 index (-1: joint cube) */
     uint32_t *omirror;     /* original vertex -> its mirror (UINT32_MAX: none) */
-    KlyVec3 *opos;         /* original vertices after the arm repose */
+    KlyVec3 *opos;         /* original vertices after the repose (mh_build.c) */
     float arm_angle;       /* the upper arm's angle below horizontal before the repose (radians) */
     CharBase *base;        /* the compiled base (float deltas, before quantisation) */
     uint64_t source_hash;

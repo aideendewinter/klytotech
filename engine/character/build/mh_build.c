@@ -1,10 +1,10 @@
 /* The MakeHuman base compiled into a KCB2 base: the mesh and its
- * numbering, the arm repose, our skeleton and landmarks, skin weights, and
+ * numbering, the repose, our skeleton and landmarks, skin weights, and
  * the macro, breast and slider targets.
  *
  * Every target is read in MakeHuman's own vertex numbering, re-posed with
- * the mesh (the arms' rotation about their shoulders, applied to the
- * morphed body), and only then reduced to joint, landmark and vertex
+ * the mesh (the joints' turns about their heads, applied to the morphed
+ * body), and only then reduced to joint, landmark and vertex
  * deltas, so the skeleton and the surface move together. */
 #include "mh_build.h"
 #include "kly/fs.h"
@@ -15,9 +15,24 @@
 #include <string.h>
 
 /* Bump on any change to the importer's output. */
-#define MH_IMPORTER_VERSION 5u
-/* The arms' rest: 45 degrees below horizontal (radians). */
+#define MH_IMPORTER_VERSION 6u
+/* Our rest pose (the procedural body's, which the clips, the creator's
+ * poses and the retargeting assume), radians: the arms 45 degrees below
+ * horizontal; the forearm all but continuing the upper arm (bent 5.4
+ * degrees forward at the elbow); each finger's middle and end joints bent
+ * 6.8 degrees; the thighs straight down seen from the front, the shins
+ * 0.7 degrees out, the feet flat. */
 #define ARM_REST_ANGLE 0.785398163f
+#define ELBOW_REST_BEND (5.4f * KLY_DEG2RAD)
+#define FINGER_REST_BEND (6.8f * KLY_DEG2RAD)
+#define SHIN_REST_SPLAY (0.7f * KLY_DEG2RAD)
+/* MakeHuman's base mesh is no body a character gets: the default
+ * character is it plus its macro mix, which draws the knees and ankles in
+ * (the thigh 0.57 degrees, the shin 3.9 degrees, measured on the default
+ * character). The rest above is the default character's, so the base's
+ * legs are set out by that much. */
+#define THIGH_MACRO_IN (0.57f * KLY_DEG2RAD)
+#define SHIN_MACRO_IN (3.9f * KLY_DEG2RAD)
 
 const MhJointDef mh_joint_defs[] = {
 #define TJ(j) MH_TAIL_JOINT, j, NULL, 0
@@ -88,9 +103,13 @@ typedef struct Ctx {
     uint32_t *new_to_orig;
     uint32_t *omirror;
     KlyVec3 *pos;     /* original vertices, re-posed */
-    float *armw[2];   /* per original vertex: the left and right arm's share */
-    KlyVec3 pivot[2];
-    float rc, rs;     /* the left arm's rotation (the right turns the other way) */
+    float *ow;        /* per original vertex, J_COUNT each: MakeHuman's weights on our joints */
+    int8_t *cubej;    /* per original vertex: the joint its joint cube turns with rigidly (-1: none) */
+    /* the repose: each joint's own turn about its head (original place),
+     * and composed with its parents' as x -> rq x + rt */
+    KlyQuat own[J_COUNT], rq[J_COUNT];
+    KlyVec3 pivot[J_COUNT], rt[J_COUNT];
+    bool turned[J_COUNT]; /* it or a parent turns */
     float arm_angle;  /* the upper arm's angle below horizontal before the repose */
     U32Vec jset[J_COUNT], tset[J_COUNT];
     uint32_t tvert[J_COUNT];
@@ -218,25 +237,11 @@ static void build_mirror(const KlyVec3 *p, uint32_t n, uint32_t *out) {
 /* ---- skeleton and weights ---- */
 
 typedef struct Bone {
-    int joint, group, arm; /* arm: 0 none, 1 left, 2 right */
+    int joint, group;
 } Bone;
 
-static bool arm_side(const MhJson *bones, const char *name, int *out) {
-    *out = 0;
-    for (int step = 0; step < 256 && name; ++step) {
-        if (strcmp(name, "upperarm01.L") == 0) *out = 1;
-        if (strcmp(name, "upperarm01.R") == 0) *out = 2;
-        if (*out) return true;
-        const MhJson *b = mh_json_get(bones, name);
-        const MhJson *par = b ? mh_json_get(b, "parent") : NULL;
-        if (!b) return false;
-        name = par && par->kind == MJ_STR ? par->str : NULL;
-    }
-    return name == NULL;
-}
-
-/* MakeHuman's weights (.mhw) onto J_* (W), G_* (per body vertex) and the
- * arms' shares. */
+/* MakeHuman's weights (.mhw) onto J_* (W), G_* (per body vertex) and, per
+ * original vertex, onto J_* for the repose (c->ow). */
 static bool read_weights(Ctx *c, float *W, float *G) {
     MhJson skel = { 0 }, mw = { 0 };
     if (!read_json(c, "rigs/default.mhskel", &skel)) return false;
@@ -251,20 +256,16 @@ static bool read_weights(Ctx *c, float *W, float *G) {
         goto done;
     }
     for (uint32_t i = 0; i < bones->n; ++i) {
-        int j, g, arm;
+        int j, g;
         if (!mh_bone_map(bones->keys[i], &j, &g)) {
             snprintf(c->err, c->errn, "rigs: bone %s has no joint (mh_bones.inc)", bones->keys[i]);
-            goto done;
-        }
-        if (!arm_side(bones, bones->keys[i], &arm)) {
-            snprintf(c->err, c->errn, "rigs: bone %s: bad parent chain", bones->keys[i]);
             goto done;
         }
     }
     for (uint32_t i = 0; i < weights->n; ++i) {
         const char *name = weights->keys[i];
         Bone bn;
-        if (!mh_json_get(bones, name) || !mh_bone_map(name, &bn.joint, &bn.group) || !arm_side(bones, name, &bn.arm)) {
+        if (!mh_json_get(bones, name) || !mh_bone_map(name, &bn.joint, &bn.group)) {
             snprintf(c->err, c->errn, "weights: unknown bone %s", name);
             goto done;
         }
@@ -283,7 +284,7 @@ static bool read_weights(Ctx *c, float *W, float *G) {
                 W[(size_t)nvx * J_COUNT + bn.joint] += w;
                 if (nvx < c->nv) G[(size_t)nvx * G_COUNT + bn.group] += w;
             }
-            if (bn.arm) c->armw[bn.arm - 1][ov] += w;
+            c->ow[(size_t)ov * J_COUNT + bn.joint] += w;
         }
         continue;
     bad:
@@ -297,58 +298,149 @@ done:
     return ok;
 }
 
-/* ---- the arm repose ---- */
+/* ---- the repose ---- */
 
-static KlyVec3 rot_z(KlyVec3 a, float cs, float sn) { return kly_v3(cs * a.x - sn * a.y, sn * a.x + cs * a.y, a.z); }
+/* The joints' cubes, tail cubes and tail vertices (original numbering). */
+static bool joint_sets(Ctx *c) {
+    bool have[J_COUNT] = { false };
+    for (uint32_t i = 0; i < mh_joint_def_count; ++i) {
+        const MhJointDef *d = &mh_joint_defs[i];
+        int r = char_joint_mirror(d->j);
+        for (int side = 0; side < (r != d->j ? 2 : 1); ++side) {
+            int j = side ? r : d->j;
+            if (d->head[0] && !cubes_verts(c, d->head, side == 1, &c->jset[j])) return false;
+            if (d->tail_kind == MH_TAIL_CUBES && !cubes_verts(c, d->tail_cubes, side == 1, &c->tset[j])) return false;
+            c->tvert[j] = UINT32_MAX;
+            if (d->tail_kind == MH_TAIL_VERTEX) {
+                uint32_t v = d->tail_vertex;
+                if (v >= c->no || (side && c->omirror[v] == UINT32_MAX)) FAIL("joint tail vertex %u out of range", v);
+                c->tvert[j] = side ? c->omirror[v] : v;
+            }
+            have[j] = true;
+        }
+    }
+    for (int j = 0; j < J_TWIST_FIRST; ++j)
+        if (!have[j]) FAIL("joint %s has no definition (mh_joints.inc)", char_joint_names[j]);
+    return true;
+}
 
-/* v moved by its arms' shares of their rotations about the pivots moved by
- * dp (rest: v the position, dp zero; a target: v the delta, dp the pivots'
- * deltas, so the morphed arm turns about its morphed shoulder). */
-static KlyVec3 repose(const Ctx *c, uint32_t ov, KlyVec3 v, const KlyVec3 *piv) {
+/* A joint's head and tail at MakeHuman's own pose. */
+static KlyVec3 orig_head(const Ctx *c, int j) { return set_mean(&c->jset[j], c->obj->pos); }
+static KlyVec3 orig_tail(const Ctx *c, int j) {
+    for (uint32_t i = 0; i < mh_joint_def_count; ++i) {
+        const MhJointDef *d = &mh_joint_defs[i];
+        if (d->j != j) continue;
+        if (d->tail_kind == MH_TAIL_JOINT) return orig_head(c, d->tail_joint);
+        if (d->tail_kind == MH_TAIL_CUBES) return set_mean(&c->tset[j], c->obj->pos);
+        if (d->tail_kind == MH_TAIL_VERTEX) return c->obj->pos[c->tvert[j]];
+    }
+    return orig_head(c, j);
+}
+
+/* The turn about `pivot` that brings the bend between directions a and b
+ * (about their common hinge) down to `rest` (none if it is already less). */
+static KlyQuat unbend(KlyVec3 a, KlyVec3 b, float rest) {
+    KlyVec3 x = kly_v3_cross(kly_v3_norm(a), kly_v3_norm(b));
+    float bend = cm_atan2(kly_v3_len(x), kly_v3_dot(kly_v3_norm(a), kly_v3_norm(b)));
+    if (bend <= rest || kly_v3_len(x) < 1e-6f) return kly_quat_identity();
+    return cm_quat_axis_angle(kly_v3_norm(x), rest - bend);
+}
+
+/* x-mirrored rotation (the right side's of a left one). */
+static KlyQuat qmx(KlyQuat q) { return (KlyQuat){ q.x, -q.y, -q.z, q.w }; }
+
+/* MakeHuman's pose turned to ours as linear blend skinning turns it: each
+ * joint turns about its head after its parents (x -> rq x + rt), a vertex
+ * moves by its weights' blend of its joints' turns, a joint cube rigidly
+ * with its own joint. A rest position: dp NULL. A target's delta: dp the
+ * joints' head deltas, so its limbs turn about its moved joints. */
+static KlyVec3 repose(const Ctx *c, uint32_t ov, KlyVec3 v, const KlyVec3 *dt) {
+    if (c->cubej[ov] >= 0) {
+        int j = c->cubej[ov];
+        return c->turned[j] ? kly_v3_add(kly_quat_rotate(c->rq[j], v), dt ? dt[j] : c->rt[j]) : v;
+    }
+    const float *w = &c->ow[(size_t)ov * J_COUNT];
+    float sum = 0;
+    for (int j = 0; j < J_COUNT; ++j) sum += w[j];
+    float k = sum > 1.0f ? 1.0f / sum : 1.0f;
     KlyVec3 out = v;
-    for (int s = 0; s < 2; ++s) {
-        float w = c->armw[s][ov];
-        if (w <= 0) continue;
-        KlyVec3 a = kly_v3_sub(v, piv[s]);
-        KlyVec3 r = rot_z(a, c->rc, s ? -c->rs : c->rs);
-        out = kly_v3_add(out, kly_v3_scale(kly_v3_sub(r, a), w));
+    for (int j = 0; j < J_COUNT; ++j) {
+        if (!(w[j] > 0) || !c->turned[j]) continue;
+        KlyVec3 r = kly_v3_add(kly_quat_rotate(c->rq[j], v), dt ? dt[j] : c->rt[j]);
+        out = kly_v3_add(out, kly_v3_scale(kly_v3_sub(r, v), w[j] * k));
     }
     return out;
 }
 
-static bool setup_repose(Ctx *c) {
-    U32Vec sh = { 0 }, el = { 0 };
-    bool ok = cube_verts(c, "l-shoulder", 10, &sh) && cube_verts(c, "l-elbow", 7, &el);
-    if (ok) {
-        KlyVec3 s = set_mean(&sh, c->obj->pos), e = set_mean(&el, c->obj->pos);
-        float ang = cm_atan2(s.y - e.y, e.x - s.x);
-        float d = ang - ARM_REST_ANGLE;
-        c->rc = cm_cos(d);
-        c->rs = cm_sin(d);
-        c->pivot[0] = s;
-        c->pivot[1] = mx(s);
-        c->arm_angle = ang;
+/* The composed turns' translations for a target moving the joints' heads
+ * by dp (each own turn about its moved head). */
+static void repose_deltas(const Ctx *c, const KlyVec3 *dp, KlyVec3 *dt) {
+    for (int j = 0; j < J_COUNT; ++j) {
+        int p = char_joint_parent[j];
+        KlyVec3 own = kly_v3_sub(dp[j], kly_quat_rotate(c->own[j], dp[j]));
+        dt[j] = p >= 0 ? kly_v3_add(kly_quat_rotate(c->rq[p], own), dt[p]) : own;
     }
-    kly_vec_free(&sh);
-    kly_vec_free(&el);
-    if (!ok) return false;
-    /* joint cubes turn rigidly: those of the elbow, the hand and the
-     * fingers with their arm, the rest not at all */
-    for (uint32_t v = 0; v < c->no; ++v) {
-        for (int s = 0; s < 2; ++s) c->armw[s][v] = cm_saturate(c->armw[s][v]);
-        int32_t g = c->obj->vgroup[v];
-        const char *n = g >= 0 ? c->obj->gname[g] : "";
-        if (strncmp(n, "joint-", 6) != 0) continue;
-        c->armw[0][v] = c->armw[1][v] = 0;
-        for (int s = 0; s < 2; ++s) {
-            static const char *const arm[3] = { "elbow", "hand", "finger" };
-            if (n[6] != (s ? 'r' : 'l') || n[7] != '-') continue;
-            for (int k = 0; k < 3; ++k)
-                if (strncmp(n + 8, arm[k], strlen(arm[k])) == 0) c->armw[s][v] = 1;
+}
+
+static bool setup_repose(Ctx *c) {
+    if (!joint_sets(c)) return false;
+    for (int j = 0; j < J_COUNT; ++j) {
+        c->own[j] = kly_quat_identity();
+        c->pivot[j] = j < J_TWIST_FIRST ? orig_head(c, j) : kly_v3(0, 0, 0);
+        if (char_joint_parent[j] >= j) FAIL("joint %s comes before its parent", char_joint_names[j]);
+    }
+    for (int j = J_TWIST_FIRST; j < J_COUNT; ++j) c->pivot[j] = c->pivot[char_joint_parent[j]];
+    /* the arm lowered to 45 degrees about the shoulder */
+    KlyVec3 s = c->pivot[J_ARM_L], e = c->pivot[J_FOREARM_L], h = c->pivot[J_HAND_L];
+    float ang = cm_atan2(s.y - e.y, e.x - s.x);
+    c->arm_angle = ang;
+    c->own[J_ARM_L] = cm_quat_axis_angle(kly_v3(0, 0, 1), ang - ARM_REST_ANGLE);
+    /* the elbow straightened (in the plane it bends in) */
+    c->own[J_FOREARM_L] = unbend(kly_v3_sub(e, s), kly_v3_sub(h, e), ELBOW_REST_BEND);
+    /* the fingers' middle and end joints */
+    for (int f = 0; f < 4; ++f) {
+        int j1 = J_INDEX1_L + 3 * f;
+        for (int k = 1; k < 3; ++k) {
+            int j = j1 + k;
+            KlyVec3 next = k < 2 ? c->pivot[j + 1] : orig_tail(c, j);
+            c->own[j] = unbend(kly_v3_sub(c->pivot[j], c->pivot[j - 1]), kly_v3_sub(next, c->pivot[j]), FINGER_REST_BEND);
         }
     }
-    KlyVec3 piv[2] = { c->pivot[0], c->pivot[1] };
-    for (uint32_t v = 0; v < c->no; ++v) c->pos[v] = repose(c, v, c->obj->pos[v], piv);
+    /* the thigh straight down seen from the front, the shin a little out,
+     * the foot turned back level */
+    KlyVec3 hp = c->pivot[J_UPLEG_L], kn = c->pivot[J_LEG_L], an = c->pivot[J_FOOT_L];
+    float thigh = cm_atan2(kn.x - hp.x, hp.y - kn.y), shin = cm_atan2(an.x - kn.x, kn.y - an.y);
+    float thigh_turn = THIGH_MACRO_IN - thigh, shin_turn = SHIN_REST_SPLAY + SHIN_MACRO_IN - (shin + thigh_turn);
+    c->own[J_UPLEG_L] = cm_quat_axis_angle(kly_v3(0, 0, 1), thigh_turn);
+    c->own[J_LEG_L] = cm_quat_axis_angle(kly_v3(0, 0, 1), shin_turn);
+    c->own[J_FOOT_L] = cm_quat_axis_angle(kly_v3(0, 0, 1), -(thigh_turn + shin_turn));
+    /* the right side mirrors the left */
+    for (int j = 0; j < J_TWIST_FIRST; ++j) {
+        int m = char_joint_mirror(j);
+        if (m != j && j >= J_SHOULDER_L && j < J_SHOULDER_R) c->own[m] = qmx(c->own[j]);
+        if (m != j && j >= J_UPLEG_L && j < J_UPLEG_R) c->own[m] = qmx(c->own[j]);
+    }
+    for (int j = 0; j < J_COUNT; ++j) {
+        int p = char_joint_parent[j];
+        bool mine = fabsf(c->own[j].w) < 1.0f;
+        KlyVec3 own_t = kly_v3_sub(c->pivot[j], kly_quat_rotate(c->own[j], c->pivot[j]));
+        if (p < 0) {
+            c->rq[j] = c->own[j], c->rt[j] = own_t, c->turned[j] = mine;
+            continue;
+        }
+        c->rq[j] = kly_quat_norm(kly_quat_mul(c->rq[p], c->own[j]));
+        c->rt[j] = kly_v3_add(kly_quat_rotate(c->rq[p], own_t), c->rt[p]);
+        c->turned[j] = mine || c->turned[p];
+    }
+    /* joint cubes turn rigidly with their joint (heads first, then tails) */
+    for (uint32_t v = 0; v < c->no; ++v) c->cubej[v] = -1;
+    for (int pass = 0; pass < 2; ++pass)
+        for (int j = 0; j < J_TWIST_FIRST; ++j) {
+            const U32Vec *set = pass ? &c->tset[j] : &c->jset[j];
+            for (uint32_t i = 0; i < set->len; ++i)
+                if (c->cubej[set->data[i]] < 0) c->cubej[set->data[i]] = (int8_t)j;
+        }
+    for (uint32_t v = 0; v < c->no; ++v) c->pos[v] = repose(c, v, c->obj->pos[v], NULL);
     /* exact mirror symmetry: the left side copied */
     for (uint32_t v = 0; v < c->no; ++v) {
         uint32_t m = c->omirror[v];
@@ -375,25 +467,6 @@ static void twist_joints(KlyVec3 *J, KlyVec3 *T) {
 
 static bool build_skeleton(Ctx *c) {
     CharBase *b = c->b;
-    bool have[J_COUNT] = { false };
-    for (uint32_t i = 0; i < mh_joint_def_count; ++i) {
-        const MhJointDef *d = &mh_joint_defs[i];
-        int r = char_joint_mirror(d->j);
-        for (int side = 0; side < (r != d->j ? 2 : 1); ++side) {
-            int j = side ? r : d->j;
-            if (d->head[0] && !cubes_verts(c, d->head, side == 1, &c->jset[j])) return false;
-            if (d->tail_kind == MH_TAIL_CUBES && !cubes_verts(c, d->tail_cubes, side == 1, &c->tset[j])) return false;
-            c->tvert[j] = UINT32_MAX;
-            if (d->tail_kind == MH_TAIL_VERTEX) {
-                uint32_t v = d->tail_vertex;
-                if (v >= c->no || (side && c->omirror[v] == UINT32_MAX)) FAIL("joint tail vertex %u out of range", v);
-                c->tvert[j] = side ? c->omirror[v] : v;
-            }
-            have[j] = true;
-        }
-    }
-    for (int j = 0; j < J_TWIST_FIRST; ++j)
-        if (!have[j]) FAIL("joint %s has no definition (mh_joints.inc)", char_joint_names[j]);
     /* the left eyeball */
     int32_t eg = mh_obj_group(c->obj, "helper-l-eye");
     if (eg < 0) FAIL("base.obj has no helper-l-eye");
@@ -584,10 +657,12 @@ static void emit(Ctx *c, const char *name, int param, int side, int kind, float 
     KlyVec3 *d = c->dense;
     for (uint32_t v = 0; v < c->no; ++v)
         d[v] = kly_v3((float)c->acc[3 * v], (float)c->acc[3 * v + 1], (float)c->acc[3 * v + 2]);
-    /* the arms turn about their shoulders as moved by the target */
-    KlyVec3 dp[2] = { delta_mean(&c->jset[J_ARM_L], d), delta_mean(&c->jset[J_ARM_R], d) };
-    for (uint32_t v = 0; v < c->no; ++v)
-        if (c->armw[0][v] > 0 || c->armw[1][v] > 0) d[v] = repose(c, v, d[v], dp);
+    /* the limbs turn about their joints as moved by the target */
+    KlyVec3 dp[J_COUNT], dt[J_COUNT];
+    for (int j = 0; j < J_COUNT; ++j) dp[j] = j < J_TWIST_FIRST ? delta_mean(&c->jset[j], d) : kly_v3(0, 0, 0);
+    for (int j = J_TWIST_FIRST; j < J_COUNT; ++j) dp[j] = dp[char_joint_parent[j]];
+    repose_deltas(c, dp, dt);
+    for (uint32_t v = 0; v < c->no; ++v) d[v] = repose(c, v, d[v], dt);
     b->targets = kly_realloc(b->targets, sizeof(CharTarget) * (b->nt + b->nt_anatomy + b->nt_young + 1));
     CharTarget *t = &b->targets[b->nt + b->nt_anatomy + b->nt_young];
     memset(t, 0, sizeof *t);
@@ -831,8 +906,8 @@ static bool run(Ctx *c, const MhBuildDesc *d, MhBuild *out) {
             FAIL("base.obj: vertex %u has no exact mirror", v + 1);
     CharBase *b = c->b = out->base = KLY_NEW(CharBase);
     b->nv = c->nv, b->nh = c->nh;
-    c->armw[0] = kly_calloc(c->no, sizeof(float));
-    c->armw[1] = kly_calloc(c->no, sizeof(float));
+    c->ow = kly_calloc((size_t)c->no * J_COUNT, sizeof(float));
+    c->cubej = kly_alloc(c->no ? c->no : 1);
     float *W = kly_calloc((size_t)c->nvh * J_COUNT, sizeof(float));
     float *G = kly_calloc((size_t)c->nv * G_COUNT, sizeof(float));
     ok = read_weights(c, W, G) && check_slider_paths(c);
@@ -890,8 +965,8 @@ bool mh_build_run(const MhBuildDesc *d, MhBuild *out, char *err, size_t errn) {
     bool ok = d && d->mh && run(&c, d, out);
     kly_sb_free(&c.data);
     kly_free(c.new_to_orig);
-    kly_free(c.armw[0]);
-    kly_free(c.armw[1]);
+    kly_free(c.ow);
+    kly_free(c.cubej);
     for (int j = 0; j < J_COUNT; ++j) {
         kly_vec_free(&c.jset[j]);
         kly_vec_free(&c.tset[j]);
