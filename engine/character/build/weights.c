@@ -127,6 +127,12 @@ static void top4(const float *w, bool mid, uint16_t *sj, float *sw) {
         }
 }
 
+static float axf_smooth(float a, float b, float x) {
+    float t = (x - a) / (b - a);
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    return t * t * (3.0f - 2.0f * t);
+}
+
 void mh_weights_finish(uint32_t n, const KlyVec3 *pos, const uint32_t *mirror, const KlyVec3 *joint, const KlyVec3 *tail,
                        float *W, uint16_t (*sj)[4], float (*sw)[4]) {
     for (uint32_t v = 0; v < n; ++v) {
@@ -141,6 +147,23 @@ void mh_weights_finish(uint32_t n, const KlyVec3 *pos, const uint32_t *mirror, c
                     w[j] = a, w[m] = a;
                 }
             }
+        }
+        /* the upper arm's inner side: mostly the arm's, its share of the
+         * chest's bones (MakeHuman's weights reach far down the arm under
+         * the axillary fold) given to the arm, so that skin turns with the
+         * arm instead of staying by the chest and folding over itself as
+         * the arm comes forward; skin shared about evenly (the fold's
+         * own) keeps its blend. Measured on the raised-arms bodies: the
+         * upper arm's section a quarter down it, the arm raised forward,
+         * from 0.75-0.81 of its rest to 0.79-0.99 (wider, from an even
+         * share, bulges it raised to the side) */
+        for (int sd = 0; sd < 2; ++sd) {
+            int arm = sd ? J_ARM_R : J_ARM_L;
+            float A = w[arm] + w[sd ? J_ARM_TWIST_R : J_ARM_TWIST_L], T = w[J_SPINE2] + w[J_SPINE1];
+            if (!(A > 0) || !(T > 0)) continue;
+            float f = axf_smooth(0.5f, 0.8f, A / (A + T));
+            if (!(f > 0)) continue;
+            w[arm] += f * T, w[J_SPINE2] *= 1.0f - f, w[J_SPINE1] *= 1.0f - f;
         }
         mh_twist_split(w, pos[v], joint, tail);
         top4(w, mid, sj[v], sw[v]);
