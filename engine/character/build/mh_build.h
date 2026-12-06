@@ -149,6 +149,27 @@ void mh_build_free(MhBuild *b);
 bool mh_build_files(const MhBuildDesc *d, KlyCharBytes *core, KlyCharBytes *anatomy, KlyCharBytes *young, char *err,
                     size_t errn);
 
+/* ---- UV charts and centres of rotation (mh_uv.c, mh_cor.c) ---- */
+
+/* The UV charts beyond CH_*: the eye sockets' insides (MakeHuman gives
+ * them islands of their own). */
+enum { MH_CH_SOCKET_L = CH_COUNT, MH_CH_SOCKET_R, MH_CH_COUNT };
+/* The caps strip (CH_CAPS) and the band the islands are packed under. */
+#define MH_UV_LIMIT 0.9f
+/* MakeHuman's UV islands (faces joined by shared texture vertices) as
+ * charts: each named by its faces' groups and side (CH_TORSO the body with
+ * its limbs, CH_HEAD, CH_INNER the mouth, CH_HAND_*_TOP and CH_FOOT_*_TOP
+ * the whole hand and foot, MH_CH_SOCKET_*; the *_BOT, arm and leg charts
+ * empty: palms and soles are face tags), moved and scaled by one common
+ * factor (shapes and mirror pairs kept) into u, v < MH_UV_LIMIT, apart;
+ * CH_CAPS the strip right of them. Replaces b's render UVs, f_chart and
+ * chart rectangles (one per chart id, empty ones all zero). False (err
+ * set) if the islands can't be packed. */
+bool mh_uv_repack(CharBase *b, char *err, size_t errn);
+/* The rest centres of rotation (b->c0, body and helper vertices) from the
+ * body's triangles and the skin (kly_anim_compute_centers). */
+void mh_cor_build(CharBase *b);
+
 /* The joint table (mh_joints.inc): the joints taken from cube means. */
 typedef struct MhJointDef {
     int8_t j;

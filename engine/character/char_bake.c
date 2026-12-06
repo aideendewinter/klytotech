@@ -196,6 +196,7 @@ struct KlyCharBaker {
     bool mn_all;
     /* output storage */
     KlyVec(KlyVec3) o_pos, o_nrm;
+    KlyVec(KlyVec3) o_cor;     /* centres of rotation (char_centers.c) */
     KlyVec(KlyVec4) o_tan;
     KlyVec(KlyVec2) o_uv;
     KlyVec(KlyVec4) o_vcol;  /* vertex colours (the hair shader's data) */
@@ -680,6 +681,7 @@ void kly_char_baker_destroy(KlyCharBaker *bk) {
     kly_vec_free(&bk->morph_target);
     kly_vec_free(&bk->o_pos);
     kly_vec_free(&bk->o_nrm);
+    kly_vec_free(&bk->o_cor);
     kly_vec_free(&bk->o_tan);
     kly_vec_free(&bk->o_uv);
     kly_vec_free(&bk->o_vcol);
@@ -887,7 +889,8 @@ static void cap_part(const CharBase *b, const KlyVec3 *pw, const KlyVec3 *dw, co
     if (far_v->len && kly_v3_dot(ax, kly_v3_sub(kly_v3_scale(far, 1.0f / (float)far_v->len), c)) < 0) ax = kly_v3_neg(ax);
     p->material = MAT_SKIN;
     p->kind = PART_RIGID;
-    const ChartRect *cr = &char_chart_rects[CH_CAPS];
+    ChartRect caps = char_caps_rect(b);
+    const ChartRect *cr = &caps;
     KlyVec2 uvc = kly_v2(0.5f * (cr->u0 + cr->u1), 0.5f * (cr->v0 + cr->v1));
     uint32_t base_i = p->p.len;
     static const float ring_s[3] = { 1.0f, 0.78f, 0.42f }, ring_h[3] = { 0.0f, 0.32f, 0.55f };
@@ -4447,6 +4450,8 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     o->chest_form = chest;
     o->bounds = kly_aabb_empty();
     for (uint32_t v = 0; v < out_nv; ++v) kly_aabb_expand(&o->bounds, bk->o_pos.data[v]);
+    kly_vec_resize(&bk->o_cor, out_nv);
+    o->centers = char_bake_centers(b, bk->ju, bk->scale, bk->o_pos.data, out_nv, bk->o_cor.data) ? bk->o_cor.data : NULL;
 
     /* 11. what changed */
     /* the big arrays' hashes are independent of each other (combined below in

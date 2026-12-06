@@ -15,7 +15,7 @@
 #include <string.h>
 
 /* Bump on any change to the importer's output. */
-#define MH_IMPORTER_VERSION 1u
+#define MH_IMPORTER_VERSION 2u
 /* The arms' rest: 45 degrees below horizontal (radians). */
 #define ARM_REST_ANGLE 0.785398163f
 
@@ -851,6 +851,9 @@ static bool run(Ctx *c, const MhBuildDesc *d, MhBuild *out) {
     kly_free(W);
     kly_free(G);
     if (!ok) return false;
+    /* the UV charts and the centres of rotation (mh_uv.c, mh_cor.c) */
+    if (!mh_uv_repack(b, c->err, c->errn)) return false;
+    mh_cor_build(b);
     /* targets: core, anatomy, young (emit files each by kind and the
      * has_young flag) */
     c->acc = kly_alloc(sizeof(double) * 3 * c->no);
