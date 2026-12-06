@@ -119,6 +119,36 @@ file is reported once (until it changes) and nothing of it is imported.
 The script is `$KLY_BLENDER_SCRIPT`, else `tools/blender/blend_export.py`
 under the project or the working directory (or up to three levels above).
 
+## Character parts
+
+`parts/` writes the character creator's proof parts,
+`assets/character/parts/<id>/part.kpart` and `<id>.glb` (the source
+format: docs/character-formats.md, "Parts"). The geometry is made
+procedurally with bmesh from the base's ring loops and joints, never
+sculpted, so after a change to the base they are regenerated rather than
+edited:
+
+    klyto-charbase --base share/klytotech/character --emit-part-guide guide.json
+    blender -b --factory-startup --python-exit-code 1 \
+            --python tools/blender/parts/build_parts.py -- guide.json assets/character/parts [ID ...]
+
+(From WSL, pass Blender's paths through `wslpath -w`.) One script per part
+beside `build_parts.py`, the shared code in `partlib.py`:
+
+- `ears_pointed.py`: replaces the left ear's ring, mirrored; `point` draws
+  the rim up into a point (old `.kchar` files' `ear_point` becomes it).
+- `horns.py`: an addon on the crown, mirrored, in its own colour; `length`
+  and `curl`.
+- `tail.py`: replaces the sacrum's ring; bones `Tail1` to `Tail8`, one
+  verlet chain from `Hips`.
+- `goat_legs.py`: replaces the legs below the knees, mirrored; moves the
+  foot and toe joints to the hock and fetlock; can't be worn with shoes.
+
+`zig build charbase` compiles the committed sources and never runs
+Blender. The scripts are the project's (GPL-3.0-or-later, like the rest of
+this folder); the parts they write are CC0 1.0
+(`assets/character/parts/CREDITS.md`).
+
 ## Layout and tests
 
 - `klytotech_kanim/convert.py`: the conversion, plain Python (no bpy).
