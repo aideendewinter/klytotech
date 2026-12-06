@@ -134,9 +134,35 @@ typedef struct PartInst {
  * tubes, the bun). */
 enum { TEX_SKIN, TEX_EYES, TEX_CLOTH, TEX_HAIR, TEX_COUNT };
 
+/* A limb's tube bend correctives (the elbow's or the knee's samples, in
+ * order), cached by a hash of exactly what they are made from: each
+ * sample's shape (td, crease, gain, spread) and corrective. */
+#define BEND_CHAINS 4
+#define BEND_CHAIN_MAX 8
+typedef struct BendChain {
+    uint64_t key;
+    bool valid;
+    uint32_t n, c[BEND_CHAIN_MAX];
+    float shape[BEND_CHAIN_MAX][4];
+    KlyVec3 *d[BEND_CHAIN_MAX];
+} BendChain;
+
 struct KlyCharBaker {
     const CharBase *b;
     bool baked;
+    /* the limb tube correctives left at their default shapes (the
+     * importer's fit, char_bend_fit_table, makes its own) */
+    bool no_fit;
+    uint8_t *vdom; /* each body vertex's strongest bone (a twist bone's parent; 0xff none) */
+    /* the elbows' and knees' correctives (the left's first), and whether
+     * the last made them unfitted (an interactive bake's: the refinement
+     * fits them) */
+    BendChain bchain[BEND_CHAINS];
+    bool bend_quick;
+    /* the morphs before the ones a refinement makes again */
+    uint32_t tail_start;
+    /* the last update's macro corners' factors (the bend table's blend) */
+    float mf[MACRO_AXES][4];
     KlyCharacter desc;
     uint32_t ntt; /* targets the per-target arrays cover (the base's then) */
     float *w;     /* rest weight per target */
@@ -671,6 +697,17 @@ static void build_transposed(KlyCharBaker *bk) {
     bk->baked = false;
 }
 
+/* A body vertex's strongest bone (a twist bone counts as its parent's;
+ * -1 none), as the bends' sections class their quads. */
+static int vert_dom(const CharBase *b, uint32_t v) {
+    int best = 0;
+    for (int m = 1; m < 4; ++m)
+        if (b->sw[v][m] > b->sw[v][best]) best = m;
+    int32_t j = b->sj[v][best];
+    if (j >= 0 && J_IS_TWIST(j)) j = char_joint_parent[j];
+    return j >= 0 && j < 0xff ? j : -1;
+}
+
 KlyCharBaker *kly_char_baker_create(const KlyCharBase *kb) {
     if (!kb) return NULL;
     KlyCharBaker *bk = KLY_NEW(KlyCharBaker);
@@ -692,6 +729,8 @@ KlyCharBaker *kly_char_baker_create(const KlyCharBase *kb) {
             if (bk->vpart[v] == 0xff || b->ftag[f].part < bk->vpart[v]) bk->vpart[v] = b->ftag[f].part;
         }
     body_parts_build(b, bk->vpart, &bk->bparts);
+    bk->vdom = kly_alloc(b->nv ? b->nv : 1);
+    for (uint32_t v = 0; v < b->nv; ++v) bk->vdom[v] = vert_dom(b, v);
     bk->gr_start = kly_calloc(b->nv + 1, sizeof(uint32_t));
     for (uint32_t r = 0; r < b->nr; ++r) bk->gr_start[b->r_geo[r] + 1]++;
     for (uint32_t v = 0; v < b->nv; ++v) bk->gr_start[v + 1] += bk->gr_start[v];
@@ -730,6 +769,9 @@ static void refine_stop(KlyCharBaker *bk);
 void kly_char_baker_destroy(KlyCharBaker *bk) {
     if (!bk) return;
     refine_stop(bk);
+    for (int i = 0; i < BEND_CHAINS; ++i)
+        for (uint32_t k = 0; k < BEND_CHAIN_MAX; ++k) kly_free(bk->bchain[i].d[k]);
+    kly_free(bk->vdom);
     kly_char_fini(&bk->desc);
     kly_free(bk->w);
     kly_free(bk->wl);
@@ -1775,8 +1817,9 @@ static KlyVec3 bend_place(const KlyCharBaker *bk, uint32_t v, KlyVec3 p, KlyVec3
  * with the arm raised to the side as the shoulder's corrective is (the
  * joint bent by the bend's angle about its hinge, the skin turned by its
  * arm share as the skinning blends it, bend_place): the skin under the joint,
- * between the folds, is drawn up into the armpit (towards the joint),
- * most along the line between the folds and less towards them and out
+ * between the folds, is drawn into the armpit (in along the raised skin's
+ * normal, as deep on every body: its profile is scaled to be full on the
+ * skin nearest its centre), most along the line between the folds and less towards them and out
  * along the arm and down the side; each fold is a rounded cord from the
  * chest wall (or the back's) to the upper arm, the skin over it pushed
  * out of the hollow (forwards and down in front, backwards and down
@@ -1807,6 +1850,27 @@ static void axilla_morph(KlyCharBaker *bk, MorphScratch *ms, uint32_t c) {
         fo[k] = kly_v3_norm(kly_v3(0, -0.45f, z));
     }
     kly_vec_clear(&ms->sup);
+    /* the raised skin round the joint, and its normals (the hollow goes in
+     * along them: drawn towards the joint the skin would mostly slide
+     * along itself) */
+    KlyVec3 *rp = kly_alloc(sizeof(KlyVec3) * b->nv);
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        rp[v] = bk->pw[v];
+        if (b->vfixed[v] || kly_v3_dist(bk->pw[v], pj) > 3.5f * R) continue;
+        float W1 = 0;
+        for (int k = 0; k < 4; ++k)
+            if (b->sw[v][k] > 0 && char_joint_below(b->sj[v][k], bd.root)) W1 += b->sw[v][k];
+        W1 = cm_saturate(W1);
+        rp[v] = bend_place(bk, v, bk->pw[v], pj, qf, bend_turn(h, W1, ch, sh), W1);
+    }
+    /* the hollow's profile round its centre, at its fullest on the skin
+     * nearest it (a big arm's or chest's skin lies farther from the
+     * centre: the depth is the same on every body) */
+#define AXILLA_G_(r_) (cm_exp(-((r_).z / (0.42f * R)) * ((r_).z / (0.42f * R))) * cm_exp(-((r_).x * (r_).x + (r_).y * (r_).y) / (0.85f * R * 0.85f * R)))
+    float gmax = 0;
+    for (uint32_t v = 0; v < b->nv; ++v)
+        if (!b->vfixed[v] && kly_v3_dist(bk->pw[v], pj) <= 3.0f * R) gmax = fmaxf(gmax, AXILLA_G_(kly_v3_sub(rp[v], hc)));
+    float gs = 1.0f / fmaxf(gmax, 0.2f);
     for (uint32_t v = 0; v < b->nv; ++v) {
         if (b->vfixed[v]) continue;
         KlyVec3 p = bk->pw[v];
@@ -1816,17 +1880,20 @@ static void axilla_morph(KlyCharBaker *bk, MorphScratch *ms, uint32_t c) {
             if (b->sw[v][k] > 0 && char_joint_below(b->sj[v][k], bd.root)) W1 += b->sw[v][k];
         W1 = cm_saturate(W1);
         KlyQuat qv = bend_turn(h, W1, ch, sh);
-        KlyVec3 pp = bend_place(bk, v, p, pj, qf, qv, W1);
+        KlyVec3 pp = rp[v];
         KlyVec3 r = kly_v3_sub(pp, hc);
         /* across the hollow (front to back) narrow, between the folds;
          * round it (out along the arm, down the side) broader */
-        float az = r.z / (0.42f * R), axy = (r.x * r.x + r.y * r.y) / (0.85f * R * 0.85f * R);
-        float g = cm_exp(-az * az) * cm_exp(-axy);
+        float g = AXILLA_G_(r) * gs;
         KlyVec3 dpos = kly_v3(0, 0, 0);
         if (g >= 1e-3f) {
-            KlyVec3 dir = kly_v3_sub(pj, pp);
-            float dl = kly_v3_len(dir);
-            if (dl > 1e-6f * bk->scale) dpos = kly_v3_scale(dir, 0.38f * R * g / dl);
+            KlyVec3 nrm = kly_v3(0, 0, 0);
+            for (uint32_t k = b->vf_start[v]; k < b->vf_start[v + 1]; ++k) {
+                const uint32_t *q = &b->quads[4 * b->vf_list[k]];
+                nrm = kly_v3_add(nrm, kly_v3_cross(kly_v3_sub(rp[q[2]], rp[q[0]]), kly_v3_sub(rp[q[3]], rp[q[1]])));
+            }
+            float nl = kly_v3_len(nrm);
+            if (nl > 1e-12f * S * S) dpos = kly_v3_scale(nrm, -0.12f * R * g / nl);
         }
         /* the folds' cords: the skin over each pushed out of the hollow by
          * a rounded profile across the cord, fuller at the chest's end */
@@ -1847,6 +1914,8 @@ static void axilla_morph(KlyCharBaker *bk, MorphScratch *ms, uint32_t c) {
         if (kly_v3_len2(d) < 1e-12f * S * S) continue;
         bend_record(bk, ms, v, d);
     }
+    kly_free(rp);
+#undef AXILLA_G_
 }
 
 /* The clavicle's corrective ("jointBend.L.clavicle"): the clavicle raised
@@ -2080,16 +2149,13 @@ static void tube_sec_init(const KlyCharBaker *bk, const Tube *t, TubeSec *sc) {
         for (int k = 0; k < 4; ++k) {
             uint32_t v = q[k];
             if (b->vfixed[v]) skip = true;
-            if (kly_v3_dist(bk->pw[v], t->pj) < near) close = true;
-            int best = 0;
-            for (int m = 1; m < 4; ++m)
-                if (b->sw[v][m] > b->sw[v][best]) best = m;
-            int32_t j = b->sj[v][best];
-            if (j >= 0 && J_IS_TWIST(j)) j = char_joint_parent[j];
+            int j = bk->vdom ? (bk->vdom[v] == 0xff ? -1 : bk->vdom[v]) : vert_dom(b, v);
             if (j == t->bd.a) cl |= 1;
             if (j == t->bd.j) cl |= 2;
         }
-        if (skip || !close || !cl) continue;
+        if (skip || !cl) continue;
+        for (int k = 0; k < 4 && !close; ++k) close = kly_v3_dist(bk->pw[q[k]], t->pj) < near;
+        if (!close) continue;
         for (int s = 0; s < 2; ++s) {
             uint32_t *o = &sc->tri[3 * sc->nt];
             o[0] = q[0], o[1] = q[1 + s], o[2] = q[2 + s];
@@ -2253,6 +2319,309 @@ static void tube_spread_rest(const KlyCharBaker *bk, const Tube *t, TubeSec *sc,
     memcpy(sc->rest, keep, sizeof keep);
 }
 
+/* A tube corrective's fit on one body: the joint, its sections and the
+ * rest's, the sample before in the same direction (its skin the same)
+ * and its corrective on that body, the halfway pose's weights, and the
+ * corrective of the shape last tried (d). */
+typedef struct {
+    const KlyCharBaker *bk;
+    Tube t;
+    TubeSec sc;
+    float rest_bins[2][SPREAD_BINS];
+    const KlyVec3 *prev;
+    bool chained;
+    float mid, wp, wc;
+    KlyVec3 *d;
+} TubeFit;
+
+static void tube_fit_begin(TubeFit *f, const KlyCharBaker *bk, uint32_t c, int32_t prev_c, const KlyVec3 *prev, bool fit) {
+    memset(f, 0, sizeof *f);
+    f->bk = bk;
+    tube_init(bk, c, &f->t);
+    const Tube *t = &f->t;
+    CharBend pb;
+    if (prev_c >= 0 && prev) {
+        char_bend((uint32_t)prev_c, &pb);
+        f->chained = pb.kind == CB_TUBE && pb.j == t->bd.j && pb.e == t->bd.e && pb.toward.x == t->bd.toward.x &&
+                     pb.toward.y == t->bd.toward.y && pb.toward.z == t->bd.toward.z && pb.angle < t->bd.angle &&
+                     bk->bend_start[prev_c + 1] - bk->bend_start[prev_c] == t->n;
+    }
+    float th0 = f->chained ? pb.angle : t->bd.lo;
+    f->prev = f->chained ? prev : NULL;
+    f->mid = 0.5f * (th0 + t->bd.angle);
+    f->wp = f->chained ? char_bend_weight(&pb, f->mid) : 0.0f, f->wc = char_bend_weight(&t->bd, f->mid);
+    tube_sec_init(bk, t, &f->sc);
+    if (fit) {
+        float q[3];
+        /* the rest's areas (q: the areas themselves while rest is 0) */
+        tube_sections(bk, t, &f->sc, 0.0f, NULL, 0, NULL, 0, q);
+        f->sc.rest[0] = q[0], f->sc.rest[1] = q[1], f->sc.rest[2] = q[2];
+    }
+    tube_spread_rest(bk, t, &f->sc, f->rest_bins);
+    f->d = kly_alloc(sizeof(KlyVec3) * (t->n ? t->n : 1));
+}
+
+/* Shape ts on the body: its corrective into f->d, and how far the
+ * sections at the sample and halfway from the sample before (with its
+ * corrective, as the drivers blend them) are from their rest's (the
+ * section across the bend, the plane where the halves meet, may grow a
+ * quarter for the sides' tenth: the halves pressed together). */
+static float tube_fit_eval(TubeFit *f, const TubeShape *ts) {
+    const KlyCharBaker *bk = f->bk;
+    const Tube *t = &f->t;
+    tube_push(bk, t, t->bd.angle, ts, f->d);
+    tube_spread(bk, t, &f->sc, t->bd.angle, ts->spread, f->d, f->rest_bins);
+    float q1[3], q2[3];
+    tube_sections(bk, t, &f->sc, t->bd.angle, f->d, 1.0f, NULL, 0, q1);
+    tube_sections(bk, t, &f->sc, f->mid, f->prev, f->wp, f->d, f->wc, q2);
+    /* (past 112.5 degrees, where the halves press together, the section
+     * across may grow half for the sides' quarter) */
+    float e = 0, grow = t->bd.angle > 113.0f * KLY_DEG2RAD ? 0.5f : 0.4f;
+    for (int k = 0; k < 2; ++k) {
+        const float *qq = k ? q2 : q1;
+        e = fmaxf(e, qq[0] > 1.0f ? grow * (qq[0] - 1.0f) : 1.0f - qq[0]);
+        e = fmaxf(e, fmaxf(fabsf(qq[1] - 1.0f), fabsf(qq[2] - 1.0f)));
+    }
+    return e;
+}
+
+static void tube_fit_end(TubeFit *f, bool keep_d) {
+    tube_sec_free(&f->sc);
+    if (!keep_d) kly_free(f->d), f->d = NULL;
+}
+
+/* A limb tube corrective's shape when none is fitted. */
+static TubeShape tube_shape_default(const CharBend *bd) {
+    return (TubeShape){ bd->a >= 0 ? 1.2f : 1e6f, 0.9f, 1.0f, bd->a >= 0 ? 1.6f : 1.0f };
+}
+
+/* Bend c's shape from the base's fitted table without trying any: its
+ * corners' shapes blended by the body's macro weights (the reach as its
+ * inverse, an unbounded arc 0). False without a table. */
+static bool tube_table_blend(const KlyCharBaker *bk, uint32_t c, TubeShape *out) {
+    static const int axis[4] = { MACRO_GENDER, MACRO_AGE, MACRO_MUSCLE, MACRO_WEIGHT };
+    const CharBase *b = bk->b;
+    float ws = 0, sum[4] = { 0, 0, 0, 0 };
+    for (uint32_t k = 0; k < b->bfit_n; ++k) {
+        float w = 1.0f;
+        for (int a = 0; a < 4; ++a) w *= bk->mf[axis[a]][b->bfit_corner[k][a]];
+        const float *x = b->bfit[k * CHAR_BEND_COUNT + c];
+        if (!(w > 0) || !(x[0] > 0)) continue;
+        ws += w;
+        sum[0] += w / x[0], sum[1] += w * x[1], sum[2] += w * x[2], sum[3] += w * x[3];
+    }
+    if (!(ws > 1e-4f)) return false;
+    float inv = sum[0] / ws;
+    *out = (TubeShape){ inv > 1e-6f ? 1.0f / inv : 1e6f, sum[1] / ws, sum[2] / ws, sum[3] / ws };
+    return true;
+}
+
+/* Bend c's starting shape on the body from the base's fitted table:
+ * of the shapes of the corners the body lies between (by its macro
+ * weights) and their blend (the reach as its inverse, an unbounded arc
+ * 0), the one that does best on it. False without a table (or none of
+ * its corners near: a body at the baby's age takes the child's). */
+static bool tube_table_start(const KlyCharBaker *bk, uint32_t c, TubeFit *f, TubeShape *out, float *out_e) {
+    static const int axis[4] = { MACRO_GENDER, MACRO_AGE, MACRO_MUSCLE, MACRO_WEIGHT };
+    const CharBase *b = bk->b;
+    float ws = 0, sum[4] = { 0, 0, 0, 0 }, best_e = 1e30f;
+    /* (a shape several corners share tried once) */
+    const float *tried[64];
+    uint32_t nt = 0;
+    for (uint32_t k = 0; k < b->bfit_n; ++k) {
+        float w = 1.0f;
+        for (int a = 0; a < 4; ++a) w *= bk->mf[axis[a]][b->bfit_corner[k][a]];
+        const float *x = b->bfit[k * CHAR_BEND_COUNT + c];
+        if (!(w > 0) || !(x[0] > 0)) continue;
+        ws += w;
+        sum[0] += w / x[0], sum[1] += w * x[1], sum[2] += w * x[2], sum[3] += w * x[3];
+        bool seen = false;
+        for (uint32_t m = 0; m < nt && !seen; ++m) seen = !memcmp(tried[m], x, 4 * sizeof(float));
+        if (seen) continue;
+        if (nt < 64) tried[nt++] = x;
+        TubeShape ts = { x[0], x[1], x[2], x[3] };
+        float e = tube_fit_eval(f, &ts);
+        if (e < best_e) best_e = e, *out = ts;
+    }
+    if (!(ws > 1e-4f)) return false;
+    float inv = sum[0] / ws;
+    TubeShape blend = { inv > 1e-6f ? 1.0f / inv : 1e6f, sum[1] / ws, sum[2] / ws, sum[3] / ws };
+    float e = tube_fit_eval(f, &blend);
+    if (e < best_e) best_e = e, *out = blend;
+    if (out_e) *out_e = best_e;
+    return true;
+}
+
+/* (spread, reach, crease, gain; the spread finest: a muscular arm's halves
+ * press hard, and a tenth of it moves the section across by 0.04) */
+static const float g_tube_choice[4][6] = { { 1.0f, 1.2f, 1.4f, 1.6f, 2.0f, 2.5f }, { 0.8f, 1.2f, 1.6f, 2.4f, 1e6f, 1e6f },
+                                           { 0.9f, 0.6f, 0.3f, 0.3f, 0.3f, 0.3f }, { 1.0f, 0.7f, 0.4f, 0.4f, 0.4f, 0.4f } };
+static const int g_tube_nchoice[4] = { 6, 5, 3, 3 };
+
+/* The importer's search on one body: every spread, reach and gain
+ * together (the sections trade them against each other: one at a time
+ * stops short), the crease at its default, then a pass over each. */
+static TubeShape tube_fit_full(TubeFit *f) {
+    TubeShape best = tube_shape_default(&f->t.bd);
+    float best_e = tube_fit_eval(f, &best);
+    for (int a = 0; a < g_tube_nchoice[0]; ++a)
+        for (int b = 0; b < g_tube_nchoice[1]; ++b)
+            for (int g = 0; g < g_tube_nchoice[3]; ++g) {
+                TubeShape ts = { g_tube_choice[1][b], best.crease, g_tube_choice[3][g], g_tube_choice[0][a] };
+                float e = tube_fit_eval(f, &ts);
+                if (e < best_e) best_e = e, best = ts;
+            }
+    return best;
+}
+
+/* The shape that does best on the worst of the bodies: from `start`,
+ * each of its choices in turn (the others as chosen so far), `passes`
+ * times over; each body's d left at it. */
+static TubeShape tube_fit_search(TubeFit *f, uint32_t n, TubeShape start, const float *start_e, int passes, bool pair) {
+    TubeShape best = start;
+    float best_e = 0;
+    if (start_e) best_e = *start_e;
+    else
+        for (uint32_t k = 0; k < n; ++k) best_e = fmaxf(best_e, tube_fit_eval(&f[k], &best));
+    for (int pass = 0; pass < passes; ++pass)
+        for (int pr = 0; pr < 4; ++pr)
+            for (int ci = 0; ci < g_tube_nchoice[pr]; ++ci) {
+                TubeShape ts = best;
+                float *x = pr == 0 ? &ts.spread : pr == 1 ? &ts.td : pr == 2 ? &ts.crease : &ts.gain;
+                /* (the one it has, and a choice listed twice, scored already) */
+                if (*x == g_tube_choice[pr][ci] || (ci && g_tube_choice[pr][ci] == g_tube_choice[pr][ci - 1])) continue;
+                *x = g_tube_choice[pr][ci];
+                float e = 0;
+                for (uint32_t k = 0; k < n && e < best_e; ++k) e = fmaxf(e, tube_fit_eval(&f[k], &ts));
+                if (e < best_e) best_e = e, best = ts;
+            }
+    /* then the spread and the strength together (they trade against each
+     * other: one at a time can stop short) */
+    for (int sa = 0; pair && sa < g_tube_nchoice[0]; ++sa)
+        for (int ga = 0; ga < g_tube_nchoice[3]; ++ga) {
+            TubeShape ts = best;
+            ts.spread = g_tube_choice[0][sa], ts.gain = g_tube_choice[3][ga];
+            if (ts.spread == best.spread || ts.gain == best.gain) continue;
+            float e = 0;
+            for (uint32_t k = 0; k < n && e < best_e; ++k) e = fmaxf(e, tube_fit_eval(&f[k], &ts));
+            if (e < best_e) best_e = e, best = ts;
+        }
+    /* (its corrective alone: the sections are not needed again) */
+    for (uint32_t k = 0; k < n; ++k) {
+        tube_push(f[k].bk, &f[k].t, f[k].t.bd.angle, &best, f[k].d);
+        tube_spread(f[k].bk, &f[k].t, &f[k].sc, f[k].t.bd.angle, best.spread, f[k].d, f[k].rest_bins);
+    }
+    return best;
+}
+
+/* The baker's chains: each side's elbow and knee samples (the tube
+ * correctives with a bone above), in order; slot side * 2 + limb. */
+static void bend_chain_layout(KlyCharBaker *bk) {
+    for (int i = 0; i < BEND_CHAINS; ++i) bk->bchain[i].n = 0;
+    for (uint32_t c = 0; c < CHAR_BEND_COUNT; ++c) {
+        CharBend bd;
+        char_bend(c, &bd);
+        if (bd.kind != CB_TUBE || bd.a < 0) continue;
+        int side = c >= CHAR_BEND_SIDE, limb = bd.j == J_FOREARM_L || bd.j == J_FOREARM_R ? 0 : 1;
+        BendChain *ch = &bk->bchain[side * 2 + limb];
+        if (ch->n < BEND_CHAIN_MAX) ch->c[ch->n++] = c;
+    }
+}
+
+/* What a chain's correctives are made from: the posed body on its skin,
+ * the joints, the scale and posture, the table's start (the macro
+ * weights), the right's the left's shapes, and whether fitted. */
+static uint64_t bend_chain_key(const KlyCharBaker *bk, int i, bool quick) {
+    const BendChain *ch = &bk->bchain[i];
+    uint64_t h = kly_hash_combine(0x62656e64636861ull, (uint64_t)i * 2u + (quick ? 1u : 0u));
+    h = kly_hash_combine(h, bk->no_fit ? 1u : 0u);
+    /* the joints its skin hangs on (and the bends' own) */
+    uint8_t used[J_COUNT] = { 0 };
+    for (uint32_t k = 0; k < ch->n; ++k) {
+        CharBend bd;
+        char_bend(ch->c[k], &bd);
+        if (bd.a >= 0) used[bd.a] = 1;
+        used[bd.j] = used[bd.e] = 1;
+    }
+    if (ch->n) {
+        uint32_t i0 = bk->bend_start[ch->c[0]], n = bk->bend_start[ch->c[0] + 1] - i0;
+        for (uint32_t j = 0; j < n; ++j)
+            for (int k = 0; k < 4; ++k)
+                if (bk->b->sw[bk->bend_v[i0 + j]][k] > 0) used[bk->b->sj[bk->bend_v[i0 + j]][k]] = 1;
+    }
+    for (int j = 0; j < J_COUNT; ++j)
+        if (used[j]) {
+            h = kly_hash_combine(h, kly_hash_bytes(&bk->ju[j], sizeof bk->ju[j], (uint64_t)j));
+            h = kly_hash_combine(h, kly_hash_bytes(&bk->jw[j], sizeof bk->jw[j], (uint64_t)j));
+        }
+    h = kly_hash_combine(h, kly_hash_bytes(&bk->scale, sizeof bk->scale, h));
+    h = kly_hash_combine(h, kly_hash_bytes(&bk->posture, sizeof bk->posture, h));
+    h = kly_hash_combine(h, bk->posture_on ? 1u : 0u);
+    h = kly_hash_combine(h, kly_hash_bytes(bk->ppiv, sizeof bk->ppiv, h));
+    h = kly_hash_combine(h, kly_hash_bytes(bk->prot, sizeof bk->prot, h));
+    h = kly_hash_combine(h, kly_hash_bytes(bk->mf, sizeof bk->mf, h));
+    if (i >= 2) h = kly_hash_combine(h, kly_hash_bytes(bk->bchain[i - 2].shape, sizeof bk->bchain[i - 2].shape, h));
+    for (uint32_t k = 0; k < ch->n; ++k) {
+        uint32_t i0 = bk->bend_start[ch->c[k]], n = bk->bend_start[ch->c[k] + 1] - i0;
+        h = kly_hash_combine(h, n);
+        if (k) continue; /* (a chain's samples share their skin) */
+        for (uint32_t j = 0; j < n; ++j) h = kly_hash_combine(h, kly_hash_bytes(&bk->pw[bk->bend_v[i0 + j]], sizeof(KlyVec3), j));
+    }
+    return h;
+}
+
+/* A chain's correctives made (unless its cache holds them): each sample
+ * fitted from the table's start chaining the sample before (the left's;
+ * the right take the left's shapes), or, quick, at the table's blend. */
+static void bend_chain_run(KlyCharBaker *bk, int i, bool quick) {
+    BendChain *ch = &bk->bchain[i];
+    uint64_t key = bend_chain_key(bk, i, quick);
+    if (ch->valid && ch->key == key) return;
+    const KlyVec3 *prev = NULL;
+    for (uint32_t k = 0; k < ch->n; ++k) {
+        uint32_t c = ch->c[k];
+        CharBend bd;
+        char_bend(c, &bd);
+        bool right = i >= 2, fit = !bk->no_fit && !right && !quick;
+        TubeFit f;
+        tube_fit_begin(&f, bk, c, k ? (int32_t)ch->c[k - 1] : -1, prev, fit);
+        TubeShape best = tube_shape_default(&bd);
+        if (right) {
+            const float *x = bk->bchain[i - 2].shape[k];
+            best = (TubeShape){ x[0], x[1], x[2], x[3] };
+        } else if (!bk->no_fit && quick) {
+            tube_table_blend(bk, c, &best);
+        } else if (fit) {
+            TubeShape start = best;
+            float start_e;
+            bool tabled = tube_table_start(bk, c, &f, &start, &start_e);
+            best = tube_fit_search(&f, 1, start, tabled ? &start_e : NULL, tabled ? 1 : 2, true);
+        }
+        if (!fit) {
+            tube_push(bk, &f.t, bd.angle, &best, f.d);
+            tube_spread(bk, &f.t, &f.sc, bd.angle, best.spread, f.d, f.rest_bins);
+        }
+        tube_fit_end(&f, true);
+        kly_free(ch->d[k]);
+        ch->d[k] = f.d;
+        ch->shape[k][0] = best.td, ch->shape[k][1] = best.crease, ch->shape[k][2] = best.gain, ch->shape[k][3] = best.spread;
+        prev = f.d;
+    }
+    ch->key = key, ch->valid = true;
+}
+
+typedef struct {
+    KlyCharBaker *bk;
+    int first;
+    bool quick;
+} BendChainJob;
+
+static void bend_chain_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    const BendChainJob *j = ctx;
+    KLY_UNUSED(chunk);
+    for (uint32_t i = begin; i < end; ++i) bend_chain_run(j->bk, j->first + (int)i, j->quick);
+}
+
 /* Pose correctives of the joints' bends (kly_char_joint_bend_name: the
  * elbow, knee, shoulder and hip of each side, each direction sampled at a
  * few bends; the secondary motion weights each by where the pose's bend
@@ -2268,93 +2637,59 @@ static void tube_spread_rest(const KlyCharBaker *bk, const Tube *t, TubeSec *sc,
  * stays round), within the corrective's region around the joint, and that
  * move, turned back into the bind pose, is the morph: so bends keep the
  * limb's volume. The elbow's and the knee's correctives are each fitted
- * to their sample on this body (tube_fit: the arc's length, the crease's
- * depth and the push's strength chosen among a few for the sections at
- * the sample, and halfway from the sample before, blended with its
- * corrective as the drivers blend them), and their limb's halves stop
- * where they meet. The hip's axis continues up from the joint (the
+ * to their sample (the arc's length, the crease's depth, the push's
+ * strength and the spread chosen among a few for the sections at the
+ * sample, and halfway from the sample before, blended with its
+ * corrective as the drivers blend them) by the importer, one shape per
+ * sample for the worst of the macro corners' bodies (char_bend_fit_table,
+ * the base's BFIT), and each bake refines its own from their blend by its
+ * macro weights (one pass over the choices: the shapes the sections can't
+ * tell apart vary from corner to corner, so the blend alone is no fit),
+ * the left limbs' only, the right taking the same; their limb's halves
+ * stop where they meet. The hip's axis continues up from the joint (the
  * torso's side bends as the tube's other half: the groin's crease, the
  * buttock round), the torso far from it left alone, the other leg too.
  * Bound parts (garments) follow their skin. Deterministic: fixed order,
  * the module's own trigonometry. */
-static void joint_bend_morphs(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *part_first) {
+static void joint_bend_morphs(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *part_first, bool quick) {
     float S = bk->scale;
-    /* the limb's last sample's corrective (the one before in its direction) */
-    KlyVec3 *prev = NULL;
-    int32_t prev_c = -1;
+    /* the elbows and knees: the left's two chains on the workers, then
+     * the right's (their shapes the left's) */
+    bend_chain_layout(bk);
+    for (int half = 0; half < 2; ++half) {
+        BendChainJob j = { bk, 2 * half, quick };
+        kly_job_parallel_for(bk->jobs, 2, 1, bend_chain_chunk, &j);
+    }
+    bk->bend_quick = quick && !bk->no_fit;
     for (uint32_t c = 0; c < CHAR_BEND_COUNT; ++c) {
-        Tube t;
-        tube_init(bk, c, &t);
+        CharBend bd;
+        char_bend(c, &bd);
         kly_vec_clear(&ms->sup);
-        if (t.bd.kind != CB_TUBE) {
-            if (t.bd.kind == CB_AXILLA) axilla_morph(bk, ms, c);
+        if (bd.kind != CB_TUBE) {
+            if (bd.kind == CB_AXILLA) axilla_morph(bk, ms, c);
             else clavicle_morph(bk, ms, c);
             bend_emit(bk, ms, part_first, c);
             continue;
         }
-        KlyVec3 *d = kly_alloc(sizeof(KlyVec3) * (t.n ? t.n : 1));
-        TubeShape best = { t.bd.a >= 0 ? 1.2f : 1e6f, 0.9f, 1.0f, t.bd.a >= 0 ? 1.6f : 1.0f };
-        if (t.bd.a >= 0) {
-            /* the sample before in the same direction (its skin the same) */
-            CharBend pb;
-            bool chained = false;
-            if (prev_c >= 0) {
-                char_bend((uint32_t)prev_c, &pb);
-                chained = pb.kind == CB_TUBE && pb.j == t.bd.j && pb.e == t.bd.e && pb.toward.x == t.bd.toward.x &&
-                          pb.toward.y == t.bd.toward.y && pb.toward.z == t.bd.toward.z && pb.angle < t.bd.angle &&
-                          bk->bend_start[prev_c + 1] - bk->bend_start[prev_c] == t.n;
-            }
-            float th0 = chained ? pb.angle : t.bd.lo, mid = 0.5f * (th0 + t.bd.angle);
-            float wp = chained ? char_bend_weight(&pb, mid) : 0.0f, wc = char_bend_weight(&t.bd, mid);
-            TubeSec sc;
-            tube_sec_init(bk, &t, &sc);
-            float q[3];
-            /* the rest's areas (q: the areas themselves while rest is 0) */
-            tube_sections(bk, &t, &sc, 0.0f, NULL, 0, NULL, 0, q);
-            sc.rest[0] = q[0], sc.rest[1] = q[1], sc.rest[2] = q[2];
-            float rest_bins[2][SPREAD_BINS];
-            tube_spread_rest(bk, &t, &sc, rest_bins);
-            /* each of the shape's choices in turn (the others as chosen so
-             * far), twice over: the sections at the sample, and halfway
-             * from the sample before with its corrective, as close to
-             * their rest's as they get (the section across the bend, the
-             * plane where the halves meet, may grow a quarter for the
-             * sides' tenth: the halves pressed together) */
-            static const float choice[4][5] = { { 1.0f, 1.3f, 1.6f, 2.0f, 2.5f }, { 0.8f, 1.2f, 1.6f, 2.4f, 1e6f },
-                                                { 0.9f, 0.6f, 0.3f, 0.3f, 0.3f }, { 1.0f, 0.7f, 0.4f, 0.4f, 0.4f } };
-            static const int nchoice[4] = { 5, 5, 3, 3 };
-            float best_e = 1e30f;
-            for (int pass = 0; pass < 2; ++pass)
-                for (int pr = 0; pr < 4; ++pr)
-                    for (int ci = 0; ci < nchoice[pr]; ++ci) {
-                        TubeShape ts = best;
-                        float *f = pr == 0 ? &ts.spread : pr == 1 ? &ts.td : pr == 2 ? &ts.crease : &ts.gain;
-                        *f = choice[pr][ci];
-                        tube_push(bk, &t, t.bd.angle, &ts, d);
-                        tube_spread(bk, &t, &sc, t.bd.angle, ts.spread, d, rest_bins);
-                        float q1[3], q2[3];
-                        tube_sections(bk, &t, &sc, t.bd.angle, d, 1.0f, NULL, 0, q1);
-                        tube_sections(bk, &t, &sc, mid, chained ? prev : NULL, wp, d, wc, q2);
-                        float e = 0;
-                        for (int k = 0; k < 2; ++k) {
-                            const float *qq = k ? q2 : q1;
-                            e = fmaxf(e, qq[0] > 1.0f ? 0.4f * (qq[0] - 1.0f) : 1.0f - qq[0]);
-                            e = fmaxf(e, fmaxf(fabsf(qq[1] - 1.0f), fabsf(qq[2] - 1.0f)));
-                        }
-                        if (e < best_e) best_e = e, best = ts;
-                    }
-            tube_push(bk, &t, t.bd.angle, &best, d);
-            tube_spread(bk, &t, &sc, t.bd.angle, best.spread, d, rest_bins);
-            tube_sec_free(&sc);
-        } else
-            tube_push(bk, &t, t.bd.angle, &best, d);
+        Tube t;
+        tube_init(bk, c, &t);
+        const KlyVec3 *d = NULL;
+        KlyVec3 *own = NULL;
+        for (int i = 0; i < BEND_CHAINS && !d; ++i)
+            for (uint32_t k = 0; k < bk->bchain[i].n && !d; ++k)
+                if (bk->bchain[i].c[k] == c) d = bk->bchain[i].d[k];
+        if (!d) {
+            /* the hips and the shoulders' raises: not fitted */
+            TubeShape best = tube_shape_default(&bd);
+            own = kly_alloc(sizeof(KlyVec3) * (t.n ? t.n : 1));
+            tube_push(bk, &t, bd.angle, &best, own);
+            d = own;
+        }
         for (uint32_t k = 0; k < t.n; ++k)
             if (kly_v3_len2(d[k]) >= 1e-12f * S * S) bend_record(bk, ms, bk->bend_v[t.i0 + k], d[k]);
-        kly_free(prev);
-        prev = d, prev_c = (int32_t)c;
+        kly_free(own);
         bend_emit(bk, ms, part_first, c);
     }
-    kly_free(prev);
 }
 
 /* A bend corrective's end: the bound parts on the skin it moved follow
@@ -5310,7 +5645,7 @@ static void refine_run(KlyCharBaker *bk) {
     if (ms.creases.len && !atomic_load(&bk->r_cancel)) crease_begin(bk, &ms, part_first);
     /* the morphs before the live shapes as they are */
     KlyVec(MorphTask) tasks = { 0 };
-    for (uint32_t i = 0; i < bk->o_morph.len; ++i) {
+    for (uint32_t i = 0; i < bk->o_morph.len && i < bk->tail_start; ++i) {
         const KlyCharMorph *m = &bk->o_morph.data[i];
         if (i < bk->morph_target.len && (bk->morph_target.data[i] & PART_TARGET_TAG)) break; /* (made again below) */
         if (m->kind == KLY_CHAR_MORPH_SHAPE) {
@@ -5334,10 +5669,13 @@ static void refine_run(KlyCharBaker *bk) {
     build_morphs(bk, &ms, tasks.data, tasks.len, part_first, out_nv, false);
     kly_vec_free(&tasks);
     if (!atomic_load(&bk->r_cancel)) {
-        if (!bk->lp_valid || bk->lp_w.len != bk->ntt || memcmp(bk->lp_w.data, bk->wl, sizeof(float) * bk->ntt) != 0) live_push_prepare(bk);
-        live_garment_corrective(bk, &ms, part_first, out_nv);
+        bool any_live = false;
+        for (uint32_t t = 0; t < bk->ntt; ++t) any_live = any_live || bk->live[t];
+        if (any_live && (!bk->lp_valid || bk->lp_w.len != bk->ntt || memcmp(bk->lp_w.data, bk->wl, sizeof(float) * bk->ntt) != 0))
+            live_push_prepare(bk);
+        if (any_live) live_garment_corrective(bk, &ms, part_first, out_nv);
         legs_press_morph(bk, &ms, out_nv);
-        joint_bend_morphs(bk, &ms, part_first);
+        joint_bend_morphs(bk, &ms, part_first, false);
         part_param_morphs(bk, &ms, part_first, out_nv);
         morph_fixup(bk, &bk->r_morph, &bk->r_midx, &bk->r_mpos, &bk->r_mnrm, &bk->r_target);
     }
@@ -5466,6 +5804,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     float mv[MACRO_AXES], mf[MACRO_AXES][4];
     char_macro_values(sp, b->has_young && opt.gates.young_ages, mv);
     for (int a = 0; a < MACRO_AXES; ++a) char_macro_factors(a, mv[a], mf[a]);
+    memcpy(bk->mf, mf, sizeof mf);
     for (uint32_t t = 0; t < bk->ntt; ++t) {
         const CharTarget *tg = &b->targets[t];
         bool anatomy = TK_IS_ANATOMY(tg->kind);
@@ -5980,9 +6319,13 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     kly_vec_free(&tasks);
     if (any_live && bk->jobs) kly_job_wait(bk->jobs, &lpc);
     else if (any_live) live_push_prepare(bk);
+    bk->tail_start = bk->o_morph.len;
     if (any_live) live_garment_corrective(bk, &ms, part_first, out_nv);
     legs_press_morph(bk, &ms, out_nv);
-    joint_bend_morphs(bk, &ms, part_first);
+    /* an interactive bake leaves the elbows' and knees' fit to the
+     * refinement too */
+    joint_bend_morphs(bk, &ms, part_first, opt.interactive);
+    if (bk->bend_quick) bk->pending = true;
     part_param_morphs(bk, &ms, part_first, out_nv);
     morph_fixup(bk, &bk->o_morph, &bk->o_midx, &bk->o_mpos, &bk->o_mnrm, &bk->morph_target);
     ms_end(&ms);
@@ -6347,4 +6690,99 @@ void kly_char_bake_apply_morphs(const KlyCharBake *o, const float *weights, KlyV
         for (uint32_t k = 0; k < m->count; ++k)
             out[m->indices[k]] = kly_v3_add(out[m->indices[k]], kly_v3_scale(m->positions[k], w));
     }
+}
+
+/* The importer's bend table (character_internal.h): each corner's body
+ * (presentation, age, muscle and fat at the corner, the rest at their
+ * defaults) baked, then its left limbs' tube correctives fitted sample
+ * by sample (tube_fit_full, then a pass over each choice), chaining its
+ * own correctives as the bake does; the right limbs take the same. The
+ * bodies keep only what the fit reads (the posed body; the skin lists are
+ * the baker's, shared). */
+bool char_bend_fit_table(CharBase *b) {
+    static const float pres[2] = { -1.0f, 1.0f }, age[3] = { 11.0f, 25.0f, 90.0f };
+    static const float muscle[3] = { 0.0f, 0.3f, 1.0f }, fat[3] = { 0.0f, 0.25f, 1.0f };
+    enum { N = 2 * 3 * 3 * 3 };
+    KlyCharBaker *bk = kly_char_baker_create((const KlyCharBase *)b);
+    if (!bk) return false;
+    bk->no_fit = true;
+    KlyCharBakeOptions o;
+    memset(&o, 0, sizeof o);
+    o.gates = kly_char_gates_default();
+    o.gates.young_ages = true;
+    o.no_textures = true;
+    KlyCharBaker *body[N];
+    uint32_t n = 0, nvh = b->nv + b->nh;
+    bool ok = true;
+    for (int g = 0; ok && g < 2; ++g)
+        for (int a = 0; ok && a < 3; ++a)
+            for (int m = 0; ok && m < 3; ++m)
+                for (int w = 0; ok && w < 3; ++w) {
+                    KlyCharacter c;
+                    kly_char_init(&c);
+                    c.shape.presentation = pres[g];
+                    c.shape.age = age[a];
+                    c.shape.muscle = muscle[m];
+                    c.shape.fat = fat[w];
+                    kly_char_baker_update(bk, &c, &o);
+                    kly_char_fini(&c);
+                    ok = bk->baked;
+                    if (!ok) break;
+                    KlyCharBaker *f = kly_calloc(1, sizeof *f);
+                    f->b = b;
+                    memcpy(f->ju, bk->ju, sizeof f->ju);
+                    memcpy(f->jw, bk->jw, sizeof f->jw);
+                    f->scale = bk->scale;
+                    f->posture = bk->posture, f->posture_on = bk->posture_on;
+                    memcpy(f->ppiv, bk->ppiv, sizeof f->ppiv);
+                    memcpy(f->prot, bk->prot, sizeof f->prot);
+                    memcpy(f->bend_start, bk->bend_start, sizeof f->bend_start);
+                    f->bend_v = bk->bend_v, f->bend_w = bk->bend_w, f->leg_side = bk->leg_side;
+                    f->pw = kly_alloc(sizeof(KlyVec3) * nvh);
+                    memcpy(f->pw, bk->pw, sizeof(KlyVec3) * nvh);
+                    body[n++] = f;
+                }
+    float (*table)[4] = ok ? kly_calloc((size_t)n * CHAR_BEND_COUNT, sizeof *table) : NULL;
+    uint8_t (*corner)[4] = ok ? kly_alloc(sizeof *corner * n) : NULL;
+    for (uint32_t k = 0; ok && k < n; ++k) {
+        uint32_t g = k / 27, a = k / 9 % 3, m = k / 3 % 3, w = k % 3;
+        static const uint8_t age_corner[3] = { MACRO_AGE_CHILD, MACRO_AGE_YOUNG, MACRO_AGE_OLD };
+        corner[k][0] = (uint8_t)(g ? MACRO_GENDER_MALE : MACRO_GENDER_FEMALE), corner[k][1] = age_corner[a];
+        corner[k][2] = (uint8_t)m, corner[k][3] = (uint8_t)w;
+    }
+    KlyVec3 *prev[N] = { 0 };
+    TubeFit fit[N];
+    int32_t prev_c = -1;
+    /* the left limbs (the right take the same shapes) */
+    for (uint32_t c = 0; ok && c < CHAR_BEND_SIDE; ++c) {
+        CharBend bd;
+        char_bend(c, &bd);
+        if (bd.kind != CB_TUBE) continue;
+        if (bd.a >= 0) {
+            for (uint32_t k = 0; k < n; ++k) {
+                tube_fit_begin(&fit[k], body[k], c, prev_c, prev[k], true);
+                TubeShape best = tube_fit_search(&fit[k], 1, tube_fit_full(&fit[k]), NULL, 1, false);
+                float *x = table[k * CHAR_BEND_COUNT + c];
+                x[0] = best.td, x[1] = best.crease, x[2] = best.gain, x[3] = best.spread;
+                memcpy(table[k * CHAR_BEND_COUNT + c + CHAR_BEND_SIDE], x, sizeof(float) * 4);
+            }
+        }
+        for (uint32_t k = 0; k < n; ++k) {
+            kly_free(prev[k]);
+            prev[k] = NULL;
+            if (bd.a >= 0) tube_fit_end(&fit[k], true), prev[k] = fit[k].d;
+        }
+        prev_c = (int32_t)c;
+    }
+    for (uint32_t k = 0; k < n; ++k) {
+        kly_free(prev[k]);
+        kly_free(body[k]->pw);
+        kly_free(body[k]);
+    }
+    kly_char_baker_destroy(bk);
+    if (!ok) return false;
+    kly_free(b->bfit);
+    kly_free(b->bfit_corner);
+    b->bfit_n = n, b->bfit_corner = corner, b->bfit = table;
+    return true;
 }

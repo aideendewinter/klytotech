@@ -296,6 +296,7 @@ static void add_locks(const CharBase *b, HairRig *r, const HairSculpt *sc, const
         HairLock lk;
         memset(&lk, 0, sizeof lk);
         lk.shape = sc->hanging.data[k];
+        lk.shape.senses = sculpt_lock_senses(&lk.shape); /* (kept on every body) */
         const SculptLock *L = &lk.shape;
         /* where it leaves the scalp: its first ring below the fall line */
         int exit = 0;
@@ -391,6 +392,7 @@ static void add_tail(const CharBase *b, HairRig *r, uint32_t g, float R0) {
         HairLock lk;
         memset(&lk, 0, sizeof lk);
         lk.shape = shapes[k];
+        lk.shape.senses = sculpt_lock_senses(&lk.shape); /* (kept on every body) */
         const SculptLock *L = &lk.shape;
         for (int i = 0; i < L->n; ++i) {
             lk.gs[i] = gs[k][i];

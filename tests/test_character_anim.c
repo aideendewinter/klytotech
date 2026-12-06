@@ -2036,20 +2036,44 @@ static void arm_torso_regions(const KlyCharBake *b, uint8_t *cls) {
     }
 }
 
+/* The torso skin's winding number about q (its triangles whose vertices
+ * all lie on the torso, cls 2): about 1 inside the torso, 0 outside (the
+ * arm, neck and leg openings make it fractional only near them). */
+static float torso_winding(const KlyCharBake *b, const KlyVec3 *p, const uint8_t *cls, KlyVec3 q) {
+    int32_t skin = kly_char_bake_find_material(b, "skin");
+    double w = 0;
+    for (uint32_t sm = 0; sm < b->submesh_count; ++sm) {
+        if ((int32_t)b->submeshes[sm].material != skin) continue;
+        const uint32_t *ix = b->indices + b->submeshes[sm].first_index;
+        for (uint32_t t = 0; t + 2 < b->submeshes[sm].index_count; t += 3) {
+            if (cls[ix[t]] != 2 || cls[ix[t + 1]] != 2 || cls[ix[t + 2]] != 2) continue;
+            KlyVec3 a = kly_v3_sub(p[ix[t]], q), c = kly_v3_sub(p[ix[t + 1]], q), d = kly_v3_sub(p[ix[t + 2]], q);
+            double la = kly_v3_len(a), lc = kly_v3_len(c), ld = kly_v3_len(d);
+            double num = kly_v3_dot(a, kly_v3_cross(c, d));
+            double den = la * lc * ld + kly_v3_dot(a, c) * ld + kly_v3_dot(c, d) * la + kly_v3_dot(d, a) * lc;
+            w += 2.0 * atan2(num, den);
+        }
+    }
+    return (float)(w / (4.0 * KLY_PI));
+}
+
 /* Deepest point of the arm's skin inside the torso's: each arm vertex
- * against the nearest torso vertex (within 6 cm), signed by its normal. */
-static float arm_penetration(const KlyVec3 *p, const KlyVec3 *n, const uint8_t *cls, uint32_t nv) {
+ * near the torso (within 6 cm of a torso vertex) that the torso's skin
+ * winds round (a real inside test: the old one, signed by the nearest
+ * torso vertex's normal, counted the inner arm under a child's chest's
+ * curve as inside), by its distance to the nearest torso vertex. */
+static float arm_penetration(const KlyCharBake *b, const KlyVec3 *p, const uint8_t *cls, uint32_t nv) {
     float worst = 0;
     for (uint32_t v = 0; v < nv; ++v) {
         if (cls[v] != 1) continue;
         float best = 0.06f * 0.06f;
-        uint32_t bq = UINT32_MAX;
         for (uint32_t q = 0; q < nv; ++q) {
             if (cls[q] != 2) continue;
             float d = kly_v3_len2(kly_v3_sub(p[v], p[q]));
-            if (d < best) best = d, bq = q;
+            if (d < best) best = d;
         }
-        if (bq != UINT32_MAX) worst = fmaxf(worst, -kly_v3_dot(kly_v3_sub(p[v], p[bq]), n[bq]));
+        if (best >= 0.06f * 0.06f) continue;
+        if (fabsf(torso_winding(b, p, cls, p[v])) > 0.5f) worst = fmaxf(worst, sqrtf(best));
     }
     return worst;
 }
@@ -2141,7 +2165,7 @@ KLY_TEST(character_raised_arms_keep_the_shoulder) {
             KlyVec3 c1 = kly_v3_sub(model_pos(mp, jarm), model_pos(mp, jsh));
             float rise = (atan2f(c1.y, sqrtf(c1.x * c1.x + c1.z * c1.z)) - el0) * (180.0f / KLY_PI);
             KlyVec3 d1 = kly_v3_norm(kly_v3_sub(model_pos(mp, jfa), model_pos(mp, jarm)));
-            float pen = arm_penetration(pp, nn, cls, nv);
+            float pen = arm_penetration(b, pp, cls, nv);
             float vr = (float)(body_volume(b, pp, model_pos(mp, jarm)) / v0);
             float sec[2];
             for (int k = 0; k < 2; ++k)

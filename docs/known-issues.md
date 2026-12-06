@@ -19,9 +19,13 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   age and height do) rather than move live shape weights.
 - Deep bends (`joint_bend_morphs` in `char_bake.c`, `char_correct.c`): the
   elbow's and knee's correctives are made at 45, 90, 112.5 and 135
-  degrees, each fitted to the body at bake time (arc length, crease
-  depth, strength and sideways spread chosen for the sections at the
-  sample and halfway from the one before); the hip's and the arm's raise
+  degrees, each fitted to the body (arc length, crease depth, strength
+  and sideways spread chosen for the sections at the sample and halfway
+  from the one before): the importer fits each macro corner's body
+  (BFIT), and a bake refines the best of its corners' shapes and their
+  blend in one pass over each choice and one over the spread and
+  strength together, on the left limbs only (the right take the same;
+  an interactive bake takes the blend until its refinement lands); the hip's and the arm's raise
   correctives at 45, 90 and 135 (the arm forward at 45 and 90, the arm
   back and the thigh out at 45), not fitted. All are blended by hat
   weights. Up to 112.5 degrees the elbow's and knee's sections stay
@@ -38,7 +42,14 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   fitted samples); the test allows 0.75 either side and 0.75 to 1.5
   across there. Real flesh compresses too; a contact solve moving the
   volume along the limb would close the rest. Past the last sample the
-  corrective holds. The fit costs about a second of a debug build's bake.
+  corrective holds. The shapes are discrete choices over a flat optimum:
+  many give nearly the same sections, so neighbouring corners pick very
+  different ones and a blend of them is no fit on its own (measured:
+  sections 0.06 from the body's own fit at the median, 0.7 at worst),
+  hence the refinement in each bake. A smooth parametrisation (the reach,
+  strength and spread continuous, solved by least squares on the
+  sections' errors) would vary smoothly with the body; then the corners'
+  blend could be used as is and the bake would not fit at all.
 - The armpit (`axilla_morph` in `char_bake.c`, `CHAR_BEND_AXILLA`): the
   hollow under a raised arm is one corrective made with the arm raised to
   the side and driven by the arm's elevation, its folds rounded cords at

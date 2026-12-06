@@ -19,11 +19,11 @@
 #define TAG(a, b, c, d) ((uint32_t)(a) | (uint32_t)(b) << 8 | (uint32_t)(c) << 16 | (uint32_t)(d) << 24)
 
 /* Chunks in file order. */
-enum { C_TOPO, C_UV, C_SKEL, C_SKIN, C_COR, C_RING, C_TGTS, C_FIELD, C_SYSM, C_STEX, C_COUNT };
+enum { C_TOPO, C_UV, C_SKEL, C_SKIN, C_COR, C_RING, C_TGTS, C_FIELD, C_SYSM, C_STEX, C_BFIT, C_COUNT };
 static const uint32_t g_tags[C_COUNT] = {
     TAG('T', 'O', 'P', 'O'), TAG('U', 'V', ' ', ' '), TAG('S', 'K', 'E', 'L'), TAG('S', 'K', 'I', 'N'),
     TAG('C', 'O', 'R', ' '), TAG('R', 'I', 'N', 'G'), TAG('T', 'G', 'T', 'S'), TAG('F', 'I', 'L', 'D'),
-    TAG('S', 'Y', 'S', 'M'), TAG('S', 'T', 'E', 'X'),
+    TAG('S', 'Y', 'S', 'M'), TAG('S', 'T', 'E', 'X'), TAG('B', 'F', 'I', 'T'),
 };
 
 #define MAX_VERTS 4000000u
@@ -315,7 +315,32 @@ static void put_sysm(KlyBinWriter *w, const CharBase *b) {
     chunk_end(w, at);
 }
 
-static bool write_core(const CharBase *b, KlyBinWriter *w) {
+#define BFIT_MAX_CORNERS 256u
+
+/* The limb bend correctives' fitted shapes, if the base has them: u32
+ * corners, u32 bends (CHAR_BEND_COUNT), then per corner its four macro
+ * corner indices (u8) and per bend four f32. */
+static void put_bfit(KlyBinWriter *w, const CharBase *b) {
+    if (!b->bfit_n) return;
+    uint32_t at = chunk_begin(w, C_BFIT);
+    kly_bin_u32(w, b->bfit_n);
+    kly_bin_u32(w, CHAR_BEND_COUNT);
+    for (uint32_t k = 0; k < b->bfit_n; ++k) {
+        for (int a = 0; a < 4; ++a) kly_bin_u8(w, b->bfit_corner[k][a]);
+        for (uint32_t c = 0; c < CHAR_BEND_COUNT; ++c)
+            for (int i = 0; i < 4; ++i) kly_bin_f32(w, b->bfit[k * CHAR_BEND_COUNT + c][i]);
+    }
+    chunk_end(w, at);
+}
+
+/* The core's hash (what wear and parts files are made against): its
+ * bytes before the BFIT chunk (the last; the bend table, which neither
+ * binds to, changes with the bake's fitting, not with the mesh). */
+static uint64_t core_hash(const uint8_t *data, size_t size, size_t hashed) {
+    return kly_hash_bytes(data, hashed < size ? hashed : size, HASH_SEED);
+}
+
+static bool write_core(const CharBase *b, KlyBinWriter *w, size_t *hashed) {
     uint32_t nvh = b->nv + b->nh;
     kly_bin_u32(w, CHAR_KCB2_MAGIC);
     kly_bin_u32(w, KLY_CHAR_BASE_VERSION);
@@ -373,6 +398,8 @@ static bool write_core(const CharBase *b, KlyBinWriter *w) {
     if (!put_targets(w, b, 0, b->nt)) return false;
     put_sysm(w, b);
     put_stex(w, b);
+    *hashed = w->bytes.len;
+    put_bfit(w, b);
     return true;
 }
 
@@ -384,11 +411,12 @@ static void take(KlyCharBytes *out, KlyBinWriter *w) {
 bool char_base2_save(const CharBase *b, KlyCharBytes *core, KlyCharBytes *anatomy, KlyCharBytes *young) {
     if (!b || b->nt + b->nt_anatomy + b->nt_young > MAX_TARGETS) return false;
     KlyBinWriter w = { 0 };
-    if (!write_core(b, &w)) {
+    size_t hashed = 0;
+    if (!write_core(b, &w, &hashed)) {
         kly_bin_free(&w);
         return false;
     }
-    uint64_t hash = kly_hash_bytes(w.bytes.data, w.bytes.len, HASH_SEED);
+    uint64_t hash = core_hash(w.bytes.data, w.bytes.len, hashed);
     if (core) take(core, &w);
     else kly_bin_free(&w);
     for (int f = 0; f < 2; ++f) {
@@ -820,8 +848,41 @@ static bool read_stex(CharBase *b, Span s) {
     return !r.failed && kly_bin_remaining(&r) == 0;
 }
 
+/* A BFIT chunk: one for another bend table (its bend count not ours) is
+ * left unread (the bakes fit their own). */
+static bool read_bfit(CharBase *b, Span s) {
+    static const int axis[4] = { MACRO_GENDER, MACRO_AGE, MACRO_MUSCLE, MACRO_WEIGHT };
+    KlyBinReader r = kly_bin_reader(s.p, s.size);
+    uint32_t n = kly_bin_read_u32(&r), nb = kly_bin_read_u32(&r);
+    if (r.failed || n == 0 || n > BFIT_MAX_CORNERS) return false;
+    if (nb != CHAR_BEND_COUNT) return true;
+    if (kly_bin_remaining(&r) != (size_t)n * (4 + 16 * CHAR_BEND_COUNT)) return false;
+    uint8_t (*corner)[4] = kly_alloc(sizeof *corner * n);
+    float (*f)[4] = kly_alloc(sizeof *f * n * CHAR_BEND_COUNT);
+    bool ok = true;
+    for (uint32_t k = 0; ok && k < n; ++k) {
+        for (int a = 0; a < 4; ++a) {
+            corner[k][a] = kly_bin_read_u8(&r);
+            ok = ok && corner[k][a] < char_macro_corner_count(axis[a]);
+        }
+        for (uint32_t c = 0; ok && c < CHAR_BEND_COUNT; ++c)
+            for (int i = 0; i < 4; ++i) {
+                float x = kly_bin_read_f32(&r);
+                f[k * CHAR_BEND_COUNT + c][i] = x;
+                ok = ok && fin(x, 1e6f) && x >= 0;
+            }
+    }
+    if (!ok || r.failed) {
+        kly_free(corner);
+        kly_free(f);
+        return false;
+    }
+    b->bfit_n = n, b->bfit_corner = corner, b->bfit = f;
+    return true;
+}
+
 /* Derived data of a loaded KCB2 base. */
-static void finish(CharBase *b, const void *data, size_t size) {
+static void finish(CharBase *b, const void *data, size_t size, size_t hashed) {
     b->vf_start = kly_calloc(b->nv + 1, sizeof(uint32_t));
     for (uint32_t f = 0; f < b->nf; ++f)
         for (int k = 0; k < 4; ++k) b->vf_start[b->quads[4 * f + k] + 1]++;
@@ -843,7 +904,7 @@ static void finish(CharBase *b, const void *data, size_t size) {
             fixed = (b->ftag[b->vf_list[i]].flags & FL_ANALYTIC) != 0;
         b->vfixed[v] = fixed;
     }
-    b->hash = kly_hash_bytes(data, size, HASH_SEED);
+    b->hash = core_hash(data, size, hashed);
     base_finish(b);
 }
 
@@ -868,6 +929,7 @@ CharBase *char_base2_load(const void *data, size_t size) {
     ok = ok && (!c[C_RING].present || read_rings(b, c[C_RING]));
     ok = ok && (!c[C_SYSM].present || read_sysm(b, c[C_SYSM]));
     ok = ok && (!c[C_STEX].present || read_stex(b, c[C_STEX]));
+    ok = ok && (!c[C_BFIT].present || read_bfit(b, c[C_BFIT]));
     /* FIELD: not written (the field is built from the body on load) */
     ok = ok && read_targets(b, c[C_TGTS], CORE_KINDS, 0, &added);
     if (!ok) {
@@ -876,7 +938,8 @@ CharBase *char_base2_load(const void *data, size_t size) {
         return NULL;
     }
     b->nt = added;
-    finish(b, data, size);
+    /* (the hash stops at the BFIT chunk: its tag and size before it) */
+    finish(b, data, size, c[C_BFIT].present ? (size_t)(c[C_BFIT].p - (const uint8_t *)data) - 8 : size);
     return b;
 }
 

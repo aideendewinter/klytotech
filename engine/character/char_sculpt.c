@@ -50,8 +50,9 @@ static void lock_section(float *c, float *s) {
     }
 }
 
-void sculpt_lock_frames(const SculptLock *l, KlyVec3 *T_out, KlyVec3 *X, KlyVec3 *Y) {
+static uint32_t lock_frames(const SculptLock *l, KlyVec3 *T_out, KlyVec3 *X, KlyVec3 *Y) {
     const int n = l->n;
+    uint32_t senses = SCULPT_SENSES_SET;
     KlyVec3 prev_side = kly_v3(0, 0, 0), Tn = kly_v3(0, -1, 0);
     for (int i = 0; i < n; ++i) {
         KlyVec3 T = kly_v3_sub(l->P[i + 1 < n ? i + 1 : i], l->P[i ? i - 1 : 0]);
@@ -61,13 +62,25 @@ void sculpt_lock_frames(const SculptLock *l, KlyVec3 *T_out, KlyVec3 *X, KlyVec3
         KlyVec3 up = kly_v3_sub(l->U[i], kly_v3_scale(T, kly_v3_dot(l->U[i], T)));
         up = kly_v3_len2(up) > 1e-12f ? kly_v3_norm(up) : cm_perp(T);
         KlyVec3 side = kly_v3_norm(kly_v3_cross(up, T));
-        if (i && kly_v3_dot(side, prev_side) < 0) side = kly_v3_neg(side), up = kly_v3_neg(up);
+        /* (by the template's senses where it has them: near a quarter
+         * turn between rings the rule's choice would flip with the
+         * slightest move) */
+        bool rev = l->senses & SCULPT_SENSES_SET ? (l->senses >> i) & 1u : i && kly_v3_dot(side, prev_side) < 0;
+        if (rev) side = kly_v3_neg(side), up = kly_v3_neg(up), senses |= 1u << i;
         prev_side = side;
         float t = n > 1 ? (float)i / (float)(n - 1) : 0.0f;
         float tw = l->twist * t, ct = cm_cos(tw), st = cm_sin(tw);
         X[i] = kly_v3_add(kly_v3_scale(side, ct), kly_v3_scale(up, st));
         Y[i] = kly_v3_sub(kly_v3_scale(up, ct), kly_v3_scale(side, st));
     }
+    return senses;
+}
+
+void sculpt_lock_frames(const SculptLock *l, KlyVec3 *T, KlyVec3 *X, KlyVec3 *Y) { lock_frames(l, T, X, Y); }
+
+uint32_t sculpt_lock_senses(const SculptLock *l) {
+    KlyVec3 X[SCULPT_PTS], Y[SCULPT_PTS];
+    return lock_frames(l, NULL, X, Y);
 }
 
 uint32_t sculpt_lock_rings(const SculptLock *l, int first, int last, HfRing *out) {
