@@ -94,7 +94,32 @@ Same header as KCA2, then a `TGTS` chunk with the baby-age macro corners. It is 
 
 ## Parts: `parts/<id>.kpb` ("KCP1")
 
-Compiled from `assets/character/parts/<id>/part.kpart` (KDL) and its glTF.
+Compiled from `assets/character/parts/<id>/part.kpart` (KDL) and its glTF binary by `klyto-charbase --parts` (`engine/character/build/part_compile.c`). The sources are committed; `tools/blender/parts` writes them with Blender from the base's guide (`klyto-charbase --base DIR --emit-part-guide FILE`), and `zig build charbase` never runs Blender.
+
+### The source: `part.kpart` and its glb
+
+```kdl
+kpart 1
+part "goat_legs" label="Goat legs" kind="replace" mirror=#true   // kind: replace or addon; material=#true: its own colour
+mesh "goat_legs.glb"            // beside part.kpart
+anchor 6102 6237 6460           // optional, up to 16: body vertex triples to bind to instead of the body's faces
+bind "kept"                     // optional: bind only to faces the part keeps (default "any")
+ring "knee_l"                   // a replace part's rings (at most 8)
+conflict "shoes02"              // part and wear ids it can't be worn with
+param "point" min=0.0 max=1.0 default=0.5
+joints "LeftUpLeg" "LeftLeg" "LeftFoot" "LeftToeBase"   // what JOINTS_0 indexes: standard joints and the part's bones
+bone "Tail1" parent="Hips" chain=0                     // parent: a standard joint or an earlier bone
+override "LeftFoot"                                    // a standard joint the part moves
+```
+
+The id is the directory's name. The glb holds the mesh `part`: one indexed triangle primitive with `POSITION` (template metres, +Y up, +Z front, the body's left at +X), optionally `TEXCOORD_0`, `JOINTS_0` with `WEIGHTS_0` (any four weights, normalised), and one morph target per parameter that moves the part, named in the mesh's `extras.targetNames` (its deltas at parameter value 1). With bones or overrides it also holds the mesh `bones`: a points primitive with each bone's head and tail, then each override's, in the `.kpart`'s order.
+
+The compiler:
+
+- makes a vertex the seam alias of the ring vertex it equals exactly. Every loop vertex of the rings must be matched once, and each loop edge must be run by exactly one triangle, the same way as the far face it replaces. Every other edge is shared by two triangles, wound opposite ways, so the part is closed. A source whose seam has drifted from a changed base, by less than 0.5 mm, is still aliased, with a warning to regenerate it.
+- binds every other vertex, and the bones' and overrides' ends, to the nearest anchor triangle, else to the nearest body face (not the mouth's or the eye sockets'). These are `BIND_TRIANGLE` bindings: the closest point's `u`, `v`, plus the offset in the triangle's frame. An anchor is one large triangle, so the part bound to it moves as one piece and keeps its shape on every body. The parameters' deltas turn into the same frames, and they may not move a seam vertex.
+- takes UVs from `TEXCOORD_0`. Without them, a bound vertex takes the body's UV at its nearest face, and a seam vertex the UV of a face the part keeps, so the skin texture runs on across the seam.
+- writes the file and reads it back. The same sources and base give the same bytes.
 
 Header: `u32 magic "KCP1"`, `u32 version` (`KLY_CHAR_BASE_VERSION`), `u64 core hash`, then the `u8` id length and the id (`a-z`, `0-9`, `_`, under `KLY_CHAR_PART_ID_MAX` bytes).
 
@@ -110,11 +135,12 @@ The runtime's library (`char_library.c`) reads only the header and `META`; `kly_
 | `JOVR` | Optional. Joint overrides: `u32 n`; per override the `u16 J_*` index and its new head and tail as bindings. |
 | `TGTS` | Optional. The parameters' targets: `u8 count`; per target `u8` parameter index, `u32 n`, then `n` times `u32` part vertex (ascending, none a seam alias) and `f32×3` delta at parameter value 1, in the vertex's binding frame. |
 
-A binding is `u32 a, b, c` (body vertices), `f32 u, v` (the weights of `b` and `c`; `a` has `1 - u - v`), then `f32×3` offset along the triangle's normal, its first edge (`a` to `b`) and their cross product, in template metres. The triangle may be one the part removes. Chunks come in the order above; unknown chunks are skipped.
+A binding is `u32 a, b, c` (body vertices), `f32 u, v` (the weights of `b` and `c`; `a` has `1 - u - v`), then `f32×3` offset along the triangle's normal, its first edge (`a` to `b`) and their cross product, in template metres. The triangle may be one the part removes, or any three body vertices (an anchor). Chunks come in the order above; unknown chunks are skipped.
 
 In the bake:
 
 - A replace part removes its rings' far faces. A seam alias is drawn as the body's own vertex, so the seam is the body's edge and watertight.
+- A side where a limb difference cuts the ring or anything past it isn't drawn: the limb stays as chosen, and that side removes no faces, moves no joints and adds no bones.
 - Bound vertices follow every macro, slider, expression and live shape their triangle does.
 - With live morphs, each parameter with a target is a shape morph named `part.<id>.<parameter>`, its weight the parameter. Otherwise the parameters are baked into the bindings.
 - The part's bones come after the hair rig's. Each chain is a strand, which the secondary motion simulates and saves like a hair strand.
