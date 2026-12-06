@@ -987,7 +987,12 @@ KLY_TEST(character_resting_gaze_lowers_the_eyes) {
     const CharPart *a = &level.data[0], *c = &low.data[0];
     KLY_REQUIRE(a->p.len == c->p.len && a->p.len > 0);
     KlyVec3 e = bd->joint[J_EYE_L];
-    KlyVec3 pole_a = kly_v3_sub(a->p.data[0], e), pole_c = kly_v3_sub(c->p.data[0], e); /* the left eye's front pole */
+    /* the left eye's front pole: its vertex farthest forward when level
+     * (the MakeHuman eyes' vertex order puts it anywhere) */
+    uint32_t front = 0;
+    for (uint32_t v = 1; v < a->p.len; ++v)
+        if (a->p.data[v].x >= 0 && (a->p.data[front].x < 0 || a->p.data[v].z > a->p.data[front].z)) front = v;
+    KlyVec3 pole_a = kly_v3_sub(a->p.data[front], e), pole_c = kly_v3_sub(c->p.data[front], e);
     float down = cm_atan2(-pole_c.y, pole_c.z) - cm_atan2(-pole_a.y, pole_a.z);
     KLY_EXPECT(fabsf(down - CHAR_GAZE_DOWN) < 1e-3f);
     KLY_EXPECT(fabsf(pole_c.x - pole_a.x) < 1e-6f);
