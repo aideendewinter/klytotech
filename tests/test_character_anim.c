@@ -1609,7 +1609,14 @@ static void run_hair_posed(const KlyCharBake *b, const KlySkeleton *s, const Bon
         memcpy(mm, rest, sizeof(KlyMat4) * nb);
         kly_char_secondary_step(sec, mm, nb, world, 1.0f / 60.0f);
         KlyVec3 sim = kly_mat4_mul_point(mm[tip], kly_v3(0, 0, 0)), rigid = kly_mat4_mul_point(rest[tip], kly_v3(0, 0, 0));
-        if (t == 29) *lag = rigid.x - sim.x; /* model space: moving +X, the hair trails towards -X */
+        /* model space: moving +X, the hair trails towards -X; the strand
+         * trailing most (a short guide pointing along the run, a knot on
+         * the side of the head, can't trail along it: it swings across) */
+        if (t == 29)
+            for (uint32_t ss = 0; ss < b->strand_count; ++ss) {
+                uint32_t tj = b->strands[ss].first_joint + b->strands[ss].joint_count - 1;
+                *lag = fmaxf(*lag, kly_mat4_mul_point(rest[tj], kly_v3(0, 0, 0)).x - kly_mat4_mul_point(mm[tj], kly_v3(0, 0, 0)).x);
+            }
         if (t == 359) *settle = kly_v3_dist(sim, rigid);
         for (uint32_t k = 1; k < st->joint_count; ++k) {
             uint32_t j = st->first_joint + k;
