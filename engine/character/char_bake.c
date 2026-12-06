@@ -470,6 +470,7 @@ typedef struct MorphCache {
     KlyVec(KlyVec3) c_pos, c_nrm;
     uint64_t c_bind;
     uint32_t c_scale, c_gen;
+    uint64_t c_jaw; /* a jaw expression's: morph_jaw_key */
     bool c_valid;
     /* a face live shape's (face_t) last morph before its crease
      * corrections (f_idx with f_pos, f_nrm: the output vertices marked and
@@ -1460,6 +1461,7 @@ typedef struct MorphScratch {
     CreaseCarry *rec;
     const CreaseCarry *use;
     MorphSink *sink; /* the sink om and the others are (a cache hit is left in the cache) */
+    uint64_t jaw_key; /* the task's morph_jaw_key */
 } MorphScratch;
 
 /* The welded vertices (body or helpers) a binding reads, each once, in
@@ -4565,9 +4567,31 @@ typedef struct MorphTask {
  * face sliders (which move some faces) remake only what they touched; the
  * bytes are a fresh bake's either way. The jaw's shapes read the mouth's
  * parts and the live shapes the whole body: they are always made. */
-static bool morph_cacheable(const MorphTask *tk) {
-    return tk->kind != KLY_CHAR_MORPH_SHAPE && tk->expr != EXPR_JAW_OPEN && tk->expr != EXPR_JAW_FORWARD && tk->expr != EXPR_JAW_LEFT &&
-           tk->expr != EXPR_JAW_RIGHT && tk->expr != EXPR_TONGUE_OUT;
+static bool morph_cacheable(const MorphTask *tk) { return tk->kind != KLY_CHAR_MORPH_SHAPE; }
+static bool is_jaw_expr(int expr) {
+    return expr == EXPR_JAW_OPEN || expr == EXPR_JAW_FORWARD || expr == EXPR_JAW_LEFT || expr == EXPR_JAW_RIGHT || expr == EXPR_TONGUE_OUT;
+}
+/* What a jaw expression reads besides the body (whose moved vertices,
+ * bindings and scale the cache checks as for every target): the jaw's
+ * and tongue's parts (their place in the output, positions and normals),
+ * the jaw joint, the mouth landmark and the fitted motion's offset as the
+ * posture turns it (morph_finish). 0 for other targets. */
+static uint64_t morph_jaw_key(const KlyCharBaker *bk, const MorphTask *tk, const CharTarget *t, const uint32_t *part_first) {
+    if (!is_jaw_expr(tk->expr)) return 0;
+    uint64_t h = kly_hash_u64(0x6a6177u);
+    h = hash_bytes(h, &bk->scale, sizeof bk->scale);
+    h = hash_bytes(h, &bk->jw[J_JAW], sizeof(KlyVec3));
+    h = hash_bytes(h, &bk->lw[L_MOUTH], sizeof(KlyVec3));
+    KlyVec3 jt = bk->posture_on ? posture_dir(bk, 4, t->jaw_t) : t->jaw_t;
+    h = hash_bytes(h, &jt, sizeof jt);
+    for (uint32_t pi = 0; pi < bk->parts.len; ++pi) {
+        const CharPart *p = &bk->parts.data[pi];
+        if (p->kind != PART_JAW && p->kind != PART_TONGUE) continue;
+        h = kly_hash_combine(kly_hash_combine(kly_hash_combine(h, pi), part_first[pi]), ((uint64_t)p->kind << 32) | p->p.len);
+        h = hash_bytes(h, p->p.data, sizeof(KlyVec3) * p->p.len);
+        h = hash_bytes(h, p->n.data, sizeof(KlyVec3) * p->n.len);
+    }
+    return h | 1u;
 }
 
 static uint32_t f32_bits(float f) {
@@ -4578,7 +4602,9 @@ static uint32_t f32_bits(float f) {
 
 static bool morph_cache_take(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *tg, const MorphTask *tk) {
     MorphCache *mc = &bk->mcache[ms->tindex];
-    if (!mc->c_valid || bk->mn_all || mc->c_scale != f32_bits(bk->scale) || mc->c_bind != ms->bind_key || mc->c_gen != bk->bind_gen) return false;
+    if (!mc->c_valid || bk->mn_all || mc->c_scale != f32_bits(bk->scale) || mc->c_bind != ms->bind_key || mc->c_gen != bk->bind_gen ||
+        mc->c_jaw != ms->jaw_key)
+        return false;
     for (uint32_t i = 0; i < mc->c_reads.len; ++i)
         if (bk->mn_moved[mc->c_reads.data[i]]) return false;
     uint32_t first = ms->oidx->len, n = mc->c_idx.len;
@@ -4623,7 +4649,7 @@ static void morph_cache_keep(KlyCharBaker *bk, MorphScratch *ms, const CharTarge
         for (uint32_t i = 0; i < mc->ring2.len; ++i) kly_vec_push(&mc->c_reads, mc->ring2.data[i]);
     for (uint32_t i = 0; i < n; ++i) {
         uint32_t o = mc->c_idx.data[i], pi = ms->part_of[o];
-        if (pi == UINT32_MAX) continue;
+        if (pi == UINT32_MAX || o - part_first[pi] >= bk->parts.data[pi].bind.len) continue; /* (the jaw's parts: the jaw key) */
         const CharBind *bd = &bk->parts.data[pi].bind.data[o - part_first[pi]];
         uint32_t vs[9], nr = bind_reads(bd, &bk->parts.data[pi].mscale, vs);
         for (uint32_t k = 0; k < nr; ++k) kly_vec_push(&mc->c_reads, vs[k]);
@@ -4631,6 +4657,7 @@ static void morph_cache_keep(KlyCharBaker *bk, MorphScratch *ms, const CharTarge
     mc->c_scale = f32_bits(bk->scale);
     mc->c_bind = ms->bind_key;
     mc->c_gen = bk->bind_gen;
+    mc->c_jaw = ms->jaw_key;
     mc->c_valid = true;
 }
 
@@ -4638,7 +4665,30 @@ static void morph_task_run(KlyCharBaker *bk, MorphScratch *ms, const MorphTask *
     const CharTarget *tg = &bk->b->targets[tk->t];
     ms->tindex = (int32_t)tk->t;
     bool cache = morph_cacheable(tk);
-    if (!cache || !morph_cache_take(bk, ms, tg, tk)) {
+    ms->jaw_key = cache ? morph_jaw_key(bk, tk, tg, part_first) : 0;
+    bool took = cache && morph_cache_take(bk, ms, tg, tk);
+#ifndef NDEBUG
+    /* (a jaw expression taken is what making it gives) */
+    if (took && ms->jaw_key) {
+        const MorphCache *mc = &bk->mcache[ms->tindex];
+        MorphVec *om = ms->om;
+        U32Vec *oidx = ms->oidx;
+        V3Vec *opos = ms->opos, *onrm = ms->onrm;
+        MorphSink *sink = ms->sink;
+        MorphVec tm = { 0 };
+        U32Vec ti = { 0 };
+        V3Vec tp = { 0 }, tn = { 0 };
+        ms->om = &tm, ms->oidx = &ti, ms->opos = &tp, ms->onrm = &tn, ms->sink = NULL;
+        build_morph(bk, ms, tg, tk->expr, bk->b->nr, part_first, out_nv, tk->kind, tk->weight);
+        KLY_ASSERT(ti.len == mc->c_idx.len);
+        KLY_ASSERT(memcmp(ti.data, mc->c_idx.data, sizeof(uint32_t) * ti.len) == 0);
+        KLY_ASSERT(memcmp(tp.data, mc->c_pos.data, sizeof(KlyVec3) * ti.len) == 0);
+        KLY_ASSERT(memcmp(tn.data, mc->c_nrm.data, sizeof(KlyVec3) * ti.len) == 0);
+        kly_vec_free(&tm), kly_vec_free(&ti), kly_vec_free(&tp), kly_vec_free(&tn);
+        ms->om = om, ms->oidx = oidx, ms->opos = opos, ms->onrm = onrm, ms->sink = sink;
+    }
+#endif
+    if (!took) {
         build_morph(bk, ms, tg, tk->expr, bk->b->nr, part_first, out_nv, tk->kind, tk->weight);
         /* (kept while the stature holds: a drag that changes it, leg
          * length, remakes every target each time anyway) */
