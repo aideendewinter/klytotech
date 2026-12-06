@@ -315,7 +315,7 @@ Sliders:
 | Body | Presentation (Feminine / Masculine), Height (Short / Tall, 1.40-2.10 m), Age (Younger / Older), Frame width, Muscle (Soft / Muscular), Body fat (Lean / Heavy), Posture (Slouched / Upright) |
 | Proportions | Shoulder width, Ribcage width, Waist width, Hip width, Torso length, Leg length, Arm length, Neck length, Neck thickness, Head size, Hand size, Foot size |
 | Fat distribution | Abdomen, Hips and seat, Thighs, Upper arms, Face fullness |
-| Face | Face width, Face length |
+| Face | Face width, Face length, Mid-face projection (Flat / Forward), Face breadth (Narrow / Broad), Feature width (Fine / Wide) |
 | Eyes | Eye size, Eye spacing, Eye height, Eye tilt, Upper eyelid (Smooth / Creased), Resting gaze (Level / Lowered) |
 | Brows | Brow height, Brow ridge |
 | Nose | Nose width, Nose length, Nose bridge, Nose tip |
@@ -329,6 +329,12 @@ Sliders:
 | Skin features | Freckles, Vitiligo, Birthmarks, Scars, Blush, Stretch marks |
 | Body hair | Arms, Legs, Chest, Abdomen, Back, Face (None / Dense) |
 | Hair | Length, Volume, Coil definition, Clump size, Shrinkage, Hair darkness, Hair warmth (Ash / Red), Gray, Eyebrows |
+
+The last three Face sliders reshape the whole head together.
+**Mid-face projection** brings the nose, lips and chin forward or sets
+them back against the forehead and cheeks. **Face breadth** widens the
+cheeks and jaw and makes the head shorter from front to back.
+**Feature width** widens the nose wings and fills the lips.
 
 Choices, checkboxes and colours:
 

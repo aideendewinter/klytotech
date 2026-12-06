@@ -4,7 +4,8 @@
  * corrupt input; on the MakeHuman packages (KLY_TEST_MH and friends, set
  * by `zig build test` from --mh= etc.) the compiled base itself: mirror
  * symmetry, skin weights, joints within their cubes, the arm repose,
- * landmarks, targets, the size budget and byte-identical rebuilds. The
+ * landmarks, targets, the face variation sliders, the size budget and
+ * byte-identical rebuilds. The
  * cases that need the packages pass without checking when they are
  * absent (tools/sanitize.sh, executables run by hand). */
 #include "kly_test.h"
@@ -1011,6 +1012,173 @@ KLY_TEST_SLOW(charbase_mh_deterministic) {
             kly_test_fail(__FILE__, __LINE__, "%s differs from this process's build", kly_char_base_file_names[i]);
         kly_free(data);
     }
+}
+
+/* ---- the face variation sliders (face_pca.c) ---- */
+
+/* Target t's deltas densely over the body and helper vertices. */
+static KlyVec3 *dense_target(const CharBase *b, const CharTarget *t) {
+    KlyVec3 *d = kly_calloc((size_t)b->nv + b->nh + 1, sizeof(KlyVec3));
+    for (uint32_t i = 0; i < t->count; ++i) d[b->t_idx.data[t->first + i]] = b->t_d.data[t->first + i];
+    return d;
+}
+
+static const CharTarget *find_shape(const CharBase *b, int sp, int side) {
+    for (uint32_t i = 0; i < b->nt; ++i)
+        if (b->targets[i].kind == TK_SHAPE && b->targets[i].param == sp && b->targets[i].side == side) return &b->targets[i];
+    return NULL;
+}
+
+typedef struct EdgeQuad {
+    uint64_t edge;
+    uint32_t face;
+} EdgeQuad;
+
+static int cmp_edge_quad(const void *a, const void *b) {
+    const EdgeQuad *x = a, *y = b;
+    if (x->edge != y->edge) return x->edge < y->edge ? -1 : 1;
+    return x->face < y->face ? -1 : x->face > y->face;
+}
+
+/* Adjacent quads wholly in the head (above 6 cm under the chin): pairs of
+ * face indices sharing an edge. */
+static U32Vec head_quad_pairs(const CharBase *b) {
+    KlyVec(EdgeQuad) e = { 0 };
+    float low = b->l0[L_CHIN].y - 0.06f;
+    for (uint32_t f = 0; f < b->nf; ++f) {
+        const uint32_t *q = &b->quads[4 * (size_t)f];
+        bool in = true;
+        for (int c = 0; c < 4; ++c) in = in && b->v0[q[c]].y > low;
+        if (!in) continue;
+        for (int c = 0; c < 4; ++c) {
+            uint32_t u = q[c], v = q[(c + 1) & 3];
+            if (u == v) continue;
+            EdgeQuad x = { ((uint64_t)(u < v ? u : v) << 32) | (u < v ? v : u), f };
+            kly_vec_push(&e, x);
+        }
+    }
+    if (e.len) qsort(e.data, e.len, sizeof(EdgeQuad), cmp_edge_quad);
+    U32Vec pairs = { 0 };
+    for (uint32_t i = 0; i < e.len;) {
+        uint32_t j = i;
+        while (j < e.len && e.data[j].edge == e.data[i].edge) ++j;
+        if (j - i == 2) {
+            kly_vec_push(&pairs, e.data[i].face);
+            kly_vec_push(&pairs, e.data[i + 1].face);
+        }
+        i = j;
+    }
+    kly_vec_free(&e);
+    return pairs;
+}
+
+/* Quad f's unit normal at v0 + d (d may be NULL): Newell's sum. */
+static void quad_normal(const CharBase *b, uint32_t f, const KlyVec3 *d, double n[3]) {
+    const uint32_t *q = &b->quads[4 * (size_t)f];
+    n[0] = n[1] = n[2] = 0;
+    for (int c = 0; c < 4; ++c) {
+        uint32_t u = q[c], v = q[(c + 1) & 3];
+        double pu[3] = { b->v0[u].x, b->v0[u].y, b->v0[u].z }, pv[3] = { b->v0[v].x, b->v0[v].y, b->v0[v].z };
+        if (d) pu[0] += d[u].x, pu[1] += d[u].y, pu[2] += d[u].z, pv[0] += d[v].x, pv[1] += d[v].y, pv[2] += d[v].z;
+        n[0] += (pu[1] - pv[1]) * (pu[2] + pv[2]);
+        n[1] += (pu[2] - pv[2]) * (pu[0] + pv[0]);
+        n[2] += (pu[0] - pv[0]) * (pu[1] + pv[1]);
+    }
+    double l = sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (l > 0) n[0] /= l, n[1] /= l, n[2] /= l;
+}
+
+/* The largest change of adjacent head quads' normals' dot product under d. */
+static double head_bend(const CharBase *b, const U32Vec *pairs, const KlyVec3 *d) {
+    double worst = 0;
+    for (uint32_t i = 0; i + 1 < pairs->len; i += 2) {
+        double a0[3], b0[3], a1[3], b1[3];
+        quad_normal(b, pairs->data[i], NULL, a0);
+        quad_normal(b, pairs->data[i + 1], NULL, b0);
+        quad_normal(b, pairs->data[i], d, a1);
+        quad_normal(b, pairs->data[i + 1], d, b1);
+        double c = fabs((a1[0] * b1[0] + a1[1] * b1[1] + a1[2] * b1[2]) - (a0[0] * b0[0] + a0[1] * b0[1] + a0[2] * b0[2]));
+        if (c > worst) worst = c;
+    }
+    return worst;
+}
+
+static int cmp_dbl(const void *a, const void *b) {
+    double x = *(const double *)a, y = *(const double *)b;
+    return x < y ? -1 : x > y;
+}
+
+/* The three face variation sliders: both ends present, opposite, mirror
+ * symmetric, no more bending than the nose sliders' ends do (their lower
+ * median), and +1 moves each one's geometric reference the named way
+ * (midface_projection the subnasale forward, face_breadth the cheek and
+ * jaw out, feature_width the nose wing out). */
+KLY_TEST(charbase_mh_face_variation) {
+    NEED_MH(s);
+    const CharBase *b = s->build.base;
+    KLY_EXPECT(mh_face_pc_count() == 3);
+    KLY_EXPECT(mh_face_pc_param(0) == SP_midface_projection && mh_face_pc_param(1) == SP_face_breadth &&
+               mh_face_pc_param(2) == SP_feature_width);
+    U32Vec pairs = head_quad_pairs(b);
+    KLY_EXPECT(pairs.len > 1000);
+    /* the nose slider ends' bend */
+    static const int nose[] = { SP_nose_width, SP_nose_length, SP_nose_bridge, SP_nose_tip };
+    double nb[8];
+    int nn = 0;
+    for (int k = 0; k < 4; ++k)
+        for (int side = 1; side >= -1; side -= 2) {
+            const CharTarget *t = find_shape(b, nose[k], side);
+            KLY_EXPECT(t != NULL);
+            if (!t) continue;
+            KlyVec3 *d = dense_target(b, t);
+            nb[nn++] = head_bend(b, &pairs, d);
+            kly_free(d);
+        }
+    KLY_REQUIRE(nn == 8);
+    qsort(nb, (size_t)nn, sizeof(double), cmp_dbl);
+    double bound = nb[(nn - 1) / 2];
+    KLY_EXPECT(bound > 0);
+    for (uint32_t i = 0; i < mh_face_pc_count(); ++i) {
+        int sp = mh_face_pc_param(i);
+        const CharTarget *tp = find_shape(b, sp, 1), *tm = find_shape(b, sp, -1);
+        KLY_EXPECT(tp && tm);
+        if (!tp || !tm) continue;
+        KLY_EXPECT(kly_char_param_info((uint32_t)sp)->flags & KLY_CHAR_PARAM_SKELETAL);
+        KlyVec3 *dp = dense_target(b, tp), *dm = dense_target(b, tm);
+        /* opposite ends, mirror symmetric */
+        float worst_opp = 0, worst_mir = 0, big = 0;
+        for (uint32_t v = 0; v < b->nv; ++v) {
+            KlyVec3 a = dp[v], m = dp[b->mirror[v]];
+            worst_opp = fmaxf(worst_opp, kly_v3_len(kly_v3_add(a, dm[v])));
+            worst_mir = fmaxf(worst_mir, kly_v3_len(kly_v3_sub(a, kly_v3(-m.x, m.y, m.z))));
+            big = fmaxf(big, kly_v3_len(a));
+        }
+        KLY_EXPECT(big > 0.001f && big < 0.02f);
+        KLY_EXPECT(worst_opp <= 1e-6f);
+        KLY_EXPECT(worst_mir <= 1e-6f);
+        /* smooth: no more bending than the nose sliders */
+        double bd = head_bend(b, &pairs, dp);
+        if (!(bd <= bound)) kly_test_fail(__FILE__, __LINE__, "%s bends the head by %.4f (nose: %.4f)", char_shape_param_id(sp), bd, bound);
+        /* the fixed sign */
+        double sum[2] = { 0, 0 };
+        uint32_t n = 0;
+        for (uint32_t v = 0; v < b->nv; ++v) {
+            int ax = mh_face_pc_ref(i, b->l0, b->v0[v]);
+            if (ax < 0) continue;
+            const float *pp = &dp[v].x, *pm = &dm[v].x;
+            sum[0] += pp[ax], sum[1] += pm[ax];
+            n++;
+        }
+        KLY_EXPECT(n >= 20);
+        if (n) {
+            double mp = sum[0] / n, mm = sum[1] / n;
+            if (!(mp >= 1e-4 && mm <= -1e-4))
+                kly_test_fail(__FILE__, __LINE__, "%s: +1 moves its reference %.5f m, -1 %.5f m", char_shape_param_id(sp), mp, mm);
+        }
+        kly_free(dp);
+        kly_free(dm);
+    }
+    kly_vec_free(&pairs);
 }
 
 /* Whether ascending v holds x. */

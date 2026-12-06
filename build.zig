@@ -434,6 +434,7 @@ const charbuild_files = [_][]const u8{
     "engine/character/build/mh_cor.c",
     "engine/character/build/mh_expr_pairs.c",
     "engine/character/build/mh_face_units.c",
+    "engine/character/build/face_pca.c",
     "engine/character/build/mh_system.c",
     "engine/character/build/mh_wear.c",
     "engine/character/build/char_build.c",
