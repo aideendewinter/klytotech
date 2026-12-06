@@ -357,6 +357,7 @@ struct KlyCharBaker {
     /* the parts' joint overrides: which standard joints moved, their tails */
     bool jovr_on[J_COUNT];
     KlyVec3 jovr_tail[J_COUNT];
+    KlyVec3 jovr_delta[J_COUNT]; /* the head's move from the body's joint */
 };
 
 /* A wear item read from the library: its file (NULL: it didn't load),
@@ -3718,6 +3719,23 @@ static void part_joint_overrides(KlyCharBaker *bk) {
                 bk->jovr_on[j] = true;
             }
     }
+    for (int j = 0; j < J_COUNT; ++j)
+        bk->jovr_delta[j] = bk->jovr_on[j] ? kly_v3_sub(bk->jw[j], kly_v3_scale(bk->ju[j], bk->scale)) : kly_v3(0, 0, 0);
+}
+
+/* Centres of rotation with the joint overrides: a body vertex's centre
+ * moves by its joints' overrides, weighted by its skin (as the centres
+ * follow the joints macros move). */
+static void part_override_centers(KlyCharBaker *bk, KlyVec3 *cor) {
+    bool any = false;
+    for (int j = 0; j < J_COUNT; ++j) any = any || bk->jovr_on[j];
+    if (!any || !cor) return;
+    for (uint32_t r = 0; r < bk->b->nr; ++r) {
+        const CharSkinW *sw = &bk->o_skin.data[r];
+        for (int k = 0; k < 4; ++k)
+            if (sw->j[k] < J_COUNT && bk->jovr_on[sw->j[k]] && sw->w[k] > 0)
+                cor[r] = kly_v3_add(cor[r], kly_v3_scale(bk->jovr_delta[sw->j[k]], sw->w[k]));
+    }
 }
 
 /* Replace parts remove their rings' far faces. */
@@ -3802,7 +3820,7 @@ static void part_instances(KlyCharBaker *bk) {
                 uint32_t n = 1;
                 while (ch != CHAR_PART_NO_CHAIN && i + n < pi->nbone && f->bone[i + n].chain == ch) n++;
                 if (ch != CHAR_PART_NO_CHAIN && bk->nstrand < BAKE_STRAND_MAX)
-                    bk->o_strand[bk->nstrand++] = (KlyCharStrand){ pi->joint0 + i, n, 0.02f * S, 0.08f };
+                    bk->o_strand[bk->nstrand++] = (KlyCharStrand){ pi->joint0 + i, n, 0.02f * S, 0.08f, true };
                 else if (ch != CHAR_PART_NO_CHAIN)
                     kly_log_warn("character part %s: more than %u strands; a chain of it stays rigid", f->desc.id, BAKE_STRAND_MAX);
                 i += n;
@@ -3923,6 +3941,50 @@ static void part_param_morphs(KlyCharBaker *bk, MorphScratch *ms, const uint32_t
             kly_vec_push(ms->otarget, PART_TARGET_TAG | s << 4 | tg->param);
         }
     }
+}
+
+/* The seams' normals: each body vertex a part's seam alias draws gets
+ * the normal of the triangles drawn round it (the body's kept faces and
+ * the part's, area weighted, summed in index order), on every render
+ * vertex of it, so body and part shade as one surface across the seam. */
+static void part_seam_normals(KlyCharBaker *bk, uint32_t nidx) {
+    const CharBase *b = bk->b;
+    bool any = false;
+    for (uint32_t ii = 0; ii < bk->pinst_n && !any; ++ii) {
+        const PartInst *pi = &bk->pinst[ii];
+        const CharPart *p = pi->part >= 0 ? &bk->parts.data[pi->part] : NULL;
+        for (uint32_t v = 0; p && v < p->alias.len && !any; ++v) any = p->alias.data[v] != UINT32_MAX;
+    }
+    if (!any) return;
+    uint8_t *seam = kly_calloc(b->nv, 1);
+    KlyVec3 *acc = kly_calloc(b->nv, sizeof(KlyVec3));
+    for (uint32_t ii = 0; ii < bk->pinst_n; ++ii) {
+        const PartInst *pi = &bk->pinst[ii];
+        if (pi->part < 0) continue;
+        const CharPart *p = &bk->parts.data[pi->part];
+        for (uint32_t v = 0; v < p->alias.len; ++v)
+            if (p->alias.data[v] != UINT32_MAX) seam[b->r_geo[p->alias.data[v]]] = 1;
+    }
+    const uint32_t *ix = bk->o_idx.data;
+    const KlyVec3 *pos = bk->o_pos.data;
+    for (uint32_t t = 0; t + 3 <= nidx; t += 3) {
+        bool touch = false;
+        for (int k = 0; k < 3 && !touch; ++k) touch = ix[t + k] < b->nr && seam[b->r_geo[ix[t + k]]];
+        if (!touch) continue;
+        KlyVec3 a = pos[ix[t]], c1 = pos[ix[t + 1]], c2 = pos[ix[t + 2]];
+        KlyVec3 n = kly_v3_cross(kly_v3_sub(c1, a), kly_v3_sub(c2, a));
+        for (int k = 0; k < 3; ++k)
+            if (ix[t + k] < b->nr && seam[b->r_geo[ix[t + k]]]) {
+                uint32_t g = b->r_geo[ix[t + k]];
+                acc[g] = kly_v3_add(acc[g], n);
+            }
+    }
+    for (uint32_t r = 0; r < b->nr; ++r) {
+        uint32_t g = b->r_geo[r];
+        if (seam[g] && kly_v3_len2(acc[g]) > 0) bk->o_nrm.data[r] = kly_v3_norm(acc[g]);
+    }
+    kly_free(seam);
+    kly_free(acc);
 }
 
 /* A part parameter morph's weight for description c (its part by id). */
@@ -4899,6 +4961,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         for (uint32_t k = 0; p->alias.len && k < p->tri.len; ++k)
             if (p->alias.data[p->tri.data[k]] != UINT32_MAX) t[k] = p->alias.data[p->tri.data[k]];
     }
+    part_seam_normals(bk, total_idx);
     kly_vec_clear(&bk->o_sub);
     uint32_t slot_to_mat[MAT_COUNT];
     uint32_t nmat = 0;
@@ -5227,6 +5290,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     for (uint32_t v = 0; v < out_nv; ++v) kly_aabb_expand(&o->bounds, bk->o_pos.data[v]);
     kly_vec_resize(&bk->o_cor, out_nv);
     o->centers = char_bake_centers(b, bk->ju, bk->scale, bk->o_pos.data, out_nv, bk->o_cor.data) ? bk->o_cor.data : NULL;
+    part_override_centers(bk, (KlyVec3 *)o->centers);
 
     /* 11. what changed */
     /* the big arrays' hashes are independent of each other (combined below in

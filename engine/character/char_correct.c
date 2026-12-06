@@ -53,6 +53,7 @@
 typedef struct SecStrand {
     uint32_t first, count; /* bones */
     float radius, stiffness;
+    bool part; /* a part's chain: simulated with the hair off too */
     float len[SEC_BONES];
     /* the styled shape: bone heads and the last tip (q[count]), and the
      * bones' tails, bake space; the bake's and blended with live shapes */
@@ -208,6 +209,7 @@ KlyCharSecondary *kly_char_secondary_create(const KlyCharBake *b, KlyCharRest re
         if (st->joint_count < 1 || st->joint_count > SEC_BONES || st->first_joint + st->joint_count > b->joint_count) continue;
         SecStrand *ss = &s->strands[s->strand_count++];
         ss->first = st->first_joint, ss->count = st->joint_count, ss->radius = st->radius, ss->stiffness = st->stiffness;
+        ss->part = st->part;
         for (uint32_t k = 0; k < st->joint_count; ++k) {
             const KlyCharJoint *cj = &b->joints_desc[st->first_joint + k];
             ss->q0[k] = cj->position;
@@ -898,7 +900,10 @@ static uint32_t secondary_step(KlyCharSecondary *s, KlyCharContacts *contacts, K
     }
     changed |= drive_twists(s, models);
     bend_weights(s, models);
-    if (s->desc.no_hair || !s->strand_count) return changed;
+    /* the strands: the hair's unless it is off, the parts' chains always */
+    bool any_strand = false;
+    for (uint32_t i = 0; i < s->strand_count; ++i) any_strand = any_strand || !s->desc.no_hair || s->strands[i].part;
+    if (!any_strand) return changed;
     /* colliders in world space, moved by their bones */
     float wscale = kly_v3_len(kly_v3(world.m[0], world.m[1], world.m[2]));
     KlyChainCollider cc[SEC_MAX_COLLIDERS];
@@ -916,6 +921,7 @@ static uint32_t secondary_step(KlyCharSecondary *s, KlyCharContacts *contacts, K
     KlyMat4 inv_world = kly_mat4_inverse(world);
     for (uint32_t i = 0; i < s->strand_count; ++i) {
         SecStrand *st = &s->strands[i];
+        if (s->desc.no_hair && !st->part) continue;
         uint32_t np = st->count + 1;
         /* the styled shape riding the head: each bone's skinning matrix on
          * its rest head (the last bone's on the tip), the rest blended with

@@ -102,11 +102,11 @@ A binding is `u32 a, b, c` (body vertices), `f32 u, v` (the weights of `b` and `
 
 In the bake:
 
-- A replace part removes its rings' far faces. A seam alias is drawn as the body's own vertex, so the seam is the body's edge and watertight.
+- A replace part removes its rings' far faces. A seam alias is drawn as the body's own vertex, so the seam is the body's edge and watertight. Its normal is that of the triangles drawn round it, the body's and the part's, so the seam doesn't shade as a crease.
 - Bound vertices follow every macro, slider, expression and live shape their triangle does.
 - With live morphs, each parameter with a target is a shape morph named `part.<id>.<parameter>`, its weight the parameter. Otherwise the parameters are baked into the bindings.
-- The part's bones come after the hair rig's. Each chain is a strand, which the secondary motion simulates and saves like a hair strand.
-- Joint overrides move a standard joint and keep its name, so clips still play.
+- The part's bones come after the hair rig's. Each chain is a strand, which the secondary motion simulates and saves like a hair strand, also when the hair's simulation is off.
+- Joint overrides move a standard joint and keep its name, so clips still play. The body's centres of rotation move with the joint, by each vertex's weight on it.
 - A mirrored part is built again on the other side: on the mirror vertices and rings, with its joints mirrored and its bones' names ending in `_R` (from `_L`) or `.R`.
 - A part with its own material draws in the part's colour, as `part.<id>`.
 

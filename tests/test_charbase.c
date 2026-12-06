@@ -1916,9 +1916,22 @@ KLY_TEST_SLOW(charbase_mh_wear_bake) {
     snprintf(pd.label, sizeof pd.label, "Horns");
     pd.conflict_count = 1;
     snprintf(pd.conflicts[0], sizeof pd.conflicts[0], "short03");
+    pd.kind = KLY_CHAR_PART_ADDON;
     pd.core_hash = core->hash;
+    /* (a whole part: one triangle on the body's first face) */
+    CharPartFile pf = { .desc = pd, .nv = 3, .ntri = 1 };
+    CharBind pb[3];
+    KlyVec2 puv[3] = { { 0, 0 }, { 1, 0 }, { 0, 1 } };
+    uint32_t ptri[3] = { 0, 1, 2 };
+    for (int i = 0; i < 3; ++i)
+        pb[i] = (CharBind){ .kind = BIND_TRIANGLE, .a = core->quads[0], .b = core->quads[1], .c = core->quads[2], .u = i == 1 ? 1.0f : 0.0f,
+                            .v = i == 2 ? 1.0f : 0.0f, .off = { 0.002f, 0, 0 } };
+    pf.bind = pb, pf.uv = puv, pf.tri = ptri;
     KlyStrBuf part = { 0 };
-    kly_char_part_write_head(&pd, &part);
+    char_part_write(&pf, &part);
+    CharPartFile *pback = char_part_load(part.data, part.len, core->hash, core->nv, NULL);
+    KLY_EXPECT(pback != NULL);
+    char_part_free(pback);
     snprintf(path, sizeof path, "%s/test_horns.kpb", sub);
     KLY_REQUIRE(kly_fs_write(path, part.data, part.len));
     kly_sb_free(&part);
@@ -2289,6 +2302,32 @@ KLY_TEST_SLOW(charbase_mh_parts) {
     uint32_t open1 = open_edges(core, o);
     kly_log_info("parts: %u open edges without parts, %u with", open0, open1);
     KLY_EXPECT_EQ_U64(open1, open0);
+    /* one normal across the seam: each ring vertex's, on all its render
+     * vertices, is the normal of the triangles drawn round it (the body's
+     * kept faces and the ear's) */
+    {
+        float off = 0;
+        for (uint32_t i = 0; i < n; ++i) {
+            uint32_t g = ring->loop.data[i];
+            KlyVec3 sum = kly_v3(0, 0, 0);
+            for (uint32_t sidx = 0; sidx < o->submesh_count; ++sidx) {
+                const KlySubmesh *sm = &o->submeshes[sidx];
+                for (uint32_t t = 0; t + 3 <= sm->index_count; t += 3) {
+                    const uint32_t *q = &o->indices[sm->first_index + t];
+                    bool on = false;
+                    for (int k = 0; k < 3; ++k) on = on || (q[k] < core->nr && core->r_geo[q[k]] == g);
+                    if (!on) continue;
+                    KlyVec3 a = o->positions[q[0]];
+                    sum = kly_v3_add(sum, kly_v3_cross(kly_v3_sub(o->positions[q[1]], a), kly_v3_sub(o->positions[q[2]], a)));
+                }
+            }
+            KlyVec3 want = kly_v3_norm(sum);
+            for (uint32_t rr = 0; rr < core->nr; ++rr)
+                if (core->r_geo[rr] == g) off = fmaxf(off, kly_v3_dist(o->normals[rr], want));
+        }
+        kly_log_info("parts: seam normals within %.2g of the surface's", off);
+        KLY_EXPECT(off < 1e-4f);
+    }
     /* the bones: after the hair rig's, the part's vertices on them */
     KLY_REQUIRE(o->joint_count == nj0 + 3);
     KLY_EXPECT(o->joint_count <= KLY_CHAR_JOINT_MAX);
@@ -2361,6 +2400,34 @@ KLY_TEST_SLOW(charbase_mh_parts) {
     kly_bin_free(&sw);
     kly_char_secondary_destroy(sec);
     kly_char_secondary_destroy(sec2);
+    /* with the hair off the chain still swings (the hair's strands don't) */
+    KlyCharSecondaryDesc no_hair = { .no_hair = true };
+    sec = kly_char_secondary_create(o, KLY_CHAR_REST_IDENTITY, &no_hair);
+    KLY_REQUIRE(sec);
+    memcpy(m1, rest, sizeof(KlyMat4) * nb);
+    kly_char_secondary_step(sec, m1, nb, kly_mat4_identity(), 1.0f / 60.0f);
+    memcpy(m1, rest, sizeof(KlyMat4) * nb);
+    kly_char_secondary_step(sec, m1, nb, kly_mat4_translate(kly_v3(0.05f, 0, 0)), 1.0f / 60.0f);
+    uint32_t hair_j = o->strands[0].first_joint + 1;
+    KLY_EXPECT(memcmp(&m1[nj0 + 2], &rest[nj0 + 2], sizeof(KlyMat4)) != 0);
+    KLY_EXPECT(memcmp(&m1[hair_j], &rest[hair_j], sizeof(KlyMat4)) == 0);
+    kly_char_secondary_destroy(sec);
+    /* bald: the chain the only strand, swinging */
+    c.hair.style = KLY_CHAR_HAIR_BALD;
+    kly_char_baker_update(bk, &c, &opt);
+    o = kly_char_baker_result(bk);
+    KLY_REQUIRE(o->strand_count == 1 && o->strands[0].part && o->strands[0].joint_count == 2);
+    uint32_t hb = o->strands[0].first_joint, nbb = o->joint_count;
+    KLY_REQUIRE(nbb <= nb && !strcmp(o->joints_desc[hb].name, "TestHorn1"));
+    for (uint32_t j = 0; j < nbb; ++j) rest[j] = kly_mat4_translate(o->joints_desc[j].position);
+    sec = kly_char_secondary_create(o, KLY_CHAR_REST_IDENTITY, NULL);
+    KLY_REQUIRE(sec);
+    memcpy(m1, rest, sizeof(KlyMat4) * nbb);
+    kly_char_secondary_step(sec, m1, nbb, kly_mat4_identity(), 1.0f / 60.0f);
+    memcpy(m1, rest, sizeof(KlyMat4) * nbb);
+    moved_bits = kly_char_secondary_step(sec, m1, nbb, kly_mat4_translate(kly_v3(0.05f, 0, 0)), 1.0f / 60.0f);
+    KLY_EXPECT((moved_bits & KLY_CHAR_SECONDARY_HAIR) && memcmp(&m1[hb + 1], &rest[hb + 1], sizeof(KlyMat4)) != 0);
+    kly_char_secondary_destroy(sec);
     kly_free(m1);
     kly_free(m2);
     kly_free(rest);
