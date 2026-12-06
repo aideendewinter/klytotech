@@ -1,0 +1,1011 @@
+/* klyto-charbase's MakeHuman importer and the KCB2 base files: number,
+ * JSON, target and OBJ parsing, the vertex numbering, macro corner
+ * weights, quantisation, the files' round trip and their rejection of
+ * corrupt input; on the MakeHuman packages (KLY_TEST_MH and friends, set
+ * by `zig build test` from --mh= etc.) the compiled base itself: mirror
+ * symmetry, skin weights, joints within their cubes, the arm repose,
+ * landmarks, targets, the size budget and byte-identical rebuilds. The
+ * cases that need the packages pass without checking when they are
+ * absent (tools/sanitize.sh, executables run by hand). */
+#include "kly_test.h"
+#include "character/character_internal.h"
+#include "character/build/mh_build.h"
+#include "fuzz_mutate.h"
+#include "kly/fs.h"
+#include "kly/log.h"
+#include "kly/mem.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* stb_image_write (third_party/impl/stb_impl.c): zlib stream, kly_alloc'd. */
+unsigned char *stbi_zlib_compress(unsigned char *data, int data_len, int *out_len, int quality);
+
+/* ---- the MakeHuman build, once per process ---- */
+
+static const char *env_dir(const char *name) {
+    const char *d = getenv(name);
+    return d && d[0] ? d : NULL;
+}
+
+static MhBuildDesc mh_desc(void) {
+    return (MhBuildDesc){ env_dir("KLY_TEST_MH"), env_dir("KLY_TEST_MH_FACEUNITS"), env_dir("KLY_TEST_MH_SYSTEM") };
+}
+
+typedef struct Shared {
+    int state; /* 0 not built, 1 built, -1 failed */
+    MhBuild build;
+    KlyCharBytes core, anat, young;
+} Shared;
+static Shared g_mh;
+
+static const Shared *shared(void) {
+    kly_test_allow_leaks();
+    if (g_mh.state == 0) {
+        MhBuildDesc d = mh_desc();
+        char err[512] = "";
+        g_mh.state = -1;
+        if (mh_build_run(&d, &g_mh.build, err, sizeof err)) {
+            if (char_base2_save(g_mh.build.base, &g_mh.core, &g_mh.anat, &g_mh.young)) g_mh.state = 1;
+            else snprintf(err, sizeof err, "char_base2_save failed");
+        }
+        if (g_mh.state < 0) kly_test_fail(__FILE__, __LINE__, "MakeHuman build failed: %s", err);
+    }
+    return g_mh.state > 0 ? &g_mh : NULL;
+}
+
+/* The MakeHuman build, or NULL (and the case passes) without the packages. */
+#define NEED_MH(s)                                                                           \
+    const Shared *s = NULL;                                                                  \
+    do {                                                                                     \
+        if (!env_dir("KLY_TEST_MH")) {                                                       \
+            kly_log_info("test_charbase: no MakeHuman package (--mh=): case not checked");   \
+            return;                                                                          \
+        }                                                                                    \
+        s = shared();                                                                        \
+        KLY_REQUIRE(s);                                                                      \
+    } while (0)
+
+static bool parse(const char *text, MhNum *n, const char **rest) {
+    const char *p = text;
+    bool ok = mh_parse_num(&p, text + strlen(text), n);
+    if (rest) *rest = p;
+    return ok;
+}
+
+/* ---- numbers ---- */
+
+KLY_TEST(charbase_number_parsing) {
+    MhNum n;
+    const char *rest;
+    KLY_EXPECT(parse("0", &n, NULL) && n.mant == 0 && n.exp10 == 0);
+    KLY_EXPECT(parse("-0", &n, NULL) && n.mant == 0);
+    float z = mh_num_metres(n);
+    KLY_EXPECT(z == 0.0f && !signbit(z)); /* "-0" reads as +0 */
+    KLY_EXPECT(parse(".016", &n, NULL) && n.mant == 16 && n.exp10 == -3);
+    KLY_EXPECT(mh_num_metres(n) == (float)(16.0 / 1e4));
+    KLY_EXPECT(parse("-.016", &n, NULL) && n.mant == -16 && n.exp10 == -3);
+    KLY_EXPECT(mh_num_metres(n) == (float)(-16.0 / 1e4));
+    KLY_EXPECT(parse("+3", &n, NULL) && n.mant == 3 && n.exp10 == 0);
+    KLY_EXPECT(parse("1.5e-3", &n, NULL) && n.mant == 15 && n.exp10 == -4);
+    KLY_EXPECT(parse("12E2", &n, NULL) && n.mant == 12 && n.exp10 == 2);
+    double d;
+    KLY_EXPECT(mh_num_scaled(n, 0, &d) && d == 1200.0);
+    KLY_EXPECT(parse("1.", &n, NULL) && n.mant == 1 && n.exp10 == 0);
+    KLY_EXPECT(parse("10", &n, NULL) && mh_num_metres(n) == 1.0f);
+    KLY_EXPECT(parse("-8.1676", &n, NULL) && mh_num_metres(n) == (float)(-81676.0 / 1e5));
+    /* the mantissa limit */
+    KLY_EXPECT(parse("9007199254740991", &n, NULL) && n.mant == 9007199254740991ll);
+    KLY_EXPECT(!parse("9007199254740992", &n, NULL));
+    KLY_EXPECT(!parse("900719925474099.2", &n, NULL));
+    KLY_EXPECT(!parse("-9007199254740992", &n, NULL));
+    /* malformed */
+    static const char *const bad[] = { "", ".", "-", "+", "e5", "1e", "1e+", "-.e1", "1e99999", "x" };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i) KLY_EXPECT(!parse(bad[i], &n, NULL));
+    /* stops at the first character that isn't part of it */
+    KLY_EXPECT(parse("3.5abc", &n, &rest) && n.mant == 35 && n.exp10 == -1 && *rest == 'a');
+    KLY_EXPECT(parse("7 8", &n, &rest) && n.mant == 7 && *rest == ' ');
+    /* spellings of one value give the same bits */
+    static const char *const same[] = { "0.30", ".3", "3e-1", "0.300", "30e-2", "+.3" };
+    double ref = 0;
+    for (size_t i = 0; i < sizeof same / sizeof same[0]; ++i) {
+        KLY_EXPECT(parse(same[i], &n, NULL) && mh_num_scaled(n, 0, &d));
+        if (i == 0) ref = d;
+        KLY_EXPECT(d == ref);
+    }
+    KLY_EXPECT(ref == 0.3);
+    /* out of range */
+    KLY_EXPECT(parse("1e30", &n, NULL) && !mh_num_scaled(n, 0, &d));
+    KLY_EXPECT(parse("1e-30", &n, NULL) && !mh_num_scaled(n, 0, &d));
+    KLY_EXPECT(parse("1e-21", &n, NULL) && mh_num_scaled(n, 1, &d) && d == 1e-22);
+}
+
+/* ---- JSON ---- */
+
+KLY_TEST(charbase_json) {
+    const char *doc = "\xef\xbb\xbf { \"bones\": { \"a.L\": { \"parent\": null, \"x\": [1, -2.5, 3e2] }, \"b\": {\"parent\": \"a.L\"} },\n"
+                      "  \"s\": \"q\\\"\\\\\\/\\n\\u00e9\\ud83d\\ude00\", \"t\": true, \"f\": false, \"e\": [], \"o\": {} }";
+    MhJson j;
+    KLY_REQUIRE(mh_json_parse(doc, strlen(doc), &j));
+    KLY_EXPECT(j.kind == MJ_OBJ && j.n == 6);
+    const MhJson *bones = mh_json_get(&j, "bones");
+    KLY_REQUIRE(bones && bones->kind == MJ_OBJ && bones->n == 2);
+    KLY_EXPECT(strcmp(bones->keys[0], "a.L") == 0 && strcmp(bones->keys[1], "b") == 0); /* file order */
+    const MhJson *x = mh_json_get(&bones->items[0], "x");
+    KLY_REQUIRE(x && x->kind == MJ_ARR && x->n == 3);
+    KLY_EXPECT(x->items[1].kind == MJ_NUM && x->items[1].num.mant == -25 && x->items[1].num.exp10 == -1);
+    KLY_EXPECT(x->items[2].num.mant == 3 && x->items[2].num.exp10 == 2);
+    KLY_EXPECT(mh_json_get(&bones->items[0], "parent")->kind == MJ_NULL);
+    const MhJson *s = mh_json_get(&j, "s");
+    KLY_EXPECT(s && s->kind == MJ_STR && strcmp(s->str, "q\"\\/\n\xc3\xa9\xf0\x9f\x98\x80") == 0);
+    KLY_EXPECT(mh_json_get(&j, "t")->b && !mh_json_get(&j, "f")->b);
+    KLY_EXPECT(mh_json_get(&j, "e")->kind == MJ_ARR && mh_json_get(&j, "o")->kind == MJ_OBJ);
+    KLY_EXPECT(!mh_json_get(&j, "missing") && !mh_json_get(x, "a"));
+    mh_json_free(&j);
+    static const char *const bad[] = {
+        "",          "{",         "[1,]",       "{\"a\" 1}",  "{\"a\":}", "\"\\x\"",       "{} x",       "[1 2]",
+        "\"\\ud800\"", "\"\\udc00\"", "tru",        "[\"a\n\"]", "{1:2}",    "[-]",           "nul",        "\"abc",
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
+        KLY_EXPECT(!mh_json_parse(bad[i], strlen(bad[i]), &j));
+        KLY_EXPECT(j.kind == MJ_NULL && j.items == NULL); /* nothing left allocated */
+    }
+    /* nesting is limited */
+    char deep[300];
+    memset(deep, '[', 150);
+    memset(deep + 150, ']', 150);
+    KLY_EXPECT(!mh_json_parse(deep, 300, &j));
+    KLY_EXPECT(mh_json_parse(deep + 100, 100, &j));
+    mh_json_free(&j);
+}
+
+/* ---- targets ---- */
+
+/* Wraps a zlib stream's deflate data in a gzip member (no CRC: the reader
+ * checks the length). */
+static uint8_t *gzip(const char *text, size_t *out_len) {
+    int zn = 0;
+    unsigned char *z = stbi_zlib_compress((unsigned char *)text, (int)strlen(text), &zn, 8);
+    if (!z || zn < 6) return NULL;
+    size_t n = 10 + (size_t)(zn - 6) + 8 + 6;
+    uint8_t *g = kly_calloc(n, 1);
+    static const uint8_t hdr[10] = { 0x1f, 0x8b, 8, 8, 0, 0, 0, 0, 0, 3 }; /* FNAME */
+    memcpy(g, hdr, 10);
+    memcpy(g + 10, "a.tgt", 6);
+    memcpy(g + 16, z + 2, (size_t)(zn - 6));
+    uint32_t len = (uint32_t)strlen(text);
+    uint8_t *t = g + 16 + (zn - 6);
+    t[4] = (uint8_t)len, t[5] = (uint8_t)(len >> 8), t[6] = (uint8_t)(len >> 16), t[7] = (uint8_t)(len >> 24);
+    kly_free(z);
+    *out_len = n;
+    return g;
+}
+
+KLY_TEST(charbase_targets_parse) {
+    const char *text = "# a comment\n#\n3 .1 -.2 0\r\n\n0 1 2 3\n  7\t-0.5 1e-1 -0\n";
+    MhTarget t;
+    KLY_REQUIRE(mh_target_parse(text, strlen(text), 8, &t));
+    KLY_EXPECT(t.n == 3 && t.idx[0] == 3 && t.idx[1] == 0 && t.idx[2] == 7);
+    KLY_EXPECT(t.d[0].x == (float)(1.0 / 100.0) && t.d[0].y == (float)(-2.0 / 100.0) && t.d[0].z == 0.0f);
+    KLY_EXPECT(t.d[1].x == 0.1f && t.d[1].y == 0.2f && t.d[1].z == (float)(3.0 / 10.0));
+    KLY_EXPECT(t.d[2].x == -0.05f && t.d[2].y == (float)(1.0 / 100.0));
+    mh_target_free(&t);
+    static const char *const bad[] = { "8 0 0 0\n", "1 0 0 0\n1 0 0 0\n", "1 0 0\n", "1 0 0 0 0\n", "-1 0 0 0\n",
+                                       "1 a 0 0\n", "x 0 0 0\n",          "1 0 0 0x\n", "10000000000 0 0 0\n" };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
+        KLY_EXPECT(!mh_target_parse(bad[i], strlen(bad[i]), 8, &t));
+        KLY_EXPECT(t.n == 0 && !t.idx);
+    }
+    KLY_EXPECT(mh_target_parse("", 0, 8, &t) && t.n == 0);
+    mh_target_free(&t);
+    /* gzip: the same as the plain text, through a file */
+    size_t gn = 0;
+    uint8_t *gz = gzip(text, &gn);
+    KLY_REQUIRE(gz);
+    size_t un = 0;
+    char *plain = mh_gunzip(gz, gn, &un);
+    KLY_EXPECT(plain && un == strlen(text) && memcmp(plain, text, un) == 0);
+    kly_free(plain);
+    char path[600];
+    snprintf(path, sizeof path, "%s/charbase_test.target.gz", kly_test_tmpdir());
+    KLY_REQUIRE(kly_fs_write(path, gz, gn));
+    uint64_t h1 = 7, h2 = 7;
+    KLY_EXPECT(mh_target_read(path, 8, &t, &h1) && t.n == 3 && t.idx[2] == 7 && t.d[2].x == -0.05f);
+    mh_target_free(&t);
+    KLY_EXPECT(h1 != 7);
+    /* a damaged member is rejected */
+    gz[gn - 1] ^= 1; /* the length */
+    KLY_EXPECT(!mh_gunzip(gz, gn, &un));
+    gz[gn - 1] ^= 1;
+    gz[2] = 7; /* not deflate */
+    KLY_EXPECT(!mh_gunzip(gz, gn, &un));
+    KLY_EXPECT(!mh_gunzip(gz, 12, &un));
+    kly_free(gz);
+    KLY_EXPECT(!mh_target_read("/nonexistent/charbase.target", 8, &t, &h2) && h2 == 7);
+}
+
+/* ---- OBJ and the numbering ---- */
+
+KLY_TEST(charbase_obj_reindex) {
+    const char *obj = "# test\n"
+                      "v 0 0 0\n"      /* 1 joint cube */
+                      "v 1 -1.5 0\n"   /* 2 body */
+                      "v -1 0.25 0\n"  /* 3 body */
+                      "v 1 2 0\n"      /* 4 helper */
+                      "v 0 0 1\n"      /* 5 body */
+                      "v 2 0 0\n"      /* 6 joint cube */
+                      "v 0 3 0.5\n"    /* 7 body */
+                      "v 0 4 0\n"      /* 8 helper */
+                      "vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n"
+                      "g joint-a\nf 1 6 1\n"
+                      "g helper-x\nf 4 8 4\n"
+                      "g body\nusemtl skin\ns off\nf 2/1 3/2 5/3 7/4\n";
+    MhObj o;
+    char err[128];
+    KLY_REQUIRE(mh_obj_parse(obj, strlen(obj), "body", &o, err, sizeof err));
+    KLY_EXPECT(o.nv == 8 && o.nvt == 4 && o.ngroups == 3 && mh_obj_face_count(&o) == 3);
+    KLY_EXPECT(mh_obj_group(&o, "body") == 2 && mh_obj_group(&o, "nope") == -1);
+    KLY_EXPECT(o.fvt.data[o.fstart.data[2]] == 0 && o.fvt.data[0] == UINT32_MAX);
+    /* grounded on the body's lowest vertex (y -1.5) exactly, in metres */
+    KLY_EXPECT(o.pos[1].y == 0.0f && o.pos[1].x == 0.1f);
+    KLY_EXPECT(o.pos[2].y == (float)(175.0 / 1000.0) && o.pos[2].x == -0.1f);
+    KLY_EXPECT(o.pos[0].y == (float)(150.0 / 1000.0));
+    int32_t map[8];
+    uint32_t nv = 0, nh = 0;
+    KLY_REQUIRE(mh_reindex(&o, map, &nv, &nh));
+    KLY_EXPECT(nv == 4 && nh == 2);
+    static const int32_t want[8] = { -1, 0, 1, 4, 2, -1, 3, 5 };
+    for (int i = 0; i < 8; ++i) KLY_EXPECT(map[i] == want[i]);
+    mh_obj_free(&o);
+    /* a vertex in no face, a group of another kind, bad references */
+    const char *orphan = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 5 5 5\ng body\nf 1 2 3\n";
+    KLY_REQUIRE(mh_obj_parse(orphan, strlen(orphan), "body", &o, err, sizeof err));
+    KLY_EXPECT(!mh_reindex(&o, map, &nv, &nh));
+    mh_obj_free(&o);
+    const char *other = "v 0 0 0\nv 1 0 0\nv 0 1 0\ng body\nf 1 2 3\ng skirt\nf 3 2 1\nv 9 9 9\ng thing\nf 4 4 4\n";
+    KLY_REQUIRE(mh_obj_parse(other, strlen(other), "body", &o, err, sizeof err));
+    KLY_EXPECT(!mh_reindex(&o, map, &nv, &nh));
+    mh_obj_free(&o);
+    static const char *const bad[] = { "v 0 0\n", "v 0 0 0\nf 1 1 1\n", "v 0 0 0\ng b\nf 1 2 1\n", "v 0 0 0\ng b\nf 1 1\n",
+                                       "v 0 0 0\ng b\nf 1/9 1 1\n", "v 0 0 0\ng b\nf 0 1 1\n", "vt 0\n", "" };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
+        KLY_EXPECT(!mh_obj_parse(bad[i], strlen(bad[i]), "b", &o, err, sizeof err));
+        KLY_EXPECT(o.pos == NULL && o.fv.data == NULL);
+    }
+}
+
+/* ---- macro corners ---- */
+
+KLY_TEST(charbase_macro_corner_weights) {
+    for (int a = 0; a < MACRO_AXES; ++a) {
+        uint32_t n = char_macro_corner_count(a);
+        KLY_EXPECT(n >= 2 && n <= 4);
+        for (int i = 0; i <= 64; ++i) {
+            float f[4], s = 0;
+            char_macro_factors(a, (float)i / 64.0f, f);
+            for (int k = 0; k < 4; ++k) {
+                KLY_EXPECT(f[k] >= 0 && f[k] <= 1);
+                if ((uint32_t)k >= n) KLY_EXPECT(f[k] == 0);
+                s += f[k];
+            }
+            KLY_EXPECT(fabsf(s - 1.0f) < 1e-6f);
+        }
+    }
+    float f[4];
+    /* the corners themselves */
+    static const float age_at[4] = { 0.0f, 0.1875f, 0.5f, 1.0f };
+    for (int c = 0; c < 4; ++c) {
+        char_macro_factors(MACRO_AGE, age_at[c], f);
+        KLY_EXPECT(f[c] == 1.0f);
+    }
+    char_macro_factors(MACRO_AGE, 0.34375f, f); /* halfway from child to young */
+    KLY_EXPECT(f[MACRO_AGE_CHILD] == 0.5f && f[MACRO_AGE_YOUNG] == 0.5f);
+    char_macro_factors(MACRO_GENDER, 0.25f, f);
+    KLY_EXPECT(f[MACRO_GENDER_FEMALE] == 0.75f && f[MACRO_GENDER_MALE] == 0.25f);
+    for (int a = MACRO_MUSCLE; a < MACRO_AXES; ++a) {
+        char_macro_factors(a, 0.0f, f);
+        KLY_EXPECT(f[MACRO_LEVEL_MIN] == 1.0f);
+        char_macro_factors(a, 0.5f, f);
+        KLY_EXPECT(f[MACRO_LEVEL_AVG] == 1.0f);
+        char_macro_factors(a, 0.75f, f);
+        KLY_EXPECT(f[MACRO_LEVEL_AVG] == 0.5f && f[MACRO_LEVEL_MAX] == 0.5f);
+        char_macro_factors(a, 2.0f, f); /* clamped */
+        KLY_EXPECT(f[MACRO_LEVEL_MAX] == 1.0f);
+    }
+    /* the corner grid's weights sum to one anywhere; axes a target
+     * doesn't vary along don't count */
+    float F[MACRO_AXES][4];
+    static const float at[MACRO_AXES] = { 0.3f, 0.41f, 0.62f, 0.17f, 0.9f, 0.5f };
+    for (int a = 0; a < MACRO_AXES; ++a) char_macro_factors(a, at[a], F[a]);
+    CharTarget t;
+    memset(&t, 0, sizeof t);
+    double sum = 0;
+    for (int g = 0; g < 2; ++g)
+        for (int ag = 0; ag < 4; ++ag)
+            for (int m = 0; m < 3; ++m)
+                for (int w = 0; w < 3; ++w) {
+                    uint8_t mac[MACRO_AXES] = { (uint8_t)g, (uint8_t)ag, (uint8_t)m, (uint8_t)w, MACRO_ANY, MACRO_ANY };
+                    memcpy(t.macro, mac, sizeof mac);
+                    sum += char_macro_weight(&t, F);
+                }
+    KLY_EXPECT(fabs(sum - 1.0) < 1e-5);
+    uint8_t ga[MACRO_AXES] = { MACRO_GENDER_MALE, MACRO_AGE_YOUNG, MACRO_ANY, MACRO_ANY, MACRO_ANY, MACRO_ANY };
+    memcpy(t.macro, ga, sizeof ga);
+    KLY_EXPECT(char_macro_weight(&t, F) == F[MACRO_GENDER][MACRO_GENDER_MALE] * F[MACRO_AGE][MACRO_AGE_YOUNG]);
+}
+
+/* ---- quantisation ---- */
+
+KLY_TEST(charbase_quantisation) {
+    KlyVec3 d[3] = { { 0.1f, 0, 0 }, { 0, -0.05f, 0 }, { 0, 0, 0.0001f } };
+    int k = char_quant_k(d, 3);
+    KLY_EXPECT(k == 18); /* 0.1 * 2^18 = 26214.4; 2^19 would overflow */
+    KLY_EXPECT(char_quant(0.1f, k) == 26214 && char_quant(-0.05f, k) == -13107);
+    KLY_EXPECT(char_quant_k(d, 0) == 0);
+    KlyVec3 tiny = { 1e-30f, 0, 0 };
+    KLY_EXPECT(char_quant_k(&tiny, 1) == CHAR_QUANT_K_MAX);
+    /* the largest exponent that fits, and an error of at most half a quantum */
+    uint64_t s = 99;
+    for (int it = 0; it < 200; ++it) {
+        KlyVec3 v[4];
+        for (int i = 0; i < 4; ++i) {
+            s = s * 6364136223846793005ull + 1442695040888963407ull;
+            float sc = ldexpf(1.0f, (int)((s >> 33) % 20) - 15);
+            v[i] = kly_v3(sc * ((float)((s >> 40) & 0xffff) / 65535.0f - 0.5f), sc * 0.25f, -sc * 0.125f);
+        }
+        k = char_quant_k(v, 4);
+        float m = 0, q = ldexpf(1.0f, -k);
+        for (int i = 0; i < 4; ++i) {
+            m = fmaxf(m, fmaxf(fabsf(v[i].x), fmaxf(fabsf(v[i].y), fabsf(v[i].z))));
+            float c[3] = { v[i].x, v[i].y, v[i].z };
+            for (int a = 0; a < 3; ++a) KLY_EXPECT(fabsf((float)char_quant(c[a], k) * q - c[a]) <= 0.5f * q);
+        }
+        KLY_EXPECT(rintf(ldexpf(m, k)) <= 32767.0f);
+        if (k < CHAR_QUANT_K_MAX) KLY_EXPECT(rintf(ldexpf(m, k + 1)) > 32767.0f);
+    }
+}
+
+/* ---- the KCB2 files on a small hand-made base ---- */
+
+static void add_target(CharBase *b, const char *name, int kind, int param, const uint8_t *macro, const uint32_t *idx,
+                       const KlyVec3 *d, uint32_t n) {
+    uint32_t total = b->nt + b->nt_anatomy + b->nt_young;
+    b->targets = kly_realloc(b->targets, sizeof(CharTarget) * (total + 1));
+    CharTarget *t = &b->targets[total];
+    memset(t, 0, sizeof *t);
+    snprintf(t->name, sizeof t->name, "%s", name);
+    t->param = (int16_t)param;
+    t->side = param >= 0 ? 1 : 0;
+    t->kind = (uint8_t)kind;
+    t->at = param >= 0 ? 1.0f : 0.0f;
+    for (int a = 0; a < MACRO_AXES; ++a) t->macro[a] = macro ? macro[a] : MACRO_ANY;
+    t->deye = 0.001f;
+    t->dj[J_HEAD] = kly_v3(0, 0.01f, 0);
+    t->dl[L_CHIN] = kly_v3(0, -0.002f, 0.001f);
+    if (kind == TK_CORRECTIVE) {
+        t->drv_n = 2;
+        t->drv[0] = 3, t->drv[1] = 17;
+        t->drv_lo[0] = 0, t->drv_peak[0] = 0.5f, t->drv_hi[0] = 1;
+        t->drv_lo[1] = 0, t->drv_peak[1] = 0, t->drv_hi[1] = 1;
+    }
+    if (kind == TK_EXPRESSION) t->jaw_rot = 0.2f, t->jaw_t = kly_v3(0, -0.001f, 0.002f);
+    t->first = b->t_idx.len;
+    for (uint32_t i = 0; i < n; ++i) {
+        kly_vec_push(&b->t_idx, idx[i]);
+        kly_vec_push(&b->t_d, d[i]);
+    }
+    t->count = n;
+    if (TK_IS_ANATOMY(kind)) b->nt_anatomy++;
+    else if (b->has_young) b->nt_young++;
+    else b->nt++;
+}
+
+/* A cube (8 body vertices, mirrored in x) with two hidden helpers and a
+ * few targets of every kind. */
+static CharBase *small_base(void) {
+    CharBase *b = KLY_NEW(CharBase);
+    b->nv = 8, b->nh = 2, b->nf = 6;
+    b->v0 = kly_alloc(sizeof(KlyVec3) * 10);
+    for (int i = 0; i < 8; ++i)
+        b->v0[i] = kly_v3(i & 1 ? 0.1f : -0.1f, i & 2 ? 0.2f : 0.0f, i & 4 ? 0.1f : -0.1f);
+    b->v0[8] = kly_v3(0.05f, 0.1f, 0.12f);
+    b->v0[9] = kly_v3(-0.05f, 0.1f, 0.12f);
+    static const uint32_t q[24] = { 0, 2, 3, 1, 4, 5, 7, 6, 0, 1, 5, 4, 2, 6, 7, 3, 0, 4, 6, 2, 1, 3, 7, 5 };
+    b->quads = kly_alloc(sizeof q);
+    memcpy(b->quads, q, sizeof q);
+    b->ftag = kly_calloc(6, sizeof(FaceTag));
+    for (int f = 0; f < 6; ++f) b->ftag[f].part = (uint8_t)(f % G_COUNT), b->ftag[f].flags = (uint16_t)(f & 1 ? FL_SIDE_R : 0);
+    b->mirror = kly_alloc(sizeof(uint32_t) * 8);
+    for (uint32_t i = 0; i < 8; ++i) b->mirror[i] = i ^ 1;
+    b->nr = 24;
+    b->r_geo = kly_alloc(sizeof(uint32_t) * 24);
+    b->r_uv = kly_alloc(sizeof(KlyVec2) * 24);
+    b->corner_r = kly_alloc(sizeof(uint32_t) * 24);
+    for (uint32_t i = 0; i < 24; ++i) {
+        b->r_geo[i] = q[i];
+        b->r_uv[i] = kly_v2((float)(i % 4) / 4.0f, (float)(i / 4) / 6.0f);
+        b->corner_r[i] = i;
+    }
+    b->f_chart = kly_calloc(6, 1);
+    b->f_chart[5] = 1;
+    b->chart_count = 2;
+    b->chart_rect = kly_alloc(sizeof(ChartRect) * 2);
+    b->chart_rect[0] = (ChartRect){ 0, 0, 0.5f, 1 };
+    b->chart_rect[1] = (ChartRect){ 0.5f, 0, 1, 1 };
+    for (int j = 0; j < J_COUNT; ++j) b->j0[j] = kly_v3(0.001f * (float)j, 0.1f, 0), b->jt0[j] = kly_v3(0.001f * (float)j, 0.2f, 0);
+    for (int l = 0; l < L_COUNT; ++l) b->l0[l] = kly_v3(0, 0.01f * (float)l, 0.1f);
+    b->eye_r0 = 0.012f;
+    b->sj = kly_calloc(10, sizeof(*b->sj));
+    b->sw = kly_calloc(10, sizeof(*b->sw));
+    for (int v = 0; v < 10; ++v) {
+        b->sj[v][0] = J_HIPS, b->sw[v][0] = 0.75f;
+        b->sj[v][1] = (uint16_t)(v & 1 ? J_UPLEG_L : J_UPLEG_R), b->sw[v][1] = 0.25f;
+    }
+    b->source_hash = 0x1234;
+    static const uint32_t i1[4] = { 1, 2, 3, 9 };
+    static const KlyVec3 d1[4] = { { 0.01f, 0, 0 }, { 0, 0.02f, 0 }, { 0, 0, -0.03f }, { 1e-9f, 0, 0 } }; /* the last quantises to zero */
+    static const uint32_t i2[3] = { 0, 5, 8 };
+    static const KlyVec3 d2[3] = { { 0.001f, 0.002f, 0.003f }, { -0.004f, 0, 0 }, { 0, 0, 0.005f } };
+    uint8_t m1[MACRO_AXES] = { 1, 2, 0, MACRO_ANY, MACRO_ANY, MACRO_ANY };
+    uint8_t m2[MACRO_AXES] = { 0, 2, 1, 1, 2, 0 };
+    uint8_t m3[MACRO_AXES] = { 1, 0, 2, 2, MACRO_ANY, MACRO_ANY };
+    add_target(b, "shape+", TK_SHAPE, SP_nose_width, NULL, i1, d1, 4);
+    add_target(b, "macro-a", TK_MACRO, -1, m1, i2, d2, 3);
+    add_target(b, "expr", TK_EXPRESSION, -1, NULL, i2, d2, 3);
+    add_target(b, "corr", TK_CORRECTIVE, -1, NULL, i1, d1, 3);
+    add_target(b, "empty", TK_SHAPE, SP_chin_width, NULL, NULL, NULL, 0);
+    add_target(b, "breast-a", TK_ANATOMY_MACRO, SP_chest_size, m2, i2, d2, 3);
+    b->has_young = true;
+    add_target(b, "macro-baby", TK_MACRO, -1, m3, i1, d1, 2);
+    b->has_young = false;
+    return b;
+}
+
+static void bytes_free(KlyCharBytes *c, KlyCharBytes *a, KlyCharBytes *y) {
+    kly_vec_free(c);
+    kly_vec_free(a);
+    kly_vec_free(y);
+}
+
+static bool same_bytes(const KlyCharBytes *a, const KlyCharBytes *b) {
+    return a->len == b->len && memcmp(a->data, b->data, a->len) == 0;
+}
+
+/* Loads all three files and saves them again: the same bytes. */
+static void check_round_trip(const KlyCharBytes *core, const KlyCharBytes *anat, const KlyCharBytes *young, bool young_first) {
+    CharBase *b = char_base2_load(core->data, core->len);
+    KLY_REQUIRE(b);
+    if (young_first) KLY_EXPECT(char_base2_load_extra(b, young->data, young->len));
+    KLY_EXPECT(char_base2_load_extra(b, anat->data, anat->len));
+    if (!young_first) KLY_EXPECT(char_base2_load_extra(b, young->data, young->len));
+    KLY_EXPECT(b->has_anatomy && b->has_young);
+    /* a second copy is refused */
+    KLY_EXPECT(!char_base2_load_extra(b, anat->data, anat->len) && !char_base2_load_extra(b, young->data, young->len));
+    KlyCharBytes c2 = { 0 }, a2 = { 0 }, y2 = { 0 };
+    KLY_EXPECT(char_base2_save(b, &c2, &a2, &y2));
+    KLY_EXPECT(same_bytes(core, &c2) && same_bytes(anat, &a2) && same_bytes(young, &y2));
+    bytes_free(&c2, &a2, &y2);
+    kly_char_base_free((KlyCharBase *)b);
+}
+
+/* Truncations, single-byte changes in the headers and fuzzed bytes:
+ * every load fails cleanly or gives a valid base (and leaks nothing). */
+static void check_corruption(const KlyCharBytes *core, const KlyCharBytes *anat, const KlyCharBytes *young, int fuzz_rounds) {
+    for (uint32_t i = 0; i < 97; ++i) {
+        size_t cut = (size_t)((uint64_t)core->len * i / 97);
+        KLY_EXPECT(char_base2_load(core->data, cut) == NULL);
+    }
+    KLY_EXPECT(char_base2_load(NULL, 0) == NULL);
+    uint8_t *buf = kly_alloc(core->len + 16);
+    for (int at = 0; at < 16; ++at) {
+        memcpy(buf, core->data, core->len);
+        buf[at] ^= 0x40; /* magic, version, (source hash: not checked) */
+        CharBase *b = char_base2_load(buf, core->len);
+        KLY_EXPECT((b != NULL) == (at >= 8));
+        if (b) kly_char_base_free((KlyCharBase *)b);
+    }
+    /* a TOPO count, an index past the vertices, a NaN position */
+    memcpy(buf, core->data, core->len);
+    buf[24] ^= 0xff;
+    KLY_EXPECT(char_base2_load(buf, core->len) == NULL);
+    memcpy(buf, core->data, core->len);
+    uint32_t nv, nh, nf;
+    memcpy(&nv, core->data + 24, 4), memcpy(&nh, core->data + 28, 4), memcpy(&nf, core->data + 32, 4);
+    size_t quad0 = 36 + (size_t)(nv + nh) * 12;
+    uint32_t big = nv;
+    memcpy(buf + quad0, &big, 4);
+    KLY_EXPECT(char_base2_load(buf, core->len) == NULL);
+    memcpy(buf, core->data, core->len);
+    uint32_t nan = 0x7fc00000u;
+    memcpy(buf + 36, &nan, 4);
+    KLY_EXPECT(char_base2_load(buf, core->len) == NULL);
+    /* an unknown chunk is skipped; a known one out of order is not */
+    memcpy(buf, core->data, 16);
+    static const uint8_t extra[8] = { 'X', 'T', 'R', 'A', 0, 0, 0, 0 };
+    memcpy(buf + 16, extra, 8);
+    memcpy(buf + 24, core->data + 16, core->len - 16);
+    CharBase *b = char_base2_load(buf, core->len + 8);
+    KLY_EXPECT(b != NULL);
+    /* (those are other bytes: the extra files belong to the original) */
+    KLY_EXPECT(!b || !char_base2_load_extra(b, young->data, young->len));
+    if (b) kly_char_base_free((KlyCharBase *)b);
+    /* the extra files: their core's hash, truncations */
+    b = char_base2_load(core->data, core->len);
+    KLY_EXPECT(b != NULL);
+    if (b) {
+        KlyCharBytes a = { 0 };
+        kly_vec_resize(&a, anat->len);
+        memcpy(a.data, anat->data, anat->len);
+        a.data[9] ^= 1; /* the core hash */
+        KLY_EXPECT(!char_base2_load_extra(b, a.data, a.len));
+        a.data[9] ^= 1;
+        for (uint32_t i = 0; i < 31; ++i) KLY_EXPECT(!char_base2_load_extra(b, a.data, (size_t)((uint64_t)a.len * i / 31)));
+        KLY_EXPECT(!b->has_anatomy && b->nt_anatomy == 0);
+        kly_vec_free(&a);
+        KLY_EXPECT(char_base2_load_extra(b, young->data, young->len));
+        kly_char_base_free((KlyCharBase *)b);
+    }
+    memcpy(buf, core->data, 16);
+    memcpy(buf + 16, core->data + 16, core->len - 16);
+    /* swap the first two chunks */
+    uint32_t s0;
+    memcpy(&s0, core->data + 20, 4);
+    size_t c1 = 16 + 8 + s0;
+    uint32_t s1;
+    memcpy(&s1, core->data + c1 + 4, 4);
+    memcpy(buf + 16, core->data + c1, 8 + s1);
+    memcpy(buf + 16 + 8 + s1, core->data + 16, 8 + s0);
+    KLY_EXPECT(char_base2_load(buf, core->len) == NULL);
+    kly_free(buf);
+    /* fuzzed: never a crash or a leak */
+    FuzzRng r = fuzz_rng(0xc4a5e);
+    for (int it = 0; it < fuzz_rounds; ++it) {
+        KlyStrBuf out = { 0 };
+        const KlyCharBytes *src = it % 3 == 0 ? core : it % 3 == 1 ? anat : young;
+        fuzz_mutate(&r, (const char *)src->data, src->len, &out);
+        if (src == core) {
+            CharBase *f = char_base2_load(out.data, out.len);
+            if (f) kly_char_base_free((KlyCharBase *)f);
+        } else {
+            CharBase *f = char_base2_load(core->data, core->len);
+            KLY_REQUIRE(f);
+            (void)char_base2_load_extra(f, out.data, out.len);
+            kly_char_base_free((KlyCharBase *)f);
+        }
+        kly_sb_free(&out);
+    }
+}
+
+KLY_TEST(charbase_kcb2_round_trip_small) {
+    CharBase *b = small_base();
+    KlyCharBytes core = { 0 }, anat = { 0 }, young = { 0 };
+    KLY_REQUIRE(char_base2_save(b, &core, &anat, &young));
+    CharBase *l = char_base2_load(core.data, core.len);
+    KLY_REQUIRE(l);
+    KLY_EXPECT(l->nv == 8 && l->nh == 2 && l->nf == 6 && l->nr == 24 && l->nt == 5 && l->chart_count == 2);
+    KLY_EXPECT(memcmp(l->v0, b->v0, sizeof(KlyVec3) * 10) == 0 && memcmp(l->quads, b->quads, 24 * 4) == 0);
+    KLY_EXPECT(memcmp(l->sj, b->sj, sizeof(*b->sj) * 10) == 0 && memcmp(l->sw, b->sw, sizeof(*b->sw) * 10) == 0);
+    KLY_EXPECT(memcmp(l->j0, b->j0, sizeof b->j0) == 0 && memcmp(l->l0, b->l0, sizeof b->l0) == 0 && l->eye_r0 == b->eye_r0);
+    KLY_EXPECT(l->source_hash == 0x1234 && l->ftag[1].flags == FL_SIDE_R && l->f_chart[5] == 1);
+    KLY_EXPECT(l->vf_start && l->vf_start[8] == 24 && l->body0.joint[J_HEAD].x == b->j0[J_HEAD].x);
+    /* targets: fields as written, deltas within half a quantum, the
+     * vertex whose delta quantises to zero dropped */
+    const CharTarget *t = &l->targets[0];
+    KLY_EXPECT(strcmp(t->name, "shape+") == 0 && t->param == SP_nose_width && t->side == 1 && t->kind == TK_SHAPE);
+    KLY_EXPECT(t->count == 3 && l->t_idx.data[t->first + 2] == 3);
+    KLY_EXPECT(fabsf(l->t_d.data[t->first + 1].y - 0.02f) <= ldexpf(1.0f, -char_quant_k(&b->t_d.data[0], 4) - 1));
+    KLY_EXPECT(t->dj[J_HEAD].y == 0.01f && t->dl[L_CHIN].z == 0.001f && t->deye == 0.001f);
+    t = &l->targets[1];
+    KLY_EXPECT(t->kind == TK_MACRO && t->macro[0] == 1 && t->macro[2] == 0 && t->macro[3] == MACRO_ANY && t->param == -1);
+    KLY_EXPECT(l->targets[2].jaw_rot == 0.2f && l->targets[2].jaw_t.z == 0.002f);
+    t = &l->targets[3];
+    KLY_EXPECT(t->kind == TK_CORRECTIVE && t->drv_n == 2 && t->drv[1] == 17 && t->drv_peak[0] == 0.5f);
+    KLY_EXPECT(l->targets[4].count == 0);
+    /* the extras, in either order, keep core | anatomy | young */
+    KLY_EXPECT(char_base2_load_extra(l, young.data, young.len) && l->nt_young == 1);
+    KLY_EXPECT(char_base2_load_extra(l, anat.data, anat.len) && l->nt_anatomy == 1);
+    KLY_EXPECT(strcmp(l->targets[5].name, "breast-a") == 0 && strcmp(l->targets[6].name, "macro-baby") == 0);
+    KLY_EXPECT(l->targets[5].macro[MACRO_FIRMNESS] == 0 && l->targets[6].count == 2);
+    kly_char_base_free((KlyCharBase *)l);
+    check_round_trip(&core, &anat, &young, false);
+    check_round_trip(&core, &anat, &young, true);
+    /* the same base, the same bytes */
+    KlyCharBytes c2 = { 0 }, a2 = { 0 }, y2 = { 0 };
+    KLY_EXPECT(char_base2_save(b, &c2, &a2, &y2) && same_bytes(&core, &c2) && same_bytes(&anat, &a2) && same_bytes(&young, &y2));
+    bytes_free(&c2, &a2, &y2);
+    /* a base the format can't hold is refused */
+    b->t_d.data[0].x = 1e9f;
+    KLY_EXPECT(!char_base2_save(b, &c2, NULL, NULL));
+    bytes_free(&c2, &a2, &y2);
+    kly_char_base_free((KlyCharBase *)b);
+    bytes_free(&core, &anat, &young);
+}
+
+KLY_TEST(charbase_kcb2_rejects_corruption_small) {
+    CharBase *b = small_base();
+    KlyCharBytes core = { 0 }, anat = { 0 }, young = { 0 };
+    KLY_REQUIRE(char_base2_save(b, &core, &anat, &young));
+    check_corruption(&core, &anat, &young, 3000);
+    /* a wrong mirror, unsorted weights, a weight sum off one, a bad chart */
+    CharBase *x = small_base();
+    x->mirror[0] = 2;
+    KlyCharBytes c2 = { 0 };
+    KLY_EXPECT(char_base2_save(x, &c2, NULL, NULL) && char_base2_load(c2.data, c2.len) == NULL);
+    x->mirror[0] = 1;
+    x->sw[3][0] = 0.25f, x->sw[3][1] = 0.75f;
+    KLY_EXPECT(char_base2_save(x, &c2, NULL, NULL) && char_base2_load(c2.data, c2.len) == NULL);
+    x->sw[3][0] = 0.7f, x->sw[3][1] = 0.2f;
+    KLY_EXPECT(char_base2_save(x, &c2, NULL, NULL) && char_base2_load(c2.data, c2.len) == NULL);
+    x->sw[3][0] = 0.75f, x->sw[3][1] = 0.25f;
+    x->f_chart[0] = 2;
+    KLY_EXPECT(char_base2_save(x, &c2, NULL, NULL) && char_base2_load(c2.data, c2.len) == NULL);
+    x->f_chart[0] = 0;
+    x->targets[1].macro[MACRO_AGE] = 4;
+    KLY_EXPECT(char_base2_save(x, &c2, NULL, NULL) && char_base2_load(c2.data, c2.len) == NULL);
+    x->targets[1].macro[MACRO_AGE] = 2;
+    x->targets[0].macro[MACRO_AGE] = 2; /* a shape target can't be a corner */
+    KLY_EXPECT(char_base2_save(x, &c2, NULL, NULL) && char_base2_load(c2.data, c2.len) == NULL);
+    x->targets[0].macro[MACRO_AGE] = MACRO_ANY;
+    x->targets[0].kind = TK_ANATOMY_SHAPE; /* an anatomy kind in the core */
+    KLY_EXPECT(char_base2_save(x, &c2, NULL, NULL) && char_base2_load(c2.data, c2.len) == NULL);
+    x->targets[0].kind = TK_SHAPE;
+    KLY_EXPECT(char_base2_save(x, &c2, NULL, NULL));
+    CharBase *ok = char_base2_load(c2.data, c2.len);
+    KLY_EXPECT(ok != NULL);
+    if (ok) kly_char_base_free((KlyCharBase *)ok);
+    kly_vec_free(&c2);
+    kly_char_base_free((KlyCharBase *)x);
+    kly_char_base_free((KlyCharBase *)b);
+    bytes_free(&core, &anat, &young);
+}
+
+/* ---- the MakeHuman base ---- */
+
+KLY_TEST(charbase_mh_reindex) {
+    NEED_MH(s);
+    const MhBuild *mb = &s->build;
+    const CharBase *b = mb->base;
+    KLY_EXPECT(b->nv == 13380 && b->nh == 4778 && b->nf == 13378);
+    int32_t body = mh_obj_group(&mb->obj, "body");
+    uint32_t joints = 0;
+    for (uint32_t v = 0; v < mb->obj.nv; ++v) {
+        const char *g = mb->obj.gname[mb->obj.vgroup[v]];
+        if (mb->obj.vgroup[v] == body) KLY_EXPECT(mb->map[v] >= 0 && (uint32_t)mb->map[v] < b->nv);
+        else if (strncmp(g, "helper-", 7) == 0) KLY_EXPECT(mb->map[v] >= (int32_t)b->nv && mb->map[v] < (int32_t)(b->nv + b->nh));
+        else {
+            KLY_EXPECT(mb->map[v] == -1 && strncmp(g, "joint-", 6) == 0);
+            joints++;
+        }
+    }
+    KLY_EXPECT(joints == 1000);
+    /* ascending within each part, and the base's positions the re-posed ones */
+    int32_t last = -1;
+    for (uint32_t v = 0; v < mb->obj.nv; ++v)
+        if (mb->map[v] >= 0 && mb->map[v] < (int32_t)b->nv) {
+            KLY_EXPECT(mb->map[v] > last);
+            last = mb->map[v];
+        }
+    for (uint32_t v = 0; v < mb->obj.nv; ++v)
+        if (mb->map[v] >= 0) KLY_EXPECT(memcmp(&b->v0[mb->map[v]], &mb->opos[v], sizeof(KlyVec3)) == 0);
+    /* on the ground, about 1.67 m tall, facing +Z (the toes in front of the heels) */
+    float ymin = 1e9f, ymax = -1e9f;
+    for (uint32_t v = 0; v < b->nv; ++v) ymin = fminf(ymin, b->v0[v].y), ymax = fmaxf(ymax, b->v0[v].y);
+    KLY_EXPECT(ymin == 0.0f && ymax > 1.6f && ymax < 1.75f);
+    KLY_EXPECT(b->l0[L_TOETIP_L].z > b->l0[L_HEEL_L].z + 0.15f && b->l0[L_NOSE_TIP].z > b->l0[L_HEAD_BACK].z);
+    KLY_EXPECT(b->j0[J_ARM_L].x > 0.1f); /* +X is the left */
+}
+
+KLY_TEST(charbase_mh_mirror) {
+    NEED_MH(s);
+    const MhBuild *mb = &s->build;
+    const CharBase *b = mb->base;
+    uint32_t self = 0;
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        uint32_t m = b->mirror[v];
+        KLY_REQUIRE(m < b->nv);
+        KLY_EXPECT(b->mirror[m] == v);
+        KLY_EXPECT(b->v0[m].x == -b->v0[v].x && b->v0[m].y == b->v0[v].y && b->v0[m].z == b->v0[v].z);
+        if (m == v) {
+            KLY_EXPECT(b->v0[v].x == 0);
+            self++;
+        }
+    }
+    KLY_EXPECT(self > 100);
+    /* the helpers mirror too (through the original numbering) */
+    for (uint32_t v = 0; v < mb->obj.nv; ++v) {
+        if (mb->map[v] < (int32_t)b->nv) continue;
+        uint32_t m = mb->omirror[v];
+        KLY_REQUIRE(m != UINT32_MAX && mb->map[m] >= (int32_t)b->nv);
+        KlyVec3 p = mb->opos[v], q = mb->opos[m];
+        KLY_EXPECT(q.x == -p.x && q.y == p.y && q.z == p.z);
+    }
+    /* the skeleton and the landmarks */
+    for (int j = 0; j < J_COUNT; ++j) {
+        int m = char_joint_mirror(j);
+        KLY_EXPECT(b->j0[m].x == -b->j0[j].x && b->j0[m].y == b->j0[j].y && b->j0[m].z == b->j0[j].z);
+        KLY_EXPECT(b->jt0[m].x == -b->jt0[j].x && b->jt0[m].y == b->jt0[j].y && b->jt0[m].z == b->jt0[j].z);
+    }
+    static const int lm[][2] = { { L_EAR_L, L_EAR_R }, { L_MOUTH_L, L_MOUTH_R }, { L_JAW_L, L_JAW_R }, { L_HEEL_L, L_HEEL_R },
+                                 { L_NIPPLE_L, L_NIPPLE_R }, { L_TOETIP_L, L_TOETIP_R }, { L_FINGERTIP_L, L_FINGERTIP_R } };
+    for (size_t i = 0; i < sizeof lm / sizeof lm[0]; ++i) {
+        KlyVec3 l = b->l0[lm[i][0]], r = b->l0[lm[i][1]];
+        KLY_EXPECT(l.x > 0 && r.x == -l.x && r.y == l.y && r.z == l.z);
+    }
+    static const int mid[] = { L_HEAD_TOP, L_HEAD_CENTER, L_HEAD_BACK, L_CHIN, L_MOUTH, L_NOSE_TIP, L_NOSE_BRIDGE, L_BROW, L_PUBIS };
+    for (size_t i = 0; i < sizeof mid / sizeof mid[0]; ++i) KLY_EXPECT(b->l0[mid[i]].x == 0);
+}
+
+KLY_TEST(charbase_mh_weights) {
+    NEED_MH(s);
+    const CharBase *b = s->build.base;
+    const MhBuild *mb = &s->build;
+    uint32_t nvh = b->nv + b->nh;
+    uint32_t *mir = kly_alloc(sizeof(uint32_t) * nvh);
+    for (uint32_t v = 0; v < mb->obj.nv; ++v)
+        if (mb->map[v] >= 0) mir[mb->map[v]] = (uint32_t)mb->map[mb->omirror[v]];
+    uint32_t used[J_COUNT] = { 0 };
+    for (uint32_t v = 0; v < nvh; ++v) {
+        float sum = 0;
+        for (int k = 0; k < 4; ++k) {
+            KLY_EXPECT(b->sj[v][k] < J_COUNT && b->sw[v][k] >= 0 && b->sw[v][k] <= 1);
+            if (k) KLY_EXPECT(b->sw[v][k] <= b->sw[v][k - 1]);
+            if (b->sw[v][k] > 0) used[b->sj[v][k]]++;
+            sum += b->sw[v][k];
+        }
+        KLY_EXPECT(fabsf(sum - 1.0f) < 1e-5f);
+        uint32_t m = mir[v];
+        if (m != v) {
+            for (int k = 0; k < 4; ++k)
+                KLY_EXPECT(b->sw[m][k] == b->sw[v][k] && (b->sw[v][k] == 0 || b->sj[m][k] == (uint16_t)char_joint_mirror(b->sj[v][k])));
+        } else {
+            /* a mid-plane vertex: its set is its own mirror image */
+            for (int k = 0; k < 4; ++k) {
+                if (b->sw[v][k] == 0) continue;
+                bool found = false;
+                for (int q = 0; q < 4; ++q)
+                    if (b->sj[v][q] == (uint16_t)char_joint_mirror(b->sj[v][k]) && b->sw[v][q] == b->sw[v][k]) found = true;
+                KLY_EXPECT(found);
+            }
+        }
+    }
+    kly_free(mir);
+    /* every joint takes some skin but the root and the forearms (whose
+     * weight the twist bones take whole) */
+    static const int none[] = { J_ROOT, J_FOREARM_L, J_FOREARM_R };
+    for (int j = 0; j < J_COUNT; ++j) {
+        bool skip = false;
+        for (size_t i = 0; i < sizeof none / sizeof none[0]; ++i) skip |= none[i] == j;
+        if (!skip && !used[j]) kly_test_fail(__FILE__, __LINE__, "joint %s weights no vertex", char_joint_names[j]);
+    }
+    /* the twist bones share the limbs: no forearm weight is left on the
+     * forearm itself */
+    KLY_EXPECT(used[J_FOREARM_L] == 0 && used[J_FOREARM_TWIST_L] > 0 && used[J_ELBOW_TWIST_L] > 0);
+    /* faces: groups by their weights, each side of the body tagged */
+    uint32_t groups[G_COUNT] = { 0 };
+    for (uint32_t f = 0; f < b->nf; ++f) {
+        KLY_EXPECT(b->ftag[f].part < G_COUNT);
+        groups[b->ftag[f].part]++;
+    }
+    static const int want[] = { G_TORSO, G_NECK, G_HEAD, G_ARM_L, G_HAND_L, G_THUMB_L, G_INDEX_L, G_PINKY_L, G_LEG_R, G_FOOT_R, G_CHEST };
+    for (size_t i = 0; i < sizeof want / sizeof want[0]; ++i) KLY_EXPECT(groups[want[i]] > 0);
+}
+
+static void cube_box(const MhBuild *mb, const char *list, bool right, KlyVec3 *lo, KlyVec3 *hi) {
+    *lo = kly_v3(1e9f, 1e9f, 1e9f), *hi = kly_v3(-1e9f, -1e9f, -1e9f);
+    char buf[160];
+    snprintf(buf, sizeof buf, "%s", list);
+    for (char *tok = strtok(buf, "|"); tok; tok = strtok(NULL, "|")) {
+        char g[80];
+        snprintf(g, sizeof g, "joint-%s", tok);
+        if (right) g[6] = 'r';
+        int32_t gi = mh_obj_group(&mb->obj, g);
+        KLY_EXPECT(gi >= 0);
+        for (uint32_t v = 0; v < mb->obj.nv; ++v) {
+            if (mb->obj.vgroup[v] != gi) continue;
+            KlyVec3 p = mb->opos[v];
+            *lo = kly_v3(fminf(lo->x, p.x), fminf(lo->y, p.y), fminf(lo->z, p.z));
+            *hi = kly_v3(fmaxf(hi->x, p.x), fmaxf(hi->y, p.y), fmaxf(hi->z, p.z));
+        }
+    }
+}
+
+KLY_TEST(charbase_mh_joints_in_cubes) {
+    NEED_MH(s);
+    const MhBuild *mb = &s->build;
+    const CharBase *b = mb->base;
+    const float eps = 1e-6f;
+    for (uint32_t i = 0; i < mh_joint_def_count; ++i) {
+        const MhJointDef *d = &mh_joint_defs[i];
+        if (!d->head[0]) {
+            KLY_EXPECT(b->j0[d->j].x == 0 && b->j0[d->j].y == 0 && b->j0[d->j].z == 0);
+            continue;
+        }
+        int m = char_joint_mirror(d->j);
+        for (int side = 0; side < (m != d->j ? 2 : 1); ++side) {
+            KlyVec3 lo, hi, p = b->j0[side ? m : d->j];
+            cube_box(mb, d->head, side == 1, &lo, &hi);
+            bool in = p.x >= lo.x - eps && p.x <= hi.x + eps && p.y >= lo.y - eps && p.y <= hi.y + eps && p.z >= lo.z - eps &&
+                      p.z <= hi.z + eps;
+            if (!in) kly_test_fail(__FILE__, __LINE__, "joint %s outside its cubes", char_joint_names[side ? m : d->j]);
+            /* the cubes are small: a joint is a point, not a region */
+            KLY_EXPECT(hi.y - lo.y < 0.05f);
+        }
+    }
+    /* the arms re-posed to 45 degrees below horizontal (from about 50) */
+    KLY_EXPECT(mb->arm_angle > 48.0f * KLY_DEG2RAD && mb->arm_angle < 53.0f * KLY_DEG2RAD);
+    KlyVec3 a = kly_v3_sub(b->j0[J_FOREARM_L], b->j0[J_ARM_L]);
+    float ang = atan2f(-a.y, a.x);
+    KLY_EXPECT(fabsf(ang - 45.0f * KLY_DEG2RAD) < 0.05f * KLY_DEG2RAD);
+    /* the forearm and hand turned with it: the elbow, wrist and fingertip
+     * all below and outside the shoulder, in order */
+    KLY_EXPECT(b->j0[J_HAND_L].x > b->j0[J_FOREARM_L].x && b->j0[J_HAND_L].y < b->j0[J_FOREARM_L].y);
+    KLY_EXPECT(b->l0[L_FINGERTIP_L].y < b->j0[J_HAND_L].y);
+    /* up the spine, the head above, the legs below */
+    static const int up[] = { J_HIPS, J_SPINE, J_SPINE1, J_SPINE2, J_NECK, J_HEAD };
+    for (size_t i = 1; i < sizeof up / sizeof up[0]; ++i) KLY_EXPECT(b->j0[up[i]].y > b->j0[up[i - 1]].y + 0.02f);
+    KLY_EXPECT(b->j0[J_UPLEG_L].y > b->j0[J_LEG_L].y && b->j0[J_LEG_L].y > b->j0[J_FOOT_L].y && b->j0[J_FOOT_L].y > b->j0[J_TOE_L].y);
+    /* twist bones on their limbs, at the procedural skeleton's fractions */
+    KLY_EXPECT(memcmp(&b->j0[J_ARM_TWIST_L], &b->j0[J_ARM_L], sizeof(KlyVec3)) == 0);
+    KLY_EXPECT(memcmp(&b->j0[J_ELBOW_TWIST_L], &b->j0[J_FOREARM_L], sizeof(KlyVec3)) == 0);
+    KlyVec3 h = kly_v3_lerp(b->j0[J_UPLEG_L], b->j0[J_LEG_L], 0.5f);
+    KLY_EXPECT(memcmp(&b->jt0[J_UPLEG_TWIST_L], &h, sizeof h) == 0);
+    /* an eyeball of about 1.5 cm */
+    KLY_EXPECT(b->eye_r0 > 0.012f && b->eye_r0 < 0.018f);
+    /* landmarks where they belong */
+    KLY_EXPECT(b->l0[L_HEAD_TOP].y > b->l0[L_BROW].y && b->l0[L_BROW].y > b->l0[L_NOSE_TIP].y);
+    KLY_EXPECT(b->l0[L_NOSE_TIP].y > b->l0[L_MOUTH].y && b->l0[L_MOUTH].y > b->l0[L_CHIN].y);
+    KLY_EXPECT(b->l0[L_NOSE_TIP].z > b->l0[L_NOSE_BRIDGE].z && b->l0[L_HEAD_CENTER].z < b->l0[L_BROW].z);
+    KLY_EXPECT(b->l0[L_HEEL_L].y < 0.05f && b->l0[L_TOETIP_L].y < 0.05f && b->l0[L_PUBIS].y < b->j0[J_HIPS].y);
+    KLY_EXPECT(b->l0[L_MOUTH_L].x > 0.015f && b->l0[L_MOUTH_L].x < 0.04f && fabsf(b->l0[L_MOUTH_L].y - b->l0[L_MOUTH].y) < 0.005f);
+    KLY_EXPECT(b->l0[L_EAR_L].x > 0.06f && b->l0[L_JAW_L].y < b->l0[L_EAR_L].y);
+}
+
+/* Each loaded delta within half its target's quantum of the builder's. */
+static void check_deltas(const CharBase *src, const CharBase *l, uint32_t first, uint32_t n) {
+    for (uint32_t ti = first; ti < first + n; ++ti) {
+        const CharTarget *a = &src->targets[ti], *b = &l->targets[ti];
+        KLY_EXPECT(strcmp(a->name, b->name) == 0 && a->kind == b->kind && a->param == b->param && memcmp(a->macro, b->macro, 6) == 0);
+        KLY_EXPECT(memcmp(a->dj, b->dj, sizeof a->dj) == 0 && memcmp(a->dl, b->dl, sizeof a->dl) == 0 && a->deye == b->deye);
+        float half = ldexpf(1.0f, -char_quant_k(&src->t_d.data[a->first], a->count) - 1) * 1.0001f;
+        uint32_t j = 0;
+        for (uint32_t i = 0; i < a->count; ++i) {
+            uint32_t v = src->t_idx.data[a->first + i];
+            KlyVec3 d = src->t_d.data[a->first + i], got = kly_v3(0, 0, 0);
+            while (j < b->count && l->t_idx.data[b->first + j] < v) j++;
+            if (j < b->count && l->t_idx.data[b->first + j] == v) got = l->t_d.data[b->first + j];
+            if (fabsf(got.x - d.x) > half || fabsf(got.y - d.y) > half || fabsf(got.z - d.z) > half) {
+                kly_test_fail(__FILE__, __LINE__, "target %s: vertex %u off by more than half a quantum", a->name, v);
+                return;
+            }
+        }
+    }
+}
+
+KLY_TEST_SLOW(charbase_mh_round_trip) {
+    NEED_MH(s);
+    check_round_trip(&s->core, &s->anat, &s->young, false);
+    CharBase *l = char_base2_load(s->core.data, s->core.len);
+    KLY_REQUIRE(l);
+    KLY_REQUIRE(char_base2_load_extra(l, s->anat.data, s->anat.len) && char_base2_load_extra(l, s->young.data, s->young.len));
+    const CharBase *b = s->build.base;
+    uint32_t nvh = b->nv + b->nh;
+    KLY_EXPECT(l->nv == b->nv && l->nh == b->nh && l->nf == b->nf && l->nr == b->nr);
+    KLY_EXPECT(l->nt == b->nt && l->nt_anatomy == b->nt_anatomy && l->nt_young == b->nt_young);
+    KLY_EXPECT(memcmp(l->v0, b->v0, sizeof(KlyVec3) * nvh) == 0 && memcmp(l->quads, b->quads, 16 * (size_t)b->nf) == 0);
+    KLY_EXPECT(memcmp(l->sw, b->sw, sizeof(*b->sw) * nvh) == 0 && memcmp(l->sj, b->sj, sizeof(*b->sj) * nvh) == 0);
+    KLY_EXPECT(memcmp(l->j0, b->j0, sizeof b->j0) == 0 && memcmp(l->jt0, b->jt0, sizeof b->jt0) == 0);
+    KLY_EXPECT(memcmp(l->mirror, b->mirror, 4 * (size_t)b->nv) == 0 && memcmp(l->r_uv, b->r_uv, sizeof(KlyVec2) * b->nr) == 0);
+    KLY_EXPECT(l->source_hash == b->source_hash);
+    check_deltas(b, l, 0, b->nt + b->nt_anatomy + b->nt_young);
+    kly_char_base_free((KlyCharBase *)l);
+}
+
+KLY_TEST_SLOW(charbase_mh_rejects_corruption) {
+    NEED_MH(s);
+    check_corruption(&s->core, &s->anat, &s->young, 150);
+}
+
+KLY_TEST(charbase_mh_size_budget) {
+    NEED_MH(s);
+    kly_log_info("KCB2 sizes: core %u, anatomy %u, young %u bytes", s->core.len, s->anat.len, s->young.len);
+    KLY_EXPECT(s->core.len <= 16u << 20);
+    KLY_EXPECT(s->anat.len <= 3u << 20);
+    KLY_EXPECT(s->young.len <= 4u << 20);
+}
+
+KLY_TEST(charbase_mh_targets) {
+    NEED_MH(s);
+    const CharBase *b = s->build.base;
+    uint32_t n = b->nt + b->nt_anatomy + b->nt_young;
+    uint32_t macro = 0, folded = 0, shape = 0, breast = 0, baby = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        const CharTarget *t = &b->targets[i];
+        bool core = i < b->nt, anat = !core && i < b->nt + b->nt_anatomy, young = !core && !anat;
+        for (int j = 0; j < J_COUNT; ++j) KLY_EXPECT(isfinite(t->dj[j].x) && isfinite(t->dj[j].y) && isfinite(t->dj[j].z));
+        if (t->kind == TK_MACRO) {
+            /* "macro-<gender>-<age>[-m<muscle>-w<weight>]": the folded
+             * corners vary with gender and age alone */
+            KLY_EXPECT(strncmp(t->name, "macro-", 6) == 0 && t->param == -1 && !anat);
+            KLY_EXPECT(t->macro[MACRO_GENDER] < 2 && t->macro[MACRO_AGE] < 4);
+            KLY_EXPECT((t->macro[MACRO_AGE] == MACRO_AGE_BABY) == young);
+            KLY_EXPECT(t->macro[MACRO_CUP] == MACRO_ANY && t->macro[MACRO_FIRMNESS] == MACRO_ANY);
+            bool f = t->macro[MACRO_MUSCLE] == MACRO_ANY;
+            KLY_EXPECT(f == (t->macro[MACRO_WEIGHT] == MACRO_ANY));
+            if (young) baby++;
+            else if (f) folded++;
+            else macro++;
+        } else if (t->kind == TK_ANATOMY_MACRO) {
+            KLY_EXPECT(anat && strncmp(t->name, "breast-", 7) == 0 && t->macro[MACRO_GENDER] == MACRO_GENDER_FEMALE);
+            for (int a = 0; a < MACRO_AXES; ++a) KLY_EXPECT(t->macro[a] < char_macro_corner_count(a));
+            KLY_EXPECT(!(t->macro[MACRO_CUP] == MACRO_LEVEL_AVG && t->macro[MACRO_FIRMNESS] == MACRO_LEVEL_AVG));
+            breast++;
+        } else {
+            KLY_EXPECT(t->kind == TK_SHAPE && core && t->param >= 0 && t->param < SP_COUNT);
+            char want[48];
+            snprintf(want, sizeof want, "%s%c", char_shape_param_id(t->param), t->side > 0 ? '+' : '-');
+            KLY_EXPECT(strcmp(t->name, want) == 0);
+            float lo, hi;
+            char_shape_param_range(t->param, &lo, &hi);
+            KLY_EXPECT(t->at == (t->side > 0 ? hi : lo));
+            KLY_EXPECT(t->count > 0);
+            shape++;
+        }
+    }
+    KLY_EXPECT(macro == 54 && folded == 6 && baby == 20 && breast == 216);
+    KLY_EXPECT(shape > 70);
+    /* the macro sliders and height are not shape targets */
+    static const int none[] = { SP_presentation, SP_height, SP_age, SP_muscle, SP_fat };
+    for (uint32_t i = 0; i < n; ++i)
+        for (size_t k = 0; k < sizeof none / sizeof none[0]; ++k) KLY_EXPECT(b->targets[i].param != none[k] || b->targets[i].kind == TK_ANATOMY_MACRO);
+    /* a symmetric pair of targets moves the body symmetrically: the eyes'
+     * spacing moves the eyeball joints apart */
+    for (uint32_t i = 0; i < b->nt; ++i) {
+        const CharTarget *t = &b->targets[i];
+        if (t->param != SP_eye_spacing || t->side != 1) continue;
+        KLY_EXPECT(t->dj[J_EYE_L].x > 0.0005f && t->dj[J_EYE_R].x < -0.0005f);
+        KLY_EXPECT(fabsf(t->dj[J_EYE_L].x + t->dj[J_EYE_R].x) < 1e-4f);
+    }
+    /* the leg length moves the knees (joints follow their cubes) */
+    for (uint32_t i = 0; i < b->nt; ++i) {
+        const CharTarget *t = &b->targets[i];
+        if (t->param == SP_leg_length && t->side == 1) KLY_EXPECT(fabsf(t->dj[J_LEG_L].y - t->dj[J_FOOT_L].y) > 0.002f);
+    }
+}
+
+KLY_TEST_SLOW(charbase_mh_deterministic) {
+    NEED_MH(s);
+    /* a second build in this process */
+    MhBuildDesc d = mh_desc();
+    KlyCharBytes core = { 0 }, anat = { 0 }, young = { 0 };
+    char err[512] = "";
+    KLY_REQUIRE(mh_build_files(&d, &core, &anat, &young, err, sizeof err));
+    KLY_EXPECT(same_bytes(&core, &s->core) && same_bytes(&anat, &s->anat) && same_bytes(&young, &s->young));
+    bytes_free(&core, &anat, &young);
+    /* and klyto-charbase's, from the build (another process and build mode) */
+    const char *dir = env_dir("KLY_TEST_CHAR_BASE");
+    if (!dir) return;
+    static const char *const names[3] = { "humanoid.kcb2", "humanoid_anatomy.kcb2", "humanoid_young.kcb2" };
+    const KlyCharBytes *mine[3] = { &s->core, &s->anat, &s->young };
+    for (int i = 0; i < 3; ++i) {
+        char path[700];
+        snprintf(path, sizeof path, "%s/%s", dir, names[i]);
+        size_t n = 0;
+        char *data = kly_fs_read(path, &n);
+        KLY_EXPECT(data != NULL);
+        if (!data) continue;
+        if (n != mine[i]->len || memcmp(data, mine[i]->data, n) != 0)
+            kly_test_fail(__FILE__, __LINE__, "%s differs from this process's build", names[i]);
+        kly_free(data);
+    }
+}
+
+KLY_TEST(charbase_mh_missing_package) {
+    MhBuildDesc d = { "/nonexistent/makehuman", NULL, NULL };
+    MhBuild b;
+    char err[256] = "";
+    KLY_EXPECT(!mh_build_run(&d, &b, err, sizeof err) && err[0] && b.base == NULL);
+    MhBuildDesc none = { NULL, NULL, NULL };
+    KLY_EXPECT(!mh_build_run(&none, &b, err, sizeof err) && err[0]);
+}

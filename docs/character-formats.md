@@ -20,16 +20,18 @@ and the parts under `assets/character/parts/`.
 - **Strings and lists in `META`:** a string is a `u8` length and that many bytes (no NUL); a list is a `u8` count and that many strings.
 - **Index runs:** vertex index lists are stored as runs, `u32 run_count` then `(u32 start, u32 length)` pairs, ascending and non-overlapping. Deltas follow in index order.
 
-## Core base: `humanoid.kcbase` ("KCB2")
+## Core base: `humanoid.kcb2` ("KCB2")
 
 Header: `u32 magic "KCB2"`, `u32 KLY_CHAR_BASE_VERSION`, `u64 source hash`. The source hash covers the pinned package hashes and the importer's tables.
 
 Vertex numbering: the `nv` render-visible body vertices come first, then the `nh` hidden helper vertices (tights, skirt, hair, eyes, teeth, tongue, eyelashes, genital). MakeHuman's `joint-*` cubes are dropped after their means are taken. Faces only reference body vertices. Helpers exist so bindings can follow them through every target.
 
+Chunk tags are four bytes, padded with spaces: `TOPO`, `UV␣␣`, `SKEL`, `SKIN`, `COR␣`, `RING`, `TGTS`, `FILD` (the `FIELD` chunk). `COR`, `RING` and `FIELD` are optional until the importer writes them (M2). klyto-charbase writes the three files next to the KCB1 base, which the engine still loads.
+
 | Tag | Contents |
 | --- | --- |
 | `TOPO` | `u32 nv, nh, nf`; `nv + nh` positions (`f32×3`, the default body); `4·nf` quad indices, counter-clockwise from outside; per face `u8 group (G_*), u8 region, u32 flags (FL_*)`; per body vertex `u32 mirror` (bit-exact match of `(-x, y, z)`; the build fails if any vertex has none). |
-| `UV` | `u32 nr` render vertices; per render vertex `u32 body vertex, f32 u, v`; `4·nf` corner render indices; per face `u8 chart`; `u32 chart_count` then per chart `f32 u0, v0, u1, v1`. These are MakeHuman's islands repacked into `u, v < 0.9`, which leaves room for caps and flare strips. |
+| `UV` | `u32 nr` render vertices; per render vertex `u32 body vertex, f32 u, v`; `4·nf` corner render indices; per face `u8 chart`; `u32 chart_count` then per chart `f32 u0, v0, u1, v1`. These are MakeHuman's islands repacked into `u, v < 0.9`, which leaves room for caps and flare strips. (Until the repack lands, the importer stores MakeHuman's UVs unchanged as one chart.) |
 | `SKEL` | Per joint (`J_COUNT`, in enum order) `f32×3 head, f32×3 tail`; per landmark (`L_COUNT`) `f32×3`; `f32 eye radius`. Joints are means of MakeHuman joint cubes (`build/mh_joints.inc`). Twist joints sit at fixed fractions along their bones. The arms are reposed to the 45° A-pose. |
 | `SKIN` | Per vertex (body and helpers) `u16 joint[4], f32 weight[4]`, sorted by weight, normalised, exactly mirrored. |
 | `COR` | Per body vertex `f32×3`, the rest centre of rotation. Vertices with one influence store their own position. |
@@ -48,11 +50,11 @@ Vertex numbering: the `nv` render-visible body vertices come first, then the `nh
 
 **Target kinds:** `TK_MACRO` (universal macro corners), `TK_SHAPE` (pre-summed slider ends), `TK_EXPRESSION` (face units) and `TK_CORRECTIVE`.
 
-## Anatomy: `humanoid_anatomy.kcbase` ("KCA2")
+## Anatomy: `humanoid_anatomy.kcb2` ("KCA2")
 
 Header: `u32 magic "KCA2"`, `u32 version`, `u64 core hash`. The core hash is that of the KCB2 bytes it belongs to, and the reader refuses any other. Then a `TGTS` chunk with the anatomy targets: `TK_ANATOMY_MACRO` (the breast macro corners), `TK_ANATOMY_*`. It is read only when a bake needs them, as KCA1 is.
 
-## Young ages: `humanoid_young.kcbase` ("KCY2")
+## Young ages: `humanoid_young.kcb2` ("KCY2")
 
 Same header as KCA2, then a `TGTS` chunk with the baby-age macro corners. It is read only when `young_ages` is on and a bake's age is under 11.
 
@@ -63,6 +65,8 @@ Compiled from `assets/character/parts/<id>/part.kpart` (KDL) and its glTF.
 Header: `u32 magic "KCP1"`, `u32 version` (`KLY_CHAR_BASE_VERSION`), `u64 core hash`, then the `u8` id length and the id (`a-z`, `0-9`, `_`, under `KLY_CHAR_PART_ID_MAX` bytes).
 
 The runtime's library (`char_library.c`) reads only the header and `META`; `kly_char_part_write_head` writes both.
+
+Chunk tags are four bytes, padded with spaces: `TOPO`, `UV␣␣`, `SKEL`, `SKIN`, `COR␣`, `RING`, `TGTS`, `FILD` (the `FIELD` chunk). `COR`, `RING` and `FIELD` are optional until the importer writes them (M2). klyto-charbase writes the three files next to the KCB1 base, which the engine still loads.
 
 | Tag | Contents |
 | --- | --- |
@@ -79,6 +83,8 @@ The runtime's library (`char_library.c`) reads only the header and `META`; `kly_
 Converted from MakeHuman `.mhclo` files listed in `tools/charbase/wear.list`.
 
 Header: `u32 magic "KCW1"`, `u32 version` (`KLY_CHAR_BASE_VERSION`), `u64 core hash`, then the id as a string (under `KLY_CHAR_WEAR_ID_MAX` bytes). `kly_char_wear_write_head` writes the header and `META`.
+
+Chunk tags are four bytes, padded with spaces: `TOPO`, `UV␣␣`, `SKEL`, `SKIN`, `COR␣`, `RING`, `TGTS`, `FILD` (the `FIELD` chunk). `COR`, `RING` and `FIELD` are optional until the importer writes them (M2). klyto-charbase writes the three files next to the KCB1 base, which the engine still loads.
 
 | Tag | Contents |
 | --- | --- |

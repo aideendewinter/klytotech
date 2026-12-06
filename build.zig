@@ -281,16 +281,24 @@ pub fn build(b: *std.Build) void {
 
     // ---- generated character base: files written at build time, never committed ----
     const charbase_step = b.step("charbase", "Generate the character base files into <prefix>/share/klytotech/character");
+    // klyto-charbase and its MakeHuman importer are build tools: always
+    // optimised (the engine they link is this build's).
+    const charbuild = addCharBuild(b, target, cflags);
     const charbase_dir = blk: {
-        const mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
+        const mod = b.createModule(.{ .target = target, .optimize = .ReleaseFast, .link_libc = true });
         mod.addIncludePath(b.path("include"));
+        mod.addIncludePath(b.path("engine"));
         mod.addCSourceFiles(.{ .files = &.{"apps/charbase/main.c"}, .flags = cflags });
+        mod.linkLibrary(charbuild);
         mod.linkLibrary(engine);
         media.use(mod);
         const exe = b.addExecutable(.{ .name = "klyto-charbase", .root_module = mod });
+        // the engine it links may be a checked build
+        exe.bundle_ubsan_rt = true;
         b.installArtifact(exe);
         const run = b.addRunArtifact(exe);
         const dir = run.addOutputDirectoryArg("character");
+        addMakeHumanArgs(b, run);
         const inst = b.addInstallDirectory(.{ .source_dir = dir, .install_dir = .prefix, .install_subdir = "share/klytotech/character" });
         charbase_step.dependOn(&inst.step);
         break :blk dir;
@@ -320,6 +328,8 @@ pub fn build(b: *std.Build) void {
                 .flags = cflags,
             });
             if (is_editor) mod.linkLibrary(editor);
+            // test_charbase drives the MakeHuman importer itself.
+            if (std.mem.eql(u8, suite, "charbase")) mod.linkLibrary(charbuild);
             if (@hasDecl(m, "test_uses")) for (m.test_uses) |dep| third_party.useTest(mod, dep);
             mod.linkLibrary(engine);
             media.use(mod);
@@ -359,6 +369,9 @@ pub fn build(b: *std.Build) void {
                 // step's output, made once per build instead of in each suite
                 // (tests/char_base.h).
                 if (listed(char_base_suites, suite)) run.addPrefixedDirectoryArg("--char-base=", charbase_dir);
+                // test_charbase reads the MakeHuman packages (tests/test_main.c
+                // sets KLY_TEST_MH, KLY_TEST_MH_FACEUNITS, KLY_TEST_MH_SYSTEM).
+                if (std.mem.eql(u8, suite, "charbase")) addMakeHumanTestArgs(b, run);
                 // Suites that build game modules (and the story module) find
                 // zig through $ZIG: default it to the zig running this build so
                 // they run rather than skip under a plain `zig build test`.
@@ -401,7 +414,49 @@ fn shardCount(suite: []const u8) usize {
 const game_build_suites = "gamebuild,editor_build,tutorial";
 
 /// Test suites that read the build's generated character base (tests/char_base.h).
-const char_base_suites = "character_anim,character_render,editor_build,editor_char,editor_modules,gamebuild,runtime_char,runtime_example,runtime_physics,story,tutorial";
+const char_base_suites = "charbase,character_anim,character_render,editor_build,editor_char,editor_modules,gamebuild,runtime_char,runtime_example,runtime_physics,story,tutorial";
+
+/// The MakeHuman importer of klyto-charbase (engine/character/build/):
+/// tool-only, never in the runtime library, and always optimised.
+const charbuild_files = [_][]const u8{
+    "engine/character/build/mh_num.c",
+    "engine/character/build/mh_json.c",
+    "engine/character/build/mh_obj.c",
+    "engine/character/build/mh_target.c",
+    "engine/character/build/weights.c",
+    "engine/character/build/mh_build.c",
+};
+
+fn addCharBuild(b: *std.Build, target: std.Build.ResolvedTarget, cflags: []const []const u8) *std.Build.Step.Compile {
+    const mod = b.createModule(.{ .target = target, .optimize = .ReleaseFast, .link_libc = true });
+    mod.addIncludePath(b.path("include"));
+    mod.addIncludePath(b.path("engine"));
+    mod.addCSourceFiles(.{ .files = &charbuild_files, .flags = cflags });
+    return b.addLibrary(.{ .name = "klytotech_charbuild", .root_module = mod });
+}
+
+/// The MakeHuman packages (CC0 assets, lazy dependencies) klyto-charbase
+/// compiles the KCB2 base from: --mh, --faceunits, --system.
+const makehuman_packages = .{
+    .{ "mh", "art_makehuman" },
+    .{ "faceunits", "art_makehuman_faceunits" },
+    .{ "system", "art_makehuman_system" },
+};
+
+fn addMakeHumanArgs(b: *std.Build, run: *std.Build.Step.Run) void {
+    inline for (makehuman_packages) |p| {
+        if (b.lazyDependency(p[1], .{})) |dep| {
+            run.addArg("--" ++ p[0]);
+            run.addDirectoryArg(dep.path(""));
+        }
+    }
+}
+
+fn addMakeHumanTestArgs(b: *std.Build, run: *std.Build.Step.Run) void {
+    inline for (makehuman_packages) |p| {
+        if (b.lazyDependency(p[1], .{})) |dep| run.addPrefixedDirectoryArg("--" ++ p[0] ++ "=", dep.path(""));
+    }
+}
 
 /// Whether `name` is one of the comma-separated names in `list`.
 fn listed(list: []const u8, name: []const u8) bool {
@@ -821,8 +876,12 @@ fn addDist(b: *std.Build, cfg: DistConfig) void {
     // engine is built anyway), whatever -Dtarget is.
     const host_gi: usize = if (b.graph.host.result.os.tag == .windows) 1 else 0;
     const hg = cfg.game_builds[host_gi];
-    const charbase_run = b.addRunArtifact(addApp(b, hg.target, hg.opts, hg.engine, null, "klyto-charbase", &.{"apps/charbase/main.c"}, false));
+    const charbase_exe = addApp(b, hg.target, hg.opts, hg.engine, null, "klyto-charbase", &.{"apps/charbase/main.c"}, false);
+    charbase_exe.root_module.addIncludePath(b.path("engine"));
+    charbase_exe.root_module.linkLibrary(addCharBuild(b, hg.target, hg.opts.cflags));
+    const charbase_run = b.addRunArtifact(charbase_exe);
     const charbase = charbase_run.addOutputDirectoryArg("character");
+    addMakeHumanArgs(b, charbase_run);
     const example_gen = addApp(b, hg.target, hg.opts, hg.engine, null, "klyto-example-jac", &.{ "apps/example-jac/main.c", "examples/jac/gen_jac.c" }, false);
 
     // ---- programs: optimised and stripped, on the players' engine ----

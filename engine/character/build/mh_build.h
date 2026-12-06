@@ -1,0 +1,165 @@
+/* The MakeHuman importer of klyto-charbase: reads the CC0 MakeHuman assets
+ * (base mesh, morph targets, skeleton and weights) and compiles them into
+ * the KCB2 base files (docs/character-formats.md).
+ *
+ * Tool-only: compiled into klyto-charbase and test_charbase, never into
+ * the runtime library. The file formats are read from the data alone (no
+ * MakeHuman or MPFB code is used).
+ *
+ * Determinism: numbers are parsed without strtod (an integer mantissa and
+ * a decimal exponent, then one IEEE division that also folds decimetres
+ * into metres); sums run in a fixed order; nothing depends on directory
+ * or hash-table iteration order. */
+#ifndef KLY_CHAR_MH_BUILD_H
+#define KLY_CHAR_MH_BUILD_H
+
+#include "character/character_internal.h"
+
+/* ---- numbers ---- */
+
+/* mant * 10^exp10, |mant| < 2^53. */
+typedef struct MhNum {
+    int64_t mant;
+    int32_t exp10;
+} MhNum;
+
+#define MH_MANT_LIMIT (1ll << 53)
+
+/* Parses [+-]digits[.digits][(e|E)[+-]digits] (either digit run may be
+ * empty, not both) at *p, before end; *p advances past it. False when
+ * malformed or when the mantissa reaches 2^53. */
+bool mh_parse_num(const char **p, const char *end, MhNum *out);
+/* n * 10^-shift as the nearest double: the mantissa times or over a power
+ * of ten in one IEEE operation (the power is exact). False if out of range. */
+bool mh_num_scaled(MhNum n, int shift, double *out);
+/* n decimetres in metres (float). */
+float mh_num_metres(MhNum n);
+
+/* ---- JSON (.mhskel, .mhw, modifier lists) ---- */
+
+enum { MJ_NULL, MJ_BOOL, MJ_NUM, MJ_STR, MJ_ARR, MJ_OBJ };
+typedef struct MhJson {
+    uint8_t kind;
+    bool b;
+    MhNum num;
+    char *str;             /* MJ_STR: NUL-terminated, UTF-8 */
+    uint32_t n;            /* MJ_ARR, MJ_OBJ: items */
+    struct MhJson *items;
+    char **keys;           /* MJ_OBJ: one per item, in file order */
+} MhJson;
+
+bool mh_json_parse(const char *text, size_t len, MhJson *out);
+void mh_json_free(MhJson *j);
+/* The first member named key (NULL if none or not an object). */
+const MhJson *mh_json_get(const MhJson *obj, const char *key);
+
+/* ---- OBJ (base.obj) ---- */
+
+typedef struct MhObj {
+    uint32_t nv;
+    KlyVec3 *pos;      /* metres; y shifted so the body's lowest vertex is at 0 */
+    uint32_t nvt;
+    KlyVec2 *uv;
+    uint32_t ngroups;
+    char (*gname)[64];
+    int32_t *vgroup;   /* per vertex: the group of the first face using it (-1: none) */
+    U32Vec fstart;     /* face f: corners [fstart[f], fstart[f + 1]) */
+    U32Vec fv, fvt;    /* per corner: vertex, texture vertex (UINT32_MAX: none) */
+    KlyVec(uint16_t) fgroup;
+} MhObj;
+
+/* Parses the OBJ text; ground_group names the group whose lowest vertex
+ * is moved to y = 0 (exactly, in the decimal domain). */
+bool mh_obj_parse(const char *text, size_t len, const char *ground_group, MhObj *out, char *err, size_t errn);
+void mh_obj_free(MhObj *o);
+int32_t mh_obj_group(const MhObj *o, const char *name);
+static inline uint32_t mh_obj_face_count(const MhObj *o) { return o->fstart.len ? o->fstart.len - 1 : 0; }
+
+/* The KCB2 numbering (docs/character-formats.md): vertices of group
+ * `body` first, then those of the `helper-*` groups, each in ascending
+ * original order; `joint-*` cube vertices are dropped (map -1). False if
+ * a vertex belongs to no group or to another group. */
+bool mh_reindex(const MhObj *o, int32_t *map, uint32_t *nv, uint32_t *nh);
+
+/* ---- targets ---- */
+
+/* Sparse vertex deltas in metres (original numbering, file order). */
+typedef struct MhTarget {
+    uint32_t n;
+    uint32_t *idx;
+    KlyVec3 *d;
+} MhTarget;
+
+/* Plain text: '#' comments, then "index dx dy dz" lines (decimetres).
+ * Fails on a malformed line, an index >= nverts or a repeated index. */
+bool mh_target_parse(const char *text, size_t len, uint32_t nverts, MhTarget *out);
+/* A .target file, plain or gzip-compressed (detected by its magic). The
+ * file's bytes are folded into *hash. */
+bool mh_target_read(const char *path, uint32_t nverts, MhTarget *out, uint64_t *hash);
+void mh_target_free(MhTarget *t);
+/* Decompresses a gzip member (RFC 1952). Free with kly_free. */
+char *mh_gunzip(const uint8_t *data, size_t len, size_t *out_len);
+
+/* ---- skin weights (weights.c) ---- */
+
+/* MakeHuman bone weights summed onto J_* per vertex (w: n * J_COUNT), then
+ * the twist split (as the procedural template did), the four largest
+ * kept (a joint and its mirror together on mid-plane vertices),
+ * normalised, and copied exactly from each vertex with x > 0 onto its
+ * mirror. */
+void mh_weights_finish(uint32_t n, const KlyVec3 *pos, const uint32_t *mirror, const KlyVec3 *joint, const KlyVec3 *tail,
+                       float *w, uint16_t (*sj)[4], float (*sw)[4]);
+/* The twist bones' share of a limb's weight at p (one vertex's row). */
+void mh_twist_split(float *w, KlyVec3 p, const KlyVec3 *joint, const KlyVec3 *tail);
+/* The J_* and G_* a MakeHuman bone maps to (false if unknown). */
+bool mh_bone_map(const char *name, int *joint, int *group);
+/* The bone table (mh_bones.inc) folded into a hash. */
+uint64_t mh_bones_table_hash(uint64_t seed);
+
+/* ---- macro corners ---- */
+
+/* The universal macro corner file names ("universal-<gender>-<age>-
+ * <muscle>muscle-<weight>weight"), indexed by the MACRO_* corners. */
+const char *mh_gender_name(int g);
+const char *mh_age_name(int a);
+const char *mh_level_name(int l); /* "min", "average", "max" */
+
+/* ---- the build ---- */
+
+typedef struct MhBuildDesc {
+    const char *mh;        /* the makehuman package (makehuman/data/...) */
+    const char *faceunits; /* the face units package (assets/faceunits01/...): M2 */
+    const char *system;    /* the system assets package (eyes, teeth, ...): M2 */
+} MhBuildDesc;
+
+/* The build's intermediate data, kept for the tests. */
+typedef struct MhBuild {
+    MhObj obj;
+    int32_t *map;          /* original vertex -> KCB2 index (-1: joint cube) */
+    uint32_t *omirror;     /* original vertex -> its mirror (UINT32_MAX: none) */
+    KlyVec3 *opos;         /* original vertices after the arm repose */
+    float arm_angle;       /* the upper arm's angle below horizontal before the repose (radians) */
+    CharBase *base;        /* the compiled base (float deltas, before quantisation) */
+    uint64_t source_hash;
+} MhBuild;
+
+bool mh_build_run(const MhBuildDesc *d, MhBuild *out, char *err, size_t errn);
+void mh_build_free(MhBuild *b);
+/* The three files' bytes (KCB2, KCA2, KCY2). */
+bool mh_build_files(const MhBuildDesc *d, KlyCharBytes *core, KlyCharBytes *anatomy, KlyCharBytes *young, char *err,
+                    size_t errn);
+
+/* The joint table (mh_joints.inc): the joints taken from cube means. */
+typedef struct MhJointDef {
+    int8_t j;
+    const char *head;   /* joint cube names without "joint-", '|' separated (means of all); "" the origin */
+    uint8_t tail_kind;  /* MH_TAIL_* */
+    int8_t tail_joint;
+    const char *tail_cubes;
+    uint32_t tail_vertex;
+} MhJointDef;
+enum { MH_TAIL_JOINT, MH_TAIL_CUBES, MH_TAIL_VERTEX, MH_TAIL_EYE };
+extern const MhJointDef mh_joint_defs[];
+extern const uint32_t mh_joint_def_count;
+
+#endif
