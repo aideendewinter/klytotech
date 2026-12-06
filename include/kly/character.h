@@ -65,7 +65,7 @@ KLY_EXTERN_C_BEGIN
 #define KLY_CHAR_MIN_AGE 6.0f   /* lowest age when KlyCharGates.young_ages is set */
 #define KLY_CHAR_MAX_AGE 90.0f
 #define KLY_CHAR_FILE_VERSION 2 /* 2: parts and wear */
-#define KLY_CHAR_BASE_VERSION 18 /* base file version: bump on any output change */
+#define KLY_CHAR_BASE_VERSION 19 /* base file version: bump on any output change */
 
 /* ---- parameters ------------------------------------------------------------
  * Continuous parameters, one float field each. The X-macro lists are the
@@ -170,7 +170,10 @@ typedef enum KlyCharParamFlags {
     X(chin_length, "Chin length", JAW, -1, 1, 0, KLY_CHAR_MO, "Short", "Long")                            \
     X(chin_width, "Chin width", JAW, -1, 1, 0, KLY_CHAR_MO, "Pointed", "Square")                          \
     X(cheekbones, "Cheekbones", CHEEKS, -1, 1, 0, KLY_CHAR_MO, "Soft", "Prominent")                       \
-    X(cheek_fullness, "Cheeks", CHEEKS, -1, 1, 0, KLY_CHAR_MO, "Hollow", "Full")
+    X(cheek_fullness, "Cheeks", CHEEKS, -1, 1, 0, KLY_CHAR_MO, "Hollow", "Full")                         \
+    X(midface_projection, "Mid-face projection", FACE, -1, 1, 0, KLY_CHAR_SK, "Flat", "Forward")          \
+    X(face_breadth, "Face breadth", FACE, -1, 1, 0, KLY_CHAR_SK, "Narrow", "Broad")                       \
+    X(feature_width, "Feature width", FACE, -1, 1, 0, KLY_CHAR_SK, "Fine", "Wide")
 
 /* Anatomy: continuous parts. Chest form is adult-only; genital parameters
  * also need nudity. */
@@ -818,6 +821,7 @@ typedef struct KlyCharStrand {
     uint32_t first_joint, joint_count;
     float radius;              /* the strand's thickness against colliders */
     float stiffness;           /* pull to the styled shape per step; 0 = the simulation's (short guides, a bun: stiffer) */
+    bool part;                 /* a part's chain (a tail): simulated whether or not hair is (KlyCharSecondaryDesc.no_hair) */
 } KlyCharStrand;
 
 typedef enum KlyCharColliderKind {

@@ -4,6 +4,7 @@
  * Screenshots (KLY_EDITOR_SCREENSHOTS) of the panel. */
 #include "test_editor_util.h"
 #include "char_base.h"
+#include "char_parts_stub.h"
 #include "editor/ed_internal.h"
 #include "kly/anim.h"
 #include "kly/assets.h"
@@ -654,5 +655,150 @@ KLY_TEST(editor_char_panel_parts_and_wear) {
     edt_frames(&t, 2);
     c = kly_get(ecs, e, KlyCharacter);
     KLY_EXPECT(c && c->parts.len == 0);
+    edt_fini(&t);
+}
+
+/* The stub library (tests/char_parts_stub.h) cooked into the project: the
+ * panel lists its horn, crest and cap with their kinds. Dragging the
+ * horn's live "length" slider moves morph weights only (the same mesh, no
+ * re-bake in place), as one undo step. With the cap on, the crest is
+ * greyed and says it would take the cap off. The cap's tint, undo and
+ * redo, and a preset saved as a .kchar keep the parts and wear. */
+KLY_TEST(editor_char_parts_and_wear_end_to_end) {
+    EdT t;
+    edt_init(&t, "char_parts_e2e", 1400, 2400, true);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Chars", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    const char *root = kly_editor_project_root(t.ed);
+    install_base(root);
+    char dir[900];
+    snprintf(dir, sizeof dir, "%s/.klyto/cooked/character", root);
+    KLY_REQUIRE(test_parts_stub_write(test_char_base(), dir));
+    KlyEditor *ed = t.ed;
+    KlyEcs *ecs = kly_editor_ecs(ed);
+    KlyEntity e = kly_editor_create_entity(ed, "Villager", kly_v3(4, 0, 4));
+    KLY_REQUIRE(e);
+    kly_editor_select(ed, e);
+    KLY_REQUIRE(kly_editor_show_panel(ed, "Character", true));
+    ed->vp.cam.pos = kly_v3(4, 1.0f, 7.2f);
+    ed->vp.cam.yaw = 0;
+    ed->vp.cam.pitch = 0;
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "Add character", false));
+    edt_frames(&t, 3);
+    /* listed with their kinds, nothing greyed yet */
+    KLY_REQUIRE(edt_scroll_to(&t, "Test horn"));
+    KLY_EXPECT(kly_editor_ui_find(ed, "Test horn: Add-on", NULL));
+    KLY_EXPECT(kly_editor_ui_find(ed, "Test crest: Add-on", NULL));
+    KLY_EXPECT(kly_editor_ui_find(ed, "Test cap: Clothing", NULL));
+    /* the horn on: its defaults, its slider and colour */
+    uint32_t depth = kly_undo_depth(kly_editor_undo_stack(ed));
+    KLY_REQUIRE(edt_click(&t, "Test horn", false));
+    edt_frames(&t, 3);
+    const KlyCharacter *c = kly_get(ecs, e, KlyCharacter);
+    KLY_REQUIRE(c && c->parts.len == 1);
+    KLY_EXPECT(c->parts.data[0].params[0] == 0.3f);
+    KLY_EXPECT_EQ_INT(kly_undo_depth(kly_editor_undo_stack(ed)), depth + 1);
+    KLY_EXPECT(kly_editor_ui_find(ed, "Test horn colour", NULL));
+    /* the bake has the horn and its live morph */
+    bool pending = true;
+    for (int f = 0; f < 400 && pending; ++f) {
+        edt_frames(&t, 1);
+        KLY_REQUIRE(ed_char_view_bake(ed, e, &pending, NULL, NULL));
+    }
+    KLY_EXPECT(!pending);
+    const KlyCharBake *b = ed_char_view_bake(ed, e, NULL, NULL, NULL);
+    KLY_REQUIRE(b);
+    KLY_EXPECT(kly_char_bake_find_material(b, "part.test_horn") >= 0);
+    KLY_EXPECT(kly_char_bake_find_morph(b, "part.test_horn.length") >= 0);
+    /* a drag on the live slider: weights only, one undo step */
+    KLY_REQUIRE(edt_scroll_to(&t, "Test horn length"));
+    edt_frames(&t, 2);
+    KlyEditorRect r;
+    KLY_REQUIRE(kly_editor_ui_find(ed, "Test horn length", &r));
+    const EdSceneSkin *sk = NULL;
+    kly_vec_foreach(EdSceneSkin, s, &ed->scene.skins) if (s->mat_count) sk = s;
+    KLY_REQUIRE(sk != NULL);
+    uint64_t gen = sk->mesh_gen, mesh_hash = kly_anim_mesh_hash(sk->mesh);
+    uint32_t in_place0 = 0, in_place1 = 0;
+    ed_char_view_stats(ed, e, &in_place0);
+    depth = kly_undo_depth(kly_editor_undo_stack(ed));
+    float y = r.y + r.h * 0.5f, x0 = r.x + r.w * 0.3f, x1 = r.x + r.w * 0.9f;
+    KlyEvent mv = { .type = KLY_EVENT_MOUSE_MOTION };
+    mv.motion.x = x0, mv.motion.y = y;
+    kly_editor_feed(ed, &mv);
+    edt_frames(&t, 1);
+    KlyEvent bt = { .type = KLY_EVENT_MOUSE_BUTTON_DOWN };
+    bt.button.button = KLY_MOUSE_LEFT, bt.button.x = x0, bt.button.y = y, bt.button.clicks = 1;
+    kly_editor_feed(ed, &bt);
+    edt_frames(&t, 1);
+    for (int i = 1; i <= 6; ++i) {
+        mv.motion.x = x0 + (x1 - x0) * (float)i / 6;
+        kly_editor_feed(ed, &mv);
+        edt_frames(&t, 1);
+    }
+    /* (checked while held: a refinement may land after the release) */
+    float held = kly_get(ecs, e, KlyCharacter)->parts.data[0].params[0];
+    KLY_EXPECT(held > 0.6f);
+    sk = NULL;
+    kly_vec_foreach(EdSceneSkin, s, &ed->scene.skins) if (s->mat_count) sk = s;
+    KLY_REQUIRE(sk != NULL);
+    KLY_EXPECT(sk->mesh_gen == gen);
+    KLY_EXPECT_EQ_U64(kly_anim_mesh_hash(sk->mesh), mesh_hash);
+    ed_char_view_stats(ed, e, &in_place1);
+    KLY_EXPECT_EQ_INT(in_place1, in_place0);
+    bt.type = KLY_EVENT_MOUSE_BUTTON_UP, bt.button.x = x1;
+    kly_editor_feed(ed, &bt);
+    edt_frames(&t, 2);
+    KLY_EXPECT_EQ_INT(kly_undo_depth(kly_editor_undo_stack(ed)), depth + 1);
+    KlyCharacter horned;
+    kly_char_init(&horned);
+    kly_char_copy(&horned, kly_get(ecs, e, KlyCharacter));
+    /* the cap (one step), its tint; the crest now greyed with the reason */
+    KLY_REQUIRE(edt_scroll_to(&t, "Test cap"));
+    KLY_REQUIRE(edt_click(&t, "Test cap", false));
+    edt_frames(&t, 3);
+    c = kly_get(ecs, e, KlyCharacter);
+    KLY_REQUIRE(c->wear.len == 1 && c->parts.len == 1);
+    KLY_EXPECT(kly_editor_ui_find(ed, "Test cap tint", NULL));
+    KLY_EXPECT(kly_editor_ui_find(ed, "Test crest: Add-on. Takes off Test cap", NULL));
+    KLY_EXPECT(!kly_editor_ui_find(ed, "Test crest: Add-on", NULL));
+    kly_get_mut(ecs, e, KlyCharacter)->wear.data[0].tint = kly_v3(0.2f, 0.4f, 0.6f);
+    KlyCharacter capped;
+    kly_char_init(&capped);
+    kly_char_copy(&capped, kly_get(ecs, e, KlyCharacter));
+    /* undo and redo */
+    KLY_EXPECT(kly_editor_undo(ed));
+    edt_frames(&t, 2);
+    KLY_EXPECT(kly_char_equal(kly_get(ecs, e, KlyCharacter), &horned));
+    KLY_EXPECT(kly_editor_redo(ed));
+    edt_frames(&t, 2);
+    c = kly_get(ecs, e, KlyCharacter);
+    KLY_REQUIRE(c->wear.len == 1 && c->parts.len == 1);
+    KLY_EXPECT_STR(c->wear.data[0].id, "test_cap");
+    kly_char_copy(kly_get_mut(ecs, e, KlyCharacter), &capped);
+    edt_frames(&t, 2);
+    /* a preset: the .kchar has the horn, its length, the cap and its tint;
+     * back to the horn alone, then the preset button puts the cap on again */
+    KLY_EXPECT(kly_editor_character_save_preset(ed, "capped"));
+    char path[1000];
+    snprintf(path, sizeof path, "%s/assets/characters/capped.kchar", root);
+    KlyCharacter back;
+    kly_char_init(&back);
+    KLY_REQUIRE(kly_char_load(&back, path, &(KlyCharGates){ 0 }, NULL));
+    KLY_REQUIRE(back.wear.len == 1 && back.parts.len == 1);
+    KLY_EXPECT_STR(back.wear.data[0].id, "test_cap");
+    KLY_EXPECT(back.wear.data[0].tint.x == 0.2f && back.wear.data[0].tint.z == 0.6f);
+    KLY_EXPECT_STR(back.parts.data[0].id, "test_horn");
+    KLY_EXPECT(back.parts.data[0].params[0] == horned.parts.data[0].params[0]);
+    kly_char_fini(&back);
+    kly_editor_assets_wait(ed);
+    kly_char_copy(kly_get_mut(ecs, e, KlyCharacter), &horned);
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_scroll_to(&t, "capped"));
+    KLY_REQUIRE(edt_click(&t, "capped", false));
+    edt_frames(&t, 2);
+    KLY_EXPECT(kly_char_equal(kly_get(ecs, e, KlyCharacter), &capped));
+    kly_char_fini(&horned);
+    kly_char_fini(&capped);
     edt_fini(&t);
 }

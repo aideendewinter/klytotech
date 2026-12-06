@@ -1,6 +1,6 @@
 /* Our joints on the MakeHuman base: each head is the mean of the named
  * joint cubes of base.obj (the groups "joint-<name>", which MakeHuman's
- * own skeleton uses the same way), after the arm repose. The right side
+ * own skeleton uses the same way), after the repose. The right side
  * mirrors the left exactly; the twist joints are placed in code at the
  * same fractions as the procedural skeleton's (char_body.c). Every target
  * moves a joint by the exact mean of its cubes' vertex deltas.

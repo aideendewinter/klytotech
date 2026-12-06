@@ -410,7 +410,9 @@ struct BeardMass *beard_mass_build(const CharBase *b, int kind, CharPart *out, V
     for (int iy = 0; iy < BH; ++iy)
         for (int ix = 0; ix < BW; ++ix) {
             int i = iy * BW + ix;
-            if (g->node[i].r <= 0) continue;
+            /* (not over the lips' red or into the mouth: the mass has
+             * dived under the skin before it, and goes no further) */
+            if (g->node[i].r <= 0 || g->node[i].lip) continue;
             float th, yy;
             node_at(g, ix, iy, &th, &yy);
             ok[i] = 1, cs[i] = g->node[i].s, cd[i] = ray_dir(th);

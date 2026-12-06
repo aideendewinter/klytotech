@@ -510,7 +510,7 @@ static KlyVec3 push_vertex(const CharBase *b, const CharPose *ps, PushQuery *pq,
      * is at least their clearance: nothing else can reach them; near a
      * crease they stay too when no other surface comes within the
      * clearance (a short search) */
-    if (bd && bd->kind == 0 && bd->off.x * ps->scale >= gap && ring_clear(b, ps, bd->a, p, gap)) {
+    if (bd && bd->kind == 0 && bd->off.z < 1.5f && bd->off.x * ps->scale >= gap && ring_clear(b, ps, bd->a, p, gap)) {
         if (bd->off.z == 0.0f) return p;
         uint32_t t = 0;
         KlyVec3 q;
@@ -1035,6 +1035,16 @@ static void shell(const CharBase *b, CharAttach *a, VertField field, OffsetFn of
     kly_vec_free(&front);
     KlyVec3 *n = kly_alloc(sizeof(KlyVec3) * b->nv);
     char_vertex_normals(b->nv, b->v0, b->nf, b->quads, n);
+    /* the breasts' skin (what the cup's macro targets move): a fuller
+     * chest hangs over the skin below it, a crease the template doesn't
+     * show, so the push-out checks those vertices in full at bake time */
+    uint8_t *bust = kly_calloc(b->nv, 1);
+    for (uint32_t t = b->nt; t < b->nt + b->nt_anatomy; ++t) {
+        const CharTarget *tg = &b->targets[t];
+        if (tg->kind != TK_ANATOMY_MACRO || tg->macro[MACRO_CUP] == MACRO_ANY) continue;
+        for (uint32_t k = 0; k < tg->nb; ++k)
+            if (kly_v3_len2(b->t_d.data[tg->first + k]) > 1e-6f) bust[b->t_idx.data[tg->first + k]] = 1;
+    }
     /* one vertex per corner of the atlas (render vertex): a template
      * vertex on a UV seam gets a copy per side, the same in everything but
      * its UV (and sharing its normal: weld) */
@@ -1082,12 +1092,14 @@ static void shell(const CharBase *b, CharAttach *a, VertField field, OffsetFn of
                 kly_vec_push(&a->uv, b->r_uv[rv]);
                 CharBind bd = { 0 };
                 bd.kind = hem ? 1u : 0u; /* hem vertices bind to the nearest triangle */
-                /* off.y: clearance factor; off.z: another body region is
-                 * near enough to reach this vertex (checked at bake time) */
+                /* off.y: clearance factor; off.z: 1 where another body region
+                 * is near enough to reach this vertex (checked at bake time),
+                 * 2 on the breasts' skin (always checked: pushed out of the
+                 * skin wherever it is inside it) */
                 /* (the other regions' faces: open pieces of the skin, so
                  * how far from them, whichever side) */
                 bool others = field_near(b->field0, kly_v3_add(p, kly_v3_scale(n[v], h)), 0xffffffffu & ~part_family(b->ftag[f].part), 0.035f);
-                bd.a = v, bd.off = kly_v3(h, crease, others ? 1.0f : 0.0f);
+                bd.a = v, bd.off = kly_v3(h, crease, bust[v] ? 2.0f : others ? 1.0f : 0.0f);
                 kly_vec_push(&a->bind, bd);
             }
             id[k] = remap[v];
@@ -1102,6 +1114,7 @@ static void shell(const CharBase *b, CharAttach *a, VertField field, OffsetFn of
     kly_free(remap);
     kly_free(rremap);
     kly_free(n);
+    kly_free(bust);
     kly_free(depth);
     kly_free(acc);
     kly_free(cnt);
@@ -1712,7 +1725,7 @@ static KlyVec3 crease_run(const CreaseGrid *cg, const CreaseDisp *cd, uint32_t *
     float gap = gap0 * (bd && bd->kind == 0 && bd->off.y > 0 ? bd->off.y : 1.0f);
     if (path) path->n = 0, path->early = false;
     if (gap < 1e-5f) return p;
-    if (bd && bd->kind == 0 && bd->off.x * ps->scale >= gap && ring_clear_disp(b, ps, md, bd->a, p, gap)) {
+    if (bd && bd->kind == 0 && bd->off.z < 1.5f && bd->off.x * ps->scale >= gap && ring_clear_disp(b, ps, md, bd->a, p, gap)) {
         if (bd->off.z == 0.0f) {
             if (path) path->p[0] = p, path->reach[0] = 0.0f, path->n = 1, path->early = true;
             return p;

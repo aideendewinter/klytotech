@@ -578,10 +578,11 @@ static KlyCharLibrary *cc_library(const char *dir) {
     return kly_char_library_open(dirs, 1, 0);
 }
 
-/* The Body tab lists the installed parts and the Clothing tab the wear:
- * a part's toggle adds it with its defaults, its parameter sliders show
- * while it is on, a part that would replace another says so, and wear
- * toggles and tints. Without a library both say nothing is installed. */
+/* The Body tab lists the installed parts and the Clothing tab the wear,
+ * each with its kind: a part's toggle adds it with its defaults, its
+ * parameter sliders show while it is on, a part that would take another
+ * off is greyed and says so, and wear toggles and tints. Without a library
+ * both say nothing is installed. */
 KLY_TEST(char_creator_parts_and_wear) {
     Fx f = fx_open(NULL, NULL, NULL);
     kly_char_creator_select_tab(f.cc, 0);
@@ -634,8 +635,11 @@ KLY_TEST(char_creator_parts_and_wear) {
     kly_gui_update(f.gui, 0);
     KlyEntity note = node(&f, "cc-part-note-tail");
     KLY_EXPECT(visible(&f, note));
-    KLY_EXPECT_STR(kly_gui_text(f.gui, note), "Replaces Horns");
+    KLY_EXPECT_STR(kly_gui_text(f.gui, note), "Takes off Horns");
+    KLY_EXPECT(kly_gui_displayed_opacity(f.gui, node(&f, "cc-part-tail")) < 0.6f); /* greyed */
     KLY_EXPECT(!visible(&f, node(&f, "cc-part-note-horns")));
+    KLY_EXPECT(kly_gui_displayed_opacity(f.gui, node(&f, "cc-part-horns")) > 0.99f);
+    KLY_EXPECT_STR(kly_gui_text(f.gui, node(&f, "cc-part-kind-horns")), "Add-on");
     click(&f, node(&f, "cc-part-tail"));
     c = kly_char_creator_character(f.cc);
     KLY_REQUIRE(c->parts.len == 1);
@@ -662,4 +666,91 @@ KLY_TEST(char_creator_parts_and_wear) {
     fx_close(&f);
     kly_char_library_close(lib);
     kly_fs_remove_tree(dir);
+}
+
+/* The recipe flow with parts and wear: a recipe given to the creator
+ * keeps its parts, the wear an addon can't be worn with is greyed with the
+ * reason and putting it on takes the addon off, undo and redo step
+ * through both, and a preset saved and loaded again (a .kchar) is the same
+ * recipe. */
+KLY_TEST(char_creator_parts_and_wear_recipes) {
+    char dir[512], user[512];
+    snprintf(dir, sizeof dir, "%s/cc_recipe_library", kly_test_tmpdir());
+    snprintf(user, sizeof user, "%s/cc_recipe_user", kly_test_tmpdir());
+    kly_fs_remove_tree(user);
+    /* the library: cc_library's, with a cap the horns can't be worn with */
+    KlyCharLibrary *lib0 = cc_library(dir);
+    kly_char_library_close(lib0);
+    KlyStrBuf sb = { 0 };
+    KlyCharPartDesc horns = { .id = "horns", .label = "Horns", .kind = KLY_CHAR_PART_ADDON, .material = 1, .param_count = 2,
+                              .conflict_count = 1 };
+    horns.params[0] = (KlyCharPartParam){ "length", 0, 1, 0.4f };
+    horns.params[1] = (KlyCharPartParam){ "curl", -1, 1, 0 };
+    snprintf(horns.conflicts[0], sizeof horns.conflicts[0], "cap01");
+    kly_char_part_write_head(&horns, &sb);
+    cc_put(dir, "parts", "horns.kpb", &sb);
+    kly_sb_clear(&sb);
+    KlyCharWearDesc cap = { .id = "cap01", .label = "Cap", .kind = KLY_CHAR_WEAR_CLOTHING };
+    kly_char_wear_write_head(&cap, &sb);
+    cc_put(dir, "wear", "cap01.kwear", &sb);
+    kly_sb_free(&sb);
+    const char *dirs1[1] = { dir };
+    KlyCharLibrary *lib = kly_char_library_open(dirs1, 1, 0);
+    KLY_REQUIRE(lib && kly_char_library_wear_count(lib) == 2);
+
+    /* the recipe: horns at a length of their own, boots */
+    KlyCharacter recipe;
+    kly_char_init(&recipe);
+    KLY_REQUIRE(kly_char_add_part(&recipe, lib, "horns"));
+    recipe.parts.data[0].params[0] = 0.7f;
+    KLY_REQUIRE(kly_char_add_wear(&recipe, lib, "boots01"));
+    recipe.wear.data[0].tint = kly_v3(0.15f, 0.15f, 0.15f);
+    const KlyCharPresetDir pdirs[1] = { { user, "Yours", true } };
+    Fx f = { 0 };
+    f.ecs = kly_ecs_create(&(KlyEcsDesc){ 0 });
+    f.gui = kly_gui_create(&(KlyGuiDesc){ .ecs = f.ecs });
+    kly_gui_set_viewport(f.gui, 1600, 900, (KlyGuiInsets){ 0 });
+    f.cc = kly_char_creator_open(&(KlyCharCreatorDesc){ .gui = f.gui, .gates = kly_char_gates_default(), .initial = &recipe,
+                                                        .preset_dirs = pdirs, .preset_dir_count = 1, .seed = 7, .library = lib });
+    kly_gui_update(f.gui, 0);
+    const KlyCharacter *c = kly_char_creator_character(f.cc);
+    KLY_REQUIRE(c->parts.len == 1 && c->wear.len == 1);
+    KLY_EXPECT(c->parts.data[0].params[0] == 0.7f);
+    kly_char_creator_select_tab(f.cc, 0);
+    kly_gui_update(f.gui, 0);
+    KLY_EXPECT_STR(kly_gui_text(f.gui, node(&f, "cc-pv-horns-0")), "70%");
+    /* the cap: greyed, why, and its kind */
+    kly_char_creator_select_tab(f.cc, 4);
+    kly_gui_update(f.gui, 0);
+    KLY_EXPECT_STR(kly_gui_text(f.gui, node(&f, "cc-wear-kind-cap01")), "Clothing");
+    KLY_EXPECT(visible(&f, node(&f, "cc-wear-note-cap01")));
+    KLY_EXPECT_STR(kly_gui_text(f.gui, node(&f, "cc-wear-note-cap01")), "Takes off Horns");
+    KLY_EXPECT(kly_gui_displayed_opacity(f.gui, node(&f, "cc-wear-cap01")) < 0.6f);
+    KLY_EXPECT(!visible(&f, node(&f, "cc-wear-note-boots01")));
+    /* on: the horns come off; undo and redo */
+    click(&f, node(&f, "cc-wear-cap01"));
+    c = kly_char_creator_character(f.cc);
+    KLY_EXPECT(c->parts.len == 0 && c->wear.len == 2);
+    KLY_EXPECT(kly_gui_displayed_opacity(f.gui, node(&f, "cc-wear-cap01")) > 0.99f);
+    KLY_EXPECT(kly_char_creator_undo(f.cc));
+    KLY_EXPECT(kly_char_equal(kly_char_creator_character(f.cc), &recipe));
+    KLY_EXPECT(kly_char_creator_redo(f.cc));
+    c = kly_char_creator_character(f.cc);
+    KLY_EXPECT(c->parts.len == 0 && c->wear.len == 2);
+    KLY_EXPECT(kly_char_creator_undo(f.cc));
+    /* a preset: saved, the look changed, loaded again */
+    KLY_REQUIRE(kly_char_creator_save_preset(f.cc, "Horned"));
+    KlyCharacter plain;
+    kly_char_init(&plain);
+    kly_char_creator_set_character(f.cc, &plain);
+    KLY_EXPECT(kly_char_creator_character(f.cc)->parts.len == 0);
+    KLY_REQUIRE(kly_char_creator_preset_count(f.cc) == 1);
+    KLY_REQUIRE(kly_char_creator_load_preset(f.cc, 0));
+    KLY_EXPECT(kly_char_equal(kly_char_creator_character(f.cc), &recipe));
+    kly_char_fini(&plain);
+    kly_char_fini(&recipe);
+    fx_close(&f);
+    kly_char_library_close(lib);
+    kly_fs_remove_tree(dir);
+    kly_fs_remove_tree(user);
 }

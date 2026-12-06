@@ -492,6 +492,11 @@ typedef struct KlyCharGates KlyCharGates;
 /* The base (loaded on first use, waiting for a background load; NULL if
  * there is none). */
 const KlyCharBase *kly_runtime_char_base(KlyRuntime *rt);
+/* The parts and wear the characters are baked with (the library beside
+ * the base: the project's cooked character folder or the installed one),
+ * opened with the base; NULL while there is no base. */
+typedef struct KlyCharLibrary KlyCharLibrary;
+const KlyCharLibrary *kly_runtime_char_library(KlyRuntime *rt);
 bool kly_runtime_char_gates(const KlyRuntime *rt, KlyCharGates *out);
 /* The bake last applied to an entity's character (the stand-in while the
  * base loads), NULL if none yet. With workers bakes are interactive

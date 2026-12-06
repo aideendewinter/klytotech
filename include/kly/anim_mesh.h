@@ -189,7 +189,7 @@ typedef struct KlyAnimMeshDesc {
 } KlyAnimMeshDesc;
 
 #define KLY_ANIM_MAX_JOINTS 1024u
-#define KLY_ANIM_MAX_MORPHS 1024u
+#define KLY_ANIM_MAX_MORPHS 4096u
 
 /* One morph target's effective deltas (after resolving relative keys), as
  * a sparse list sorted by vertex. */
