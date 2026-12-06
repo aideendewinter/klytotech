@@ -1495,6 +1495,17 @@ static void shoe_fill(const CharBase *b, CharAttach *a) {
         for (int k = 1; k < SHOE_BINS; ++k)
             if (!ok[k] && ok[k - 1]) ext[0][k] = ext[0][k - 1], ext[1][k] = ext[1][k - 1], ext[2][k] = ext[2][k - 1], ok[k] = true;
         if (!ok[0]) continue;
+        /* the widest and highest within 6 mm each way (a toe's dip filled) */
+        {
+            float t[3][SHOE_BINS];
+            int r = KLY_MAX(1, (int)(0.006f / step));
+            for (int k = 0; k < SHOE_BINS; ++k) {
+                t[0][k] = ext[0][k], t[1][k] = ext[1][k], t[2][k] = ext[2][k];
+                for (int m = KLY_MAX(0, k - r); m <= KLY_MIN(SHOE_BINS - 1, k + r); ++m)
+                    t[0][k] = fminf(t[0][k], ext[0][m]), t[1][k] = fmaxf(t[1][k], ext[1][m]), t[2][k] = fmaxf(t[2][k], ext[2][m]);
+            }
+            memcpy(ext, t, sizeof t);
+        }
         /* smoothed along the foot over about a centimetre and a half (the
          * toes' steps, and the drop from the instep to them, into one line) */
         int smooth = (int)(2.0f * (0.015f / step) * (0.015f / step));
@@ -1519,7 +1530,7 @@ static void shoe_fill(const CharBase *b, CharAttach *a) {
             wgt[i] = side[i] == sd ? cm_smoothstep(s0, s_ball, along[i]) : 0.0f;
             if (wgt[i] > 0) p[i] = kly_v3_lerp(p0[i], shoe_box_at(&box, p0[i]), wgt[i]);
         }
-        for (int it = 0; it < 12; ++it) {
+        for (int it = 0; it < 40; ++it) {
             for (uint32_t i = 0; i < n; ++i) sum[i] = kly_v3(0, 0, 0), cnt[i] = 0;
             for (uint32_t t = 0; t + 2 < a->tri.len; t += 3)
                 for (int e = 0; e < 3; ++e) {
@@ -1528,7 +1539,13 @@ static void shoe_fill(const CharBase *b, CharAttach *a) {
                     if (wgt[v] > 0) sum[v] = kly_v3_add(sum[v], p[u]), cnt[v]++;
                 }
             for (uint32_t i = 0; i < n; ++i)
-                if (wgt[i] > 0 && cnt[i]) sum[i] = kly_v3_lerp(p0[i], shoe_box_at(&box, kly_v3_scale(sum[i], 1.0f / (float)cnt[i])), wgt[i]);
+                if (wgt[i] > 0 && cnt[i]) {
+                    /* (at its own place along the foot: only its angle
+                     * relaxes, so the cap's end keeps its vertices) */
+                    KlyVec3 m = kly_v3_scale(sum[i], 1.0f / (float)cnt[i]);
+                    m = kly_v3_add(m, kly_v3_scale(ax, along[i] - kly_v3_dot(kly_v3_sub(m, heel), ax)));
+                    sum[i] = kly_v3_lerp(p0[i], shoe_box_at(&box, m), wgt[i]);
+                }
             for (uint32_t i = 0; i < n; ++i)
                 if (wgt[i] > 0 && cnt[i]) p[i] = sum[i];
         }
