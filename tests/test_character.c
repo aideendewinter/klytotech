@@ -1962,43 +1962,59 @@ KLY_TEST_SLOW(character_expressions_pairs_between_nodes) {
 }
 
 /* How far apart the lips are: the widest opening of the seam over the
- * middle of the mouth (the upper lip's lowest point less the lower lip's
- * highest within 2.5 mm; < 0 where they press into each other). */
+ * middle of the mouth (< 0 where they press into each other), the seams
+ * as lip_overlap reads them (continuous curves, the envelopes of each
+ * lip's edges seen from the front), at every lip vertex's x. (Columns of
+ * fixed width with the gaps between filled ones interpolated read the
+ * MakeHuman lips' sparse vertices as openings of up to 10 mm where the
+ * seams are closed.) */
+static float seam_y(const SeamSeg *g, uint32_t n, float span, float px, bool upper) {
+    uint32_t lo = 0, hi = n;
+    while (lo < hi) {
+        uint32_t mid = (lo + hi) / 2;
+        if (g[mid].x0 <= px) lo = mid + 1;
+        else hi = mid;
+    }
+    float best = upper ? 1e9f : -1e9f;
+    for (uint32_t j = lo; j-- > 0 && g[j].x0 >= px - span;) {
+        if (px > g[j].x1 || g[j].x1 <= g[j].x0) continue;
+        float y = g[j].y0 + (g[j].y1 - g[j].y0) * ((px - g[j].x0) / (g[j].x1 - g[j].x0));
+        best = upper ? fminf(best, y) : fmaxf(best, y);
+    }
+    return best;
+}
+
 static float shape_lip_gap(const ShapeSum *s) {
     const CharBase *b = s->b;
     const CharRest *bd = &b->rest0;
-    float half = 0.6f * (bd->land[L_MOUTH_L].x - bd->land[L_MOUTH].x);
-    enum { NB = 400 };
-    float up[NB], lo[NB], widest = -1e9f;
-    for (int i = 0; i < NB; ++i) up[i] = 1e9f, lo[i] = -1e9f;
+    const LipSeams *ls = lip_seams(b, s->fl);
+    float half = 0.6f * (bd->land[L_MOUTH_L].x - bd->land[L_MOUTH].x), widest = -1e9f, span[2] = { 0, 0 };
+    SeamSeg *seg[2];
+    uint32_t n[2];
+    for (int k = 0; k < 2; ++k) {
+        n[k] = ls->e[k].len / 2;
+        seg[k] = kly_alloc(sizeof(SeamSeg) * (n[k] ? n[k] : 1));
+        for (uint32_t i = 0; i < n[k]; ++i) {
+            uint32_t va = ls->e[k].data[2 * i], vb = ls->e[k].data[2 * i + 1];
+            KlyVec3 pa = kly_v3_add(b->v0[va], s->d[va]), pb = kly_v3_add(b->v0[vb], s->d[vb]);
+            if (pb.x < pa.x) {
+                KlyVec3 t = pa;
+                pa = pb, pb = t;
+            }
+            seg[k][i] = (SeamSeg){ pa.x, pa.y, pb.x, pb.y };
+            span[k] = fmaxf(span[k], pb.x - pa.x);
+        }
+        qsort(seg[k], n[k], sizeof(SeamSeg), cmp_seam_seg);
+    }
     for (uint32_t i = 0; i < s->lips.len; ++i) {
         uint32_t v = s->lips.data[i];
         KlyVec3 p = kly_v3_add(b->v0[v], s->d[v]);
-        int c = (int)floorf((p.x + 0.05f) / 0.00025f);
-        if (c < 0 || c >= NB) continue;
-        if (s->fl[v] & FL_LIP_UPPER) up[c] = fminf(up[c], p.y);
-        else lo[c] = fmaxf(lo[c], p.y);
+        if (fabsf(p.x - bd->land[L_MOUTH].x) > half) continue;
+        float u = seam_y(seg[0], n[0], span[0], p.x, true), l = seam_y(seg[1], n[1], span[1], p.x, false);
+        if (u < 1e8f && l > -1e8f) widest = fmaxf(widest, u - l);
     }
-    /* the seam between filled columns interpolated, as the overlap reads it */
-    for (int side = 0; side < 2; ++side) {
-        float *env = side ? lo : up;
-        int last = -1;
-        for (int i = 0; i < NB; ++i) {
-            if (side ? env[i] < -1e8f : env[i] > 1e8f) continue;
-            if (last >= 0)
-                for (int k = last + 1; k < i; ++k) env[k] = env[last] + (env[i] - env[last]) * (float)(k - last) / (float)(i - last);
-            last = i;
-        }
-    }
-    /* over 2.5 mm of the seam either side (a column of its own may only see
-     * the lip above or below it) */
-    for (int c = 0; c < NB; ++c) {
-        float x = -0.05f + ((float)c + 0.5f) * 0.00025f, u = 1e9f, l = -1e9f;
-        if (fabsf(x - bd->land[L_MOUTH].x) > half || up[c] > 1e8f || lo[c] < -1e8f) continue;
-        for (int k = c - 10; k <= c + 10; ++k)
-            if (k >= 0 && k < NB) u = fminf(u, up[k]), l = fmaxf(l, lo[k]);
-        widest = fmaxf(widest, u - l);
-    }
+    kly_free(seg[0]);
+    kly_free(seg[1]);
     return widest;
 }
 

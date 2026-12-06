@@ -950,6 +950,8 @@ KLY_TEST(charbase_mh_targets) {
             breast++;
         } else if (t->kind == TK_EXPRESSION) {
             KLY_EXPECT(core && t->param == -1 && kly_char_expression_find(t->name) >= 0); /* charbase_mh_face_units */
+        } else if (t->kind == TK_CORRECTIVE) {
+            KLY_EXPECT(core && t->param == -1 && t->drv_n >= 1 && t->drv_n <= 2); /* charbase_mh_expression_correctives */
         } else {
             KLY_EXPECT(t->kind == TK_SHAPE && core && t->param >= 0 && t->param < SP_COUNT);
             char want[48];
@@ -2016,4 +2018,61 @@ KLY_TEST_SLOW(charbase_mh_wear_bake) {
     char_wear_free(hair);
     mh_wear_out_free(&w);
     kly_char_base_free((KlyCharBase *)core);
+}
+
+/* The expression correctives (mh_expr_pairs.c): driven by one shape or a
+ * pair, each a hat a half, quarter or eighth wide about a lattice point,
+ * on face vertices of the body only, named after their drivers and node
+ * ("a@0.500", "a~c@ij", "a^c@ij": the bake's pair_small), and every one
+ * of a side has its mirror's on the other. (That they keep the lips and
+ * lids apart: character_expressions_every_pair and the tests after it.) */
+KLY_TEST(charbase_mh_expression_correctives) {
+    NEED_MH(s);
+    if (!env_dir("KLY_TEST_MH_FACEUNITS")) return;
+    const CharBase *b = s->build.base;
+    uint32_t single = 0, pair = 0, unmatched = 0;
+    for (uint32_t i = 0; i < b->nt; ++i) {
+        const CharTarget *t = &b->targets[i];
+        if (t->kind != TK_CORRECTIVE) continue;
+        KLY_EXPECT(t->count > 0 && t->deye == 0 && t->drv_n >= 1 && t->drv_n <= 2);
+        for (uint32_t k = 0; k < t->count; ++k) KLY_EXPECT(b->t_idx.data[t->first + k] < b->nv);
+        int m[2] = { -1, -1 };
+        for (uint32_t k = 0; k < t->drv_n; ++k) {
+            KLY_EXPECT(t->drv[k] >= 0 && t->drv[k] < KLY_CHAR_EXPRESSION_COUNT);
+            float w = t->drv_peak[k], step = w - t->drv_lo[k];
+            KLY_EXPECT(step == 0.5f || step == 0.25f || step == 0.125f);
+            KLY_EXPECT(t->drv_hi[k] - w == step && w > 0 && w <= 1);
+            char name[64];
+            snprintf(name, sizeof name, "%s", char_expression_names[t->drv[k]]);
+            char *l = strstr(name, "Left"), *r = strstr(name, "Right");
+            if (l) memmove(l + 5, l + 4, strlen(l + 4) + 1), memcpy(l, "Right", 5);
+            else if (r) memmove(r + 4, r + 5, strlen(r + 5) + 1), memcpy(r, "Left", 4);
+            m[k] = kly_char_expression_find(name);
+            KLY_EXPECT(m[k] >= 0);
+        }
+        if (t->drv_n == 2) {
+            KLY_EXPECT(t->drv[0] < t->drv[1] && strpbrk(t->name, "~^") != NULL);
+            pair++;
+        } else {
+            KLY_EXPECT(strchr(t->name, '@') != NULL && strpbrk(t->name, "*&<>~^") == NULL);
+            single++;
+        }
+        /* the mirror's: the drivers mirrored, at the same weights */
+        bool self = m[0] == t->drv[0] && (t->drv_n == 1 || m[1] == t->drv[1]);
+        bool swapped = t->drv_n == 2 && m[0] == t->drv[1] && m[1] == t->drv[0];
+        if (self || swapped) continue;
+        bool found = false;
+        for (uint32_t j = 0; j < b->nt && !found; ++j) {
+            const CharTarget *u = &b->targets[j];
+            if (u->kind != TK_CORRECTIVE || u->drv_n != t->drv_n || u->count != t->count) continue;
+            if (t->drv_n == 1) found = u->drv[0] == m[0] && u->drv_peak[0] == t->drv_peak[0];
+            else
+                for (int o = 0; o < 2 && !found; ++o)
+                    found = u->drv[o] == m[0] && u->drv[1 - o] == m[1] && u->drv_peak[o] == t->drv_peak[0] && u->drv_peak[1 - o] == t->drv_peak[1];
+        }
+        unmatched += !found;
+    }
+    kly_log_info("expression correctives: %u of one shape, %u of pairs", single, pair);
+    KLY_EXPECT(single > 0 && pair > 50 && single + pair < 2000);
+    KLY_EXPECT_EQ_INT(unmatched, 0);
 }
