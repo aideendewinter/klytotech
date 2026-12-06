@@ -755,15 +755,19 @@ by the Blender scripts in `tools/blender/parts/`.
 kpart 1
 part "goat_legs" label="Goat legs" kind="replace" mirror=#true
 mesh "goat_legs.glb"
-anchor 6102 6237 6460
-bind "kept"
+follow #true
+anchor 11297 11304 11310
 ring "knee_l"
 conflict "shoes02"
-param "point" min=0.0 max=1.0 default=0.5
+conflict "shoes03"
 joints "LeftUpLeg" "LeftLeg" "LeftFoot" "LeftToeBase"
-bone "Tail1" parent="Hips" chain=0
 override "LeftFoot"
+override "LeftToeBase"
 ```
+
+A part with settings and bones of its own adds, for example,
+`param "point" min=0.0 max=1.0 default=0.5` or
+`bone "Tail1" parent="Hips" chain=0`.
 
 | Node | Meaning |
 | --- | --- |
@@ -771,6 +775,7 @@ override "LeftFoot"
 | `mesh FILE` | The glb beside `part.kpart`. |
 | `anchor A B C` | Optional, up to 16: three body vertices whose triangle the part binds to, so it moves as one piece and keeps its shape on every body (horns on the skull). Without anchors each vertex binds to the body's nearest face. |
 | `bind "kept"` | Optional: bind only to faces the part keeps (the default, `"any"`, includes the faces a replace part removes). |
+| `follow #true` | Optional: a vertex exactly on a vertex of the faces a replace part removes stays on that vertex on every body (a part that starts with a copy of the body's own surface past the ring, so the seam shows no step). |
 | `ring NAME` | A replace part's rings (at most 8): `neck`, `shoulder_l`, `wrist_l`, `waist`, `hip_l`, `knee_l`, `ankle_l`, `head_top`, `ear_l`, `sacrum` and the right side's `_r`. |
 | `conflict ID` | A part or wear id it can't be worn with (at most 16). |
 | `param NAME min= max= default=` | A setting the Character panel shows as a slider (at most 4). |

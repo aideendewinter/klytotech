@@ -290,14 +290,24 @@ def find(m):
     ear_c = notes["ear_c"] = ear_centre(m)
     ears = m.loops_around(ear_c, (1, 0, 0), 0.5)
     rings["ear_l"] = max(ears, key=lambda lp: (len(m.inside(lp)), lp))
-    # sacrum: round the four faces at the top of the cleft: those of the two
+    # sacrum: round the faces at the top of the cleft: those of the two
     # mid-plane vertices of the back nearest the pelvis cube's height
     back = [v for v in sorted(m.vn) if m.v[v][0] == 0 and m.v[v][2] < J["pelvis"][2] and
             abs(m.v[v][1] - J["pelvis"][1]) < 1.0]
     back = [v for v in back if m.v[v][2] <= min(m.v[u][2] for u in back if abs(m.v[u][1] - m.v[v][1]) < 1e-9)]
     two = sorted(back, key=lambda v: (abs(m.v[v][1] - J["pelvis"][1]), v))[:2]
-    patch = sorted(set(f for v in two for f in m.v2f[v]))
-    rings["sacrum"] = boundary(m, patch)
+    patch = set(f for v in two for f in m.v2f[v])
+    # widened by the faces beside it, across its sideways (more upright than
+    # level) boundary edges, so a tail's root can start at its full width
+    # (about 4 cm across at the top)
+    side = set()
+    for f in patch:
+        q = m.q[f]
+        for k in range(4):
+            a, b = q[k], q[(k + 1) % 4]
+            if abs(m.v[a][1] - m.v[b][1]) > abs(m.v[a][0] - m.v[b][0]):
+                side.update(g for g in m.e2f[(min(a, b), max(a, b))] if g not in patch)
+    rings["sacrum"] = boundary(m, sorted(patch | side))
     return rings, J, notes
 
 
@@ -551,8 +561,8 @@ RINGS_HEAD = """/* The rings on the MakeHuman base (mh_rings.c): closed edge loo
  * waist the trunk's shortest loop, head_top a band round the head above the
  * brow and the ears (the cheapest edge path near the level plane a quarter
  * of the way from the brow to the crown), the ear its outermost loop
- * (where it leaves the head), the sacrum the boundary of the four faces at
- * the top of the cleft. */
+ * (where it leaves the head), the sacrum the boundary of the faces at the
+ * top of the cleft and those beside them. */
 """
 
 TAGS_HEAD = """/* Face tag seeds on the MakeHuman base (mh_face.c), in base.obj's vertex

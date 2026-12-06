@@ -437,6 +437,7 @@ const charbuild_files = [_][]const u8{
     "engine/character/build/face_pca.c",
     "engine/character/build/mh_system.c",
     "engine/character/build/mh_wear.c",
+    "engine/character/build/part_compile.c",
     "engine/character/build/char_build.c",
 };
 
@@ -466,6 +467,9 @@ fn addMakeHumanArgs(b: *std.Build, run: *std.Build.Step.Run) void {
     // the starter wear converted from the system package
     run.addArg("--wear-list");
     run.addFileArg(b.path("tools/charbase/wear.list"));
+    // the parts' sources (made by tools/blender/parts; Blender never runs here)
+    run.addArg("--parts");
+    run.addDirectoryArg(b.path("assets/character/parts"));
 }
 
 /// klyto-charbase's licences output: the converted MakeHuman items'
