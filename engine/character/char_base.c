@@ -20,6 +20,8 @@ const char *const kly_char_base_file_names[3] = { "humanoid.kcbase", "humanoid_a
 
 static void base_clear(CharBase *b) {
     kly_free(b->v0);
+    kly_free(b->bfit);
+    kly_free(b->bfit_corner);
     kly_free(b->quads);
     kly_free(b->ftag);
     kly_free(b->sj);

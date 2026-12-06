@@ -365,6 +365,15 @@ typedef struct CharBase {
     /* KCB2 system meshes (SYSM; NULL: none): SYS_COUNT entries, nv 0
      * where absent */
     struct CharSysMesh *sys;
+    /* KCB2 BFIT chunk: the limb tube bend correctives' shapes fitted by
+     * the importer at macro corners (char_bend_fit_table; bfit_n of them,
+     * 0: none, each bake fits its own): each corner's gender, age, muscle
+     * and weight corner (MACRO_*), and per corner CHAR_BEND_COUNT shapes
+     * (the arc's reach in radii, the crease, the gain, the spread; zeros
+     * where the bend isn't fitted) */
+    uint32_t bfit_n;
+    uint8_t (*bfit_corner)[4];
+    float (*bfit)[4];
 } CharBase;
 
 /* Centres of rotation of a bake's vertices (char_centers.c): body render
@@ -406,6 +415,11 @@ void char_proxy_rest_emit(const CharProxyRest *r, KlyStrBuf *out);
  * (each target quantised to int16 with its own power-of-two quantum).
  * Any output may be NULL; anatomy and young are tied to the core bytes'
  * hash. */
+/* The limb tube bend correctives' shapes fitted at the base's macro
+ * corners (both genders; the child, young and old ages; the muscle and
+ * weight levels) on each corner's body, into b->bfit (char_bake.c; the
+ * importer's step). False when a bake fails. */
+bool char_bend_fit_table(CharBase *b);
 bool char_base2_save(const CharBase *b, KlyCharBytes *core, KlyCharBytes *anatomy, KlyCharBytes *young);
 /* A validated KCB2 core (NULL, with one logged warning, if invalid). */
 CharBase *char_base2_load(const void *data, size_t size);
@@ -895,7 +909,14 @@ typedef struct SculptLock {
     /* the last ring that is part of the mass's field (0: none): the sweep
      * starts a ring before it (sculpt_lock_first), inside the mass */
     int join;
+    /* 0: each ring's section turned to keep the previous ring's sense;
+     * else SCULPT_SENSES_SET and bit i: ring i's reversed (a lock posed
+     * on a body keeps its template's senses, so its frames follow its
+     * centre line continuously: sculpt_lock_senses) */
+    uint32_t senses;
 } SculptLock;
+#define SCULPT_SENSES_SET (1u << 31)
+_Static_assert(SCULPT_PTS < 31, "a sense bit per ring");
 /* The first ring a lock's sweep meshes. */
 static inline int sculpt_lock_first(const SculptLock *l) { return l->join > 0 ? KLY_MIN(l->join - 1, l->n - 2 > 0 ? l->n - 2 : 0) : 0; }
 /* Vertices sculpt_lock_mesh appends for a lock (rings and two ends). */
@@ -903,6 +924,8 @@ static inline uint32_t sculpt_lock_verts(const SculptLock *l) { return (uint32_t
 /* Each ring's direction along the lock and its section's axes (across,
  * out), as its sweep and its field strokes take them. */
 void sculpt_lock_frames(const SculptLock *l, KlyVec3 *T, KlyVec3 *X, KlyVec3 *Y);
+/* The senses its frames take (SculptLock.senses), to keep on a posed copy. */
+uint32_t sculpt_lock_senses(const SculptLock *l);
 /* Its rings first .. last (inclusive) as rings of a field's stroke. */
 uint32_t sculpt_lock_rings(const SculptLock *l, int first, int last, HfRing *out);
 /* A lock's surface appended to out (bone 0, col and dir filled). */

@@ -90,12 +90,21 @@ static bool build_mh(const MhBuildDesc *d, const char *out, const char *wear_lis
         ok = false;
     }
     if (!ok) fprintf(stderr, "klyto-charbase: %s\n", err);
+    /* the limb bend correctives' shapes fitted on the base as read back
+     * (over its macro corners), and the base written again with them */
+    CharBase *fb = ok ? char_base2_load(core.data, core.len) : NULL;
+    if (ok && !(fb && char_base2_load_extra(fb, anat.data, anat.len) && char_base2_load_extra(fb, young.data, young.len) &&
+                char_bend_fit_table(fb) && char_base2_save(fb, &core, &anat, &young))) {
+        fprintf(stderr, "klyto-charbase: the bend correctives could not be fitted\n");
+        ok = false;
+    }
+    if (fb) kly_char_base_free((KlyCharBase *)fb);
     ok = ok && write_to(out, kly_char_base_file_names[0], &core) && write_to(out, kly_char_base_file_names[1], &anat) &&
          write_to(out, kly_char_base_file_names[2], &young);
     if (ok) {
         /* read back, as the engine will */
         CharBase *b = char_base2_load(core.data, core.len);
-        if (b && char_base2_load_extra(b, anat.data, anat.len) && char_base2_load_extra(b, young.data, young.len)) {
+        if (b && b->bfit_n && char_base2_load_extra(b, anat.data, anat.len) && char_base2_load_extra(b, young.data, young.len)) {
             printf("klyto-charbase: %u + %u vertices, %u quads, %u + %u + %u targets, %u + %u + %u bytes, hash %016llx -> %s\n",
                    b->nv, b->nh, b->nf, b->nt, b->nt_anatomy, b->nt_young, core.len, anat.len, young.len,
                    (unsigned long long)b->hash, out);

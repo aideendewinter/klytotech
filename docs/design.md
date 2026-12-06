@@ -936,7 +936,11 @@ bending the joint 45, 90 and 135 degrees (the elbow and the knee 112.5 too)
 with that skinning and moving the skin back to its rest distance from the
 limb's axis, bent round an arc at the joint, garments following; the
 elbow's and knee's arc, crease, strength and sideways spread fitted per
-sample to the body's sections, their halves stopping where they meet; at the shoulder only the arm's share of the
+sample to the sections: by the importer on each macro corner's body
+(gender, age, muscle and weight), then by each bake from the best of its
+corners' shapes and their blend in a pass over the choices (the left
+limbs; the right take their shapes), their halves stopping where they
+meet; at the shoulder only the arm's share of the
 skin, the torso round the joint keeping its own shape; the forward raise's
 fades again as the arm goes on overhead, where the side raise's takes
 over; and the armpit's hollow, driven by the arm's elevation however it
