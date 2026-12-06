@@ -939,13 +939,31 @@ static uint32_t secondary_step(KlyCharSecondary *s, KlyCharContacts *contacts, K
         tgt[st->count] = xform(world, xform(skin[st->count - 1], st->qp[st->count]));
         prm.radius = st->radius * wscale;
         prm.stiffness = st->stiffness > 0 ? st->stiffness : s->desc.stiffness > 0 ? s->desc.stiffness : 0.06f;
+        /* hanging hair (the styles without a spring of their own: long
+         * hair, locs, braids, twists): its style is the shape it hangs in
+         * at rest, gravity already in it. The pull back to the style
+         * holds it against the rest's gravity carried with the head (an
+         * upright head: the style alone), and the roots more than the
+         * tips; only the turn of gravity from there moves it. The head
+         * upside down, it falls past the head (a pull as strong at the
+         * tips against all of gravity would hold the style: gravity moves
+         * a point only g dt^2 / stiffness, some 4.5 cm, from it). */
+        static const float hang[HAIR_BONES + 1] = { 1.0f, 0.5f, 0.25f, 0.1f, 0.1f };
+        KlyVec3 gs = grav;
+        if (!(st->stiffness > 0)) {
+            prm.stiffness_along = hang;
+            KlyMat4 hm = kly_mat4_mul(world, skin[0]);
+            KlyVec3 rest_down = kly_v3_sub(xform(hm, kly_v3(0, -1, 0)), xform(hm, kly_v3(0, 0, 0)));
+            float rl = kly_v3_len(rest_down);
+            if (rl > 1e-9f) gs = kly_v3_sub(grav, kly_v3_scale(rest_down, g * dt * dt / rl));
+        } else prm.stiffness_along = NULL;
         if (s->started && s->reseat) {
             /* taken from another bake: the same shape and motion, from this bake's root */
             KlyVec3 dv = kly_v3_sub(tgt[0], st->p[0]);
             for (uint32_t k = 0; k < np; ++k) st->p[k] = kly_v3_add(st->p[k], dv), st->prev[k] = kly_v3_add(st->prev[k], dv);
         }
         if (!s->started) kly_chain_reset(st->p, st->prev, len, np, tgt, &prm, cc, s->collider_count);
-        else kly_chain_step(st->p, st->prev, len, np, tgt[0], tgt, grav, &prm, cc, s->collider_count);
+        else kly_chain_step(st->p, st->prev, len, np, tgt[0], tgt, gs, &prm, cc, s->collider_count);
         /* bones onto the points, root first: each bone's rest segment (its
          * head and the next one's, live shapes blended in, which the mesh's
          * strand vertices are deformed with) turned onto the simulated

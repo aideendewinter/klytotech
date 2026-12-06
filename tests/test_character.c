@@ -578,8 +578,10 @@ KLY_TEST(character_bake_default) {
     KLY_EXPECT(kly_char_bake_find_material(r, "skin") >= 0 && kly_char_bake_find_material(r, "eyes") >= 0);
     KLY_EXPECT(kly_char_bake_find_material(r, "hair") >= 0 && kly_char_bake_find_material(r, "teeth") >= 0);
     /* skin and eyes with normal and ORM maps (linear data), the hair cap's
-     * strands (no garments: no clothes; the sculpted hair has no texture) */
-    static const char *const tex_names[] = { "skin", "skin.normal", "skin.orm", "eyes", "eyes.normal", "eyes.orm", "hair.strands" };
+     * strands, the system eyelashes' cards (no garments: no clothes; the
+     * sculpted hair has no texture) */
+    static const char *const tex_names[] = { "skin",        "skin.normal", "skin.orm",     "eyes",
+                                             "eyes.normal", "eyes.orm", "hair.strands", "eyelashes" };
     KLY_EXPECT_EQ_INT(r->texture_count, (int)KLY_ARRAY_COUNT(tex_names));
     for (uint32_t t = 0; t < KLY_ARRAY_COUNT(tex_names); ++t) {
         int32_t i = find_texture(r, tex_names[t]);
@@ -712,7 +714,10 @@ KLY_TEST_SLOW(character_bake_same_on_any_worker_count) {
         random_character(&rng, &c, &o.gates);
         c.hair.style = step % KLY_CHAR_HAIR_COUNT;
         c.live_morphs = step % 2 == 1;
-        if (step >= 2) kly_char_add_garment(&c, KLY_CHAR_GARMENT_PANTS, kly_v3(0.2f, 0.3f, 0.5f));
+        /* (every live step dressed: the live shapes are regional, and a
+         * short cut alone may lie where none of them reaches, so its
+         * refinement would land the bytes it had) */
+        if (step >= 1) kly_char_add_garment(&c, KLY_CHAR_GARMENT_PANTS, kly_v3(0.2f, 0.3f, 0.5f));
         if (step >= 3) kly_char_add_garment(&c, step % 2 ? KLY_CHAR_GARMENT_COAT : KLY_CHAR_GARMENT_SKIRT, kly_v3(0.4f, 0.3f, 0.2f));
         if (step == 4) c.limbs[KLY_CHAR_ARM_RIGHT].cut = 1;
         uint64_t h[3], fresh[3], hi[3];
@@ -776,7 +781,7 @@ KLY_TEST_SLOW(character_face_live_shapes_kept_across_edits) {
     static const struct { int kind; const char *param; float v; } edits[] = {
         { SLIDER, "hip_width", 0.3f }, { SLIDER, "hip_width", -0.2f }, { WEIGHTS, "nose_width", 0.6f }, { SLIDER, "hip_width", 0.1f },
         { SLIDER, "shoulder_width", 0.4f }, { SLIDER, "hip_width", 0.4f }, { SLIDER, "leg_length", 0.3f }, { SLIDER, "hip_width", -0.1f },
-        { WEIGHTS, "jaw_width", -0.5f }, { SLIDER, "hip_width", 0.05f }, { ACCESSORIES, NULL, 0 }, { SLIDER, "hip_width", 0.2f },
+        { WEIGHTS, "chin_length", -0.5f }, { SLIDER, "hip_width", 0.05f }, { ACCESSORIES, NULL, 0 }, { SLIDER, "hip_width", 0.2f },
         { FACIAL, NULL, 0 }, { SLIDER, "hip_width", 0.0f }, { HAIR, NULL, 0 }, { SLIDER, "hip_width", 0.25f }, { LIVE_OFF, NULL, 0 },
         { SLIDER, "hip_width", 0.15f },
     };
@@ -1962,43 +1967,59 @@ KLY_TEST_SLOW(character_expressions_pairs_between_nodes) {
 }
 
 /* How far apart the lips are: the widest opening of the seam over the
- * middle of the mouth (the upper lip's lowest point less the lower lip's
- * highest within 2.5 mm; < 0 where they press into each other). */
+ * middle of the mouth (< 0 where they press into each other), the seams
+ * as lip_overlap reads them (continuous curves, the envelopes of each
+ * lip's edges seen from the front), at every lip vertex's x. (Columns of
+ * fixed width with the gaps between filled ones interpolated read the
+ * MakeHuman lips' sparse vertices as openings of up to 10 mm where the
+ * seams are closed.) */
+static float seam_y(const SeamSeg *g, uint32_t n, float span, float px, bool upper) {
+    uint32_t lo = 0, hi = n;
+    while (lo < hi) {
+        uint32_t mid = (lo + hi) / 2;
+        if (g[mid].x0 <= px) lo = mid + 1;
+        else hi = mid;
+    }
+    float best = upper ? 1e9f : -1e9f;
+    for (uint32_t j = lo; j-- > 0 && g[j].x0 >= px - span;) {
+        if (px > g[j].x1 || g[j].x1 <= g[j].x0) continue;
+        float y = g[j].y0 + (g[j].y1 - g[j].y0) * ((px - g[j].x0) / (g[j].x1 - g[j].x0));
+        best = upper ? fminf(best, y) : fmaxf(best, y);
+    }
+    return best;
+}
+
 static float shape_lip_gap(const ShapeSum *s) {
     const CharBase *b = s->b;
     const CharRest *bd = &b->rest0;
-    float half = 0.6f * (bd->land[L_MOUTH_L].x - bd->land[L_MOUTH].x);
-    enum { NB = 400 };
-    float up[NB], lo[NB], widest = -1e9f;
-    for (int i = 0; i < NB; ++i) up[i] = 1e9f, lo[i] = -1e9f;
+    const LipSeams *ls = lip_seams(b, s->fl);
+    float half = 0.6f * (bd->land[L_MOUTH_L].x - bd->land[L_MOUTH].x), widest = -1e9f, span[2] = { 0, 0 };
+    SeamSeg *seg[2];
+    uint32_t n[2];
+    for (int k = 0; k < 2; ++k) {
+        n[k] = ls->e[k].len / 2;
+        seg[k] = kly_alloc(sizeof(SeamSeg) * (n[k] ? n[k] : 1));
+        for (uint32_t i = 0; i < n[k]; ++i) {
+            uint32_t va = ls->e[k].data[2 * i], vb = ls->e[k].data[2 * i + 1];
+            KlyVec3 pa = kly_v3_add(b->v0[va], s->d[va]), pb = kly_v3_add(b->v0[vb], s->d[vb]);
+            if (pb.x < pa.x) {
+                KlyVec3 t = pa;
+                pa = pb, pb = t;
+            }
+            seg[k][i] = (SeamSeg){ pa.x, pa.y, pb.x, pb.y };
+            span[k] = fmaxf(span[k], pb.x - pa.x);
+        }
+        qsort(seg[k], n[k], sizeof(SeamSeg), cmp_seam_seg);
+    }
     for (uint32_t i = 0; i < s->lips.len; ++i) {
         uint32_t v = s->lips.data[i];
         KlyVec3 p = kly_v3_add(b->v0[v], s->d[v]);
-        int c = (int)floorf((p.x + 0.05f) / 0.00025f);
-        if (c < 0 || c >= NB) continue;
-        if (s->fl[v] & FL_LIP_UPPER) up[c] = fminf(up[c], p.y);
-        else lo[c] = fmaxf(lo[c], p.y);
+        if (fabsf(p.x - bd->land[L_MOUTH].x) > half) continue;
+        float u = seam_y(seg[0], n[0], span[0], p.x, true), l = seam_y(seg[1], n[1], span[1], p.x, false);
+        if (u < 1e8f && l > -1e8f) widest = fmaxf(widest, u - l);
     }
-    /* the seam between filled columns interpolated, as the overlap reads it */
-    for (int side = 0; side < 2; ++side) {
-        float *env = side ? lo : up;
-        int last = -1;
-        for (int i = 0; i < NB; ++i) {
-            if (side ? env[i] < -1e8f : env[i] > 1e8f) continue;
-            if (last >= 0)
-                for (int k = last + 1; k < i; ++k) env[k] = env[last] + (env[i] - env[last]) * (float)(k - last) / (float)(i - last);
-            last = i;
-        }
-    }
-    /* over 2.5 mm of the seam either side (a column of its own may only see
-     * the lip above or below it) */
-    for (int c = 0; c < NB; ++c) {
-        float x = -0.05f + ((float)c + 0.5f) * 0.00025f, u = 1e9f, l = -1e9f;
-        if (fabsf(x - bd->land[L_MOUTH].x) > half || up[c] > 1e8f || lo[c] < -1e8f) continue;
-        for (int k = c - 10; k <= c + 10; ++k)
-            if (k >= 0 && k < NB) u = fminf(u, up[k]), l = fmaxf(l, lo[k]);
-        widest = fmaxf(widest, u - l);
-    }
+    kly_free(seg[0]);
+    kly_free(seg[1]);
     return widest;
 }
 
@@ -2173,7 +2194,7 @@ KLY_TEST(character_live_shapes_keep_the_stature) {
     }
     KLY_EXPECT(live > 30);
     KLY_EXPECT_EQ_INT(movers, 0);
-    static const float cases[3][3] = { { 1.0f, 0.0f, 0.3f }, { -1.0f, 0.5f, 0.3f }, { 0.6f, 1.0f, 0.8f } }; /* face length, fat, muscle */
+    static const float cases[3][3] = { { 1.0f, 0.0f, 0.3f }, { -1.0f, 0.5f, -0.3f }, { 0.6f, 1.0f, 0.8f } }; /* chin width, thighs, upper arms */
     float worst = 0, worst_j = 0, worst_c = 0, worst_other = 0;
     for (int k = 0; k < 3; ++k) {
         KlyCharacter c;
@@ -2187,7 +2208,7 @@ KLY_TEST(character_live_shapes_keep_the_stature) {
         c.live_morphs = true;
         kly_char_baker_update(lb, &c, &o);
         /* the sliders, live: weights only */
-        c.shape.face_length = cases[k][0], c.shape.fat = cases[k][1], c.shape.muscle = cases[k][2];
+        c.shape.chin_width = cases[k][0], c.shape.fat_thighs = cases[k][1], c.shape.fat_arms = cases[k][2];
         KLY_EXPECT_EQ_INT(kly_char_baker_update(lb, &c, &o) & ~(uint32_t)KLY_CHAR_DIRTY_CREASES, KLY_CHAR_DIRTY_MORPH_WEIGHTS);
         c.live_morphs = false;
         kly_char_baker_update(rb, &c, &o);
@@ -2230,7 +2251,7 @@ KLY_TEST(character_live_shapes_keep_the_stature) {
             dc = fmaxf(dc, kly_v3_dist(a, r->colliders[ci].a));
         }
         fprintf(stderr,
-                "    note: live face length %.1f, fat %.1f, muscle %.1f: skin and garments %.2f mm from a re-bake (other parts %.2f, %s), "
+                "    note: live chin width %.1f, thighs %.1f, upper arms %.1f: skin and garments %.2f mm from a re-bake (other parts %.2f, %s), "
                 "strand rig %.2f mm, colliders %.2f mm\n",
                 (double)cases[k][0], (double)cases[k][1], (double)cases[k][2], (double)d * 1e3, (double)dother * 1e3, other_name,
                 (double)dj * 1e3, (double)dc * 1e3);
@@ -2315,7 +2336,7 @@ KLY_TEST(character_live_shapes_place_the_parts) {
                 k.shape.fat_abdomen = full ? (end ? 1.0f : 0.8f) : -1.0f;
                 k.shape.fat_arms = full ? 0.8f : (end ? 1.0f : -1.0f);
                 k.shape.fat_face = full ? 1.0f : -1.0f;
-                k.shape.face_length = end ? 0.6f : -0.6f;
+                k.shape.chin_length = end ? 0.6f : -0.6f;
                 k.shape.cheek_fullness = full ? 1.0f : -1.0f;
                 snprintf(names[ncase % 96], sizeof names[0], "%s body and face %d", full ? "fuller" : "leaner", end);
             }
@@ -3354,7 +3375,7 @@ KLY_TEST_SLOW(character_bake_timings) {
                 /* a designed body and face away from the defaults (live
                  * shapes at weights other than 0: the garment corrective) */
                 hv.shape.muscle = 0.5f, hv.shape.fat = 0.4f, hv.shape.waist_width = 0.3f, hv.shape.fat_thighs = 0.3f;
-                hv.shape.nose_width = 0.4f, hv.shape.jaw_width = -0.3f, hv.shape.cheek_fullness = 0.3f;
+                hv.shape.nose_width = 0.4f, hv.shape.chin_length = -0.3f, hv.shape.cheek_fullness = 0.3f;
             }
             for (int g = 0; g < 4; ++g)
                 if (outfits[f % 3][g] >= 0) kly_char_add_garment(&hv, (KlyCharGarmentKind)outfits[f % 3][g], kly_v3(0.3f, 0.3f, 0.35f));

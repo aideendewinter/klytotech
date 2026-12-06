@@ -1104,14 +1104,15 @@ static void rigid_gen_add(KlyCharBaker *bk, const CharPose *ps, int kind, int li
 }
 
 /* Whether target t (its support marked in in_s) moves anything generator
- * g places its parts from: the landmarks and eyeball radius it reads, or
+ * g places its parts from: the landmarks, joints and eyeball radius it reads, or
  * (a limb cap) the body vertices. */
 static bool rigid_gen_reads(const RigidGen *g, const CharTarget *t, const uint8_t *in_s, const CharBase *b) {
 #define LM_(l) (t->dl[l].x != 0 || t->dl[l].y != 0 || t->dl[l].z != 0)
+#define JM_(j) (t->dj[j].x != 0 || t->dj[j].y != 0 || t->dj[j].z != 0)
     switch (g->kind) {
-    case RG_EYES: return t->deye != 0;
+    case RG_EYES: return t->deye != 0 || JM_(J_EYE_L) || JM_(J_EYE_R);
     case RG_MOUTH: return LM_(L_MOUTH) || LM_(L_MOUTH_L) || LM_(L_MOUTH_R);
-    case RG_GLASSES: return t->deye != 0 || LM_(L_NOSE_BRIDGE) || LM_(L_EAR_L) || LM_(L_EAR_R);
+    case RG_GLASSES: return t->deye != 0 || JM_(J_EYE_L) || JM_(J_EYE_R) || LM_(L_NOSE_BRIDGE) || LM_(L_EAR_L) || LM_(L_EAR_R);
     case RG_HEARING: return LM_(L_EAR_L) || LM_(L_EAR_R);
     case RG_GENITAL: return LM_(L_PUBIS);
     case RG_PROSTHESIS: return LM_(L_HEEL_L) || LM_(L_HEEL_R) || LM_(L_TOETIP_L) || LM_(L_TOETIP_R);
@@ -1125,6 +1126,7 @@ static bool rigid_gen_reads(const RigidGen *g, const CharTarget *t, const uint8_
     }
     default: return false;
     }
+#undef JM_
 #undef LM_
 }
 
@@ -1542,12 +1544,29 @@ static void bend_record(KlyCharBaker *bk, MorphScratch *ms, uint32_t v, KlyVec3 
     }
 }
 
-/* The dual quaternions' turn of a vertex with share W of the turning
+/* The blended turn of a vertex with share W of the turning
  * bones about hinge h by th (the blend of the rest and the turn about the
  * same hinge: the turn's half angle scaled, normalised). */
 static KlyQuat bend_turn(KlyVec3 h, float W, float ch, float sh) {
     float qx = (1.0f - W) + W * ch, qy = W * sh, qn = sqrtf(qx * qx + qy * qy);
     return (KlyQuat){ h.x * qy / qn, h.y * qy / qn, h.z * qy / qn, qx / qn };
+}
+
+/* Where the skinning puts body vertex v (rest p) when the bones below a
+ * joint at pj turn by q (its share W of them turning, qv their blend,
+ * bend_turn): centre-of-rotation skinning, as the characters draw
+ * (char_centers.c): the blended turn about the vertex's centre, the centre
+ * carried by linear blending. A vertex without a centre (one bone, or a
+ * base without them) turns about the joint, as dual quaternions do. */
+static KlyVec3 bend_place(const KlyCharBaker *bk, uint32_t v, KlyVec3 p, KlyVec3 pj, KlyQuat q, KlyQuat qv, float W) {
+    const CharBase *b = bk->b;
+    if (!b->c0 || !(b->sw[v][1] > 0.0f)) return kly_v3_add(pj, kly_quat_rotate(qv, kly_v3_sub(p, pj)));
+    KlyVec3 c = b->c0[v];
+    for (int k = 0; k < 4; ++k)
+        if (b->sw[v][k] > 0.0f) c = kly_v3_add(c, kly_v3_scale(kly_v3_sub(bk->ju[b->sj[v][k]], b->j0[b->sj[v][k]]), b->sw[v][k]));
+    c = kly_v3_scale(c, bk->scale);
+    KlyVec3 cl = kly_v3_add(c, kly_v3_scale(kly_v3_sub(kly_v3_add(pj, kly_quat_rotate(q, kly_v3_sub(c, pj))), c), W));
+    return kly_v3_add(cl, kly_quat_rotate(qv, kly_v3_sub(p, c)));
 }
 
 /* The axilla's corrective (kly_char_joint_bend_name "jointBend.L.axilla"):
@@ -1557,7 +1576,7 @@ static KlyQuat bend_turn(KlyVec3 h, float W, float ch, float sh) {
  * behind, and the folds themselves as the muscles' lower borders. Made
  * with the arm raised to the side as the shoulder's corrective is (the
  * joint bent by the bend's angle about its hinge, the skin turned by its
- * arm share as the dual quaternions blend it): the skin under the joint,
+ * arm share as the skinning blends it, bend_place): the skin under the joint,
  * between the folds, is drawn up into the armpit (towards the joint),
  * most along the line between the folds and less towards them and out
  * along the arm and down the side; each fold is a rounded cord from the
@@ -1576,6 +1595,7 @@ static void axilla_morph(KlyCharBaker *bk, MorphScratch *ms, uint32_t c) {
     KlyVec3 h = char_bend_hinge(&bd, pj, pe);
     float sx = pj.x >= 0 ? 1.0f : -1.0f;
     const float th = bd.angle, ch = cm_cos(0.5f * th), sh = cm_sin(0.5f * th);
+    const KlyQuat qf = bend_turn(h, 1.0f, ch, sh);
     /* the hollow's centre in the raised pose: under the joint, a little in */
     KlyVec3 hc = kly_v3_add(pj, kly_v3(-0.25f * R * sx, -0.95f * R, -0.05f * R));
     /* the folds (raised pose): from the chest wall (front) or the back's
@@ -1598,7 +1618,7 @@ static void axilla_morph(KlyCharBaker *bk, MorphScratch *ms, uint32_t c) {
             if (b->sw[v][k] > 0 && char_joint_below(b->sj[v][k], bd.root)) W1 += b->sw[v][k];
         W1 = cm_saturate(W1);
         KlyQuat qv = bend_turn(h, W1, ch, sh);
-        KlyVec3 pp = kly_v3_add(pj, kly_quat_rotate(qv, kly_v3_sub(p, pj)));
+        KlyVec3 pp = bend_place(bk, v, p, pj, qf, qv, W1);
         KlyVec3 r = kly_v3_sub(pp, hc);
         /* across the hollow (front to back) narrow, between the folds;
          * round it (out along the arm, down the side) broader */
@@ -1649,6 +1669,7 @@ static void clavicle_morph(KlyCharBaker *bk, MorphScratch *ms, uint32_t c) {
     KlyVec3 pj = bk->jw[bd.j], pe = bk->jw[bd.e];
     KlyVec3 h = char_bend_hinge(&bd, pj, pe);
     const float th = bd.angle, ch = cm_cos(0.5f * th), sh = cm_sin(0.5f * th);
+    const KlyQuat qf = bend_turn(h, 1.0f, ch, sh);
     uint32_t i0 = bk->bend_start[c], n = bk->bend_start[c + 1] - i0;
     if (!n) return;
     KlyVec3 *pp = kly_alloc(sizeof(KlyVec3) * b->nv);
@@ -1660,7 +1681,7 @@ static void clavicle_morph(KlyCharBaker *bk, MorphScratch *ms, uint32_t c) {
         float W1 = bk->bend_w[i0 + i];
         if (W1 <= 0) continue;
         KlyQuat qv = bend_turn(h, W1, ch, sh);
-        pp[v] = kly_v3_add(pj, kly_quat_rotate(qv, kly_v3_sub(bk->pw[v], pj)));
+        pp[v] = bend_place(bk, v, bk->pw[v], pj, qf, qv, W1);
         moved[v] = 1;
         g[v] = 4.0f * W1 * (1.0f - W1);
     }
@@ -1717,9 +1738,9 @@ static void clavicle_morph(KlyCharBaker *bk, MorphScratch *ms, uint32_t c) {
  * lies among its direction's samples, char_bend_weight). Each is made by
  * bending the joint to its sample: the bone below the joint (and
  * everything under it) is turned about the joint's hinge, and the skin
- * skinned as the GPU does (dual quaternions: a vertex with share W of the
- * turning bones turns about the same hinge by the angle their blend
- * gives). The bent skin is then moved back to the distance from the
+ * skinned as the GPU does (centre-of-rotation skinning, bend_place: a
+ * vertex with share W of the turning bones turns by the angle their blend
+ * gives, about its centre). The bent skin is then moved back to the distance from the
  * limb's axis it had at rest (the bent axis: the bones joined by an arc
  * round the joint, as a smoothly bent tube; inside the bend the skin
  * stops short of the arc's centre, a crease; the outside stays round),
@@ -1758,6 +1779,12 @@ static void joint_bend_morphs(KlyCharBaker *bk, MorphScratch *ms, const uint32_t
             KlyVec3 x = kly_v3_cross(u, w);
             td = rho * kly_v3_len(x) / (1.0f + kly_v3_dot(u, w)); /* rho tan(half the turn) */
             td = fminf(td, 0.5f * fminf(kly_v3_dist(pa, pj), kly_v3_dist(pj, pe1)));
+            /* a limb's joint (the elbow, the knee): the arc no longer than
+             * 1.2 radii either side, so a deep bend creases at the joint
+             * instead of rounding the limb off a fifth of the way along
+             * its bones (the MakeHuman arms' and legs' skin weights reach
+             * that far) */
+            if (bd.a >= 0) td = fminf(td, 1.2f * R);
             rho = td * (1.0f + kly_v3_dot(u, w)) / fmaxf(kly_v3_len(x), 1e-6f);
             pn = kly_v3_norm(x);
             t1 = kly_v3_sub(pj, kly_v3_scale(u, td)), t2 = kly_v3_add(pj, kly_v3_scale(w, td));
@@ -1782,7 +1809,7 @@ static void joint_bend_morphs(KlyCharBaker *bk, MorphScratch *ms, const uint32_t
             if (f <= 0) continue;
             /* the blended turn of the bent skin about the hinge */
             KlyQuat qv = bend_turn(h, bk->bend_w[i], ch, sh);
-            KlyVec3 pp = kly_v3_add(pj, kly_quat_rotate(qv, kly_v3_sub(p, pj)));
+            KlyVec3 pp = bend_place(bk, v, p, pj, qb, qv, bk->bend_w[i]);
             /* rest distance from the limb's axis, the bent skin's from the bent axis */
             float r0 = kly_v3_dist(p, seg_closest(p, pj, pe));
             if (arc) r0 = fminf(r0, kly_v3_dist(p, seg_closest(p, pa, pj)));
@@ -2844,16 +2871,18 @@ static void live_rigid(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t, 
     const CharBase *b = bk->b;
     float S = bk->scale;
     CharPartVec tmp = { 0 };
-    KlyVec3 land[L_COUNT];
+    KlyVec3 land[L_COUNT], joint[J_COUNT];
     bool have_land = false;
     for (uint32_t gi = 0; gi < bk->nrgen; ++gi) {
         const RigidGen *g = &bk->rgen[gi];
         if (!rigid_gen_reads(g, t, ms->in_s, b)) continue;
         if (!have_land) {
+            /* the landmarks and joints it moves (the eyes sit on theirs) */
             for (int l = 0; l < L_COUNT; ++l) land[l] = kly_v3_add(bk->lw[l], kly_v3_scale(t->dl[l], S));
+            for (int j = 0; j < J_COUNT; ++j) joint[j] = kly_v3_add(bk->jw[j], kly_v3_scale(t->dj[j], S));
             have_land = true;
         }
-        CharPose ps = { b, bk->pw, bk->nw, bk->jw, land, (bk->eu + t->deye) * S, S };
+        CharPose ps = { b, bk->pw, bk->nw, joint, land, (bk->eu + t->deye) * S, S };
         for (uint32_t i = 0; i < tmp.len; ++i) part_free(&tmp.data[i]);
         kly_vec_clear(&tmp);
         rigid_gen_eval(b, g, &ps, ms->dw, ms->in_s, &tmp);

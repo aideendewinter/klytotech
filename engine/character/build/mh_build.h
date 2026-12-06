@@ -137,7 +137,7 @@ typedef struct MhBuild {
     MhObj obj;
     int32_t *map;          /* original vertex -> KCB2 index (-1: joint cube) */
     uint32_t *omirror;     /* original vertex -> its mirror (UINT32_MAX: none) */
-    KlyVec3 *opos;         /* original vertices after the arm repose */
+    KlyVec3 *opos;         /* original vertices after the repose (mh_build.c) */
     float arm_angle;       /* the upper arm's angle below horizontal before the repose (radians) */
     CharBase *base;        /* the compiled base (float deltas, before quantisation) */
     uint64_t source_hash;
@@ -169,6 +169,10 @@ bool mh_uv_repack(CharBase *b, char *err, size_t errn);
 /* The rest centres of rotation (b->c0, body and helper vertices) from the
  * body's triangles and the skin (kly_anim_compute_centers). */
 void mh_cor_build(CharBase *b);
+/* The expression correctives that keep the lips and the lids from passing
+ * through each other (mh_expr_pairs.c): after the face units, before any
+ * anatomy or young target; returns how many it added. */
+uint32_t mh_expr_correctives(CharBase *b);
 /* ---- stages in their own files (one call each from the build) ---- */
 
 /* What a stage sees of the build in progress. */

@@ -380,7 +380,7 @@ static void creator_edits(KlyRuntime *rt, KlyEntity p, int t) {
     if (t >= 4 && t < 7) kly_char_set(ch, (uint32_t)kly_char_param_find("hip_width"), 0.1f * (float)(t - 3), &g);
     if (t == 20) ch->shape.fat_thighs = 0.8f;
     if (t == 30) kly_char_set(ch, (uint32_t)kly_char_param_find("leg_length"), 0.25f, &g);
-    if (t == 31) ch->shape.muscle = 0.9f;
+    if (t == 31) ch->shape.fat_abdomen = 0.6f;
     kly_get_mut(ecs, p, KlyTransform)->pos.x += t < 40 ? 0.02f : 0.0f;
 }
 
@@ -1081,8 +1081,9 @@ KLY_TEST(runtime_char_first_person_body_on_the_gpu) {
     KLY_EXPECT(hair >= 0 && low_hair > 100);
     KLY_EXPECT(sl.own_headless_triangles >= st[3].own_headless_triangles + low_hair);
     /* the hanging bones are judged by the simulated pose every frame: hair
-     * blown up over the head (the body upside down: it falls towards the
-     * model's +Y) hides, falling back past the shoulders it shows again */
+     * hanging up over the head (the body upside down: it falls towards the
+     * model's +Y and stays there while the body is turned) hides, falling
+     * back past the shoulders it shows again */
     KLY_EXPECT(sl.own_headless_hanging > 0 && sl.own_headless_hanging_shown > 0);
     KLY_EXPECT(sl.own_headless_hanging_shown < sl.own_headless_hanging);
     KlyTransform keep = *kly_get(ecs, p, KlyTransform);
