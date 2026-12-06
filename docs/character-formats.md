@@ -102,26 +102,13 @@ Compiled from `assets/character/parts/<id>/part.kpart` (KDL) and its glTF binary
 
 ### The source: `part.kpart` and its glb
 
-```kdl
-kpart 1
-part "goat_legs" label="Goat legs" kind="replace" mirror=#true   // kind: replace or addon; material=#true: its own colour
-mesh "goat_legs.glb"            // beside part.kpart
-anchor 6102 6237 6460           // optional, up to 16: body vertex triples to bind to instead of the body's faces
-bind "kept"                     // optional: bind only to faces the part keeps (default "any")
-ring "knee_l"                   // a replace part's rings (at most 8)
-conflict "shoes02"              // part and wear ids it can't be worn with
-param "point" min=0.0 max=1.0 default=0.5
-joints "LeftUpLeg" "LeftLeg" "LeftFoot" "LeftToeBase"   // what JOINTS_0 indexes: standard joints and the part's bones
-bone "Tail1" parent="Hips" chain=0                     // parent: a standard joint or an earlier bone
-override "LeftFoot"                                    // a standard joint the part moves
-```
-
-The id is the directory's name. The glb holds the mesh `part`: one indexed triangle primitive with `POSITION` (template metres, +Y up, +Z front, the body's left at +X), optionally `TEXCOORD_0`, `JOINTS_0` with `WEIGHTS_0` (any four weights, normalised), and one morph target per parameter that moves the part, named in the mesh's `extras.targetNames` (its deltas at parameter value 1). With bones or overrides it also holds the mesh `bones`: a points primitive with each bone's head and tail, then each override's, in the `.kpart`'s order.
+The nodes (`part`, `mesh`, `anchor`, `bind`, `follow`, `ring`, `conflict`, `param`, `joints`, `bone`, `override`) and the glb's layout are in the manual's reference, `docs/manual/reference/formats.md` (#kpart). In short: the glb holds the mesh `part`, one indexed triangle primitive with `POSITION` (template metres, +Y up, +Z front, the body's left at +X), optionally `TEXCOORD_0`, `JOINTS_0` with `WEIGHTS_0` (indexing the `joints` list; any four weights, normalised), and one morph target per parameter that moves the part, named in the mesh's `extras.targetNames` (its deltas at parameter value 1). With bones or overrides it also holds the mesh `bones`, a points primitive with each bone's head and tail, then each override's, in the `.kpart`'s order.
 
 The compiler:
 
 - makes a vertex the seam alias of the ring vertex it equals exactly. Every loop vertex of the rings must be matched once, and each loop edge must be run by exactly one triangle, the same way as the far face it replaces. Every other edge is shared by two triangles, wound opposite ways, so the part is closed. A source whose seam has drifted from a changed base, by less than 0.5 mm, is still aliased, with a warning to regenerate it.
-- binds every other vertex, and the bones' and overrides' ends, to the nearest anchor triangle, else to the nearest body face (not the mouth's or the eye sockets'). These are `BIND_TRIANGLE` bindings: the closest point's `u`, `v`, plus the offset in the triangle's frame. An anchor is one large triangle, so the part bound to it moves as one piece and keeps its shape on every body. The parameters' deltas turn into the same frames, and they may not move a seam vertex.
+- with `follow #true`, binds a vertex that equals a vertex of the removed faces to a removed face at that corner, offset zero, with that body vertex's skin weights: it stays on the body's own surface there on every body and in every pose (the goat legs copy the shin's first edge loops this way, so the knee shows no step).
+- binds every other vertex, and the bones' and overrides' ends, to the nearest anchor triangle, else to the nearest body face (not the mouth's or the eye sockets'; with `bind "kept"`, not one the part removes). These are `BIND_TRIANGLE` bindings: the closest point's `u`, `v`, plus the offset in the triangle's frame. An anchor is one large triangle, so the part bound to it moves as one piece and keeps its shape on every body. The parameters' deltas turn into the same frames, and they may not move a seam vertex.
 - takes UVs from `TEXCOORD_0`. Without them, a bound vertex takes the body's UV at its nearest face, and a seam vertex the UV of a face the part keeps, so the skin texture runs on across the seam.
 - writes the file and reads it back. The same sources and base give the same bytes.
 
