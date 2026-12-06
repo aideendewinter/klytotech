@@ -1050,9 +1050,8 @@ static void shell(const CharBase *b, CharAttach *a, VertField field, OffsetFn of
                  * near enough to reach this vertex (checked at bake time) */
                 /* (the other regions' faces: open pieces of the skin, so
                  * how far from them, whichever side) */
-                float others = field_sdf(b->field0, kly_v3_add(p, kly_v3_scale(n[v], h)),
-                                         0xffffffffu & ~part_family(b->ftag[f].part));
-                bd.a = v, bd.off = kly_v3(h, crease, fabsf(others) < 0.035f ? 1.0f : 0.0f);
+                bool others = field_near(b->field0, kly_v3_add(p, kly_v3_scale(n[v], h)), 0xffffffffu & ~part_family(b->ftag[f].part), 0.035f);
+                bd.a = v, bd.off = kly_v3(h, crease, others ? 1.0f : 0.0f);
                 kly_vec_push(&a->bind, bd);
             }
             id[k] = remap[v];

@@ -402,41 +402,36 @@ bool attach_hair_locks(const CharBase *b, const HairSculpt *sc, bool tips, CharA
 
 /* ---- facial hair's locks ---- */
 
-/* The face mesh's own height over the body field at p along its normal n
- * (the mean of the template's face vertices within a few millimetres of
- * that line): the shell is there. The bins' bias is the largest offset
- * in a wide bearing, the nose's by the lips, which floated cards there. */
-static float mesh_offset(const KlyVec3 *fv, uint32_t n_fv, KlyVec3 p, KlyVec3 n, float fallback) {
-    double sum = 0, wsum = 0;
-    for (uint32_t i = 0; i < n_fv; ++i) {
-        KlyVec3 d = kly_v3_sub(fv[i], p);
-        float along = kly_v3_dot(d, n);
-        if (along < -0.01f || along > 0.03f) continue;
-        float lat2 = kly_v3_len2(kly_v3_sub(d, kly_v3_scale(n, along)));
-        if (lat2 > 0.004f * 0.004f) continue;
-        float w = 1.0f - lat2 / (0.004f * 0.004f);
-        sum += (double)(w * along), wsum += w;
-    }
-    return wsum > 0 ? cm_clamp((float)(sum / wsum), 0.0f, 0.02f) : fallback;
-}
-
-/* p onto the face at height h over its mesh (the field plus the face
- * mesh's own offset there); its normal. */
-static KlyVec3 face_onto(const CharField *fd, const KlyVec3 *fv, uint32_t nfv, KlyVec3 p, float h, KlyVec3 *n) {
+/* p onto the face at height h over its mesh; its normal. The skin under p
+ * is where a line from p back into the face (-z) meets it, not the
+ * nearest skin (from in front of the upper lip that is under the nose). */
+static KlyVec3 face_onto(const CharField *fd, KlyVec3 p, float h, KlyVec3 *n) {
     uint32_t mask = GB(G_HEAD) | GB(G_NECK);
-    for (int it = 0; it < 3; ++it) {
-        float d = field_sdf_grad(fd, p, mask, n);
-        KlyVec3 s = kly_v3_sub(p, kly_v3_scale(*n, d));
-        float off = mesh_offset(fv, nfv, s, *n, 0.0f);
-        p = kly_v3_add(s, kly_v3_scale(*n, off + h));
+    KlyVec3 s = p;
+    bool on = false;
+    float went = 0;
+    for (int it = 0; it < 64 && went < 0.06f; ++it) {
+        float d = field_sdf(fd, s, mask);
+        if (fabsf(d) < 1e-4f) {
+            on = true;
+            break;
+        }
+        /* (the distance is exact: a step of it never passes the skin) */
+        s.z -= d, went += fabsf(d);
     }
-    return p;
+    if (!on) {
+        /* no skin behind p: the nearest */
+        float d = field_sdf_grad(fd, p, mask, n);
+        s = kly_v3_sub(p, kly_v3_scale(*n, d));
+    }
+    *n = field_grad(fd, s, mask);
+    return kly_v3_add(s, kly_v3_scale(*n, h));
 }
 
 /* A sculpted lock through control points C (nc) resampled to n rings,
  * lying h over the face, its half width w0 .. w1 and thickness ht,
  * tapering to a point over its last share `taper`. */
-static void face_lock(const CharField *fd, const KlyVec3 *fv, uint32_t nfv, const KlyVec3 *C, int nc, int n, float w0, float w1, float ht,
+static void face_lock(const CharField *fd, const KlyVec3 *C, int nc, int n, float w0, float w1, float ht,
                       float taper, float hface, float proj, uint32_t seed, SculptLock *L) {
     memset(L, 0, sizeof *L);
     L->n = n;
@@ -464,7 +459,7 @@ static void face_lock(const CharField *fd, const KlyVec3 *fv, uint32_t nfv, cons
             /* (a clump's tip comes down onto the skin past the shell's edge) */
             float hh = hface >= 0 ? cm_lerp(hface, L->ht[i] + 0.0006f, proj > 1.5f ? cm_smoothstep(0.45f, 1.0f, t) : 0.0f)
                                   : L->ht[i] + 0.0006f;
-            L->P[i] = face_onto(fd, fv, nfv, q, hh, &n_);
+            L->P[i] = face_onto(fd, q, hh, &n_);
         } else {
             /* free: kept off the body */
             float d = field_sdf_grad(fd, q, mask, &n_), want = L->ht[i] + 0.0008f;
@@ -494,13 +489,6 @@ bool attach_facial_locks(const CharBase *b, int facial, CharAttach *out) {
     const CharField *fd = b->field0;
     KlyVec3 m = bd->land[L_MOUTH];
     float mw = bd->land[L_MOUTH_L].x - m.x;
-    KlyVec(KlyVec3) fv = { 0 };
-    for (uint32_t f = 0; f < b->nf; ++f) {
-        if ((b->ftag[f].part != G_HEAD && b->ftag[f].part != G_NECK) || (b->ftag[f].flags & FL_ANALYTIC)) continue;
-        KlyVec3 q0 = b->v0[b->quads[4 * f]];
-        if (q0.y > bd->land[L_NOSE_TIP].y + 0.01f || q0.z < bd->land[L_EAR_L].z - 0.02f) continue;
-        for (int k = 0; k < 4; ++k) kly_vec_push(&fv, b->v0[b->quads[4 * f + k]]);
-    }
     CharPart part = { 0 };
     RootVec own = { 0 };
     /* the mass */
@@ -520,9 +508,9 @@ bool attach_facial_locks(const CharBase *b, int facial, CharAttach *out) {
             float mt = (bm ? 0.0017f : 0.0026f) * sz;
             /* lying on the mass (its height where the moustache starts) */
             KlyVec3 n_;
-            KlyVec3 on = face_onto(fd, fv.data, fv.len, C[1], 0.0f, &n_);
+            KlyVec3 on = face_onto(fd, C[1], 0.0f, &n_);
             float sh = fmaxf(beard_mass_height(bm, on), 0.002f) + 0.4f * mt;
-            face_lock(fd, fv.data, fv.len, C, 4, 12, 0.0095f * sz, 0.0055f * sz, mt, 0.45f, sh, 1.0f, 0x5ac1u + (uint32_t)s, &L);
+            face_lock(fd, C, 4, 12, 0.0095f * sz, 0.0055f * sz, mt, 0.45f, sh, 1.0f, 0x5ac1u + (uint32_t)s, &L);
             kly_vec_push(&locks, L);
         }
     }
@@ -533,9 +521,8 @@ bool attach_facial_locks(const CharBase *b, int facial, CharAttach *out) {
     for (uint32_t k = 0; k < locks.len; ++k)
         for (int i = 0; i < locks.data[k].n; ++i) {
             KlyVec3 n_;
-            kly_vec_push(&ring_root, face_onto(fd, fv.data, fv.len, locks.data[k].P[i], 0.0f, &n_));
+            kly_vec_push(&ring_root, face_onto(fd, locks.data[k].P[i], 0.0f, &n_));
         }
-    kly_vec_free(&fv);
     uint32_t rr = 0;
     for (uint32_t k = 0; k < locks.len; ++k) {
         const SculptLock *lk = &locks.data[k];

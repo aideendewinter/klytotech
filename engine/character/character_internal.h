@@ -202,11 +202,15 @@ void char_field_free(CharField *f);
  * about 10 cm of the masked region (the region closed by extending its
  * border outwards). */
 float field_sdf(const CharField *f, KlyVec3 p, uint32_t mask);
-/* The outward unit gradient: from the closest point (on the surface, the
- * closest feature's pseudonormal). */
+/* The outward unit normal at the closest point, interpolated across its
+ * triangle from the vertices' pseudonormals (smooth across the facets,
+ * unlike the exact distance's gradient). */
 KlyVec3 field_grad(const CharField *f, KlyVec3 p, uint32_t mask);
 /* Both from one query. */
 float field_sdf_grad(const CharField *f, KlyVec3 p, uint32_t mask, KlyVec3 *grad);
+/* Whether a masked face lies within r of p (unsigned; cheap when none
+ * does: the search never looks further). */
+bool field_near(const CharField *f, KlyVec3 p, uint32_t mask, float r);
 /* First crossing from inside to outside along a ray, as body_ray. */
 bool field_ray(const CharField *f, KlyVec3 o, KlyVec3 d, uint32_t mask, float tmax, KlyVec3 *out);
 /* The triangles it holds; a hash of its built data (two builds of one

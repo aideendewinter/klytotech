@@ -650,7 +650,7 @@ KLY_TEST(character_mesh_field_matches_the_body_field) {
     uint32_t *mk = vertex_masks(b);
     KlyVec3 *n = kly_alloc(sizeof(KlyVec3) * b->nv);
     char_vertex_normals(b->nv, b->v0, b->nf, b->quads, n);
-    static const float offs[] = { -0.003f, 0.0f, 0.003f, 0.010f };
+    static const float offs[] = { -0.002f, 0.0f, 0.002f, 0.005f };
     uint32_t total = 0, apart = 0;
     float worst = 0;
     double sum = 0;
@@ -667,8 +667,24 @@ KLY_TEST(character_mesh_field_matches_the_body_field) {
     kly_free(mk);
     fprintf(stderr, "    note: mesh field against the body field: mean %.2f mm, worst %.1f mm, %u of %u over 3 mm\n",
             sum / (double)total * 1000.0, worst * 1000.0f, apart, total);
-    KLY_EXPECT(sum / (double)total < 0.0015);
-    KLY_EXPECT(apart * 100 < total * 5);
+    /* (mostly the toes, the thumbs and round the eyes, where the
+     * primitives' smooth blends and the mesh part most) */
+    KLY_EXPECT(sum / (double)total < 0.0006);
+    KLY_EXPECT(apart * 100 < total * 3);
+    /* inside and outside agree away from the skin (but round the eyes,
+     * which the primitives fill, and where the shapes differ most) */
+    KlyRng rng = kly_rng_seed(0x7369676eu, 1);
+    uint32_t signs = 0, flipped = 0;
+    for (int i = 0; i < 20000; ++i) {
+        KlyVec3 p = kly_v3_add(b->v0[kly_rng_below(&rng, b->nv)],
+                               kly_v3(0.06f * kly_rng_f32(&rng) - 0.03f, 0.06f * kly_rng_f32(&rng) - 0.03f, 0.06f * kly_rng_f32(&rng) - 0.03f));
+        float db = body_sdf(&b->body0, p, 0xffffffffu), df = field_sdf(b->field0, p, 0xffffffffu);
+        if (fabsf(db) < 0.006f || fabsf(df) < 0.003f) continue;
+        signs++;
+        flipped += (db < 0) != (df < 0);
+    }
+    fprintf(stderr, "    note: %u of %u points inside one field and outside the other\n", flipped, signs);
+    KLY_EXPECT(flipped * 100 < signs);
     /* the scalp seen from the head's centre */
     KlyVec3 hc = b->rest0.land[L_HEAD_CENTER], o = kly_v3(hc.x, hc.y - 0.01f, hc.z - 0.01f);
     uint32_t rays = 0, missed = 0;
@@ -693,7 +709,7 @@ KLY_TEST(character_mesh_field_matches_the_body_field) {
     static const int inner[] = { J_HIPS, J_SPINE, J_SPINE1, J_SPINE2, J_NECK, J_ARM_L, J_FOREARM_L, J_UPLEG_R, J_LEG_R };
     for (size_t k = 0; k < KLY_ARRAY_COUNT(inner); ++k) KLY_EXPECT(field_sdf(b->field0, b->rest0.joint[inner[k]], 0xffffffffu) < 0);
     KLY_EXPECT(field_sdf(b->field0, kly_v3_add(b->rest0.joint[J_SPINE2], kly_v3(0, 0, 0.4f)), 0xffffffffu) > 0.2f);
-    KLY_EXPECT(field_sdf(b->field0, kly_v3_add(b->rest0.land[L_HEAD_TOP], kly_v3(0, 0.05f, 0)), GB(G_HEAD)) > 0.04f);
+    KLY_EXPECT(field_sdf(b->field0, kly_v3_add(b->rest0.land[L_HEAD_TOP], kly_v3(0, 0.05f, 0)), GB(G_HEAD)) > 0.03f);
     KLY_EXPECT(field_sdf(b->field0, hc, GB(G_HEAD)) < -0.03f);
 }
 

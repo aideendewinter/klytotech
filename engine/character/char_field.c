@@ -12,7 +12,12 @@
  *   (Baerentzen and Aanaes): the face's normal inside a triangle, the sum
  *   of the two faces' normals on an edge, the angle-weighted sum of the
  *   faces' normals round a vertex. The base mesh is closed, so with every
- *   group in the mask the sign is exact everywhere.
+ *   group in the mask the sign is exact wherever the surface doesn't fold
+ *   over itself. Where it does (the template's toes and the nose's base
+ *   cross over themselves a little: a corner with a face turned some 80
+ *   degrees from its vertex's pseudonormal), the sign is the whole mesh's
+ *   winding number's instead (fast winding numbers, Barill et al. 2018:
+ *   far nodes by their dipoles), which a crossing doesn't fool.
  * - A mask of some groups selects an open piece of that surface. Where the
  *   closest feature lies on the piece's border (a vertex or edge shared
  *   with a face left out), its pseudonormal is the masked faces' alone: the
@@ -22,8 +27,14 @@
  *   So masked queries are meaningful near the masked region (about 10 cm:
  *   past that the nearest masked surface may be one far round the body),
  *   as body_sdf's were.
- * - The gradient: the unit vector from the closest point (outwards); the
- *   feature's pseudonormal on the surface itself (within 50 micrometres).
+ * - The gradient (field_grad): the normal at the closest point,
+ *   interpolated across its triangle from the vertices' pseudonormals (as
+ *   the skin is shaded). The exact distance's gradient (the unit vector
+ *   from the closest point) is the facet's normal over most of each facet,
+ *   stepping a few degrees from facet to facet (the head's: 8 degrees on
+ *   average); what is laid along the field (locks' and strands' normals,
+ *   growth over the scalp, push-outs) wants the smooth one, and the
+ *   distance's own value stays exact.
  *
  * The hierarchy: median split on the longest axis of the triangles'
  * centroids (ties by the centroid, then the triangle's index), at most
@@ -32,11 +43,10 @@
  * mesh alone, so two builds are byte-identical and every query returns
  * the same bits on every machine (the pseudonormals' angles: cm_acos).
  *
- * The distance is exact but its normal only C0 across the facets (the
- * mesh is a level-2 subdivision: facets of a few millimetres, a few
- * degrees apart). What is grown a few millimetres over the skin sees the
- * facets' normals; the rays' hits lie on the facets, the surface the skin
- * renders. */
+ * The rays' hits lie on the facets: the surface the skin renders. No
+ * smoothed distance grid is kept: the hair's base layer is a height
+ * field over rays to the scalp (char_sculpt.c) and reads no gradient, and
+ * the smooth normal above serves what is grown along the skin. */
 
 #include "character_internal.h"
 
@@ -47,7 +57,9 @@
 
 typedef struct FTri {
     KlyVec3 a, b, c;
-    uint32_t g; /* GB bit of its part */
+    KlyVec3 n;     /* unit normal */
+    uint32_t g;    /* GB bit of its group */
+    uint32_t fold; /* a corner where the surface folds over (its sign: the winding number's) */
 } FTri;
 
 typedef struct FInfo {
@@ -56,6 +68,14 @@ typedef struct FInfo {
     uint32_t v[3];    /* welded vertices */
     uint32_t emask[3]; /* the parts (GB) of the faces on either side of edge k */
 } FInfo;
+
+/* A node's triangles seen from afar (fast winding numbers, Barill et al.
+ * 2018): their area-weighted normal and its centre, and how far round
+ * that centre they reach. */
+typedef struct FWind {
+    KlyVec3 n, c;
+    float area, r;
+} FWind;
 
 typedef struct FNode {
     KlyVec3 lo, hi;
@@ -80,6 +100,7 @@ struct CharField {
     uint32_t *vt_start; /* vertex v's triangles: vt[vt_start[v] .. vt_start[v + 1]) */
     VTri *vt;
     FNode *node;
+    FWind *wind; /* per node */
 };
 
 void char_field_groups(const FaceTag *ftag, uint32_t nf, uint8_t *out) {
@@ -221,8 +242,8 @@ CharField *char_field_build(const KlyVec3 *v, const uint32_t *quads, uint32_t nf
             KlyVec3 cr = kly_v3_cross(kly_v3_sub(b, a), kly_v3_sub(c, a));
             float l2 = kly_v3_len2(cr);
             if (!(l2 > 1e-18f)) continue;
-            tri[nt] = (FTri){ a, b, c, GB(group[q]) };
-            info[nt].n = kly_v3_scale(cr, 1.0f / sqrtf(l2));
+            tri[nt] = (FTri){ a, b, c, kly_v3_scale(cr, 1.0f / sqrtf(l2)), GB(group[q]), 0 };
+            info[nt].n = tri[nt].n;
             info[nt].v[0] = i0, info[nt].v[1] = i1, info[nt].v[2] = i2;
             nt++;
         }
@@ -304,6 +325,45 @@ CharField *char_field_build(const KlyVec3 *v, const uint32_t *quads, uint32_t nf
         }
     }
     kly_free(fill);
+    /* folds: a corner with a face turned more than about 80 degrees from
+     * its vertex's pseudonormal (the template's toes and the nose's base
+     * cross over themselves a little there, and the pseudonormal's sign
+     * fails near such a crossing) */
+    for (uint32_t i = 0; i < nt; ++i)
+        for (int k = 0; k < 3; ++k) {
+            uint32_t vi = f->info[i].v[k];
+            for (uint32_t j = f->vt_start[vi]; j < f->vt_start[vi + 1] && !f->tri[i].fold; ++j) {
+                float l = kly_v3_len(f->vt[j].w);
+                if (l > 0 && kly_v3_dot(f->vt[j].w, f->vn[vi]) < 0.2f * l) f->tri[i].fold = 1;
+            }
+        }
+    /* the nodes seen from afar, children (later in the array) first */
+    f->wind = kly_calloc(f->nn + 1, sizeof(FWind));
+    for (uint32_t ni = f->nn; ni-- > 0;) {
+        const FNode *n = &f->node[ni];
+        FWind *w = &f->wind[ni];
+        if (n->count) {
+            KlyVec3 sc = kly_v3(0, 0, 0);
+            for (uint32_t i = n->first; i < n->first + n->count; ++i) {
+                const FTri *t = &f->tri[i];
+                float area = 0.5f * kly_v3_len(kly_v3_cross(kly_v3_sub(t->b, t->a), kly_v3_sub(t->c, t->a)));
+                w->n = kly_v3_add(w->n, kly_v3_scale(t->n, area));
+                sc = kly_v3_add(sc, kly_v3_scale(kly_v3_add(kly_v3_add(t->a, t->b), t->c), area / 3.0f));
+                w->area += area;
+            }
+            w->c = w->area > 0 ? kly_v3_scale(sc, 1.0f / w->area) : f->tri[n->first].a;
+            for (uint32_t i = n->first; i < n->first + n->count; ++i) {
+                const FTri *t = &f->tri[i];
+                w->r = fmaxf(w->r, fmaxf(kly_v3_dist(w->c, t->a), fmaxf(kly_v3_dist(w->c, t->b), kly_v3_dist(w->c, t->c))));
+            }
+        } else {
+            const FWind *l = &f->wind[n->first], *r = &f->wind[n->first + 1];
+            w->n = kly_v3_add(l->n, r->n);
+            w->area = l->area + r->area;
+            w->c = w->area > 0 ? kly_v3_scale(kly_v3_add(kly_v3_scale(l->c, l->area), kly_v3_scale(r->c, r->area)), 1.0f / w->area) : l->c;
+            w->r = fmaxf(kly_v3_dist(w->c, l->c) + l->r, kly_v3_dist(w->c, r->c) + r->r);
+        }
+    }
     kly_free(tri);
     kly_free(info);
     kly_free(cen);
@@ -320,6 +380,7 @@ void char_field_free(CharField *f) {
     kly_free(f->vt_start);
     kly_free(f->vt);
     kly_free(f->node);
+    kly_free(f->wind);
     kly_free(f);
 }
 
@@ -366,9 +427,10 @@ static float box_d2(const FNode *n, KlyVec3 p) {
     return dx * dx + dy * dy + dz * dz;
 }
 
-/* The closest point among the masked triangles; false when none is. */
-static bool closest(const CharField *f, KlyVec3 p, uint32_t mask, Hit *h) {
-    h->d2 = 1e30f, h->t = UINT32_MAX, h->feat = FT_FACE, h->c = p;
+/* The closest point among the masked triangles nearer than sqrt(d2max);
+ * false when none is. */
+static bool closest(const CharField *f, KlyVec3 p, uint32_t mask, float d2max, Hit *h) {
+    h->d2 = d2max, h->t = UINT32_MAX, h->feat = FT_FACE, h->c = p;
     if (!f->nt || !(f->node[0].mask & mask)) return false;
     uint32_t stack[STACK_MAX];
     float sd[STACK_MAX];
@@ -382,6 +444,9 @@ static bool closest(const CharField *f, KlyVec3 p, uint32_t mask, Hit *h) {
             for (uint32_t i = n->first; i < n->first + n->count; ++i) {
                 const FTri *t = &f->tri[i];
                 if (!(t->g & mask)) continue;
+                /* (its plane no nearer than the best: it isn't either) */
+                float pd = kly_v3_dot(kly_v3_sub(p, t->a), t->n);
+                if (pd * pd >= h->d2) continue;
                 int feat;
                 KlyVec3 c = tri_closest(p, t->a, t->b, t->c, &feat);
                 float d2 = kly_v3_len2(kly_v3_sub(p, c));
@@ -405,6 +470,16 @@ static bool closest(const CharField *f, KlyVec3 p, uint32_t mask, Hit *h) {
     return h->t != UINT32_MAX;
 }
 
+/* A vertex's pseudonormal over the masked faces round it. */
+static KlyVec3 vertex_normal(const CharField *f, uint32_t vi, uint32_t mask, KlyVec3 fallback) {
+    if (!(f->vm[vi] & ~mask)) return f->vn[vi];
+    KlyVec3 s = kly_v3(0, 0, 0);
+    for (uint32_t i = f->vt_start[vi]; i < f->vt_start[vi + 1]; ++i)
+        if (f->vt[i].g & mask) s = kly_v3_add(s, f->vt[i].w);
+    float l = kly_v3_len(s);
+    return l > 1e-12f ? kly_v3_scale(s, 1.0f / l) : fallback;
+}
+
 /* The pseudonormal of a hit's feature over the masked faces (on the
  * masked piece's border: the masked faces' alone). */
 static KlyVec3 feature_normal(const CharField *f, const Hit *h, uint32_t mask) {
@@ -412,15 +487,7 @@ static KlyVec3 feature_normal(const CharField *f, const Hit *h, uint32_t mask) {
     switch (h->feat) {
     case FT_V0:
     case FT_V1:
-    case FT_V2: {
-        uint32_t vi = fi->v[h->feat - FT_V0];
-        if (!(f->vm[vi] & ~mask)) return f->vn[vi];
-        KlyVec3 s = kly_v3(0, 0, 0);
-        for (uint32_t i = f->vt_start[vi]; i < f->vt_start[vi + 1]; ++i)
-            if (f->vt[i].g & mask) s = kly_v3_add(s, f->vt[i].w);
-        float l = kly_v3_len(s);
-        return l > 1e-12f ? kly_v3_scale(s, 1.0f / l) : fi->n;
-    }
+    case FT_V2: return vertex_normal(f, fi->v[h->feat - FT_V0], mask, fi->n);
     case FT_E0:
     case FT_E1:
     case FT_E2: return (fi->emask[h->feat - FT_E0] & ~mask) ? fi->n : fi->en[h->feat - FT_E0];
@@ -428,21 +495,76 @@ static KlyVec3 feature_normal(const CharField *f, const Hit *h, uint32_t mask) {
     }
 }
 
+/* The normal at a hit's point interpolated from its triangle's vertices'
+ * pseudonormals (as the skin is shaded): continuous across the facets. */
+static KlyVec3 smooth_normal(const CharField *f, const Hit *h, uint32_t mask) {
+    const FTri *t = &f->tri[h->t];
+    const FInfo *fi = &f->info[h->t];
+    KlyVec3 e0 = kly_v3_sub(t->b, t->a), e1 = kly_v3_sub(t->c, t->a), e2 = kly_v3_sub(h->c, t->a);
+    float d00 = kly_v3_dot(e0, e0), d01 = kly_v3_dot(e0, e1), d11 = kly_v3_dot(e1, e1);
+    float d20 = kly_v3_dot(e2, e0), d21 = kly_v3_dot(e2, e1), den = d00 * d11 - d01 * d01;
+    float v = 0, w = 0;
+    if (den > 0) v = cm_saturate((d11 * d20 - d01 * d21) / den), w = cm_saturate((d00 * d21 - d01 * d20) / den);
+    float u = fmaxf(1.0f - v - w, 0.0f);
+    KlyVec3 n = kly_v3_add(kly_v3_scale(vertex_normal(f, fi->v[0], mask, fi->n), u),
+                           kly_v3_add(kly_v3_scale(vertex_normal(f, fi->v[1], mask, fi->n), v),
+                                      kly_v3_scale(vertex_normal(f, fi->v[2], mask, fi->n), w)));
+    float l = kly_v3_len(n);
+    return l > 1e-6f ? kly_v3_scale(n, 1.0f / l) : fi->n;
+}
+
+/* The whole mesh's winding number at p (1 inside, 0 outside): a far node
+ * by its dipole, a near triangle by its solid angle (Van Oosterom and
+ * Strackee), summed in the hierarchy's order. */
+static float winding(const CharField *f, KlyVec3 p) {
+    if (!f->nt) return 0.0f;
+    uint32_t stack[STACK_MAX];
+    int sp = 0;
+    stack[sp++] = 0;
+    float sum = 0;
+    while (sp) {
+        const uint32_t ni = stack[--sp];
+        const FNode *n = &f->node[ni];
+        const FWind *w = &f->wind[ni];
+        KlyVec3 d = kly_v3_sub(w->c, p);
+        float l = kly_v3_len(d);
+        if (l > 2.0f * w->r) {
+            sum += kly_v3_dot(d, w->n) / (l * l * l);
+            continue;
+        }
+        if (n->count) {
+            for (uint32_t i = n->first; i < n->first + n->count; ++i) {
+                const FTri *t = &f->tri[i];
+                KlyVec3 a = kly_v3_sub(t->a, p), b = kly_v3_sub(t->b, p), c = kly_v3_sub(t->c, p);
+                float la = kly_v3_len(a), lb = kly_v3_len(b), lc = kly_v3_len(c);
+                float det = kly_v3_dot(a, kly_v3_cross(b, c));
+                float den = la * lb * lc + kly_v3_dot(a, b) * lc + kly_v3_dot(a, c) * lb + kly_v3_dot(b, c) * la;
+                sum += 2.0f * cm_atan2(det, den);
+            }
+            continue;
+        }
+        KLY_ASSERT(sp + 2 <= STACK_MAX);
+        stack[sp++] = n->first + 1;
+        stack[sp++] = n->first;
+    }
+    return sum / (4.0f * KLY_PI);
+}
+
 /* Signed distance and outward unit gradient. */
 static float query(const CharField *f, KlyVec3 p, uint32_t mask, KlyVec3 *grad) {
     Hit h;
-    if (!closest(f, p, mask, &h)) {
+    if (!closest(f, p, mask, 1e30f, &h)) {
         if (grad) *grad = kly_v3(0, 1, 0);
         return 1e9f;
     }
     KlyVec3 n = feature_normal(f, &h, mask);
     KlyVec3 dp = kly_v3_sub(p, h.c);
     float s = kly_v3_dot(dp, n);
-    float d = sqrtf(h.d2), sg = s < 0 ? -1.0f : 1.0f;
-    /* (within 50 micrometres of the surface p - c is mostly rounding: the
-     * feature's normal) */
-    if (grad) *grad = d > 5e-5f ? kly_v3_scale(dp, sg / d) : n;
-    return sg * d;
+    /* (by a fold the whole body's winding number instead) */
+    if (f->tri[h.t].fold) s = winding(f, p) > 0.5f ? -1.0f : 1.0f;
+    float d = sqrtf(h.d2);
+    if (grad) *grad = smooth_normal(f, &h, mask);
+    return s < 0 ? -d : d;
 }
 
 float field_sdf(const CharField *f, KlyVec3 p, uint32_t mask) { return query(f, p, mask, NULL); }
@@ -479,6 +601,11 @@ bool field_ray(const CharField *f, KlyVec3 o, KlyVec3 d, uint32_t mask, float tm
     return false;
 }
 
+bool field_near(const CharField *f, KlyVec3 p, uint32_t mask, float r) {
+    Hit h;
+    return closest(f, p, mask, r * r, &h);
+}
+
 uint32_t char_field_triangles(const CharField *f) { return f ? f->nt : 0; }
 
 uint64_t char_field_hash(const CharField *f) {
@@ -488,5 +615,6 @@ uint64_t char_field_hash(const CharField *f) {
     h = kly_hash_bytes(f->vm, sizeof(uint32_t) * f->nv, h);
     h = kly_hash_bytes(f->vt_start, sizeof(uint32_t) * (f->nv + 1), h);
     h = kly_hash_bytes(f->vt, sizeof(VTri) * f->vt_start[f->nv], h);
+    h = kly_hash_bytes(f->wind, sizeof(FWind) * f->nn, h);
     return kly_hash_bytes(f->node, sizeof(FNode) * f->nn, h);
 }
