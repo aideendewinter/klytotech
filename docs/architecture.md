@@ -148,8 +148,11 @@ Portal views and world-shift blends are subgraphs per view.
 
 ## Characters
 
-`character` generates the base (template mesh, skeleton, shape and
-expression targets) and bakes descriptions (`KlyCharacter`, the content of
+`character` loads the base (the MakeHuman-based mesh, skeleton, skin,
+shape and expression targets, compiled from the MakeHuman assets by
+`klyto-charbase`, whose importer in `engine/character/build/` is never
+linked into the runtime) and its parts and wear library, and bakes
+descriptions (`KlyCharacter`, the content of
 a `.kchar`) into skinned meshes; `kly/char_anim.h` turns a bake into the
 animation contract (`KlySkeleton`, `KlyAnimMesh` with skin, inverse binds
 and morph targets) and retargets clips. In the runtime
