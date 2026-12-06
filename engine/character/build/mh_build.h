@@ -169,6 +169,10 @@ bool mh_uv_repack(CharBase *b, char *err, size_t errn);
 /* The rest centres of rotation (b->c0, body and helper vertices) from the
  * body's triangles and the skin (kly_anim_compute_centers). */
 void mh_cor_build(CharBase *b);
+/* The expression correctives that keep the lips and the lids from passing
+ * through each other (mh_expr_pairs.c): after the face units, before any
+ * anatomy or young target; returns how many it added. */
+uint32_t mh_expr_correctives(CharBase *b);
 /* ---- stages in their own files (one call each from the build) ---- */
 
 /* What a stage sees of the build in progress. */

@@ -65,6 +65,18 @@ Chunk tags are four bytes, padded with spaces: `TOPO`, `UV␣␣`, `SKEL`, `SKIN
 - The motion is a least-squares fit to the lower teeth's helper, which moves rigidly with the jaw. The chin's skin slides over the bone, and a fit to it would misplace the teeth by up to a centimetre.
 - The bake moves the lower teeth and the tongue with this motion.
 
+**Expression correctives** (`mh_expr_pairs.c`): some face units already push one lip through the other on their own (the rolls, the lower shrug, a full funnel or pucker) or the upper lid through the lower one (a full blink), and sums of two do more. The importer sums each lip and lid shape, and each pair the face combines, as the mesh does, on a lattice of weights. These are the pairs `character_expressions_every_pair` tests: lip shapes with each other and with the cheeks and sneer; one eye's lid shapes with each other and with the brows, cheeks and sneer; `mouthClose` with `jawOpen`, and with each other lip shape over the jaw it closes. A guard then puts each sum right:
+- the lips meet halfway where a vertex is past the other lip's seam (seams as continuous edge envelopes);
+- `mouthClose` at the jaw's weight brings the lips together where the seam is wider than the other shape alone leaves it;
+- the left eye's upper lid stays above the lower one, and no lid vertex comes nearer the eyeball's centre than at rest.
+
+Where the guard moves something (more than 0.1 mm), the difference becomes a `TK_CORRECTIVE` node driven by the shape or the pair:
+- hats a half, a quarter or an eighth wide about the lattice point, the finer levels only where the coarser nodes' interpolation leaves work;
+- a lip's correction fades over two rings of its lip and the skin, a lid's over the skin;
+- right-side nodes are the left's mirrored.
+
+Names are `shape@0.500`, `a~c@ij` and `a^c@ij` (eighths). The bake gives the pair nodes the base's own normal deltas (`pair_small`). About 1100 nodes, about 2 MB of the core file.
+
 **System meshes:** `SYSM` holds MakeHuman's system assets (`art_makehuman_system`): the eyes (`eyes/high-poly`), the teeth (`teeth/teeth_base`), the tongue (`tongue/tongue01`) and the eyelashes (`eyelashes/eyelashes01`). Eyebrows stay painted on the skin. `STEX` keeps the eyelashes' texture (`eyelashes01.png`), so the bake draws them as alpha cards without reading other files.
 
 - **Bindings:** each vertex is a BIND_MHCLO binding read from the asset's `.mhclo`. Its position is `wa·a + wb·b + wc·c + offset`, and each offset component is scaled by the distance along its axis between that axis' two reference vertices, over `d0`. The loader evaluates the bindings on the default body for the rest positions, so they are exact at rest.
@@ -95,12 +107,24 @@ The runtime's library (`char_library.c`) reads only the header and `META`; `kly_
 | Tag | Contents |
 | --- | --- |
 | `META` | `u8 kind` (0 replace, 1 addon); `u8 mirror` (0 or 1); `u8 material` (0 skin, else its own); the label (string, cut at 63 bytes); ring names (list, at most 8, each under 24 bytes); conflicting part and wear ids (list, at most 16); parameters: `u8 count` (at most `KLY_CHAR_PART_PARAMS`), then per parameter its name (string, under 32 bytes) and `f32 min, max, default` (finite, `min < max`, default within). |
-| `VERT` | `u32 n`; per vertex `u8 type`: 0 is a seam alias (`u32` body vertex); 1 is a binding (`u32 a, b, c`, `f32 u, v`, `f32×3` offset in the triangle's frame, the triangle possibly one the part removes). Then `f32×3 normal` and `f32 u, v` UVs. |
-| `TRIS` | `u32 count`, then `3·count` part vertex indices. |
-| `SKIN` | Per vertex `u16 joint[4], f32 weight[4]`. Joint indices at or above `J_COUNT` name the part's bones in `BONE` order. |
-| `BONE` | `u32 n`; per bone the name, `i16 parent` (a `J_*` or an earlier part bone), its head and tail as bindings, `u8 chain` (verlet chain id, or 0xff). |
-| `JOVR` | Joint overrides: `u32 n`; per override the `u16 J_*` index and its new head and tail as bindings. |
-| `TGTS` | The part's parameter targets, in the CharTarget record form, indexed into part vertices. |
+| `VERT` | `u32 n`; per vertex `u8 type`: 0 is a seam alias (`u32` body vertex); 1 is a binding. Then `f32 u, v` UVs. |
+| `TRIS` | `u32 count`, then `3·count` part vertex indices, counter-clockwise from outside. |
+| `SKIN` | Optional. Per vertex `u16 joint[4], f32 weight[4]`. Joint indices at or above `J_COUNT` name the part's bones in `BONE` order. Without it, each vertex takes the skin of the triangle it is bound to. |
+| `BONE` | Optional. `u32 n` (at most 16); per bone its name (string, under 24 bytes, not a standard joint's), `i16 parent` (a `J_*` joint, or `J_COUNT` plus an earlier bone), its head and tail as bindings, and `u8 chain` (a verlet chain id, or `0xff`). A chain's bones follow one another, each the next one's parent, at most 8. |
+| `JOVR` | Optional. Joint overrides: `u32 n`; per override the `u16 J_*` index and its new head and tail as bindings. |
+| `TGTS` | Optional. The parameters' targets: `u8 count`; per target `u8` parameter index, `u32 n`, then `n` times `u32` part vertex (ascending, none a seam alias) and `f32×3` delta at parameter value 1, in the vertex's binding frame. |
+
+A binding is `u32 a, b, c` (body vertices), `f32 u, v` (the weights of `b` and `c`; `a` has `1 - u - v`), then `f32×3` offset along the triangle's normal, its first edge (`a` to `b`) and their cross product, in template metres. The triangle may be one the part removes. Chunks come in the order above; unknown chunks are skipped.
+
+In the bake:
+
+- A replace part removes its rings' far faces. A seam alias is drawn as the body's own vertex, so the seam is the body's edge and watertight.
+- Bound vertices follow every macro, slider, expression and live shape their triangle does.
+- With live morphs, each parameter with a target is a shape morph named `part.<id>.<parameter>`, its weight the parameter. Otherwise the parameters are baked into the bindings.
+- The part's bones come after the hair rig's. Each chain is a strand, which the secondary motion simulates and saves like a hair strand.
+- Joint overrides move a standard joint and keep its name, so clips still play.
+- A mirrored part is built again on the other side: on the mirror vertices and rings, with its joints mirrored and its bones' names ending in `_R` (from `_L`) or `.R`.
+- A part with its own material draws in the part's colour, as `part.<id>`.
 
 ## Wear: `wear/<id>.kwear` ("KCW1")
 

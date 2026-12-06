@@ -815,7 +815,9 @@ KlyMaterialDesc kly_char_material_desc(const KlyCharMaterial *m, const uint32_t 
 
 /* A strand of the hair rig (long styles): joints [first_joint,
  * first_joint + joint_count), each the parent of the next, the first a
- * child of Head. The runtime simulates them (kly/char_anim.h). */
+ * child of Head; or a part's chain (a tail: up to 8 joints, the first a
+ * child of the joint the part hangs from). The runtime simulates them
+ * (kly/char_anim.h). */
 typedef struct KlyCharStrand {
     uint32_t first_joint, joint_count;
     float radius;              /* the strand's thickness against colliders */
