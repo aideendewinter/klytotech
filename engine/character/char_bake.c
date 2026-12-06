@@ -1817,8 +1817,9 @@ static KlyVec3 bend_place(const KlyCharBaker *bk, uint32_t v, KlyVec3 p, KlyVec3
  * with the arm raised to the side as the shoulder's corrective is (the
  * joint bent by the bend's angle about its hinge, the skin turned by its
  * arm share as the skinning blends it, bend_place): the skin under the joint,
- * between the folds, is drawn up into the armpit (towards the joint),
- * most along the line between the folds and less towards them and out
+ * between the folds, is drawn into the armpit (in along the raised skin's
+ * normal, as deep on every body: its profile is scaled to be full on the
+ * skin nearest its centre), most along the line between the folds and less towards them and out
  * along the arm and down the side; each fold is a rounded cord from the
  * chest wall (or the back's) to the upper arm, the skin over it pushed
  * out of the hollow (forwards and down in front, backwards and down
@@ -1849,6 +1850,27 @@ static void axilla_morph(KlyCharBaker *bk, MorphScratch *ms, uint32_t c) {
         fo[k] = kly_v3_norm(kly_v3(0, -0.45f, z));
     }
     kly_vec_clear(&ms->sup);
+    /* the raised skin round the joint, and its normals (the hollow goes in
+     * along them: drawn towards the joint the skin would mostly slide
+     * along itself) */
+    KlyVec3 *rp = kly_alloc(sizeof(KlyVec3) * b->nv);
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        rp[v] = bk->pw[v];
+        if (b->vfixed[v] || kly_v3_dist(bk->pw[v], pj) > 3.5f * R) continue;
+        float W1 = 0;
+        for (int k = 0; k < 4; ++k)
+            if (b->sw[v][k] > 0 && char_joint_below(b->sj[v][k], bd.root)) W1 += b->sw[v][k];
+        W1 = cm_saturate(W1);
+        rp[v] = bend_place(bk, v, bk->pw[v], pj, qf, bend_turn(h, W1, ch, sh), W1);
+    }
+    /* the hollow's profile round its centre, at its fullest on the skin
+     * nearest it (a big arm's or chest's skin lies farther from the
+     * centre: the depth is the same on every body) */
+#define AXILLA_G_(r_) (cm_exp(-((r_).z / (0.42f * R)) * ((r_).z / (0.42f * R))) * cm_exp(-((r_).x * (r_).x + (r_).y * (r_).y) / (0.85f * R * 0.85f * R)))
+    float gmax = 0;
+    for (uint32_t v = 0; v < b->nv; ++v)
+        if (!b->vfixed[v] && kly_v3_dist(bk->pw[v], pj) <= 3.0f * R) gmax = fmaxf(gmax, AXILLA_G_(kly_v3_sub(rp[v], hc)));
+    float gs = 1.0f / fmaxf(gmax, 0.2f);
     for (uint32_t v = 0; v < b->nv; ++v) {
         if (b->vfixed[v]) continue;
         KlyVec3 p = bk->pw[v];
@@ -1858,17 +1880,20 @@ static void axilla_morph(KlyCharBaker *bk, MorphScratch *ms, uint32_t c) {
             if (b->sw[v][k] > 0 && char_joint_below(b->sj[v][k], bd.root)) W1 += b->sw[v][k];
         W1 = cm_saturate(W1);
         KlyQuat qv = bend_turn(h, W1, ch, sh);
-        KlyVec3 pp = bend_place(bk, v, p, pj, qf, qv, W1);
+        KlyVec3 pp = rp[v];
         KlyVec3 r = kly_v3_sub(pp, hc);
         /* across the hollow (front to back) narrow, between the folds;
          * round it (out along the arm, down the side) broader */
-        float az = r.z / (0.42f * R), axy = (r.x * r.x + r.y * r.y) / (0.85f * R * 0.85f * R);
-        float g = cm_exp(-az * az) * cm_exp(-axy);
+        float g = AXILLA_G_(r) * gs;
         KlyVec3 dpos = kly_v3(0, 0, 0);
         if (g >= 1e-3f) {
-            KlyVec3 dir = kly_v3_sub(pj, pp);
-            float dl = kly_v3_len(dir);
-            if (dl > 1e-6f * bk->scale) dpos = kly_v3_scale(dir, 0.38f * R * g / dl);
+            KlyVec3 nrm = kly_v3(0, 0, 0);
+            for (uint32_t k = b->vf_start[v]; k < b->vf_start[v + 1]; ++k) {
+                const uint32_t *q = &b->quads[4 * b->vf_list[k]];
+                nrm = kly_v3_add(nrm, kly_v3_cross(kly_v3_sub(rp[q[2]], rp[q[0]]), kly_v3_sub(rp[q[3]], rp[q[1]])));
+            }
+            float nl = kly_v3_len(nrm);
+            if (nl > 1e-12f * S * S) dpos = kly_v3_scale(nrm, -0.12f * R * g / nl);
         }
         /* the folds' cords: the skin over each pushed out of the hollow by
          * a rounded profile across the cord, fuller at the chest's end */
@@ -1889,6 +1914,8 @@ static void axilla_morph(KlyCharBaker *bk, MorphScratch *ms, uint32_t c) {
         if (kly_v3_len2(d) < 1e-12f * S * S) continue;
         bend_record(bk, ms, v, d);
     }
+    kly_free(rp);
+#undef AXILLA_G_
 }
 
 /* The clavicle's corrective ("jointBend.L.clavicle"): the clavicle raised
