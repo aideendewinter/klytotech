@@ -696,7 +696,12 @@ simulation ticks on simulation time and is part of the state hash. Pure
 presentation (bone matrices for rendering) may interpolate between ticks.
 
 **Rendering.** Skinning (linear blend, optional dual quaternion with each
-joint's uniform scale blended linearly) and sparse
+joint's uniform scale blended linearly, or optimized centres of rotation
+after Le and Hodgins 2016: the vertex turns by the blended joint rotation
+about a precomputed rest centre that follows the linear blend,
+`KLY_SKINNING_CENTER_OF_ROTATION` with `KlyAnimMeshDesc.centers` from
+`kly_anim_compute_centers`, a deterministic precompute any skinned mesh can
+use) and sparse
 morph targets run in compute and feed the normal mesh path. Animated meshes are
 excluded from static batching and HLOD merging. Static meshes an activation
 track may hide are cooked as instances of their own (detected from the

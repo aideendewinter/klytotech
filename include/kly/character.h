@@ -764,6 +764,10 @@ typedef struct KlyCharBake {
      * that ignore them draw full detail (kly_char_bake_anim_mesh_lod). */
     const KlyCharLodSubmesh *lod_submeshes;
     uint32_t lod_submesh_count;
+    /* Rest centre of rotation per vertex (vertex_count entries; NULL: none)
+     * for KLY_SKINNING_CENTER_OF_ROTATION: the anim meshes made from the
+     * bake carry them (KlyAnimMeshDesc.centers). Presentation only. */
+    const KlyVec3 *centers;
 } KlyCharBake;
 
 /* What the last update changed (re-upload only those). */
