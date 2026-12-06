@@ -22,6 +22,9 @@ enum { W_VERT, W_SCAL, W_TRIS, W_HIDE, W_COUNT };
 static const uint32_t g_wtags[W_COUNT] = { TAG_('V', 'E', 'R', 'T'), TAG_('S', 'C', 'A', 'L'), TAG_('T', 'R', 'I', 'S'),
                                            TAG_('H', 'I', 'D', 'E') };
 #define WEAR_MAX_VERTS 1000000u
+/* MakeHuman fits some items with weights well outside their triangle
+ * (extrapolated: up to about 5 in the system package) */
+#define WEAR_MAX_WEIGHT 64.0f
 
 void char_wear_free(CharWear *w) {
     if (!w) return;
@@ -114,7 +117,7 @@ static bool read_vert(CharWear *w, KlyBinReader *r, uint32_t nvh) {
         bd->off.z = kly_bin_read_f32(r);
         w->uv[i].x = kly_bin_read_f32(r);
         w->uv[i].y = kly_bin_read_f32(r);
-        if (r->failed || bd->a >= nvh || bd->b >= nvh || bd->c >= nvh || !fin(bd->u, 2) || !fin(bd->v, 2) || !fin(bd->w, 2) ||
+        if (r->failed || bd->a >= nvh || bd->b >= nvh || bd->c >= nvh || !fin(bd->u, WEAR_MAX_WEIGHT) || !fin(bd->v, WEAR_MAX_WEIGHT) || !fin(bd->w, WEAR_MAX_WEIGHT) ||
             !fin(bd->off.x, 1) || !fin(bd->off.y, 1) || !fin(bd->off.z, 1) || !fin(w->uv[i].x, 16) || !fin(w->uv[i].y, 16))
             return false;
     }
