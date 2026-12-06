@@ -1,47 +1,56 @@
-/* Face variation sliders (the face_pc_* shape parameters): the principal
- * components of face shape the MakeHuman package's folded macro corners
- * carry and no other face slider covers, one region of the face at a
- * time.
+/* Face variation sliders (face_pc_1 .. face_pc_4): the principal
+ * components of head and face shape in the MakeHuman package's folded
+ * macro corners.
  *
  * Samples: for each gender and age of the package, the three corners
  * mh_build.c folds at an equal mix (macrodetails/<x>-<gender>-<age>), each
  * less their mean, so the mix the base is built on is the samples' mean
  * and nothing of age or gender is left in them.
  *
- * Per region (eyes and lids, nose, mouth and lips, jaw and chin, cheeks,
- * skull): the samples weighted by the region's mask (1 inside, a
- * smoothstep falloff to 0, body and helper vertices only, not the
- * eyeballs, teeth or tongue; mirror symmetric), less what the face sliders already do there: the masked
- * targets of every slider of the face groups (with face fullness and head
- * size), the region's rigid translation and its uniform scale about its
- * centre, all projected out (modified Gram-Schmidt in a fixed order).
- * What is left is decomposed through its Gram matrix (cyclic Jacobi, a
- * fixed number of sweeps); a kept component is the samples combined by
- * its eigenvector, scaled so +-1 is two standard deviations of the
- * samples along it, its largest component positive, made exactly mirror
- * symmetric.
+ * Each sample is low-passed first: SMOOTH_ITERS rounds of uniform
+ * Laplacian smoothing of its delta field over the mesh's edges (body and
+ * helpers, not the eyeballs, teeth or tongue: they follow rigidly below),
+ * so the components see shape rather than per-vertex sculpting. Then the
+ * head's rigid translation and uniform scale (weighted by the head's
+ * falloff) are taken out: body proportions move and size the head, which
+ * the stature and the head size slider already do.
+ *
+ * The components come from the samples' Gram matrix in the inner product
+ * weighted by the head's falloff (1 above the chin, a smoothstep to 0 down
+ * the neck), by cyclic Jacobi with a fixed number of sweeps. A component
+ * is the samples combined by its eigenvector, +1 being two standard
+ * deviations of the samples along it, its largest delta positive; the
+ * falloff is applied to it afterwards (C1, no cut), and it is made exactly
+ * mirror symmetric. The eyeballs, teeth, tongue and the joint cubes move
+ * rigidly with the face around them (the mean delta within RIGID_REACH of
+ * their centre), so the eyes, mouth parts and joints follow.
+ *
+ * Checks: a component that mostly duplicates a face slider (the cosine
+ * with one of its ends above DUP_COS in the weighted metric) is passed
+ * over for the next; and each kept component at +1 may bend the surface
+ * no more than the nose sliders do (the largest change of the dot product
+ * of two adjacent faces' normals over the head, against the lower median
+ * of the nose slider ends'), or the import fails.
  *
  * Determinism: sums in a fixed order in doubles, sqrt and the four basic
- * operations only (correctly rounded), no unordered iteration. */
+ * operations only (correctly rounded), sorts on total orders, no
+ * unordered iteration. */
 #include "mh_build.h"
 #include "kly/fs.h"
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
-enum { FR_EYES, FR_NOSE, FR_MOUTH, FR_JAW, FR_CHEEKS, FR_SKULL, FR_COUNT };
+static const int g_pcs[] = { SP_face_pc_1, SP_face_pc_2, SP_face_pc_3, SP_face_pc_4 };
+#define PC_COUNT ((int)(sizeof g_pcs / sizeof g_pcs[0]))
 
-/* The kept components: region, rank (0 = largest), parameter. */
-static const struct {
-    int region, rank, sp;
-} g_pcs[] = {
-    { FR_EYES, 0, SP_face_pc_eyes_1 },   { FR_NOSE, 0, SP_face_pc_nose_1 }, { FR_MOUTH, 0, SP_face_pc_mouth_1 },
-    { FR_MOUTH, 1, SP_face_pc_mouth_2 }, { FR_JAW, 0, SP_face_pc_jaw_1 },   { FR_JAW, 1, SP_face_pc_jaw_2 },
-    { FR_CHEEKS, 0, SP_face_pc_cheeks_1 }, { FR_SKULL, 0, SP_face_pc_skull_1 },
-};
-
+#define SMOOTH_ITERS 100
+#define SMOOTH_LAMBDA 0.5
 #define JACOBI_SWEEPS 40
+#define DUP_COS 0.7
+#define RIGID_REACH 0.03
 
 static double smooth(double e0, double e1, double x) {
     double t = (x - e0) / (e1 - e0);
@@ -49,99 +58,22 @@ static double smooth(double e0, double e1, double x) {
     return t * t * (3.0 - 2.0 * t);
 }
 
-/* Normalised ellipsoid distance of p from c (radii r). */
-static double ell(const double p[3], const double c[3], const double r[3]) {
-    double s = 0;
-    for (int k = 0; k < 3; ++k) {
-        double d = (p[k] - c[k]) / r[k];
-        s += d * d;
-    }
-    return sqrt(s);
+/* The eyeballs, teeth and tongue: rigid, never smoothed with the skin. */
+static bool rigid_group(const char *g) {
+    static const char *const rigid[] = { "helper-l-eye", "helper-r-eye", "helper-upper-teeth", "helper-lower-teeth", "helper-tongue" };
+    for (size_t i = 0; i < sizeof rigid / sizeof rigid[0]; ++i)
+        if (!strcmp(g, rigid[i])) return true;
+    return false;
 }
 
-static double seg_dist(const double p[3], const double a[3], const double b[3]) {
-    double ab[3], ap[3], l2 = 0, t = 0;
-    for (int k = 0; k < 3; ++k) ab[k] = b[k] - a[k], ap[k] = p[k] - a[k], l2 += ab[k] * ab[k], t += ap[k] * ab[k];
-    t = l2 > 0 ? t / l2 : 0;
-    t = t < 0 ? 0 : t > 1 ? 1 : t;
-    double s = 0;
-    for (int k = 0; k < 3; ++k) {
-        double d = ap[k] - t * ab[k];
-        s += d * d;
-    }
-    return sqrt(s);
+static int cmp_u64(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return x < y ? -1 : x > y;
 }
 
-static void v3d(KlyVec3 v, double o[3]) { o[0] = v.x, o[1] = v.y, o[2] = v.z; }
-
-/* The region's mask at p (|x|: the left side's anchors serve both). */
-static double region_mask(int r, const CharBase *b, KlyVec3 pv) {
-    double p[3] = { fabs((double)pv.x), pv.y, pv.z };
-    double eye[3], tip[3], bridge[3], mouth[3], chin[3], jaw[3], brow[3];
-    v3d(b->j0[J_EYE_L], eye);
-    eye[0] = fabs(eye[0]);
-    v3d(b->l0[L_NOSE_TIP], tip);
-    v3d(b->l0[L_NOSE_BRIDGE], bridge);
-    v3d(b->l0[L_MOUTH], mouth);
-    v3d(b->l0[L_CHIN], chin);
-    v3d(b->l0[L_JAW_L], jaw);
-    jaw[0] = fabs(jaw[0]);
-    v3d(b->l0[L_BROW], brow);
-    tip[0] = bridge[0] = mouth[0] = chin[0] = brow[0] = 0;
-    switch (r) {
-    case FR_EYES: {
-        static const double rad[3] = { 0.030, 0.022, 0.030 };
-        return 1.0 - smooth(0.6, 1.0, ell(p, eye, rad));
-    }
-    case FR_NOSE: return 1.0 - smooth(0.012, 0.028, seg_dist(p, bridge, tip));
-    case FR_MOUTH: {
-        static const double rad[3] = { 0.040, 0.022, 0.030 };
-        return 1.0 - smooth(0.6, 1.0, ell(p, mouth, rad));
-    }
-    case FR_JAW: return 1.0 - smooth(0.015, 0.050, seg_dist(p, jaw, chin));
-    case FR_CHEEKS: {
-        static const double rad[3] = { 0.028, 0.028, 0.030 };
-        double c[3] = { eye[0] + 0.008, 0.5 * (eye[1] + mouth[1]), eye[2] - 0.005 };
-        return 1.0 - smooth(0.6, 1.0, ell(p, c, rad));
-    }
-    case FR_SKULL: {
-        double top = smooth(brow[1] + 0.005, brow[1] + 0.03, p[1]);
-        double back = smooth(jaw[2] - 0.02, jaw[2] - 0.045, p[2]) * smooth(jaw[1], jaw[1] + 0.02, p[1]);
-        double m = top > back ? top : back;
-        return m * smooth(chin[1] - 0.03, chin[1], p[1]) * (1.0 - smooth(0.10, 0.13, p[0]));
-    }
-    default: return 0;
-    }
-}
-
-static double dot(const double *a, const double *b, uint32_t n) {
-    double s = 0;
-    for (uint32_t i = 0; i < n; ++i) s += a[i] * b[i];
-    return s;
-}
-
-/* x -= (x . q) q for each unit q in order. */
-static void project_out(double *x, const double *q, uint32_t nq, uint32_t n) {
-    for (uint32_t k = 0; k < nq; ++k) {
-        const double *qk = q + (size_t)k * n;
-        double d = dot(x, qk, n);
-        for (uint32_t i = 0; i < n; ++i) x[i] -= d * qk[i];
-    }
-}
-
-/* Appends v (normalised) to the orthonormal set q when something of it is
- * left after the set (relative to its own length). */
-static uint32_t gs_add(double *q, uint32_t nq, double *v, uint32_t n) {
-    double l0 = dot(v, v, n);
-    if (!(l0 > 0)) return nq;
-    project_out(v, q, nq, n);
-    project_out(v, q, nq, n); /* twice: the set stays orthonormal to rounding */
-    double l = dot(v, v, n);
-    if (!(l > 1e-10 * l0)) return nq;
-    double inv = 1.0 / sqrt(l);
-    double *dst = q + (size_t)nq * n;
-    for (uint32_t i = 0; i < n; ++i) dst[i] = v[i] * inv;
-    return nq + 1;
+static int cmp_double(const void *a, const void *b) {
+    double x = *(const double *)a, y = *(const double *)b;
+    return x < y ? -1 : x > y;
 }
 
 /* Eigen-decomposition of the symmetric m x m matrix a (destroyed): its
@@ -205,36 +137,181 @@ static bool face_param(int sp) {
     return g >= KLY_CHAR_GROUP_FACE && g <= KLY_CHAR_GROUP_CHEEKS;
 }
 
-/* The eyeballs, teeth and tongue keep their shape (they follow the face
- * as placed parts); the eyelashes, hair and garment helpers follow it. */
-static bool rigid_helper(const MhObj *o, uint32_t v) {
-    static const char *const rigid[] = { "helper-l-eye", "helper-r-eye", "helper-upper-teeth", "helper-lower-teeth", "helper-tongue" };
-    int32_t g = o->vgroup[v];
-    if (g < 0 || (uint32_t)g >= o->ngroups) return false;
-    for (size_t i = 0; i < sizeof rigid / sizeof rigid[0]; ++i)
-        if (!strcmp(o->gname[g], rigid[i])) return true;
-    return false;
+typedef struct EdgeFace {
+    uint64_t edge;
+    uint32_t face;
+} EdgeFace;
+
+static int cmp_edge_face(const void *a, const void *b) {
+    const EdgeFace *x = a, *y = b;
+    if (x->edge != y->edge) return x->edge < y->edge ? -1 : 1;
+    return x->face < y->face ? -1 : x->face > y->face;
+}
+
+typedef struct Mesh {
+    uint32_t no;
+    uint8_t *ok;             /* smoothed with the skin */
+    uint32_t *nb_start, *nb; /* neighbours over the edges between ok vertices */
+    /* adjacent body faces over the head: pairs of face indices */
+    uint32_t npairs;
+    uint32_t *pairs;
+} Mesh;
+
+/* The face's normal at positions p + d (d may be NULL): Newell's sum. */
+static void face_normal(const MhObj *o, uint32_t f, const KlyVec3 *p, const double *d, double n[3]) {
+    uint32_t a = o->fstart.data[f], e = o->fstart.data[f + 1];
+    n[0] = n[1] = n[2] = 0;
+    for (uint32_t i = a; i < e; ++i) {
+        uint32_t u = o->fv.data[i], v = o->fv.data[i + 1 < e ? i + 1 : a];
+        double pu[3] = { p[u].x, p[u].y, p[u].z }, pv[3] = { p[v].x, p[v].y, p[v].z };
+        if (d)
+            for (int k = 0; k < 3; ++k) pu[k] += d[3 * (size_t)u + (size_t)k], pv[k] += d[3 * (size_t)v + (size_t)k];
+        n[0] += (pu[1] - pv[1]) * (pu[2] + pv[2]);
+        n[1] += (pu[2] - pv[2]) * (pu[0] + pv[0]);
+        n[2] += (pu[0] - pv[0]) * (pu[1] + pv[1]);
+    }
+    double l = sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (l > 0) n[0] /= l, n[1] /= l, n[2] /= l;
+}
+
+/* The largest change of the adjacent faces' normals' dot product under d. */
+static double bend(const MhStage *s, const Mesh *m, const double *d) {
+    double worst = 0;
+    for (uint32_t i = 0; i < m->npairs; ++i) {
+        double a0[3], b0[3], a1[3], b1[3];
+        face_normal(s->obj, m->pairs[2 * i], s->pos, NULL, a0);
+        face_normal(s->obj, m->pairs[2 * i + 1], s->pos, NULL, b0);
+        face_normal(s->obj, m->pairs[2 * i], s->pos, d, a1);
+        face_normal(s->obj, m->pairs[2 * i + 1], s->pos, d, b1);
+        double c = fabs((a1[0] * b1[0] + a1[1] * b1[1] + a1[2] * b1[2]) - (a0[0] * b0[0] + a0[1] * b0[1] + a0[2] * b0[2]));
+        if (c > worst) worst = c;
+    }
+    return worst;
+}
+
+static void mesh_build(const MhStage *s, const double *w, Mesh *m) {
+    const MhObj *o = s->obj;
+    uint32_t no = s->no;
+    m->no = no;
+    m->ok = kly_calloc(no ? no : 1, 1);
+    for (uint32_t v = 0; v < no; ++v) {
+        int32_t g = o->vgroup[v];
+        m->ok[v] = s->map[v] >= 0 && !(g >= 0 && (uint32_t)g < o->ngroups && rigid_group(o->gname[g]));
+    }
+    /* edges (lower index first), sorted and unique */
+    KlyVec(uint64_t) e = { 0 };
+    uint32_t nf = mh_obj_face_count(o);
+    for (uint32_t f = 0; f < nf; ++f) {
+        uint32_t a = o->fstart.data[f], b = o->fstart.data[f + 1];
+        for (uint32_t i = a; i < b; ++i) {
+            uint32_t u = o->fv.data[i], v = o->fv.data[i + 1 < b ? i + 1 : a];
+            if (u == v || !m->ok[u] || !m->ok[v]) continue;
+            uint32_t lo = u < v ? u : v, hi = u < v ? v : u;
+            kly_vec_push(&e, ((uint64_t)lo << 32) | hi);
+        }
+    }
+    if (e.len) qsort(e.data, e.len, sizeof(uint64_t), cmp_u64);
+    uint32_t ne = 0;
+    for (uint32_t i = 0; i < e.len; ++i)
+        if (!ne || e.data[i] != e.data[ne - 1]) e.data[ne++] = e.data[i];
+    m->nb_start = kly_calloc((size_t)no + 1, sizeof(uint32_t));
+    for (uint32_t i = 0; i < ne; ++i) m->nb_start[(uint32_t)(e.data[i] >> 32) + 1]++, m->nb_start[(uint32_t)e.data[i] + 1]++;
+    for (uint32_t v = 0; v < no; ++v) m->nb_start[v + 1] += m->nb_start[v];
+    m->nb = kly_alloc(sizeof(uint32_t) * (2 * (size_t)ne + 1));
+    uint32_t *fill = kly_alloc(sizeof(uint32_t) * (no ? no : 1));
+    memcpy(fill, m->nb_start, sizeof(uint32_t) * no);
+    for (uint32_t i = 0; i < ne; ++i) {
+        uint32_t lo = (uint32_t)(e.data[i] >> 32), hi = (uint32_t)e.data[i];
+        m->nb[fill[lo]++] = hi;
+        m->nb[fill[hi]++] = lo;
+    }
+    kly_free(fill);
+    kly_vec_free(&e);
+    /* body faces wholly in the head: each edge's faces, sorted by edge
+     * then face; an edge with exactly two gives a pair */
+    int32_t body = mh_obj_group(o, "body");
+    KlyVec(EdgeFace) ef = { 0 };
+    for (uint32_t f = 0; f < nf; ++f) {
+        if (o->fgroup.data[f] != (uint16_t)body) continue;
+        uint32_t a = o->fstart.data[f], b = o->fstart.data[f + 1];
+        bool in = true;
+        for (uint32_t i = a; i < b && in; ++i) in = w[o->fv.data[i]] > 0;
+        if (!in) continue;
+        for (uint32_t i = a; i < b; ++i) {
+            uint32_t u = o->fv.data[i], v = o->fv.data[i + 1 < b ? i + 1 : a];
+            uint32_t lo = u < v ? u : v, hi = u < v ? v : u;
+            EdgeFace x = { ((uint64_t)lo << 32) | hi, f };
+            kly_vec_push(&ef, x);
+        }
+    }
+    if (ef.len) qsort(ef.data, ef.len, sizeof(EdgeFace), cmp_edge_face);
+    uint32_t n = ef.len;
+    const EdgeFace *rec = ef.data;
+    U32Vec pairs = { 0 };
+    for (uint32_t i = 0; i < n;) {
+        uint32_t j = i;
+        while (j < n && rec[j].edge == rec[i].edge) ++j;
+        if (j - i == 2) {
+            kly_vec_push(&pairs, rec[i].face);
+            kly_vec_push(&pairs, rec[i + 1].face);
+        }
+        i = j;
+    }
+    m->npairs = pairs.len / 2;
+    m->pairs = pairs.data;
+    kly_vec_free(&ef);
+}
+
+static void mesh_free(Mesh *m) {
+    kly_free(m->ok);
+    kly_free(m->nb_start);
+    kly_free(m->nb);
+    kly_free(m->pairs);
+}
+
+/* SMOOTH_ITERS rounds of uniform Laplacian smoothing of d over the ok
+ * vertices (others keep theirs). */
+static void low_pass(const Mesh *m, double *d, double *tmp) {
+    size_t n3 = 3 * (size_t)m->no;
+    for (int it = 0; it < SMOOTH_ITERS; ++it) {
+        memcpy(tmp, d, sizeof(double) * n3);
+        for (uint32_t v = 0; v < m->no; ++v) {
+            uint32_t a = m->nb_start[v], b = m->nb_start[v + 1];
+            if (!m->ok[v] || a == b) continue;
+            double sum[3] = { 0, 0, 0 };
+            for (uint32_t i = a; i < b; ++i)
+                for (int k = 0; k < 3; ++k) sum[k] += tmp[3 * (size_t)m->nb[i] + (size_t)k];
+            for (int k = 0; k < 3; ++k) {
+                double avg = sum[k] / (double)(b - a), x = tmp[3 * (size_t)v + (size_t)k];
+                d[3 * (size_t)v + (size_t)k] = x + SMOOTH_LAMBDA * (avg - x);
+            }
+        }
+    }
 }
 
 bool mh_face_pcs(const MhStage *s) {
     const CharBase *b = s->b;
+    const MhObj *o = s->obj;
     uint32_t no = s->no;
+    size_t n3 = 3 * (size_t)no;
     bool ok = true;
-    /* the vertices any region reaches (body and helpers), compact */
-    double *mask = kly_calloc((size_t)FR_COUNT * no, sizeof(double));
-    U32Vec vs = { 0 };
+    /* the head's falloff: 1 from 1 cm under the chin up, 0 from 6 cm under it down */
+    double chin_y = b->l0[L_CHIN].y;
+    double *w = kly_calloc(no ? no : 1, sizeof(double));
+    for (uint32_t v = 0; v < no; ++v) w[v] = s->map[v] >= 0 ? smooth(chin_y - 0.06, chin_y - 0.01, s->pos[v].y) : 0.0;
+    Mesh mesh = { 0 };
+    mesh_build(s, w, &mesh);
+    for (uint32_t v = 0; v < no; ++v)
+        if (!mesh.ok[v]) w[v] = 0;
+    double wsum = 0, hc[3] = { 0, 0, 0 };
+    for (uint32_t v = 0; v < no; ++v) wsum += w[v], hc[0] += w[v] * s->pos[v].x, hc[1] += w[v] * s->pos[v].y, hc[2] += w[v] * s->pos[v].z;
+    for (int k = 0; k < 3; ++k) hc[k] = wsum > 0 ? hc[k] / wsum : 0;
+    double r2 = 0;
     for (uint32_t v = 0; v < no; ++v) {
-        if (s->map[v] < 0 || rigid_helper(s->obj, v)) continue;
-        bool any = false;
-        for (int r = 0; r < FR_COUNT; ++r) {
-            double m = region_mask(r, b, s->pos[v]);
-            mask[(size_t)r * no + v] = m;
-            any = any || m > 0;
-        }
-        if (any) kly_vec_push(&vs, v);
+        double r[3] = { s->pos[v].x - hc[0], s->pos[v].y - hc[1], s->pos[v].z - hc[2] };
+        r2 += w[v] * (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
     }
-    uint32_t nv = vs.len, n = 3 * nv;
-    /* the samples: per gender and age, the folded corners less their mean */
+    /* the samples */
     KlyStrBuf dir = { 0 };
     kly_path_join(&dir, s->data, "targets/macrodetails");
     KlyPathList names = { 0 };
@@ -244,7 +321,8 @@ bool mh_face_pcs(const MhStage *s) {
     }
     kly_sb_free(&dir);
     KlyVec(double *) samples = { 0 };
-    double *dense[3] = { kly_alloc(sizeof(double) * 3 * no), kly_alloc(sizeof(double) * 3 * no), kly_alloc(sizeof(double) * 3 * no) };
+    double *dense[3] = { kly_alloc(sizeof(double) * n3), kly_alloc(sizeof(double) * n3), kly_alloc(sizeof(double) * n3) };
+    double *tmp = kly_alloc(sizeof(double) * n3);
     for (int g = 0; g < 2 && ok; ++g)
         for (int a = 0; a < 4 && ok; ++a) {
             char suffix[48], rel[160];
@@ -261,7 +339,7 @@ bool mh_face_pcs(const MhStage *s) {
                     ok = false;
                     break;
                 }
-                memset(dense[found], 0, sizeof(double) * 3 * no);
+                memset(dense[found], 0, sizeof(double) * n3);
                 snprintf(rel, sizeof rel, "macrodetails/%s", nm);
                 ok = read_dense(s, rel, 1.0, dense[found]);
                 found++;
@@ -271,156 +349,198 @@ bool mh_face_pcs(const MhStage *s) {
                 ok = false;
             }
             for (int k = 0; k < 3 && ok; ++k) {
-                double *x = kly_alloc(sizeof(double) * (n ? n : 1));
-                for (uint32_t i = 0; i < nv; ++i)
-                    for (int c = 0; c < 3; ++c) {
-                        size_t o = 3 * (size_t)vs.data[i] + (size_t)c;
-                        double mean = (dense[0][o] + dense[1][o] + dense[2][o]) / 3.0;
-                        x[3 * i + (uint32_t)c] = dense[k][o] - mean;
-                    }
+                double *x = kly_alloc(sizeof(double) * n3);
+                for (size_t i = 0; i < n3; ++i) x[i] = mesh.ok[i / 3] ? dense[k][i] - (dense[0][i] + dense[1][i] + dense[2][i]) / 3.0 : 0.0;
+                low_pass(&mesh, x, tmp);
+                /* less the head's translation and uniform scale */
+                double t[3] = { 0, 0, 0 }, sc = 0;
+                for (uint32_t v = 0; v < no; ++v)
+                    for (int c = 0; c < 3; ++c) t[c] += w[v] * x[3 * (size_t)v + (size_t)c];
+                for (int c = 0; c < 3; ++c) t[c] = wsum > 0 ? t[c] / wsum : 0;
+                for (uint32_t v = 0; v < no; ++v) {
+                    if (!mesh.ok[v]) continue;
+                    for (int c = 0; c < 3; ++c) x[3 * (size_t)v + (size_t)c] -= t[c];
+                    double r[3] = { s->pos[v].x - hc[0], s->pos[v].y - hc[1], s->pos[v].z - hc[2] };
+                    sc += w[v] * (x[3 * (size_t)v] * r[0] + x[3 * (size_t)v + 1] * r[1] + x[3 * (size_t)v + 2] * r[2]);
+                }
+                sc = r2 > 0 ? sc / r2 : 0;
+                for (uint32_t v = 0; v < no; ++v) {
+                    if (!mesh.ok[v]) continue;
+                    double r[3] = { s->pos[v].x - hc[0], s->pos[v].y - hc[1], s->pos[v].z - hc[2] };
+                    for (int c = 0; c < 3; ++c) x[3 * (size_t)v + (size_t)c] -= sc * r[c];
+                }
                 kly_vec_push(&samples, x);
             }
         }
     kly_fs_list_free(&names);
-    /* the face sliders' targets (each file of each end) */
-    KlyVec(double *) basis = { 0 };
-    for (uint32_t i = 0; ok && i < mh_slider_count(); ++i) {
-        int sp, side;
-        const char *path;
-        float f;
-        mh_slider_row(i, &sp, &side, &path, &f);
-        if (!face_param(sp)) continue;
-        char rel[200];
-        snprintf(rel, sizeof rel, "%s.target", path);
-        memset(dense[0], 0, sizeof(double) * 3 * no);
-        ok = read_dense(s, rel, 1.0, dense[0]);
-        double *x = kly_alloc(sizeof(double) * (n ? n : 1));
-        for (uint32_t k = 0; k < nv; ++k)
-            for (int c = 0; c < 3; ++c) x[3 * k + (uint32_t)c] = dense[0][3 * (size_t)vs.data[k] + (size_t)c];
-        kly_vec_push(&basis, x);
-    }
-    uint32_t ns = samples.len, nb = basis.len;
-    if (ok && ns < 4) {
+    uint32_t ns = samples.len;
+    if (ok && (ns < 4 || ns > 64)) {
         snprintf(s->err, s->errn, "face variation: %u samples", ns);
         ok = false;
     }
-    /* per region */
-    double *q = kly_alloc(sizeof(double) * (size_t)(nb + 4) * (n ? n : 1));
-    double *X = kly_alloc(sizeof(double) * (size_t)(ns ? ns : 1) * (n ? n : 1));
-    double *tmp = kly_alloc(sizeof(double) * (n ? n : 1));
+    /* the weighted Gram matrix and its eigenvectors */
     double *G = kly_alloc(sizeof(double) * (size_t)(ns ? ns : 1) * (ns ? ns : 1));
     double *V = kly_alloc(sizeof(double) * (size_t)(ns ? ns : 1) * (ns ? ns : 1));
-    double *w = kly_alloc(sizeof(double) * (ns ? ns : 1));
-    double *comp = kly_alloc(sizeof(double) * (n ? n : 1));
-    for (int r = 0; ok && r < FR_COUNT; ++r) {
-        const double *m = mask + (size_t)r * no;
-        uint32_t nq = 0;
-        for (uint32_t k = 0; k < nb; ++k) {
-            for (uint32_t i = 0; i < nv; ++i)
-                for (int c = 0; c < 3; ++c) tmp[3 * i + (uint32_t)c] = basis.data[k][3 * i + (uint32_t)c] * m[vs.data[i]];
-            nq = gs_add(q, nq, tmp, n);
-        }
-        /* the rigid translation and the uniform scale about the centre */
-        double cen[3] = { 0, 0, 0 }, mw = 0;
-        for (uint32_t i = 0; i < nv; ++i) {
-            double mi = m[vs.data[i]];
-            KlyVec3 p = s->pos[vs.data[i]];
-            cen[0] += mi * p.x, cen[1] += mi * p.y, cen[2] += mi * p.z, mw += mi;
-        }
-        for (int c = 0; c < 3; ++c) cen[c] = mw > 0 ? cen[c] / mw : 0;
-        for (int ax = 0; ax < 4; ++ax) {
-            for (uint32_t i = 0; i < nv; ++i) {
-                double mi = m[vs.data[i]];
-                KlyVec3 p = s->pos[vs.data[i]];
-                double d[3] = { p.x - cen[0], p.y - cen[1], p.z - cen[2] };
-                for (int c = 0; c < 3; ++c) tmp[3 * i + (uint32_t)c] = ax < 3 ? (c == ax ? mi : 0.0) : mi * d[c];
-            }
-            nq = gs_add(q, nq, tmp, n);
-        }
-        /* the masked samples less those */
-        for (uint32_t k = 0; k < ns; ++k) {
-            double *x = X + (size_t)k * n;
-            for (uint32_t i = 0; i < nv; ++i)
-                for (int c = 0; c < 3; ++c) x[3 * i + (uint32_t)c] = samples.data[k][3 * i + (uint32_t)c] * m[vs.data[i]];
-            project_out(x, q, nq, n);
-        }
+    double *ev = kly_alloc(sizeof(double) * (ns ? ns : 1));
+    uint32_t order[64];
+    if (ok) {
         for (uint32_t i = 0; i < ns; ++i)
-            for (uint32_t k = i; k < ns; ++k) G[i * ns + k] = G[k * ns + i] = dot(X + (size_t)i * n, X + (size_t)k * n, n);
-        jacobi(G, ns, w, V);
-        /* eigenvalues in descending order (ties: the lower index first) */
-        uint32_t order[64];
-        uint32_t no_ = ns < 64 ? ns : 64;
-        for (uint32_t i = 0; i < no_; ++i) order[i] = i;
-        for (uint32_t i = 0; i < no_; ++i)
-            for (uint32_t k = i + 1; k < no_; ++k)
-                if (w[order[k]] > w[order[i]]) {
+            for (uint32_t k = i; k < ns; ++k) {
+                double g = 0;
+                for (size_t j = 0; j < n3; ++j) g += w[j / 3] * samples.data[i][j] * samples.data[k][j];
+                G[i * ns + k] = G[k * ns + i] = g;
+            }
+        jacobi(G, ns, ev, V);
+        for (uint32_t i = 0; i < ns; ++i) order[i] = i;
+        for (uint32_t i = 0; i < ns; ++i)
+            for (uint32_t k = i + 1; k < ns; ++k)
+                if (ev[order[k]] > ev[order[i]]) {
                     uint32_t t = order[i];
                     order[i] = order[k], order[k] = t;
                 }
-        for (size_t pi = 0; ok && pi < sizeof g_pcs / sizeof g_pcs[0]; ++pi) {
-            if (g_pcs[pi].region != r) continue;
-            uint32_t e = order[g_pcs[pi].rank];
-            if (!(w[e] > 0)) {
-                snprintf(s->err, s->errn, "face variation: region %d has no component %d", r, g_pcs[pi].rank + 1);
+    }
+    /* the face sliders' ends (as slider_targets sums them), weighted, for
+     * the duplicate check; the nose ends' bend for the smoothness bound */
+    KlyVec(double *) ends = { 0 };
+    KlyVec(double) nose_bend = { 0 };
+    for (int sp = 0; ok && sp < SP_SHAPE_COUNT; ++sp) {
+        if (!face_param(sp)) continue;
+        for (int side = 1; side >= -1 && ok; side -= 2) {
+            bool any = false;
+            memset(dense[0], 0, sizeof(double) * n3);
+            for (uint32_t i = 0; i < mh_slider_count() && ok; ++i) {
+                int rsp, rside;
+                const char *path;
+                float f;
+                mh_slider_row(i, &rsp, &rside, &path, &f);
+                if (rsp != sp || rside != side) continue;
+                char rel[200];
+                snprintf(rel, sizeof rel, "%s.target", path);
+                ok = read_dense(s, rel, (double)f, dense[0]);
+                any = true;
+            }
+            if (!any || !ok) continue;
+            if (sp == SP_nose_width || sp == SP_nose_length || sp == SP_nose_bridge || sp == SP_nose_tip)
+                kly_vec_push(&nose_bend, bend(s, &mesh, dense[0]));
+            double *x = kly_alloc(sizeof(double) * n3);
+            for (size_t j = 0; j < n3; ++j) x[j] = dense[0][j] * w[j / 3];
+            kly_vec_push(&ends, x);
+        }
+    }
+    double bound = 0;
+    if (ok && nose_bend.len) {
+        qsort(nose_bend.data, nose_bend.len, sizeof(double), cmp_double);
+        bound = nose_bend.data[(nose_bend.len - 1) / 2];
+    }
+    /* the kept components */
+    double *comp = kly_alloc(sizeof(double) * n3);
+    uint32_t rank = 0;
+    for (int pi = 0; ok && pi < PC_COUNT; ++pi) {
+        for (;; ++rank) {
+            if (rank >= ns || !(ev[order[rank]] > 0)) {
+                snprintf(s->err, s->errn, "face variation: only %d components that no slider has", pi);
                 ok = false;
                 break;
             }
-            /* sum_k v_ke x_k / sqrt(w) is the unit component; the samples'
-             * deviation along it is sqrt(w / ns), and +1 is two of those */
+            uint32_t e = order[rank];
             double f = 2.0 / sqrt((double)ns);
-            memset(comp, 0, sizeof(double) * n);
+            memset(comp, 0, sizeof(double) * n3);
             for (uint32_t k = 0; k < ns; ++k) {
                 double c = V[k * ns + e] * f;
-                const double *x = X + (size_t)k * n;
-                for (uint32_t i = 0; i < n; ++i) comp[i] += c * x[i];
+                const double *x = samples.data[k];
+                for (size_t j = 0; j < n3; ++j) comp[j] += c * x[j];
             }
-            uint32_t big = 0;
-            for (uint32_t i = 1; i < n; ++i)
-                if (fabs(comp[i]) > fabs(comp[big])) big = i;
-            double sg = comp[big] < 0 ? -1.0 : 1.0;
-            /* mirror symmetric: a left vertex's delta and its mirror's,
-             * averaged and copied mirrored; the mid-plane keeps x = 0 */
-            memset(s->acc, 0, sizeof(double) * 3 * no);
-            for (uint32_t i = 0; i < nv; ++i)
-                for (int c = 0; c < 3; ++c) s->acc[3 * (size_t)vs.data[i] + (size_t)c] = sg * comp[3 * i + (uint32_t)c];
-            for (uint32_t i = 0; i < nv; ++i) {
-                uint32_t v = vs.data[i], mv = s->omirror[v];
-                KlyVec3 p = s->pos[v];
-                double *a = &s->acc[3 * (size_t)v];
-                if (p.x == 0) {
-                    a[0] = 0;
-                    continue;
+            /* a duplicate of a face slider's end? (weighted cosine) */
+            double cc = 0, worst = 0;
+            for (size_t j = 0; j < n3; ++j) cc += w[j / 3] * comp[j] * comp[j];
+            for (uint32_t k = 0; k < ends.len; ++k) {
+                double d = 0, bb = 0;
+                for (size_t j = 0; j < n3; ++j) {
+                    double wj = w[j / 3];
+                    d += comp[j] * ends.data[k][j];
+                    if (wj > 0) bb += ends.data[k][j] * ends.data[k][j] / wj;
                 }
-                if (p.x < 0 || mv == UINT32_MAX) continue;
-                double *am = &s->acc[3 * (size_t)mv];
-                double x = 0.5 * (a[0] - am[0]), y = 0.5 * (a[1] + am[1]), z = 0.5 * (a[2] + am[2]);
-                a[0] = x, a[1] = y, a[2] = z;
-                am[0] = -x, am[1] = y, am[2] = z;
+                double cs = cc > 0 && bb > 0 ? fabs(d) / sqrt(cc * bb) : 0;
+                if (cs > worst) worst = cs;
             }
-            int sp = g_pcs[pi].sp;
-            char name[48];
-            float lo, hi;
-            char_shape_param_range(sp, &lo, &hi);
-            snprintf(name, sizeof name, "%s+", char_shape_param_id(sp));
-            s->emit_param(s->ctx, name, sp, 1, hi);
-            for (size_t i = 0; i < 3 * (size_t)no; ++i) s->acc[i] = -s->acc[i];
-            snprintf(name, sizeof name, "%s-", char_shape_param_id(sp));
-            s->emit_param(s->ctx, name, sp, -1, lo);
+            if (worst <= DUP_COS) break;
         }
+        if (!ok) break;
+        rank++;
+        /* the falloff, the sign, the rigid parts, mirror symmetry */
+        for (uint32_t v = 0; v < no; ++v)
+            for (int c = 0; c < 3; ++c) comp[3 * (size_t)v + (size_t)c] *= w[v];
+        size_t big = 0;
+        for (size_t j = 1; j < n3; ++j)
+            if (fabs(comp[j]) > fabs(comp[big])) big = j;
+        if (comp[big] < 0)
+            for (size_t j = 0; j < n3; ++j) comp[j] = -comp[j];
+        for (uint32_t gi = 0; gi < o->ngroups; ++gi) {
+            const char *gn = o->gname[gi];
+            if (!rigid_group(gn) && strncmp(gn, "joint-", 6) != 0) continue;
+            double cen[3] = { 0, 0, 0 };
+            uint32_t cnt = 0;
+            for (uint32_t v = 0; v < no; ++v)
+                if (o->vgroup[v] == (int32_t)gi) cen[0] += s->pos[v].x, cen[1] += s->pos[v].y, cen[2] += s->pos[v].z, cnt++;
+            if (!cnt) continue;
+            for (int k = 0; k < 3; ++k) cen[k] /= (double)cnt;
+            double mean[3] = { 0, 0, 0 };
+            uint32_t near = 0;
+            for (uint32_t v = 0; v < no; ++v) {
+                if (!mesh.ok[v]) continue;
+                double dx = s->pos[v].x - cen[0], dy = s->pos[v].y - cen[1], dz = s->pos[v].z - cen[2];
+                if (dx * dx + dy * dy + dz * dz > RIGID_REACH * RIGID_REACH) continue;
+                for (int k = 0; k < 3; ++k) mean[k] += comp[3 * (size_t)v + (size_t)k];
+                near++;
+            }
+            for (int k = 0; k < 3; ++k) mean[k] = near ? mean[k] / (double)near : 0;
+            for (uint32_t v = 0; v < no; ++v)
+                if (o->vgroup[v] == (int32_t)gi)
+                    for (int k = 0; k < 3; ++k) comp[3 * (size_t)v + (size_t)k] = mean[k];
+        }
+        for (uint32_t v = 0; v < no; ++v) {
+            uint32_t mv = s->omirror[v];
+            double *a = &comp[3 * (size_t)v];
+            if (s->pos[v].x == 0) {
+                a[0] = 0;
+                continue;
+            }
+            if (s->pos[v].x < 0 || mv == UINT32_MAX) continue;
+            double *am = &comp[3 * (size_t)mv];
+            double x = 0.5 * (a[0] - am[0]), y = 0.5 * (a[1] + am[1]), z = 0.5 * (a[2] + am[2]);
+            a[0] = x, a[1] = y, a[2] = z;
+            am[0] = -x, am[1] = y, am[2] = z;
+        }
+        /* smooth enough? */
+        double bd = bend(s, &mesh, comp);
+        if (!(bd <= bound)) {
+            snprintf(s->err, s->errn, "face variation %d bends the face by %.4f (the nose sliders' median: %.4f)", pi + 1, bd, bound);
+            ok = false;
+            break;
+        }
+        int sp = g_pcs[pi];
+        char name[48];
+        float lo, hi;
+        char_shape_param_range(sp, &lo, &hi);
+        memcpy(s->acc, comp, sizeof(double) * n3);
+        snprintf(name, sizeof name, "%s+", char_shape_param_id(sp));
+        s->emit_param(s->ctx, name, sp, 1, hi);
+        for (size_t j = 0; j < n3; ++j) s->acc[j] = -comp[j];
+        snprintf(name, sizeof name, "%s-", char_shape_param_id(sp));
+        s->emit_param(s->ctx, name, sp, -1, lo);
     }
-    kly_free(q);
-    kly_free(X);
-    kly_free(tmp);
+    kly_free(comp);
     kly_free(G);
     kly_free(V);
-    kly_free(w);
-    kly_free(comp);
+    kly_free(ev);
     for (uint32_t i = 0; i < samples.len; ++i) kly_free(samples.data[i]);
-    for (uint32_t i = 0; i < basis.len; ++i) kly_free(basis.data[i]);
+    for (uint32_t i = 0; i < ends.len; ++i) kly_free(ends.data[i]);
     kly_vec_free(&samples);
-    kly_vec_free(&basis);
+    kly_vec_free(&ends);
+    kly_vec_free(&nose_bend);
     for (int k = 0; k < 3; ++k) kly_free(dense[k]);
-    kly_vec_free(&vs);
-    kly_free(mask);
+    kly_free(tmp);
+    kly_free(w);
+    mesh_free(&mesh);
     return ok;
 }
