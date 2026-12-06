@@ -3195,6 +3195,26 @@ static float crease_diff(const KlyCharBake *a, const KlyVec3 *pa, const KlyVec3 
     return worst;
 }
 
+/* The mean of those distances (crease_diff's vertices). */
+static float crease_mean(const KlyCharBake *a, const KlyVec3 *pa, const KlyVec3 *pb) {
+    KlyVec3 hips = a->joints_desc[J_HIPS].position, knee = a->joints_desc[J_LEG_L].position, arm = a->joints_desc[J_ARM_L].position;
+    double sum = 0;
+    uint32_t n = 0;
+    for (uint32_t s = 0; s < a->submesh_count; ++s) {
+        if (strncmp(a->materials[a->submeshes[s].material].name, "garment.", 8)) continue;
+        for (uint32_t i = a->submeshes[s].first_index; i < a->submeshes[s].first_index + a->submeshes[s].index_count; ++i) {
+            uint32_t v = a->indices[i];
+            KlyVec3 q = pa[v];
+            bool crotch = fabsf(q.x) < 0.06f && q.y < hips.y && q.y > knee.y;
+            bool pit = fabsf(fabsf(q.x) - fabsf(arm.x)) < 0.07f && q.y < arm.y + 0.02f && q.y > arm.y - 0.14f;
+            if (!crotch && !pit) continue;
+            sum += kly_v3_dist(pa[v], pb[v]);
+            n++;
+        }
+    }
+    return n ? (float)(sum / n) : 0.0f;
+}
+
 KLY_TEST(character_live_morph_creases_combined) {
     KlyCharBakeOptions o = bake_opts(false);
     float worst = 0, worst_single = 0;
@@ -3354,6 +3374,7 @@ KLY_TEST(character_interactive_bakes_carry_the_crease_push) {
     kly_char_bake_apply_morphs(fb, mw, pf);
     uint32_t ca = 0, cb = 0, cf = 0;
     float da = crease_diff(r, r->positions, pa, &ca), db = crease_diff(r, r->positions, pb, &cb), df = crease_diff(r, r->positions, pf, &cf);
+    float ma = crease_mean(r, r->positions, pa), mb = crease_mean(r, r->positions, pb), mf = crease_mean(r, r->positions, pf);
     /* and with it (what is drawn): the re-bake's either way */
     kly_char_bake_apply_morphs(a, NULL, pa);
     kly_char_bake_apply_morphs(b, NULL, pb);
@@ -3362,15 +3383,20 @@ KLY_TEST(character_interactive_bakes_carry_the_crease_push) {
     fprintf(stderr, "    note: with the weight edit's crease re-push: %.2f mm (carried), %.2f mm (not)\n", (double)dra * 1e3, (double)drb * 1e3);
     KLY_EXPECT(dra < 0.001f && drb < 0.001f);
     kly_free(mw);
-    fprintf(stderr, "    note: interactive bake, live shapes moved before its refinement: %.2f mm from a re-bake in the creases with the "
-                    "last refined push carried over, %.2f mm without (a full bake moved alike: %.2f mm)\n",
-            (double)da * 1e3, (double)db * 1e3, (double)df * 1e3);
+    fprintf(stderr, "    note: interactive bake, live shapes moved before its refinement: %.3f mm on average from a re-bake in the creases "
+                    "(%.2f at worst) with the last refined push carried over, %.3f (%.2f) without (a full bake moved alike: %.3f (%.2f))\n",
+            (double)ma * 1e3, (double)da * 1e3, (double)mb * 1e3, (double)db * 1e3, (double)mf * 1e3, (double)df * 1e3);
     KLY_EXPECT(ca > 0 && ca == cb && ca == cf);
     /* (the carry takes back at least two fifths of what a full bake has
-     * over the bare one: the full bake's crease pushes follow the rest
-     * body's push-out step for step, the carried ones are the last
-     * refinement's, made at the weights before) */
-    KLY_EXPECT(db - da > 0.4f * (db - df));
+     * over the bare one, on average over the creases' garment vertices:
+     * the full bake's crease pushes follow the rest body's push-out step
+     * for step, the carried ones are the last refinement's, made at the
+     * weights before. Measured on the MakeHuman body: 0.127 mm carried,
+     * 0.205 bare, 0.055 full, so the carry takes back 52%. The worst
+     * vertex is no gauge of it: one at the middle of the crotch seam is
+     * 12 to 14 mm off in all three, the full bake's the most, until the
+     * weight edit's crease re-push above takes every one to 0.14 mm.) */
+    KLY_EXPECT(ma < mb && mb - ma > 0.4f * (mb - mf));
     /* refined: the full bake's bytes */
     KLY_EXPECT_EQ_INT(kly_char_baker_refine(carried, true), KLY_CHAR_DIRTY_MORPHS);
     KlyCharBaker *fresh = kly_char_baker_create(base);
