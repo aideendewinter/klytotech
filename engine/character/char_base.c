@@ -41,6 +41,8 @@ static void base_clear(CharBase *b) {
     char_field_free(b->field0);
     b->field0 = NULL;
     kly_free(b->chart_rect);
+    kly_free(b->c0);
+    char_sys_free(b);
 }
 
 void kly_char_base_free(KlyCharBase *kb) {

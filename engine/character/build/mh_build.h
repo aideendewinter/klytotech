@@ -149,6 +149,56 @@ void mh_build_free(MhBuild *b);
 bool mh_build_files(const MhBuildDesc *d, KlyCharBytes *core, KlyCharBytes *anatomy, KlyCharBytes *young, char *err,
                     size_t errn);
 
+/* ---- UV charts and centres of rotation (mh_uv.c, mh_cor.c) ---- */
+
+/* The UV charts beyond CH_*: the eye sockets' insides (MakeHuman gives
+ * them islands of their own). */
+enum { MH_CH_SOCKET_L = CH_COUNT, MH_CH_SOCKET_R, MH_CH_COUNT };
+/* The caps strip (CH_CAPS) and the band the islands are packed under. */
+#define MH_UV_LIMIT 0.9f
+/* MakeHuman's UV islands (faces joined by shared texture vertices) as
+ * charts: each named by its faces' groups and side (CH_TORSO the body with
+ * its limbs, CH_HEAD, CH_INNER the mouth, CH_HAND_*_TOP and CH_FOOT_*_TOP
+ * the whole hand and foot, MH_CH_SOCKET_*; the *_BOT, arm and leg charts
+ * empty: palms and soles are face tags), moved and scaled by one common
+ * factor (shapes and mirror pairs kept) into u, v < MH_UV_LIMIT, apart;
+ * CH_CAPS the strip right of them. Replaces b's render UVs, f_chart and
+ * chart rectangles (one per chart id, empty ones all zero). False (err
+ * set) if the islands can't be packed. */
+bool mh_uv_repack(CharBase *b, char *err, size_t errn);
+/* The rest centres of rotation (b->c0, body and helper vertices) from the
+ * body's triangles and the skin (kly_anim_compute_centers). */
+void mh_cor_build(CharBase *b);
+/* ---- stages in their own files (one call each from the build) ---- */
+
+/* What a stage sees of the build in progress. */
+typedef struct MhStage {
+    CharBase *b;             /* the base so far: mesh, skeleton, landmarks, skin, core targets */
+    const MhObj *obj;        /* base.obj */
+    const int32_t *map;      /* original vertex -> KCB2 index (-1: joint cube) */
+    uint32_t no;             /* original vertices */
+    double *acc;             /* the target being summed: original numbering, xyz (cleared by the stage) */
+    /* Adds acc as a core target (re-posed; joint, landmark and eye deltas
+     * from their vertex sets) and returns it. */
+    CharTarget *(*emit)(void *ctx, const char *name, int kind);
+    void *ctx;
+    uint64_t *hash;          /* the source hash: every file read is folded in */
+    char *err;
+    size_t errn;
+} MhStage;
+
+/* The face units package (mh_face_units.c): its 52 targets as TK_EXPRESSION
+ * targets named as char_expression_names, with the jaw's fit. dir: the
+ * package root or its targets/faceunits folder. */
+bool mh_face_units(const MhStage *s, const char *dir);
+/* The system assets package (mh_system.c): eyes, teeth, tongue and
+ * eyelashes as b's system meshes. dir: the package root or its assets
+ * folder. */
+bool mh_system(const MhStage *s, const char *dir);
+/* The jaw's motion fitted to the lower teeth's helper vertices (KCB2
+ * numbering, in set) under target t, into its jaw_rot and jaw_t. */
+void mh_jaw_fit(const CharBase *b, const U32Vec *set, CharTarget *t);
+
 /* ---- topology of the compiled body (mh_rings.c) ---- */
 
 typedef struct MhTopo {

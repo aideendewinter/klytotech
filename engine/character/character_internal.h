@@ -443,7 +443,26 @@ typedef struct CharBase {
     /* the RING chunk (empty loops if the file has none); loading it also
      * sets loops and cut_band from the cut rings */
     CharRing rings[RING_COUNT];
+    /* KCB2 COR chunk: the rest centre of rotation of each body and helper
+     * vertex (nv + nh; a vertex on one joint has its own position); NULL
+     * without it (KCB1). Presentation only (skinning). */
+    KlyVec3 *c0;
+    /* KCB2 system meshes (SYSM; NULL: none): SYS_COUNT entries, nv 0
+     * where absent */
+    struct CharSysMesh *sys;
 } CharBase;
+
+/* Centres of rotation of a bake's vertices (char_centers.c): body render
+ * vertex r (r < b->nr) gets S * (c0 + sum_k w_k (ju_j - j0_j)) over its
+ * welded vertex's base influences (exact for a limb that only moved
+ * rigidly: c0 moves with its joints), every later vertex (parts, hair,
+ * clothes) its own position. ju: the bake's summed joints, unscaled; S:
+ * its scale; pos: the out_nv bake positions. False (out untouched) when
+ * the base has no centres. */
+bool char_bake_centers(const CharBase *b, const KlyVec3 *ju, float S, const KlyVec3 *pos, uint32_t out_nv, KlyVec3 *out);
+/* The caps' UV rectangle (the strip limb caps and similar parts sample
+ * skin from): the base's chart, else the KCB1 atlas's. */
+ChartRect char_caps_rect(const CharBase *b);
 
 /* ---- KCB2 base files (char_base2.c; docs/character-formats.md) ---------- */
 
@@ -569,6 +588,36 @@ typedef struct CharBindScale {
     float d0[3];
 } CharBindScale;
 
+/* BIND_MHCLO evaluation (char_attach.c): the vertices a binding reads (a,
+ * b, c, then each axis' scale pair; sc NULL: no scale) and its position
+ * on positions q of those nine, or on p indexed by base vertex (body and
+ * helpers). Each offset component is scaled by its axis' distance over
+ * d0 (1 where d0 is 0). */
+void attach_mhclo_verts(const CharBind *bd, const CharBindScale *sc, uint32_t out[9]);
+KlyVec3 attach_mhclo_eval_at(const CharBind *bd, const CharBindScale *sc, const KlyVec3 q[9]);
+KlyVec3 attach_mhclo_eval(const CharBind *bd, const CharBindScale *sc, const KlyVec3 *p);
+
+/* System meshes (SYSM chunk; build/mh_system.c): MakeHuman's eyes,
+ * teeth, tongue and eyelashes, each vertex bound to the base's helper
+ * vertices (BIND_MHCLO), placed by the bake as the part kind says (the
+ * rigid ones from their rest positions about their joint). */
+enum { SYS_EYE_L, SYS_EYE_R, SYS_TEETH_UPPER, SYS_TEETH_LOWER, SYS_TONGUE, SYS_EYELASHES, SYS_COUNT };
+typedef struct CharSysMesh {
+    uint8_t part_kind; /* PART_* */
+    uint8_t material;  /* MAT_* */
+    uint16_t joint;    /* J_*: the rigid parts' bone */
+    CharBindScale scale;
+    uint32_t nv, ntri;
+    CharBind *bind;    /* nv, BIND_MHCLO */
+    KlyVec2 *uv;       /* nv */
+    uint32_t *tri;     /* 3 * ntri */
+    KlyVec3 *rest;     /* nv: the bindings on v0 (derived on load) */
+} CharSysMesh;
+/* Frees b's system meshes (char_base2.c). */
+void char_sys_free(CharBase *b);
+/* Fills the rest positions of b's system meshes from v0. */
+void char_sys_rest(CharBase *b);
+
 /* PART_STRAND: skinned to the hair rig; follows morphs by its guide's root
  * binding (bind), never pushed out of the body. */
 typedef enum PartKind { PART_RIGID, PART_BOUND, PART_JAW, PART_TONGUE, PART_STRAND } PartKind;
@@ -597,6 +646,8 @@ typedef struct CharPart {
      * vertices (levels 1 and 2), drawn instead of `tri` farther away
      * (empty: `tri` at every level). */
     U32Vec tri_lod[2];
+    /* BIND_MHCLO bindings' offset scale (zero: unscaled) */
+    CharBindScale mscale;
 } CharPart;
 
 typedef KlyVec(CharPart) CharPartVec;

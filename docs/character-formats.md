@@ -31,13 +31,14 @@ Chunk tags are four bytes, padded with spaces: `TOPO`, `UV␣␣`, `SKEL`, `SKIN
 | Tag | Contents |
 | --- | --- |
 | `TOPO` | `u32 nv, nh, nf`; `nv + nh` positions (`f32×3`, the default body); `4·nf` quad indices, counter-clockwise from outside; per face `u8 group (G_*), u8 region, u32 flags (FL_*)` (the region: on a limb, the number of its cut rings the face lies beyond; else 0); per body vertex `u32 mirror` (bit-exact match of `(-x, y, z)`; the build fails if any vertex has none). |
-| `UV` | `u32 nr` render vertices; per render vertex `u32 body vertex, f32 u, v`; `4·nf` corner render indices; per face `u8 chart`; `u32 chart_count` then per chart `f32 u0, v0, u1, v1`. These are MakeHuman's islands repacked into `u, v < 0.9`, which leaves room for caps and flare strips. (Until the repack lands, the importer stores MakeHuman's UVs unchanged as one chart.) |
+| `UV` | `u32 nr` render vertices; per render vertex `u32 body vertex, f32 u, v`; `4·nf` corner render indices; per face `u8 chart`; `u32 chart_count` then per chart `f32 u0, v0, u1, v1`. These are MakeHuman's islands repacked into `u, v < 0.9`, which leaves room for caps and flare strips: each island keeps its shape, all scaled by one factor (mirror pairs stay exact reflections) and placed apart by a skyline packer. Chart ids are the `CH_*` values: `CH_TORSO` is the body island with the arms and legs, `CH_HEAD`, `CH_INNER` the mouth, `CH_HAND_*_TOP` and `CH_FOOT_*_TOP` the whole hand and foot (palms and soles are told by the `FL_PALM`/`FL_SOLE` tags or geometry), then 16 and 17 the left and right eye sockets. The arm, leg and `*_BOT` charts are empty (all zero). `CH_CAPS` is the strip `u ≥ 0.9`, which the limb caps and similar parts sample. |
 | `SKEL` | Per joint (`J_COUNT`, in enum order) `f32×3 head, f32×3 tail`; per landmark (`L_COUNT`) `f32×3`; `f32 eye radius`. Joints are means of MakeHuman joint cubes (`build/mh_joints.inc`). Twist joints sit at fixed fractions along their bones. The arms are reposed to the 45° A-pose. |
 | `SKIN` | Per vertex (body and helpers) `u16 joint[4], f32 weight[4]`, sorted by weight, normalised, exactly mirrored. |
-| `COR` | Per body vertex `f32×3`, the rest centre of rotation. Vertices with one influence store their own position. |
+| `COR` | Per vertex (body and helpers) `f32×3`, the rest centre of rotation (`kly_anim_compute_centers` over the body's triangles, weight similarity σ = 0.1), exactly mirrored. Vertices with one influence store their own position (the reader checks). A bake moves each centre with its joints: `c = S·(c0 + Σ w·(J − J0))`. Optional: without it characters skin without centres. |
 | `RING` | `u32 ring_count`; per ring a `u8` name length and the name, `u32 n` then `n` body vertex indices (a closed, simple loop along quad edges, in order), and `u32 m` then `m` ascending face indices (the far side: the smaller of the two sides the loop splits the body into). The loop runs so that the far side's faces hold its edges in their own counter-clockwise order; a right ring is its left ring's mirror, vertex by vertex in reverse, and a mid-plane ring is its own. Names: `cut_arm_l_root/mid/dist` and the same for `cut_arm_r`, `cut_leg_l`, `cut_leg_r` (the 12 limb cuts; the loader also makes them the cut loops, the cut bands 1, 2 and 3), `neck`, `shoulder_l/r`, `wrist_l/r`, `waist`, `hip_l/r`, `knee_l/r`, `ankle_l/r`, `head_top`, `ear_l/r`, `sacrum`. Unknown names are skipped. The importer's rings are frozen in `build/mh_rings.inc`. |
 | `TGTS` | `u32 target_count`; per target the CharTarget record below. |
 | `FIELD` | Head-and-neck signed distance grid: `f32×3 origin, f32 cell, u32 nx, ny, nz`, then `nx·ny·nz` `i16` distances in units of `cell / 256`. |
+| `SYSM` | System meshes (optional, after `FIELD`): `u32 mesh_count`; per mesh `u8 id` (`SYS_*`, ascending), `u8 part kind` (`PART_*`), `u8 material` (`MAT_*`), `u8 0`, `u16 joint` (`J_*`); per axis `u32 a, b, f32 d0` (the offset scale); `u32 nv`, per vertex `u32 a, b, c, f32 wa, wb, wc, f32×3 offset` (BIND_MHCLO, base vertices) and `f32 u, v`; `u32 ntri` and `3·ntri` vertex indices. |
 
 **CharTarget record:**
 - `u8` name length and the name;
@@ -49,6 +50,24 @@ Chunk tags are four bytes, padded with spaces: `TOPO`, `UV␣␣`, `SKEL`, `SKIN
 - `i8 k`, the index runs, and the quantised deltas.
 
 **Target kinds:** `TK_MACRO` (universal macro corners), `TK_SHAPE` (pre-summed slider ends), `TK_EXPRESSION` (face units) and `TK_CORRECTIVE`.
+
+**Expressions:** the 52 face units of `art_makehuman_faceunits`, one `TK_EXPRESSION` target each, named as the engine's expressions (`jawOpen`, `eyeBlinkLeft` and so on).
+- Their deltas cover the helpers they move (eyelashes, eyeballs, lower teeth, tongue), so bindings to those helpers follow.
+- They have no joint, landmark or eyeball deltas.
+- `jawOpen`, `jawForward`, `jawLeft` and `jawRight` store the jaw's rigid motion in `jaw_rot` and `jaw_t`: a turn about the `J_JAW` hinge's +X axis, then a translation (metres), so a point `p` moves to `hinge + R(p - hinge) + jaw_t`.
+- The motion is a least-squares fit to the lower teeth's helper, which moves rigidly with the jaw. The chin's skin slides over the bone, and a fit to it would misplace the teeth by up to a centimetre.
+- The bake moves the lower teeth and the tongue with this motion.
+
+**System meshes:** `SYSM` holds MakeHuman's system assets (`art_makehuman_system`): the eyes (`eyes/high-poly`), the teeth (`teeth/teeth_base`), the tongue (`tongue/tongue01`) and the eyelashes (`eyelashes/eyelashes01`). Eyebrows stay painted on the skin.
+
+- **Bindings:** each vertex is a BIND_MHCLO binding read from the asset's `.mhclo`. Its position is `wa·a + wb·b + wc·c + offset`, and each offset component is scaled by the distance along its axis between that axis' two reference vertices, over `d0`. The loader evaluates the bindings on the default body for the rest positions, so they are exact at rest.
+- **Splitting:** the eyes split by the eyeball helper they bind to (`SYS_EYE_L`, `SYS_EYE_R`), and the teeth by their helper (`SYS_TEETH_UPPER`, `SYS_TEETH_LOWER`).
+- **Vertices:** an asset vertex with several texture vertices becomes several mesh vertices. Quads are split along the shorter diagonal.
+- **Eye texture coordinates:** the eyes use the engine's eye map, a disk about the front pole; the left eye takes `u` 0 to 0.5 and the right takes 0.5 to 1.
+- **How the bake places them:**
+  - The eyes are rigid on `J_EYE_L/R` about the eye joint (the helper eyeball's centre), scaled with the eyeball radius.
+  - The teeth and tongue are rigid about the mouth landmark, their arch as wide as the mouth. The upper teeth hang on `J_HEAD` (`PART_RIGID`); the lower teeth (`PART_JAW`) and the tongue (`PART_TONGUE`) hang on `J_JAW`.
+  - The eyelashes (`PART_BOUND`, MAT_HAIR_CARDS) are stored but not baked yet.
 
 ## Anatomy: `humanoid_anatomy.kcb2` ("KCA2")
 
