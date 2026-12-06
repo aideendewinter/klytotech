@@ -264,6 +264,12 @@ struct KlyCharBaker {
     KlyVec(uint32_t) pl_base, pl_count;
     uint32_t pl_end;
     bool pl_valid;
+    /* the morph arrays' block hashes as the last hash stage left them, and
+     * the blocks written since (mh_valid false: all of them) */
+    KlyVec(uint64_t) mh_blk[3];
+    KlyVec(uint64_t) hash_blk; /* the other arrays' block hashes (scratch) */
+    KlyVec(uint8_t) mh_dirty[3];
+    bool mh_valid;
     KlyCharMaterial o_mat[MAT_COUNT];
     char mat_names[MAT_COUNT][64];
     KlyCharTexture o_tex[KLY_CHAR_MAX_TEXTURES];
@@ -825,6 +831,8 @@ void kly_char_baker_destroy(KlyCharBaker *bk) {
     kly_vec_free(&bk->pl_key);
     kly_vec_free(&bk->pl_base);
     kly_vec_free(&bk->pl_count);
+    for (int a = 0; a < 3; ++a) kly_vec_free(&bk->mh_blk[a]), kly_vec_free(&bk->mh_dirty[a]);
+    kly_vec_free(&bk->hash_blk);
     kly_vec_free(&bk->morder);
     kly_free(bk->part_first);
     for (uint32_t i = 0; i < bk->lp_parts.len; ++i) part_free(&bk->lp_parts.data[i]);
@@ -4895,6 +4903,7 @@ static uint32_t chunks_begin(KlyCharBaker *bk, const MorphScratch *ms, MorphScra
 /* The sinks' entries copied to their places in the arrays (each to its
  * own range); with `fresh_only`, only those of targets made this bake (a
  * cache hit's are in place already). */
+static void mh_mark(KlyCharBaker *bk, int a, size_t lo, size_t hi);
 typedef struct SinkCopy {
     const MorphSink *sink;
     MorphScratch *ms;
@@ -4952,6 +4961,16 @@ static void chunks_end(KlyCharBaker *bk, MorphScratch *ms, MorphScratch *cms, ui
         for (uint32_t i = 0; i < n; ++i) bk->msink[i].base = bk->pl_base.data[i];
         /* (the arrays' contents up to there are the last bake's: no clearing) */
         ms->oidx->len = ms->opos->len = ms->onrm->len = bk->pl_end;
+#ifndef NDEBUG
+        /* (a cache hit's place holds its output) */
+        for (uint32_t i = 0; i < n; ++i) {
+            const MorphSink *sk = &bk->msink[i];
+            if (!sk->hit || !sk->hit->c_idx.len) continue;
+            KLY_ASSERT(memcmp(ms->oidx->data + sk->base, sk->hit->c_idx.data, sizeof(uint32_t) * sk->hit->c_idx.len) == 0);
+            KLY_ASSERT(memcmp(ms->opos->data + sk->base, sk->hit->c_pos.data, sizeof(KlyVec3) * sk->hit->c_idx.len) == 0);
+            KLY_ASSERT(memcmp(ms->onrm->data + sk->base, sk->hit->c_nrm.data, sizeof(KlyVec3) * sk->hit->c_idx.len) == 0);
+        }
+#endif
     } else {
         for (uint32_t i = 0; i < n; ++i) {
             MorphSink *sk = &bk->msink[i];
@@ -4962,6 +4981,16 @@ static void chunks_end(KlyCharBaker *bk, MorphScratch *ms, MorphScratch *cms, ui
         kly_vec_resize(ms->opos, at);
         kly_vec_resize(ms->onrm, at);
     }
+    if (plain && !patch) bk->mh_valid = false;
+    if (patch)
+        for (uint32_t i = 0; i < n; ++i) {
+            const MorphSink *sk = &bk->msink[i];
+            if (sk->hit) continue;
+            size_t lo = sk->base, hi = (size_t)sk->base + sk->idx.len;
+            mh_mark(bk, 0, lo * sizeof(uint32_t), hi * sizeof(uint32_t));
+            mh_mark(bk, 1, lo * sizeof(KlyVec3), hi * sizeof(KlyVec3));
+            mh_mark(bk, 2, lo * sizeof(KlyVec3), hi * sizeof(KlyVec3));
+        }
     SinkCopy sc = { bk->msink, ms, patch };
     kly_job_parallel_for(bk->jobs, n, 16, sink_copy, &sc);
     for (uint32_t i = 0; i < n; ++i) {
@@ -4995,7 +5024,7 @@ static void chunks_end(KlyCharBaker *bk, MorphScratch *ms, MorphScratch *cms, ui
 static void build_morphs(KlyCharBaker *bk, MorphScratch *ms, const MorphTask *tasks, uint32_t n, const uint32_t *part_first,
                          uint32_t out_nv, bool plain) {
     if (!n) {
-        if (plain) bk->pl_valid = false;
+        if (plain) bk->pl_valid = bk->mh_valid = false;
         return;
     }
     MorphScratch cms[MORPH_CHUNKS];
@@ -5018,18 +5047,49 @@ static void build_morphs(KlyCharBaker *bk, MorphScratch *ms, const MorphTask *ta
 }
 
 
+/* The bake's big arrays are hashed by blocks: an array's hash folds its
+ * HASH_BLOCK-byte blocks' (array_hash) in order with its length, so it can
+ * be computed by blocks on the workers, and a morph array's again from
+ * only the blocks written since the last bake: the same value either way. */
 #define HASH_ARRAYS 11
-typedef struct HashJob {
-    struct {
-        const void *p;
-        size_t n;
-    } in[HASH_ARRAYS];
-    uint64_t out[HASH_ARRAYS];
-} HashJob;
+#define HASH_BLOCK 65536u
+static uint32_t hash_blocks(size_t n) { return (uint32_t)((n + HASH_BLOCK - 1) / HASH_BLOCK); }
+static uint64_t hash_fold(const uint64_t *bh, uint32_t nb, size_t n) {
+    uint64_t h = (uint64_t)n;
+    for (uint32_t i = 0; i < nb; ++i) h = kly_hash_combine(h, bh[i]);
+    return h;
+}
+static uint64_t block_hash(const void *p, size_t n, uint32_t i) {
+    size_t at = (size_t)i * HASH_BLOCK, len = n - at < HASH_BLOCK ? n - at : HASH_BLOCK;
+    return array_hash((const unsigned char *)p + at, len);
+}
+/* An array's blocked hash on this thread. */
+static uint64_t blocked_hash(const void *p, size_t n) {
+    uint64_t h = (uint64_t)n;
+    for (uint32_t i = 0; i < hash_blocks(n); ++i) h = kly_hash_combine(h, block_hash(p, n, i));
+    return h;
+}
+typedef struct HashItem {
+    const void *p;
+    size_t n;
+    uint32_t block;
+    uint64_t *out;
+} HashItem;
 static void hash_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
-    HashJob *j = ctx;
+    const HashItem *it = ctx;
     KLY_UNUSED(chunk);
-    for (uint32_t i = begin; i < end; ++i) j->out[i] = array_hash(j->in[i].p, j->in[i].n);
+    for (uint32_t i = begin; i < end; ++i) *it[i].out = block_hash(it[i].p, it[i].n, it[i].block);
+}
+/* Morph array a's bytes [lo, hi) written: their blocks to hash again. */
+static void mh_mark(KlyCharBaker *bk, int a, size_t lo, size_t hi) {
+    if (hi <= lo) return;
+    uint32_t b0 = (uint32_t)(lo / HASH_BLOCK), b1 = (uint32_t)((hi - 1) / HASH_BLOCK);
+    if (bk->mh_dirty[a].len <= b1) {
+        uint32_t old = bk->mh_dirty[a].len;
+        kly_vec_resize(&bk->mh_dirty[a], b1 + 1);
+        KLY_UNUSED(old);
+    }
+    for (uint32_t i = b0; i <= b1; ++i) bk->mh_dirty[a].data[i] = 1;
 }
 
 /* A live shape's rig and collider deltas (KlyCharMorph), when it has them. */
@@ -5152,9 +5212,9 @@ static void morph_fixup(KlyCharBaker *bk, MorphVec *om, const U32Vec *idx, const
 static uint64_t morph_hash(KlyCharBaker *bk, const uint64_t *ah) {
     uint64_t a[3];
     if (!ah) {
-        a[0] = array_hash(bk->o_midx.data, sizeof(uint32_t) * bk->o_midx.len);
-        a[1] = array_hash(bk->o_mpos.data, sizeof(KlyVec3) * bk->o_mpos.len);
-        a[2] = array_hash(bk->o_mnrm.data, sizeof(KlyVec3) * bk->o_mnrm.len);
+        a[0] = blocked_hash(bk->o_midx.data, sizeof(uint32_t) * bk->o_midx.len);
+        a[1] = blocked_hash(bk->o_mpos.data, sizeof(KlyVec3) * bk->o_mpos.len);
+        a[2] = blocked_hash(bk->o_mnrm.data, sizeof(KlyVec3) * bk->o_mnrm.len);
         ah = a;
     }
     uint64_t h = kly_hash_combine(kly_hash_combine(kly_hash_combine(bk->o_morph.len, ah[0]), ah[1]), ah[2]);
@@ -5336,7 +5396,7 @@ static void morph_tangents(KlyCharBaker *bk) {
 static uint32_t refine_land(KlyCharBaker *bk) {
     MorphVec m = bk->o_morph;
     bk->o_morph = bk->r_morph, bk->r_morph = m;
-    bk->pl_valid = false; /* (other arrays now) */
+    bk->pl_valid = bk->mh_valid = false; /* (other arrays now) */
     U32Vec u = bk->o_midx;
     bk->o_midx = bk->r_midx, bk->r_midx = u;
     u = bk->morph_target, bk->morph_target = bk->r_target, bk->r_target = u;
@@ -6075,20 +6135,70 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     /* 11. what changed */
     /* the big arrays' hashes are independent of each other (combined below in
      * a fixed order): on the workers when there are some */
-    HashJob hj = { { { bk->o_pos.data, sizeof(KlyVec3) * out_nv },
-                     { bk->o_nrm.data, sizeof(KlyVec3) * out_nv },
-                     { bk->o_tan.data, sizeof(KlyVec4) * out_nv },
-                     { bk->o_idx.data, sizeof(uint32_t) * bk->o_idx.len },
-                     { bk->o_uv.data, sizeof(KlyVec2) * out_nv },
-                     { bk->o_j, sizeof(*bk->o_j) * out_nv },
-                     { bk->o_w, sizeof(*bk->o_w) * out_nv },
-                     { bk->o_midx.data, sizeof(uint32_t) * bk->o_midx.len },
-                     { bk->o_mpos.data, sizeof(KlyVec3) * bk->o_mpos.len },
-                     { bk->o_mnrm.data, sizeof(KlyVec3) * bk->o_mnrm.len },
-                     { bk->o_vcol.data, sizeof(KlyVec4) * out_nv } },
-                   { 0 } };
-    kly_job_parallel_for(bk->jobs, HASH_ARRAYS, 1, hash_chunk, &hj);
-    const uint64_t *ah = hj.out;
+    const struct {
+        const void *p;
+        size_t n;
+    } arr[HASH_ARRAYS] = { { bk->o_pos.data, sizeof(KlyVec3) * out_nv },
+                           { bk->o_nrm.data, sizeof(KlyVec3) * out_nv },
+                           { bk->o_tan.data, sizeof(KlyVec4) * out_nv },
+                           { bk->o_idx.data, sizeof(uint32_t) * bk->o_idx.len },
+                           { bk->o_uv.data, sizeof(KlyVec2) * out_nv },
+                           { bk->o_j, sizeof(*bk->o_j) * out_nv },
+                           { bk->o_w, sizeof(*bk->o_w) * out_nv },
+                           { bk->o_midx.data, sizeof(uint32_t) * bk->o_midx.len },
+                           { bk->o_mpos.data, sizeof(KlyVec3) * bk->o_mpos.len },
+                           { bk->o_mnrm.data, sizeof(KlyVec3) * bk->o_mnrm.len },
+                           { bk->o_vcol.data, sizeof(KlyVec4) * out_nv } };
+    /* every block of the vertex and index arrays; of the morph arrays (7
+     * to 9) those written since the last bake (everything past the kept
+     * expressions and correctives is: chunks_end marked the rest) */
+    uint32_t nb[HASH_ARRAYS], nblk = 0;
+    for (int a = 0; a < HASH_ARRAYS; ++a) nblk += nb[a] = hash_blocks(arr[a].n);
+    kly_vec_resize(&bk->hash_blk, nblk);
+    KlyVec(HashItem) items = { 0 };
+    kly_vec_reserve(&items, nblk);
+    uint64_t ah_[HASH_ARRAYS];
+    const uint64_t *ah = ah_;
+    {
+        uint32_t at = 0;
+        for (int a = 0; a < HASH_ARRAYS; ++a) {
+            uint64_t *out = bk->hash_blk.data + at;
+            if (a >= 7 && a <= 9) {
+                int m = a - 7;
+                size_t es = m ? sizeof(KlyVec3) : sizeof(uint32_t);
+                if (bk->mh_valid) mh_mark(bk, m, (size_t)bk->pl_end * es, arr[a].n);
+                if (bk->mh_blk[m].len != nb[a]) {
+                    uint32_t old = bk->mh_blk[m].len;
+                    kly_vec_resize(&bk->mh_blk[m], nb[a]);
+                    if (nb[a] > old) mh_mark(bk, m, (size_t)old * HASH_BLOCK, arr[a].n);
+                }
+                out = bk->mh_blk[m].data;
+                for (uint32_t i = 0; i < nb[a]; ++i)
+                    if (!bk->mh_valid || (i < bk->mh_dirty[m].len && bk->mh_dirty[m].data[i]))
+                        kly_vec_push(&items, ((HashItem){ arr[a].p, arr[a].n, i, &out[i] }));
+            } else {
+                for (uint32_t i = 0; i < nb[a]; ++i) kly_vec_push(&items, ((HashItem){ arr[a].p, arr[a].n, i, &out[i] }));
+                at += nb[a];
+            }
+        }
+        kly_job_parallel_for(bk->jobs, items.len, 1, hash_chunk, items.data);
+        at = 0;
+        for (int a = 0; a < HASH_ARRAYS; ++a) {
+            if (a >= 7 && a <= 9) {
+                ah_[a] = hash_fold(bk->mh_blk[a - 7].data, nb[a], arr[a].n);
+                kly_vec_clear(&bk->mh_dirty[a - 7]);
+            } else {
+                ah_[a] = hash_fold(bk->hash_blk.data + at, nb[a], arr[a].n);
+                at += nb[a];
+            }
+        }
+        bk->mh_valid = true;
+#ifndef NDEBUG
+        /* (the incremental hashes are the full ones) */
+        for (int a = 7; a <= 9; ++a) KLY_ASSERT(ah_[a] == blocked_hash(arr[a].p, arr[a].n));
+#endif
+    }
+    kly_vec_free(&items);
     uint64_t h[6];
     h[0] = kly_hash_combine(kly_hash_combine(kly_hash_combine(0, ah[0]), ah[1]), ah[2]);
     h[1] = kly_hash_combine(kly_hash_combine(kly_hash_combine(kly_hash_combine(out_nv, ah[3]), ah[4]), ah[5]), ah[6]);
