@@ -199,6 +199,37 @@ bool mh_system(const MhStage *s, const char *dir);
  * numbering, in set) under target t, into its jaw_rot and jaw_t. */
 void mh_jaw_fit(const CharBase *b, const U32Vec *set, CharTarget *t);
 
+/* ---- topology of the compiled body (mh_rings.c) ---- */
+
+typedef struct MhTopo {
+    const CharBase *b;
+    uint32_t *vs, *vl;      /* vertex -> faces (CSR) */
+    uint32_t *fmir;         /* face -> its mirror face */
+    int32_t *pos;           /* scratch: a loop vertex's index in its loop, -1 */
+    uint32_t *stack;
+} MhTopo;
+
+/* False if a face has no mirror face (the base must be mirrored). */
+bool mh_topo_init(MhTopo *t, const CharBase *b);
+void mh_topo_free(MhTopo *t);
+/* The face across edge (a, b) from face f (UINT32_MAX if none). */
+uint32_t mh_topo_across(const MhTopo *t, uint32_t f, uint32_t a, uint32_t b);
+/* The edge loop from a through b, straight on (to the edge across the four
+ * faces) at every vertex until it closes; false unless it closes after
+ * exactly n vertices. */
+bool mh_topo_walk(const MhTopo *t, uint32_t a, uint32_t b, uint32_t n, U32Vec *out);
+/* The faces on the smaller side of a closed, simple edge loop (in[f] = 1,
+ * the rest 0); false if it is not one or does not split the body. */
+bool mh_topo_inside(const MhTopo *t, const uint32_t *loop, uint32_t n, uint8_t *in);
+
+/* The rings (mh_rings.inc) onto the compiled base (b->rings, and the limb
+ * cut loops): map takes base.obj's vertex numbers to the base's. The
+ * table is folded into *hash. */
+bool mh_rings_build(CharBase *b, const int32_t *map, uint32_t no, uint64_t *hash, char *err, size_t errn);
+/* The face groups, regions (limb bands) and flags (mh_face.c), from the
+ * weight groups build_mesh left, the rings and the seeds of mh_tags.inc. */
+bool mh_face_tags(CharBase *b, const int32_t *map, uint32_t no, uint64_t *hash, char *err, size_t errn);
+
 /* The joint table (mh_joints.inc): the joints taken from cube means. */
 typedef struct MhJointDef {
     int8_t j;

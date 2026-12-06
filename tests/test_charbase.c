@@ -444,6 +444,10 @@ static CharBase *small_base(void) {
         b->sj[v][1] = (uint16_t)(v & 1 ? J_UPLEG_L : J_UPLEG_R), b->sw[v][1] = 0.25f;
     }
     b->source_hash = 0x1234;
+    /* a ring: round the first face (its far side) */
+    static const uint32_t ring[4] = { 0, 2, 3, 1 };
+    for (int k = 0; k < 4; ++k) kly_vec_push(&b->rings[RING_NECK].loop, ring[k]);
+    kly_vec_push(&b->rings[RING_NECK].far, 0u);
     static const uint32_t i1[4] = { 1, 2, 3, 9 };
     static const KlyVec3 d1[4] = { { 0.01f, 0, 0 }, { 0, 0.02f, 0 }, { 0, 0, -0.03f }, { 1e-9f, 0, 0 } }; /* the last quantises to zero */
     static const uint32_t i2[3] = { 0, 5, 8 };
@@ -590,6 +594,8 @@ KLY_TEST(charbase_kcb2_round_trip_small) {
     KLY_EXPECT(memcmp(l->j0, b->j0, sizeof b->j0) == 0 && memcmp(l->l0, b->l0, sizeof b->l0) == 0 && l->eye_r0 == b->eye_r0);
     KLY_EXPECT(l->source_hash == 0x1234 && l->ftag[1].flags == FL_SIDE_R && l->f_chart[5] == 1);
     KLY_EXPECT(l->vf_start && l->vf_start[8] == 24 && l->rest0.joint[J_HEAD].x == b->j0[J_HEAD].x);
+    KLY_EXPECT(l->rings[RING_NECK].loop.len == 4 && l->rings[RING_NECK].loop.data[1] == 2 && l->rings[RING_NECK].far.len == 1);
+    KLY_EXPECT(l->rings[RING_WAIST].loop.len == 0 && l->loops[CUT_ARM_L_ROOT].len == 0);
     /* targets: fields as written, deltas within half a quantum, the
      * vertex whose delta quantises to zero dropped */
     const CharTarget *t = &l->targets[0];
@@ -1000,6 +1006,153 @@ KLY_TEST_SLOW(charbase_mh_deterministic) {
             kly_test_fail(__FILE__, __LINE__, "%s differs from this process's build", kly_char_base_file_names[i]);
         kly_free(data);
     }
+}
+
+/* Whether ascending v holds x. */
+static bool has_sorted(const U32Vec *v, uint32_t x) {
+    uint32_t lo = 0, hi = v->len;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        if (v->data[mid] < x) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < v->len && v->data[lo] == x;
+}
+
+/* Every ring is a closed, simple loop of quad edges, its far side its
+ * smaller side (whose faces hold the loop's edges in their own order); a
+ * right ring is its left one mirrored vertex by vertex (reversed), a
+ * mid-plane ring its own mirror, and the far sides mirror too. No two
+ * rings cross (their far sides nest or are apart), the cut rings are the
+ * cut loops, and the file keeps them. */
+KLY_TEST(charbase_mh_rings) {
+    NEED_MH(s);
+    const CharBase *b = s->build.base;
+    MhTopo t;
+    KLY_REQUIRE(mh_topo_init(&t, b));
+    uint8_t *in = kly_alloc(b->nf), *seen = kly_calloc(b->nv, 1);
+    for (int r = 0; r < RING_COUNT; ++r) {
+        const CharRing *g = &b->rings[r], *h = &b->rings[char_ring_mirror(r)];
+        uint32_t n = g->loop.len;
+        KLY_REQUIRE(n >= 8 && h->loop.len == n);
+        for (uint32_t k = 0; k < n; ++k) {
+            uint32_t v = g->loop.data[k];
+            KLY_REQUIRE(v < b->nv);
+            KLY_EXPECT(!seen[v]); /* simple */
+            seen[v] = 1;
+            /* closed, along quad edges, the far side on its left */
+            uint32_t w = g->loop.data[(k + 1) % n], f = mh_topo_across(&t, UINT32_MAX, v, w);
+            KLY_REQUIRE(f != UINT32_MAX);
+            uint32_t f2 = mh_topo_across(&t, f, v, w);
+            KLY_REQUIRE(f2 != UINT32_MAX);
+            const uint32_t *q = &b->quads[4 * f];
+            int at = q[0] == v ? 0 : q[1] == v ? 1 : q[2] == v ? 2 : 3;
+            bool forward = q[(at + 1) & 3] == w;
+            uint32_t ff = forward ? f : f2;
+            KLY_EXPECT(g->far.len && has_sorted(&g->far, ff));
+        }
+        for (uint32_t k = 0; k < n; ++k) seen[g->loop.data[k]] = 0;
+        KLY_REQUIRE(mh_topo_inside(&t, g->loop.data, n, in));
+        uint32_t c = 0;
+        for (uint32_t f = 0; f < b->nf; ++f) c += in[f];
+        KLY_EXPECT(c == g->far.len && c > 0 && 2 * c < b->nf);
+        for (uint32_t i = 0; i < g->far.len; ++i) {
+            KLY_EXPECT(in[g->far.data[i]]);
+            KLY_EXPECT(has_sorted(&h->far, t.fmir[g->far.data[i]]));
+        }
+        /* mirrored: h[k] = mirror(g[-k]), from h's vertex that mirrors g[0] */
+        uint32_t o = 0;
+        while (o < n && h->loop.data[o] != b->mirror[g->loop.data[0]]) o++;
+        KLY_REQUIRE(o < n);
+        if (r != char_ring_mirror(r)) KLY_EXPECT(o == 0);
+        for (uint32_t k = 0; k < n; ++k)
+            if (h->loop.data[(o + k) % n] != b->mirror[g->loop.data[(n - k) % n]])
+                kly_test_fail(__FILE__, __LINE__, "ring %s is not mirrored at %u", char_ring_names[r], k);
+    }
+    for (int r = 0; r < RING_COUNT; ++r)
+        for (int q = r + 1; q < RING_COUNT; ++q) {
+            const U32Vec *a = &b->rings[r].far, *c = &b->rings[q].far;
+            uint32_t both = 0;
+            for (uint32_t i = 0; i < a->len; ++i) both += has_sorted(c, a->data[i]) ? 1 : 0;
+            if (both && both != a->len && both != c->len)
+                kly_test_fail(__FILE__, __LINE__, "rings %s and %s cross", char_ring_names[r], char_ring_names[q]);
+        }
+    for (int c = 0; c < CUT_COUNT; ++c) {
+        KLY_EXPECT(b->loops[c].len == b->rings[c].loop.len && b->cut_band[c] == 1 + c % 3);
+        KLY_EXPECT(memcmp(b->loops[c].data, b->rings[c].loop.data, 4 * b->loops[c].len) == 0);
+    }
+    CharBase *l = char_base2_load(s->core.data, s->core.len);
+    KLY_REQUIRE(l);
+    for (int r = 0; r < RING_COUNT; ++r) {
+        const CharRing *g = &b->rings[r], *h = &l->rings[r];
+        KLY_EXPECT(h->loop.len == g->loop.len && memcmp(h->loop.data, g->loop.data, 4 * g->loop.len) == 0);
+        KLY_EXPECT(h->far.len == g->far.len && memcmp(h->far.data, g->far.data, 4 * g->far.len) == 0);
+    }
+    for (int c = 0; c < CUT_COUNT; ++c) KLY_EXPECT(l->loops[c].len == b->loops[c].len && l->cut_band[c] == b->cut_band[c]);
+    kly_char_base_free((KlyCharBase *)l);
+    kly_free(in);
+    kly_free(seen);
+    mh_topo_free(&t);
+}
+
+/* The face tags: mirrored exactly; every flag the code reads on some
+ * faces; the limbs, ears, head and neck within their rings; the analytic
+ * faces in the groups the field maps them to; the lids round the socket
+ * and the lips round the mouth's inside, both upper and lower. */
+KLY_TEST(charbase_mh_face_tags) {
+    NEED_MH(s);
+    const CharBase *b = s->build.base;
+    MhTopo t;
+    KLY_REQUIRE(mh_topo_init(&t, b));
+    uint32_t nflag[16] = { 0 }, ngroup[G_COUNT] = { 0 };
+    for (uint32_t f = 0; f < b->nf; ++f) {
+        const FaceTag *a = &b->ftag[f], *m = &b->ftag[t.fmir[f]];
+        ngroup[a->part]++;
+        for (int k = 0; k < 16; ++k) nflag[k] += (a->flags >> k) & 1u;
+        /* mirrored */
+        KLY_EXPECT((a->flags & ~FL_SIDE_R) == (m->flags & ~FL_SIDE_R) && a->band == m->band);
+        int gm = a->part;
+        if (gm == G_EAR_L || gm == G_EAR_R) gm = gm == G_EAR_L ? G_EAR_R : G_EAR_L;
+        else if (gm >= G_ARM_L && gm <= G_PINKY_L) gm += G_ARM_R - G_ARM_L;
+        else if (gm >= G_ARM_R && gm <= G_PINKY_R) gm -= G_ARM_R - G_ARM_L;
+        else if (gm >= G_LEG_L && gm <= G_FOOT_R) gm ^= 2;
+        KLY_EXPECT(m->part == gm);
+        KLY_EXPECT(t.fmir[f] != f || !(a->flags & FL_SIDE_R));
+        /* the analytic faces' groups */
+        if (a->flags & FL_EYE_SOCKET) KLY_EXPECT(a->part == G_EYE);
+        if (a->flags & FL_MOUTH_IN) KLY_EXPECT(a->part == G_MOUTH);
+        if (a->flags & FL_NOSTRIL) KLY_EXPECT(a->part == G_NOSE);
+        if (a->part == G_EYE) KLY_EXPECT(a->flags & FL_EYE_SOCKET);
+        if (a->part == G_MOUTH) KLY_EXPECT(a->flags & FL_MOUTH_IN);
+        if (a->flags & (FL_LID_UPPER | FL_LID_LOWER | FL_LIP_UPPER | FL_LIP_LOWER | FL_VERMILION))
+            KLY_EXPECT(a->part == G_HEAD || a->part == G_NOSE || a->part == G_MOUTH);
+        KLY_EXPECT(!(a->flags & FL_LID_UPPER) || !(a->flags & FL_LID_LOWER));
+        KLY_EXPECT(!(a->flags & FL_LIP_UPPER) || !(a->flags & FL_LIP_LOWER));
+    }
+    for (int k = 0; k < 14; ++k)
+        if (!nflag[k]) kly_test_fail(__FILE__, __LINE__, "no face has flag bit %d", k);
+    for (int g = 0; g < G_COUNT; ++g)
+        if (!ngroup[g] && g != G_CHEST) kly_test_fail(__FILE__, __LINE__, "no face in group %d", g);
+    KLY_EXPECT(ngroup[G_CHEST] == 0);
+    /* groups within their rings */
+    static const struct { int ring, first, last; } within[] = {
+        { RING_SHOULDER_L, G_ARM_L, G_PINKY_L }, { RING_WRIST_L, G_HAND_L, G_PINKY_L }, { RING_HIP_L, G_LEG_L, G_FOOT_L },
+        { RING_ANKLE_L, G_FOOT_L, G_FOOT_L },    { RING_EAR_L, G_EAR_L, G_EAR_L },       { RING_NECK, G_NECK, G_EYE },
+    };
+    for (size_t i = 0; i < sizeof within / sizeof within[0]; ++i) {
+        const U32Vec *far = &b->rings[within[i].ring].far;
+        uint32_t c = 0;
+        for (uint32_t f = 0; f < b->nf; ++f) {
+            int g = b->ftag[f].part;
+            bool member = within[i].ring == RING_NECK ? g != G_TORSO && !(g >= G_ARM_L && g <= G_FOOT_R) && g != G_CHEST
+                                                      : g >= within[i].first && g <= within[i].last;
+            c += member;
+            if (member != has_sorted(far, f))
+                kly_test_fail(__FILE__, __LINE__, "face %u (group %d) and ring %s", f, g, char_ring_names[within[i].ring]);
+        }
+        KLY_EXPECT(c == far->len);
+    }
+    mh_topo_free(&t);
 }
 
 KLY_TEST(charbase_mh_missing_package) {

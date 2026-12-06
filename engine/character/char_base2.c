@@ -92,6 +92,31 @@ int16_t char_quant(float x, int k) {
     return (int16_t)(q > 32767.0f ? 32767.0f : q < -32767.0f ? -32767.0f : q);
 }
 
+/* ---- rings ---- */
+
+const char *const char_ring_names[RING_COUNT] = {
+    "cut_arm_l_root", "cut_arm_l_mid", "cut_arm_l_dist", "cut_arm_r_root", "cut_arm_r_mid", "cut_arm_r_dist",
+    "cut_leg_l_root", "cut_leg_l_mid", "cut_leg_l_dist", "cut_leg_r_root", "cut_leg_r_mid", "cut_leg_r_dist",
+    "neck",           "shoulder_l",    "shoulder_r",     "wrist_l",        "wrist_r",       "waist",
+    "hip_l",          "hip_r",         "knee_l",         "knee_r",         "ankle_l",       "ankle_r",
+    "head_top",       "ear_l",         "ear_r",          "sacrum",
+};
+
+int char_ring_find(const char *name) {
+    for (int r = 0; r < RING_COUNT; ++r)
+        if (name && strcmp(name, char_ring_names[r]) == 0) return r;
+    return -1;
+}
+
+int char_ring_mirror(int r) {
+    if (r < CUT_COUNT) return r < CUT_ARM_R_ROOT ? r + 3 : r < CUT_LEG_L_ROOT ? r - 3 : r < CUT_LEG_R_ROOT ? r + 3 : r - 3;
+    static const int8_t pairs[][2] = { { RING_SHOULDER_L, RING_SHOULDER_R }, { RING_WRIST_L, RING_WRIST_R }, { RING_HIP_L, RING_HIP_R },
+                                       { RING_KNEE_L, RING_KNEE_R },         { RING_ANKLE_L, RING_ANKLE_R }, { RING_EAR_L, RING_EAR_R } };
+    for (size_t i = 0; i < sizeof pairs / sizeof pairs[0]; ++i)
+        if (r == pairs[i][0] || r == pairs[i][1]) return r == pairs[i][0] ? pairs[i][1] : pairs[i][0];
+    return r;
+}
+
 /* ---- writing ---- */
 
 static void put_v3(KlyBinWriter *w, KlyVec3 v) {
@@ -181,6 +206,28 @@ static bool put_targets(KlyBinWriter *w, const CharBase *b, uint32_t first, uint
         if (!put_target(w, b, &b->targets[first + t])) return false;
     chunk_end(w, at);
     return true;
+}
+
+/* The RING chunk, if the base has rings: the rings that have a loop, in
+ * ring order. */
+static void put_rings(KlyBinWriter *w, const CharBase *b) {
+    uint32_t n = 0;
+    for (int r = 0; r < RING_COUNT; ++r) n += b->rings[r].loop.len ? 1 : 0;
+    if (!n) return;
+    uint32_t at = chunk_begin(w, C_RING);
+    kly_bin_u32(w, n);
+    for (int r = 0; r < RING_COUNT; ++r) {
+        const CharRing *g = &b->rings[r];
+        if (!g->loop.len) continue;
+        size_t nl = strlen(char_ring_names[r]);
+        kly_bin_u8(w, (uint8_t)nl);
+        kly_bin_bytes(w, char_ring_names[r], nl);
+        kly_bin_u32(w, g->loop.len);
+        for (uint32_t i = 0; i < g->loop.len; ++i) kly_bin_u32(w, g->loop.data[i]);
+        kly_bin_u32(w, g->far.len);
+        for (uint32_t i = 0; i < g->far.len; ++i) kly_bin_u32(w, g->far.data[i]);
+    }
+    chunk_end(w, at);
 }
 
 /* ---- system meshes (SYSM) ---- */
@@ -301,6 +348,7 @@ static bool write_core(const CharBase *b, KlyBinWriter *w) {
         for (uint32_t v = 0; v < nvh; ++v) put_v3(w, b->c0[v]);
         chunk_end(w, at);
     }
+    put_rings(w, b);
     if (!put_targets(w, b, 0, b->nt)) return false;
     put_sysm(w, b);
     return true;
@@ -581,6 +629,80 @@ static bool read_skin(CharBase *b, Span s) {
     return !r.failed;
 }
 
+/* Whether body vertices a and b share a quad edge (vs: vertex -> faces). */
+static bool quad_edge(const CharBase *b, const uint32_t *vs, const uint32_t *vl, uint32_t a, uint32_t c) {
+    for (uint32_t i = vs[a]; i < vs[a + 1]; ++i) {
+        const uint32_t *q = &b->quads[4 * vl[i]];
+        for (int k = 0; k < 4; ++k)
+            if (q[k] == a && (q[(k + 1) & 3] == c || q[(k + 3) & 3] == c)) return true;
+    }
+    return false;
+}
+
+/* The RING chunk: rings of other names are skipped; a known one appears
+ * at most once, its loop closed and simple along quad edges, its far side
+ * ascending faces. The cut rings also give the limb cut loops. */
+static bool read_rings(CharBase *b, Span s) {
+    KlyBinReader r = kly_bin_reader(s.p, s.size);
+    uint32_t n = kly_bin_read_u32(&r);
+    if (r.failed || n > 4 * RING_COUNT) return false;
+    uint32_t *vs = kly_calloc(b->nv + 1, sizeof(uint32_t)), *vl = kly_alloc(sizeof(uint32_t) * 4 * b->nf);
+    uint32_t *fill = kly_calloc(b->nv + 1, sizeof(uint32_t));
+    uint8_t *seen = kly_calloc(b->nv, 1);
+    for (uint32_t i = 0; i < 4 * b->nf; ++i) vs[b->quads[i] + 1]++;
+    for (uint32_t v = 0; v < b->nv; ++v) vs[v + 1] += vs[v];
+    for (uint32_t i = 0; i < 4 * b->nf; ++i) vl[vs[b->quads[i]] + fill[b->quads[i]]++] = i / 4;
+    bool ok = true;
+    for (uint32_t k = 0; ok && k < n; ++k) {
+        uint8_t nl = kly_bin_read_u8(&r);
+        const char *nm = kly_bin_read_bytes(&r, nl);
+        char name[CHAR_RING_NAME_MAX] = { 0 };
+        if (r.failed || nl == 0 || nl >= CHAR_RING_NAME_MAX || memchr(nm, 0, nl)) {
+            ok = false;
+            break;
+        }
+        memcpy(name, nm, nl);
+        int id = char_ring_find(name);
+        uint32_t len = kly_bin_read_u32(&r);
+        if (r.failed || len < 3 || len > b->nv || (uint64_t)len * 4 > kly_bin_remaining(&r) ||
+            (id >= 0 && b->rings[id].loop.len)) {
+            ok = false;
+            break;
+        }
+        CharRing tmp = { 0 }, *g = id >= 0 ? &b->rings[id] : &tmp;
+        for (uint32_t i = 0; ok && i < len; ++i) {
+            uint32_t v = kly_bin_read_u32(&r);
+            ok = v < b->nv && !seen[v];
+            if (ok) {
+                seen[v] = 1;
+                kly_vec_push(&g->loop, v);
+            }
+        }
+        for (uint32_t i = 0; i < g->loop.len; ++i) seen[g->loop.data[i]] = 0;
+        for (uint32_t i = 0; ok && i < len; ++i) ok = quad_edge(b, vs, vl, g->loop.data[i], g->loop.data[(i + 1) % len]);
+        uint32_t m = ok ? kly_bin_read_u32(&r) : 0;
+        if (r.failed || m > b->nf || (uint64_t)m * 4 > kly_bin_remaining(&r)) ok = false;
+        for (uint32_t i = 0; ok && i < m; ++i) {
+            uint32_t f = kly_bin_read_u32(&r);
+            ok = f < b->nf && (!i || f > g->far.data[i - 1]);
+            if (ok) kly_vec_push(&g->far, f);
+        }
+        kly_vec_free(&tmp.loop);
+        kly_vec_free(&tmp.far);
+    }
+    kly_free(vs);
+    kly_free(vl);
+    kly_free(fill);
+    kly_free(seen);
+    if (!ok || r.failed || kly_bin_remaining(&r)) return false;
+    for (int c = 0; c < CUT_COUNT; ++c) {
+        kly_vec_clear(&b->loops[c]);
+        for (uint32_t i = 0; i < b->rings[c].loop.len; ++i) kly_vec_push(&b->loops[c], b->rings[c].loop.data[i]);
+        b->cut_band[c] = (uint8_t)(1 + c % 3);
+    }
+    return true;
+}
+
 /* COR: a finite centre per body and helper vertex; one on a single joint
  * is its own position. */
 static bool read_cor(CharBase *b, Span s) {
@@ -669,7 +791,15 @@ static void finish(CharBase *b, const void *data, size_t size) {
             b->vf_list[b->vf_start[v] + fill[v]++] = f;
         }
     kly_free(fill);
+    /* fixed: the vertices inside the analytic surfaces (all their faces
+     * the eye sockets', the mouth's inside or the nostrils') */
     b->vfixed = kly_calloc(b->nv, 1);
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        bool fixed = b->vf_start[v + 1] > b->vf_start[v];
+        for (uint32_t i = b->vf_start[v]; fixed && i < b->vf_start[v + 1]; ++i)
+            fixed = (b->ftag[b->vf_list[i]].flags & FL_ANALYTIC) != 0;
+        b->vfixed[v] = fixed;
+    }
     b->hash = kly_hash_bytes(data, size, HASH_SEED);
     base_finish(b);
 }
@@ -692,8 +822,9 @@ CharBase *char_base2_load(const void *data, size_t size) {
          c[C_SKIN].present && c[C_TGTS].present;
     ok = ok && read_topo(b, c[C_TOPO]) && read_uv(b, c[C_UV]) && read_skel(b, c[C_SKEL]) && read_skin(b, c[C_SKIN]);
     ok = ok && (!c[C_COR].present || read_cor(b, c[C_COR]));
+    ok = ok && (!c[C_RING].present || read_rings(b, c[C_RING]));
     ok = ok && (!c[C_SYSM].present || read_sysm(b, c[C_SYSM]));
-    /* RING and FIELD: read from M2 on; skipped until then */
+    /* FIELD: read from M2 on; skipped until then */
     ok = ok && read_targets(b, c[C_TGTS], CORE_KINDS, 0, &added);
     if (!ok) {
         kly_log_warn("character base: invalid KCB2 core file");
