@@ -2633,6 +2633,16 @@ KLY_TEST_SLOW(charbase_mh_part_sources) {
                      f->nv, seam, f->ntri, f->nbone, f->njovr, f->ntgt, (size_t)a.len);
         KLY_EXPECT_EQ_U64(seam, f->desc.kind == KLY_CHAR_PART_REPLACE ? loop : 0);
         KLY_EXPECT(bound > 0 && seam + bound == f->nv);
+        if (!strcmp(ids[i], "goat_legs")) {
+            /* the copied shin loops (follow): on a body vertex, offset zero,
+             * three loops of the knee ring's length */
+            uint32_t on = 0;
+            for (uint32_t v = 0; v < f->nv; ++v) {
+                const CharBind *bd = &f->bind[v];
+                on += bd->kind == BIND_TRIANGLE && bd->u == 0 && bd->v == 0 && bd->off.x == 0 && bd->off.y == 0 && bd->off.z == 0;
+            }
+            KLY_EXPECT_EQ_U64(on, 3 * loop);
+        }
         part_nv[i] = f->nv;
         char_part_free(f);
         snprintf(path, sizeof path, "%s/%s.kpb", sub, ids[i]);

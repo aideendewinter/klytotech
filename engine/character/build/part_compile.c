@@ -292,6 +292,31 @@ static KlyVec2 alias_uv(const CharBase *b, const uint8_t *removed, uint32_t v) {
     return uv;
 }
 
+/* The body vertex of a removed face that p equals exactly, or UINT32_MAX. */
+static uint32_t follow_vertex(const CharBase *b, const uint8_t *removed, KlyVec3 p) {
+    for (uint32_t f = 0; f < b->nf; ++f) {
+        if (!removed[f]) continue;
+        for (int k = 0; k < 4; ++k) {
+            KlyVec3 w = b->v0[b->quads[4 * f + k]];
+            if (w.x == p.x && w.y == p.y && w.z == p.z) return b->quads[4 * f + k];
+        }
+    }
+    return UINT32_MAX;
+}
+
+/* Body vertex v as a triangle binding at the corner of the first removed
+ * face round it: itself, with that face's frame. */
+static CharBind corner_bind(const CharBase *b, const uint8_t *removed, uint32_t v) {
+    for (uint32_t k = b->vf_start[v]; k < b->vf_start[v + 1]; ++k) {
+        uint32_t f = b->vf_list[k];
+        if (!removed[f]) continue;
+        const uint32_t *q = &b->quads[4 * f];
+        for (int c = 0; c < 4; ++c)
+            if (q[c] == v) return (CharBind){ .kind = BIND_TRIANGLE, .a = v, .b = q[(c + 1) % 4], .c = q[(c + 2) % 4] };
+    }
+    return (CharBind){ .kind = BIND_VERTEX, .a = v };
+}
+
 /* ---- the .kpart ---- */
 
 static int joint_find(const char *name) {
@@ -309,6 +334,7 @@ typedef struct Src {
     uint32_t njoints;
     char pnames[KLY_CHAR_PART_PARAMS][32];
     bool bind_kept; /* bind only to the faces the part keeps */
+    bool follow;    /* vertices on the removed faces' vertices follow them */
     uint32_t anchor[3 * PC_ANCHORS], nanchor;
 } Src;
 
@@ -362,6 +388,8 @@ static bool read_kpart(const char *path, const char *dir_id, uint32_t nv, Src *s
                 if (!(p->min < p->max) || !(p->def >= p->min && p->def <= p->max)) why = "param: min < max, the default within";
                 d->param_count++;
             }
+        } else if (!strcmp(n->name, "follow")) {
+            s->follow = kly_kdl_as_bool(kly_kdl_get_arg(n, 0), false);
         } else if (!strcmp(n->name, "bind")) {
             if (!a0 || (strcmp(a0, "any") && strcmp(a0, "kept"))) why = "bind: any or kept";
             else s->bind_kept = !strcmp(a0, "kept");
@@ -500,7 +528,7 @@ static bool compile_part(const CharBase *b, const Body *body, const char *dir, c
     int tg_param[KLY_CHAR_PART_PARAMS];
     uint32_t nv = 0, nidx = 0, npts = 0, ntg = 0;
     uint8_t *removed = kly_calloc(b->nf, 1);
-    uint32_t *body_of = NULL;
+    uint32_t *body_of = NULL, *follow_of = NULL;
     if (ok) {
         const MhJson *mesh = NULL, *prim = glb_prim(&g, "part", &mesh), *at = mh_json_get(prim, "attributes");
         uint32_t ai, mode = 4, c2;
@@ -561,11 +589,12 @@ static bool compile_part(const CharBase *b, const Body *body, const char *dir, c
         f->bind = kly_calloc(nv, sizeof(CharBind));
         f->uv = kly_calloc(nv, sizeof(KlyVec2));
         body_of = kly_alloc(sizeof(uint32_t) * nv);
-        uint32_t snapped = 0, seams = 0;
+        follow_of = kly_alloc(sizeof(uint32_t) * nv);
+        uint32_t snapped = 0, seams = 0, followed = 0, fv;
         float snap_most = 0;
         for (uint32_t v = 0; v < nv; ++v) {
             KlyVec3 q = kly_v3(pos[3 * v], pos[3 * v + 1], pos[3 * v + 2]);
-            body_of[v] = UINT32_MAX;
+            body_of[v] = follow_of[v] = UINT32_MAX;
             float near = PC_SEAM_SNAP;
             uint32_t near_v = UINT32_MAX;
             for (uint32_t r = 0; f->desc.kind == KLY_CHAR_PART_REPLACE && r < f->desc.ring_count && body_of[v] == UINT32_MAX; ++r) {
@@ -589,6 +618,14 @@ static bool compile_part(const CharBase *b, const Body *body, const char *dir, c
                 f->bind[v] = (CharBind){ .kind = BIND_VERTEX, .a = body_of[v] };
                 f->uv[v] = alias_uv(b, removed, body_of[v]);
                 seams++;
+            } else if (s.follow && (fv = follow_vertex(b, removed, q)) != UINT32_MAX) {
+                /* on a vertex of the removed faces: bound to a removed face
+                 * round it at that corner, offset zero, so it is the body's
+                 * own surface there on every body */
+                f->bind[v] = corner_bind(b, removed, fv);
+                follow_of[v] = fv;
+                f->uv[v] = uv ? (KlyVec2){ uv[2 * v], uv[2 * v + 1] } : alias_uv(b, removed, fv);
+                followed++;
             } else {
                 KlyVec2 buv;
                 f->bind[v] = bind_nearest(&to, q, &buv);
@@ -597,6 +634,7 @@ static bool compile_part(const CharBase *b, const Body *body, const char *dir, c
                     ok = fail(e, "%s: %s", dir_id, "a vertex is more than a metre from the body");
             }
         }
+        if (s.follow && !followed) ok = fail(e, "%s: %s", dir_id, "follow is on but no vertex is on a removed face's vertex");
         if (snapped)
             kly_log_warn("character part %s: %u seam vertices are up to %.3f mm off the base's ring (a stale source: "
                          "regenerate it with tools/blender/parts)",
@@ -646,6 +684,10 @@ static bool compile_part(const CharBase *b, const Body *body, const char *dir, c
                 f->skin[v].j[k] = (uint16_t)(w > 0 ? jmap[ji] : 0);
                 f->skin[v].w[k] = w;
             }
+            /* (a followed vertex has the body's skin, as a seam alias does,
+             * so it stays on the body in every pose) */
+            for (int k = 0; follow_of[v] != UINT32_MAX && k < 4; ++k)
+                f->skin[v].j[k] = b->sj[follow_of[v]][k], f->skin[v].w[k] = b->sw[follow_of[v]][k];
         }
     }
     /* bones and joint overrides: their ends bound */
@@ -693,6 +735,7 @@ static bool compile_part(const CharBase *b, const Body *body, const char *dir, c
     for (uint32_t t = 0; t < KLY_CHAR_PART_PARAMS; ++t) kly_free(tg[t]);
     kly_free(removed);
     kly_free(body_of);
+    kly_free(follow_of);
     if (have_glb) mh_json_free(&g.js);
     kly_free(gd);
     kly_sb_free(&p);
