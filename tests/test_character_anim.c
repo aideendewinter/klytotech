@@ -934,12 +934,17 @@ KLY_TEST(character_anim_retarget_finger_curl) {
     const KlyBone *ci2 = kly_skeleton_bone(cs, (uint32_t)kly_skeleton_find(cs, "LeftHandIndex2"));
     KlyBoneDesc sb2[4] = { sb[0], sb[1], sb[2], { "LeftHandIndex2", 2, { ci2->rest.pos, { 0, 0, 0, 1 }, { 1, 1, 1 } }, ci2->tail, 0, 0 } };
     KlySkeleton *src2 = kly_skeleton_create(sb2, 4);
+    /* both segments bent about the finger's hinge: the body's fingers
+     * rest a little curled, so a bend across the first segment would also
+     * twist the second (the hinge: across both, where they aren't in line) */
+    KlyVec3 hinge = kly_v3_cross(kly_v3_norm(ci->tail), kly_v3_norm(ci2->tail)), axis2 = axis;
+    if (kly_v3_len(hinge) > 0.02f) axis2 = kly_v3_scale(kly_v3_norm(hinge), kly_v3_dot(hinge, axis) < 0 ? -1.0f : 1.0f);
     KlyClip c2, r3;
     kly_clip_init(&c2, "curl2");
     c2.fps = 30;
     for (int k = 0; k <= 1; ++k) {
-        key_quat(&c2, "bone:LeftHandIndex1.rot", (float)k, kly_quat_axis_angle(axis, 0.8f * (float)k));
-        key_quat(&c2, "bone:LeftHandIndex2.rot", (float)k, kly_quat_axis_angle(axis, 0.4f * (float)k));
+        key_quat(&c2, "bone:LeftHandIndex1.rot", (float)k, kly_quat_axis_angle(axis2, 0.8f * (float)k));
+        key_quat(&c2, "bone:LeftHandIndex2.rot", (float)k, kly_quat_axis_angle(axis2, 0.4f * (float)k));
     }
     kly_clip_finish(&c2);
     KLY_REQUIRE(kly_char_retarget_clip(&c2, &(KlyCharRetargetDesc){ .source = src2, .target = cs, .no_direction_match = true }, &r3, &rep));
@@ -973,8 +978,8 @@ KLY_TEST(character_anim_retarget_finger_curl) {
         kly_clip_init(&c3, "curl3");
         c3.fps = 30;
         for (int k = 0; k <= 1; ++k) {
-            key_quat(&c3, "bone:LeftHandIndex1.rot", (float)k, kly_quat_axis_angle(axis, 0.8f * (float)k));
-            key_quat(&c3, "bone:LeftHandIndex2.rot", (float)k, kly_quat_axis_angle(axis, 0.4f * (float)k));
+            key_quat(&c3, "bone:LeftHandIndex1.rot", (float)k, kly_quat_axis_angle(axis2, 0.8f * (float)k));
+            key_quat(&c3, "bone:LeftHandIndex2.rot", (float)k, kly_quat_axis_angle(axis2, 0.4f * (float)k));
             key_quat(&c3, "bone:LeftHandMiddle1.rot", (float)k, kly_quat_axis_angle(maxis, 0.8f * (float)k));
         }
         kly_clip_finish(&c3);
@@ -1427,6 +1432,15 @@ static float leg_penetration(const KlyCharBake *b, const KlyAnimMesh *m, const K
     return worst;
 }
 
+/* posed_models with the thighs first turned in to hang straight down: the
+ * poses below are the turns from there (the base stands with its thighs
+ * out a little, splay radians each, as MakeHuman's does). */
+static void posed_legs(const KlySkeleton *s, float splay, const BoneTurn *turns, int n, KlyMat4 *out) {
+    BoneTurn all[16] = { { "LeftUpLeg", { 0, 0, 1 }, -splay }, { "RightUpLeg", { 0, 0, 1 }, splay } };
+    for (int k = 0; k < n && k + 2 < 16; ++k) all[k + 2] = turns[k];
+    posed_models(s, all, n + 2, out);
+}
+
 KLY_TEST(character_legs_stay_apart_when_crossed) {
     KlyCharacter c;
     kly_char_init(&c);
@@ -1437,6 +1451,10 @@ KLY_TEST(character_legs_stay_apart_when_crossed) {
     KlySkeleton *s = kly_char_bake_skeleton(b);
     KlyAnimMesh *m = kly_char_bake_anim_mesh(b, "legs", 0x1e95);
     KLY_REQUIRE(s && m);
+    /* the thighs' splay at rest (the hip to the knee, seen from the front) */
+    KlyVec3 hj = b->joints_desc[kly_char_joint_find("LeftUpLeg")].position, kj = b->joints_desc[kly_char_joint_find("LeftLeg")].position;
+    float splay = atan2f(kj.x - hj.x, hj.y - kj.y);
+    fprintf(stderr, "    note: the thighs stand %.1f deg out at rest\n", (double)(splay * 180.0f / KLY_PI));
     /* the pressed correctives by region: thigh above knee above shin, each
      * on its own leg's inner side */
     float region_y[KLY_CHAR_LEGS_PRESS_COUNT] = { 0 };
@@ -1478,7 +1496,7 @@ KLY_TEST(character_legs_stay_apart_when_crossed) {
         { "LeftUpLeg", { 0, 0, 1 }, -0.50f }, { "LeftUpLeg", { 1, 0, 0 }, -0.35f }, { "RightUpLeg", { 0, 0, 1 }, 0.18f },
         { "LeftLeg", { 1, 0, 0 }, 0.30f },     { "RightLeg", { 1, 0, 0 }, 0.15f },
     };
-    posed_models(s, crossed, (int)KLY_ARRAY_COUNT(crossed), a);
+    posed_legs(s, splay, crossed, (int)KLY_ARRAY_COUNT(crossed), a);
     float cone_before = kly_char_leg_overlap(sec, a, nb), skin_before = leg_penetration(b, m, s, a);
     memcpy(a2, a, sizeof(KlyMat4) * nb);
     uint32_t moved = kly_char_secondary_step(sec, a, nb, kly_mat4_identity(), 1.0f / 60.0f);
@@ -1510,7 +1528,7 @@ KLY_TEST(character_legs_stay_apart_when_crossed) {
         { "LeftUpLeg", { 0, 0, 1 }, -0.16f }, { "RightUpLeg", { 0, 0, 1 }, 0.16f }, { "LeftUpLeg", { 1, 0, 0 }, -0.25f },
         { "LeftLeg", { 1, 0, 0 }, 0.25f },
     };
-    posed_models(s, ankles, (int)KLY_ARRAY_COUNT(ankles), a);
+    posed_legs(s, splay, ankles, (int)KLY_ARRAY_COUNT(ankles), a);
     uint32_t fl = (uint32_t)kly_skeleton_find(s, "LeftFoot"), fr = (uint32_t)kly_skeleton_find(s, "RightFoot");
     KlyVec3 cl = p_of(a[fl]), cr = p_of(a[fr]);
     float feet_before = kly_char_leg_overlap(sec, a, nb);
@@ -1527,7 +1545,7 @@ KLY_TEST(character_legs_stay_apart_when_crossed) {
         { "LeftUpLeg", { 0, 0, 1 }, -0.13f }, { "LeftUpLeg", { 1, 0, 0 }, -0.22f }, { "LeftLeg", { 1, 0, 0 }, 0.22f },
         { "RightUpLeg", { 0, 0, 1 }, 0.10f }, { "RightUpLeg", { 1, 0, 0 }, 0.10f }, { "RightLeg", { 1, 0, 0 }, 0.12f },
     };
-    posed_models(s, shins, (int)KLY_ARRAY_COUNT(shins), a);
+    posed_legs(s, splay, shins, (int)KLY_ARRAY_COUNT(shins), a);
     cl = p_of(a[fl]), cr = p_of(a[fr]);
     float shins_before = kly_char_leg_overlap(sec, a, nb);
     kly_char_secondary_reset(sec);
@@ -1545,7 +1563,7 @@ KLY_TEST(character_legs_stay_apart_when_crossed) {
         { "LeftUpLeg", { 0, 0, 1 }, -0.10f }, { "LeftLeg", { 0, 0, 1 }, 0.10f },
         { "RightUpLeg", { 0, 0, 1 }, 0.10f }, { "RightLeg", { 0, 0, 1 }, -0.10f },
     };
-    posed_models(s, knees, (int)KLY_ARRAY_COUNT(knees), a);
+    posed_legs(s, splay, knees, (int)KLY_ARRAY_COUNT(knees), a);
     KlyVec3 al = p_of(a[fl]), ar = p_of(a[fr]);
     KlyQuat ql = kly_quat_norm(kly_quat_from_mat4(a[fl]));
     float knees_before = kly_char_leg_overlap(sec, a, nb);
@@ -1568,7 +1586,7 @@ KLY_TEST(character_legs_stay_apart_when_crossed) {
      * the feet aren't planted, so they part with the knees */
     float moving_slide = 0;
     for (int k = 0; k < 3; ++k) {
-        posed_models(s, knees, (int)KLY_ARRAY_COUNT(knees), a);
+        posed_legs(s, splay, knees, (int)KLY_ARRAY_COUNT(knees), a);
         kly_char_secondary_step(sec, a, nb, kly_mat4_translate(kly_v3(0, 0.05f * (float)(k + 1), 0)), 1.0f / 60.0f);
         moving_slide = fmaxf(kly_v3_dist(p_of(a[fl]), al), kly_v3_dist(p_of(a[fr]), ar));
     }
@@ -1954,7 +1972,10 @@ KLY_TEST(character_bend_directions_have_correctives) {
             float dd = kly_v3_dist(pc[v], pr[v]);
             most = fmaxf(most, dd);
             if (j == jhip && pr[v].y > hp.y + 0.005f && fabsf(pr[v].x - hp.x) < 0.08f && top_joint(b, v) == jhips) torso = fmaxf(torso, dd);
-            if (j == jhip && pr[v].x < -0.03f && pr[v].y < hp.y - 0.1f && dd > other) other = dd, ov = v;
+            /* the other (right) leg by its rest place: the posed skin
+             * faces -Z (the root's turn), the bent leg's own thigh on -X */
+            KlyVec3 q = b->positions[v], hr = b->joints_desc[jhip].position;
+            if (j == jhip && q.x < -0.03f && q.y < hr.y - 0.1f && dd > other) other = dd, ov = v;
         }
         /* (where the other leg's worst vertex is: at rest, posed with and
          * without the secondary motion, its strongest bone) */
