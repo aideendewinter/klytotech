@@ -2713,17 +2713,29 @@ KLY_TEST_SLOW(character_hair_follows_live_shape_pairs) {
     c.live_morphs = true;
     KlyCharBaker *bk = bake(&c);
     const KlyCharBake *b = kly_char_baker_result(bk);
-    /* the shapes whose rig deltas are largest (one per parameter) */
+    /* the shapes that move the hair most (one per parameter): their rig
+     * deltas on the strands or on the hair's colliders (the strands settle
+     * against them; with body fat, muscle and the head's width and length
+     * skeletal, ear size is the one live shape that pushes the strands
+     * themselves) */
     enum { TOP = 6 };
     int32_t top[TOP];
     float big[TOP];
     for (int i = 0; i < TOP; ++i) top[i] = -1, big[i] = 0;
     for (uint32_t m = 0; m < b->morph_count; ++m) {
         const KlyCharMorph *mo = &b->morphs[m];
-        if (mo->kind != KLY_CHAR_MORPH_SHAPE || !mo->joint_deltas || mo->param < 0) continue;
+        if (mo->kind != KLY_CHAR_MORPH_SHAPE || (!mo->joint_deltas && !mo->collider_deltas) || mo->param < 0) continue;
         float mx = 0;
-        for (uint32_t j = b->strand_count ? b->strands[0].first_joint : b->joint_count; j < b->joint_count; ++j)
-            mx = fmaxf(mx, kly_v3_len(mo->joint_deltas[j]));
+        if (mo->joint_deltas)
+            for (uint32_t j = b->strand_count ? b->strands[0].first_joint : b->joint_count; j < b->joint_count; ++j)
+                mx = fmaxf(mx, kly_v3_len(mo->joint_deltas[j]));
+        if (mo->collider_deltas)
+            for (uint32_t ci = 0; ci < b->collider_count; ++ci) {
+                const KlyCharCollider *d = &mo->collider_deltas[ci];
+                if (b->colliders[ci].kind != KLY_CHAR_COLLIDER_HAIR) continue;
+                mx = fmaxf(mx, fmaxf(fmaxf(kly_v3_len(d->a), kly_v3_len(d->b)), fmaxf(fabsf(d->ra), fabsf(d->rb))));
+            }
+        if (!(mx > 0)) continue;
         bool dup = false;
         for (int i = 0; i < TOP; ++i) dup = dup || (top[i] >= 0 && b->morphs[top[i]].param == mo->param);
         if (dup) continue;
@@ -2822,8 +2834,9 @@ KLY_TEST(character_hair_follows_live_shapes) {
         c.live_morphs = true;
         KlyCharBaker *bk = bake(&c);
         /* the sliders, live: only weights change */
-        c.shape.fat = slider[k][0];
-        c.shape.muscle = slider[k][1];
+        /* (live shapes only: body fat and muscle are skeletal) */
+        c.shape.ear_size = slider[k][0];
+        c.shape.fat_face = slider[k][1];
         c.shape.neck_width = slider[k][2];
         c.shape.chest_width = slider[k][3];
         c.shape.fat_arms = slider[k][4];
