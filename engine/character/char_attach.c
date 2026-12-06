@@ -27,6 +27,7 @@ void attach_free(CharAttach *a) {
     kly_vec_free(&a->dir);
     kly_vec_free(&a->tri_lod[0]);
     kly_vec_free(&a->tri_lod[1]);
+    kly_vec_free(&a->tri_face);
     memset(a, 0, sizeof *a);
 }
 
@@ -670,16 +671,6 @@ static void push_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) 
 }
 
 #define PUSH_CHUNKS CHAR_PUSH_CHUNKS
-typedef struct FullGridJob {
-    TriGrid *g;
-    const CharBase *b;
-    const KlyVec3 *p;
-    const uint8_t *removed;
-} FullGridJob;
-static void full_grid_job(void *arg) {
-    FullGridJob *f = arg;
-    grid_build(f->g, f->b, f->p, 0xffffffffu, f->removed, PUSH_GRID_CELL);
-}
 static void push_run(PushJob *j, KlyJobSystem *jobs) {
     if (!j->count) return;
     j->chunks = (j->count + 63) / 64;
@@ -796,18 +787,9 @@ void attach_push_out(CharPartVec *parts, const CharPose *ps, const uint8_t *face
         }
     }
     PushJob job = { b, ps, &pg, parts, todo_part, todo_index, gap0, res, defer, ntodo, 1, stamp, stamp_n, query };
-    /* with workers, the full grid is built meanwhile in case a query leaves
-     * the partial one (they don't read it until it is done) */
-    FullGridJob fj = { &pg.full, b, ps->p, face_removed };
-    KlyJobCounter fc = { 0 };
-    bool building = jobs && pg.have_part;
-    if (building) kly_job_submit(jobs, full_grid_job, &fj, KLY_JOB_HIGH, &fc);
     push_run(&job, jobs);
-    if (building) {
-        kly_job_wait(jobs, &fc);
-        pg.have_full = true;
-    }
-    /* the vertices whose queries left the partial grid: again, on the full one */
+    /* the vertices whose queries left the partial grid: again, on the full
+     * one (built only then) */
     uint32_t ndef = 0;
     for (uint32_t k = 0; k < ntodo; ++k) ndef += defer[k];
     if (ndef) {
@@ -1110,6 +1092,8 @@ static void shell(const CharBase *b, CharAttach *a, VertField field, OffsetFn of
         kly_vec_push(&a->tri, id[0]);
         kly_vec_push(&a->tri, id[2]);
         kly_vec_push(&a->tri, id[3]);
+        kly_vec_push(&a->tri_face, f);
+        kly_vec_push(&a->tri_face, f);
     }
     kly_free(remap);
     kly_free(rremap);
@@ -1373,6 +1357,8 @@ static void flare(const CharField *fd, CharAttach *a, int which, float y0, float
             kly_vec_push(&a->tri, p0);
             kly_vec_push(&a->tri, p3);
             kly_vec_push(&a->tri, p1);
+            kly_vec_push(&a->tri_face, UINT32_MAX);
+            kly_vec_push(&a->tri_face, UINT32_MAX);
         }
 }
 

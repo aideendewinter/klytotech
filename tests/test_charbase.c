@@ -2193,6 +2193,59 @@ KLY_TEST_SLOW(charbase_mh_wear_bake) {
     KLY_EXPECT(most > 0.005f && worst < 0.001f);
     kly_free(moved);
     kly_free(plain);
+    /* the creator's garments under the suit: a T-shirt and the underwear
+     * cover lose their triangles over the body faces the suit hides (those
+     * over the rest stay), a garment the suit covers whole isn't drawn;
+     * the same again on a second bake (deterministic) */
+    {
+        c.live_morphs = false;
+        KlyCharGarment tee = { KLY_CHAR_GARMENT_TSHIRT, kly_v3(0.2f, 0.4f, 0.6f), KLY_CHAR_FABRIC_DEFAULT };
+        kly_vec_push(&c.garments, tee);
+        KlyCharBakeOptions uo = opt;
+        uo.gates.cover = KLY_CHAR_COVER_UNDERWEAR;
+        uint8_t *worn = kly_calloc(core->nf, 1);
+        for (uint32_t i = 0; i < suit->nhide; ++i) worn[suit->hide[i]] = 1;
+        for (uint32_t i = 0; i < hair->nhide; ++i) worn[hair->hide[i]] = 1;
+        static const struct { KlyCharGarmentKind kind; const char *mat; } gs[] = { { KLY_CHAR_GARMENT_TSHIRT, "garment.tshirt" },
+                                                                                    { KLY_CHAR_GARMENT_BRIEFS, "garment.briefs" } };
+        uint32_t want[2], all[2];
+        for (int g = 0; g < 2; ++g) {
+            CharAttach a;
+            KLY_REQUIRE(attach_garment(core, gs[g].kind, 0, &a));
+            KLY_REQUIRE(a.tri_face.len * 3 == a.tri.len);
+            uint32_t kept = 0, own = 0;
+            for (uint32_t t = 0; t < a.tri_face.len; ++t) {
+                uint32_t f = a.tri_face.data[t];
+                own += f != UINT32_MAX && !worn[f];
+                kept += f == UINT32_MAX || !worn[f];
+            }
+            all[g] = a.tri_face.len;
+            want[g] = own ? 3 * kept : 0;
+            attach_free(&a);
+        }
+        kly_free(worn);
+        for (int run = 0; run < 2; ++run) {
+            kly_char_baker_update(bk, &c, &uo);
+            o = kly_char_baker_result(bk);
+            for (int g = 0; g < 2; ++g) {
+                uint32_t got = submesh_indices(o, gs[g].mat);
+                if (!run) kly_log_info("wear bake: %s under the suit draws %u of its %u triangles", gs[g].mat, got / 3, all[g]);
+                KLY_EXPECT_EQ_U64(got, want[g]);
+            }
+        }
+        KLY_EXPECT(want[0] < 3 * all[0]);
+        /* without the suit, the whole T-shirt */
+        int32_t si = kly_char_find_wear(&c, "female_sportsuit01");
+        KLY_REQUIRE(si >= 0);
+        KlyCharWear keep = c.wear.data[si];
+        c.wear.data[si] = c.wear.data[c.wear.len - 1];
+        c.wear.len--;
+        kly_char_baker_update(bk, &c, &uo);
+        o = kly_char_baker_result(bk);
+        KLY_EXPECT(submesh_indices(o, "garment.tshirt") > want[0]);
+        kly_vec_push(&c.wear, keep);
+        c.garments.len = 0;
+    }
     /* a part that can't be worn with the hair drops it (put on the
      * description as loaded data would be: the bake resolves it) */
     KlyCharPart horns = { .color = KLY_CHAR_PART_COLOR_DEFAULT };

@@ -174,4 +174,6 @@ The chunks follow in the order below. `VERT`, `SCAL` and `TRIS` are required; un
 - **The body under it:** the `HIDE` faces are not drawn.
 - **Materials:** every item has a material of its own, `wear.<id>`, drawn by layer (inner first, then in the order listed), with its texture multiplied by its tint. Hair, eyebrows and eyelashes are alpha cards (the texture's alpha draws the strands); clothes are alpha-tested only where their texture is see-through.
 - **What it replaces:** worn hair replaces the hair style, worn eyebrows the painted brows, and worn eyelashes the system eyelashes.
-- **Limits:** at most 16 items. Opacity maps are not read (the base colour's alpha is). A part that conflicts with an item drops the item.
+- **Opacity:** an item's opacity map (its alpha, or its grey value when it has none) multiplies the diffuse map's alpha before the mips are made (`char_png_maps_opacity`); the alpha test or alpha card is chosen from the result as without one.
+- **Garments under it:** the creator's procedural garments, and the underwear cover, lose their triangles over the `HIDE` faces, and a garment left with none over the body isn't drawn.
+- **Limits:** at most 16 items. A part that conflicts with an item drops the item.

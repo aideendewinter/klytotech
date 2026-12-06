@@ -626,6 +626,12 @@ typedef enum CharPngKind { CHAR_PNG_COLOR, CHAR_PNG_COVERAGE, CHAR_PNG_NORMAL } 
  * doesn't decode. */
 bool char_png_maps(const void *png, size_t len, uint32_t max_side, bool flip, CharPngKind kind, KlyCharBytes *px, uint32_t *w,
                    uint32_t *h, uint32_t *mips);
+/* The same with an opacity map (a PNG, or NULL): its alpha, or its grey
+ * value when it has none, multiplies the colour's alpha before the mips
+ * are made (sampled at the nearest texel when the sizes differ). An
+ * opacity map that doesn't decode is ignored. */
+bool char_png_maps_opacity(const void *png, size_t len, const void *opacity, size_t opacity_len, uint32_t max_side, bool flip,
+                           CharPngKind kind, KlyCharBytes *px, uint32_t *w, uint32_t *h, uint32_t *mips);
 
 /* PART_STRAND: skinned to the hair rig; follows morphs by its guide's root
  * binding (bind), never pushed out of the body. */
@@ -707,6 +713,10 @@ typedef struct CharAttach {
     KlyVec(KlyVec4) col;   /* CharPart.col (empty or one per vertex) */
     KlyVec(KlyVec3) dir;   /* CharPart.dir (empty or one per vertex) */
     U32Vec tri_lod[2]; /* CharPart.tri_lod */
+    /* per triangle of tri: the body face it covers (a shell's copy of the
+     * skin), or UINT32_MAX (a flare, a lock): garments drop the triangles
+     * over faces worn clothes hide (char_bake.c) */
+    U32Vec tri_face;
 } CharAttach;
 
 void attach_free(CharAttach *a);
