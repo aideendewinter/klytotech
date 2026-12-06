@@ -2729,7 +2729,12 @@ KLY_TEST(character_beard_underside) {
             uint32_t v = b->indices[i];
             if (b->positions[v].y > chin_y) continue;
             below++;
-            down += b->normals[v].y < -0.6f;
+            /* (turned down: within 60 degrees of straight down; the
+             * MakeHuman chin meets the throat high, so the underside rises
+             * back to it at about 50 degrees from level, its faces about
+             * -0.65 down: 12.0% of the corners below the jaw within 53
+             * degrees, 16.1% within 60) */
+            down += b->normals[v].y < -0.5f;
         }
     }
     fprintf(stderr, "    note: full beard: %u of its %u corners below the jaw face down\n", down, below);

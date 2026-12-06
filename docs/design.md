@@ -932,9 +932,11 @@ forward with an arm reaching forward, less what the clip already raised
 it, the arm keeping the direction the pose gave it. The joints' bends drive pose
 correctives (elbow, knee, the shoulder raised to the side and forward, hip
 flexion; made by the bake by
-bending the joint 45, 90 and 135 degrees with that skinning and moving the skin
-back to its rest distance from the limb's axis, bent round an arc at the
-joint, garments following; at the shoulder only the arm's share of the
+bending the joint 45, 90 and 135 degrees (the elbow and the knee 112.5 too)
+with that skinning and moving the skin back to its rest distance from the
+limb's axis, bent round an arc at the joint, garments following; the
+elbow's and knee's arc, crease, strength and sideways spread fitted per
+sample to the body's sections, their halves stopping where they meet; at the shoulder only the arm's share of the
 skin, the torso round the joint keeping its own shape; the forward raise's
 fades again as the arm goes on overhead, where the side raise's takes
 over; and the armpit's hollow, driven by the arm's elevation however it
@@ -942,8 +944,9 @@ is raised, none at the rest pose's 45 degrees and full from 105: made
 with the arm raised to the side, the skin under the joint drawn up into
 the armpit between the pectoral fold in front and the latissimus fold
 behind, the chest and back beyond them left alone), so a bent elbow or knee keeps its sections
-across and either side of the bend within 12% of rest at those angles
-and 14% between them, and an arm raised
+either side of the bend within 10% of rest up to 112.5 degrees and the one
+across it within 0.85 to 1.25 (the halves pressing together past it:
+docs/known-issues.md), and an arm raised
 to the side, forward or overhead keeps the upper arm's sections within
 15%, the body's volume within 3%, its skin out of the torso's, and an
 armpit at least 3.5 mm deep (4 overhead) where the skinning alone leaves

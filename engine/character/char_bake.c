@@ -1832,6 +1832,329 @@ static void clavicle_morph(KlyCharBaker *bk, MorphScratch *ms, uint32_t c) {
     kly_free(moved);
 }
 
+/* A tube corrective's shape at its sample: the arc's tangent at most td
+ * radii either side of the joint, the inside of the bend held at crease
+ * of the arc's radius from it, the push at gain of its full size, flesh
+ * pressed flat widened at most spread times (tube_spread). */
+typedef struct {
+    float td, crease, gain, spread;
+} TubeShape;
+
+/* A tube corrective's joint at rest and its skin (bend_v from i0, n). */
+typedef struct {
+    CharBend bd;
+    uint32_t i0, n;
+    KlyVec3 pj, pe, pa, h, dl;
+    float R;
+    bool arc;
+    int8_t other;
+} Tube;
+
+static void tube_init(const KlyCharBaker *bk, uint32_t c, Tube *t) {
+    char_bend(c, &t->bd);
+    const CharBend *bd = &t->bd;
+    t->i0 = bk->bend_start[c], t->n = bk->bend_start[c + 1] - t->i0;
+    t->pj = bk->jw[bd->j], t->pe = bk->jw[bd->e];
+    t->pa = bd->a >= 0 ? bk->jw[bd->a] : bd->torso ? kly_v3_add(t->pj, kly_v3(0, kly_v3_dist(t->pj, t->pe), 0)) : t->pj;
+    t->h = char_bend_hinge(bd, t->pj, t->pe), t->dl = kly_v3_norm(kly_v3_sub(t->pe, t->pj));
+    t->R = bd->radius * bk->scale;
+    t->arc = bd->a >= 0 || bd->torso;
+    /* the hip: the other leg is not this joint's */
+    t->other = bd->torso ? (t->pj.x >= 0 ? -1 : 1) : 0;
+}
+
+/* The tube corrective bent to th in shape ts: each skin vertex's move
+ * (bind pose; zero where it has none) into d[0 .. t->n). */
+static void tube_push(const KlyCharBaker *bk, const Tube *t, float th, const TubeShape *ts, KlyVec3 *d) {
+    const CharBend *bd = &t->bd;
+    const KlyVec3 pj = t->pj, pa = t->pa, h = t->h, dl = t->dl;
+    const float R = t->R;
+    KlyQuat qb = cm_quat_axis_angle(h, th);
+    KlyVec3 pe1 = kly_v3_add(pj, kly_quat_rotate(qb, kly_v3_sub(t->pe, pj)));
+    /* the bent limb's axis: the bone above, an arc of radius rho round
+     * the joint (a smoothly bent tube keeps its sections), the bent bone */
+    KlyVec3 u = kly_v3_norm(kly_v3_sub(pj, pa)), w = kly_v3_norm(kly_v3_sub(pe1, pj));
+    float rho = 1.15f * R, td = 0;
+    KlyVec3 t1 = pj, t2 = pj, cc = pj, pn = h;
+    if (t->arc) {
+        KlyVec3 x = kly_v3_cross(u, w);
+        td = rho * kly_v3_len(x) / (1.0f + kly_v3_dot(u, w)); /* rho tan(half the turn) */
+        td = fminf(td, 0.5f * fminf(kly_v3_dist(pa, pj), kly_v3_dist(pj, pe1)));
+        td = fminf(td, ts->td * R);
+        rho = td * (1.0f + kly_v3_dot(u, w)) / fmaxf(kly_v3_len(x), 1e-6f);
+        pn = kly_v3_norm(x);
+        t1 = kly_v3_sub(pj, kly_v3_scale(u, td)), t2 = kly_v3_add(pj, kly_v3_scale(w, td));
+        cc = kly_v3_add(t1, kly_v3_scale(kly_v3_norm(kly_v3_sub(w, kly_v3_scale(u, kly_v3_dot(u, w)))), rho));
+    }
+    /* a limb's joint: where the bent limb's two halves meet (the plane
+     * bisecting the bones, through the joint), neither crosses into the
+     * other (the forearm on the biceps, the calf on the thigh: the flesh
+     * stops at the contact instead of passing through) */
+    const bool contact = bd->a >= 0;
+    const KlyVec3 nm = kly_v3_norm(kly_v3_add(u, w));
+    const float ch = cm_cos(0.5f * th), sh = cm_sin(0.5f * th);
+    for (uint32_t k = 0; k < t->n; ++k) {
+        uint32_t i = t->i0 + k, v = bk->bend_v[i];
+        d[k] = kly_v3(0, 0, 0);
+        if (t->other && bk->leg_side[v] == t->other) continue;
+        KlyVec3 p = bk->pw[v];
+        float f = 1.0f - cm_smoothstep(1.0f * R, 2.2f * R, kly_v3_dist(p, pj));
+        /* the shoulder: the limb's side of the joint only */
+        float limb_side = cm_smoothstep(-0.6f * R, 0.0f, kly_v3_dot(kly_v3_sub(p, pj), dl));
+        if (bd->a < 0 && !bd->torso) f *= limb_side;
+        /* the shoulder: the torso round the joint keeps its own shape
+         * (pushed out from the arm's axis it would swell the armpit
+         * and the chest): the push takes the arm's share of the skin */
+        if (bd->keep_torso) f *= cm_smoothstep(0.15f, 0.75f, bk->bend_w[i]);
+        if (f <= 0) continue;
+        /* the blended turn of the bent skin about the hinge */
+        KlyQuat qv = bend_turn(h, bk->bend_w[i], ch, sh);
+        KlyVec3 pp = bend_place(bk, v, p, pj, qb, qv, bk->bend_w[i]);
+        /* rest distance from the limb's axis, the bent skin's from the bent axis */
+        float r0 = kly_v3_dist(p, seg_closest(p, pj, t->pe));
+        if (t->arc) r0 = fminf(r0, kly_v3_dist(p, seg_closest(p, pa, pj)));
+        /* the hip: the torso's side only near the joint's axis (the
+         * buttock, the groin, the flank over the joint) */
+        if (bd->torso) f *= cm_lerp(1.0f - cm_smoothstep(1.4f * R, 2.2f * R, r0), 1.0f, limb_side);
+        if (f <= 0) continue;
+        KlyVec3 cp = seg_closest(pp, t->arc ? t2 : pj, pe1);
+        bool on_arc = false;
+        if (t->arc) {
+            KlyVec3 c1 = seg_closest(pp, pa, t1);
+            if (kly_v3_dist(pp, c1) < kly_v3_dist(pp, cp)) cp = c1;
+            KlyVec3 q = kly_v3_sub(pp, cc);
+            q = kly_v3_sub(q, kly_v3_scale(pn, kly_v3_dot(pn, q)));
+            float ql = kly_v3_len(q);
+            KlyVec3 e1 = kly_v3_sub(t1, cc), e2 = kly_v3_sub(t2, cc);
+            if (ql > 1e-6f * bk->scale && kly_v3_dot(kly_v3_cross(e1, q), pn) >= 0 && kly_v3_dot(kly_v3_cross(q, e2), pn) >= 0) {
+                KlyVec3 ca = kly_v3_add(cc, kly_v3_scale(q, rho / ql));
+                if (kly_v3_dist(pp, ca) <= kly_v3_dist(pp, cp)) cp = ca, on_arc = true;
+            }
+        }
+        float dist = kly_v3_dist(pp, cp);
+        if (dist < 1e-6f * bk->scale) continue;
+        /* inside the bend the skin stops short of the arc's centre (a crease) */
+        float rt = r0;
+        if (on_arc && kly_v3_dot(kly_v3_sub(pp, cp), kly_v3_sub(cc, cp)) > 0) rt = fminf(rt, ts->crease * rho);
+        KlyVec3 dpos = kly_v3_scale(kly_v3_sub(kly_v3_add(cp, kly_v3_scale(kly_v3_sub(pp, cp), rt / dist)), pp), f * ts->gain);
+        float dl2 = kly_v3_len(dpos);
+        if (dl2 > 0.7f * R) dpos = kly_v3_scale(dpos, 0.7f * R / dl2);
+        if (contact) {
+            float sd = kly_v3_dot(kly_v3_sub(kly_v3_add(pp, dpos), pj), nm);
+            if ((bk->bend_w[i] < 0.5f && sd > 0) || (bk->bend_w[i] >= 0.5f && sd < 0)) dpos = kly_v3_sub(dpos, kly_v3_scale(nm, sd));
+        }
+        d[k] = kly_quat_rotate(kly_quat_conj(qv), dpos);
+    }
+}
+
+/* A limb joint's sections as the bends are judged (across the bend: the
+ * plane bisecting the bones through the joint; either side: across each
+ * bone a fifth of its length from the joint), over the body's quads near
+ * the joint whose vertices lean most on the limb's bones (1: the bone
+ * above, 2: the bone below; their twist bones with them). */
+typedef struct {
+    uint32_t *tri, nt;
+    uint8_t *cls;
+    uint32_t *vl, nvl; /* the triangles' vertices */
+    int32_t *ri;       /* body vertex -> its index in the tube's skin (-1 none) */
+    KlyVec3 *pos;      /* posed body vertices (those of vl) */
+    float rest[3], reach, lu, lw;
+} TubeSec;
+
+static void tube_sec_init(const KlyCharBaker *bk, const Tube *t, TubeSec *sc) {
+    const CharBase *b = bk->b;
+    memset(sc, 0, sizeof *sc);
+    sc->reach = 2.7f * t->R;
+    sc->lu = kly_v3_dist(t->pa, t->pj), sc->lw = kly_v3_dist(t->pj, t->pe);
+    float near = sc->reach + 0.2f * fmaxf(sc->lu, sc->lw) + 0.5f * t->R;
+    sc->ri = kly_alloc(sizeof(int32_t) * b->nv);
+    memset(sc->ri, 0xff, sizeof(int32_t) * b->nv);
+    for (uint32_t k = 0; k < t->n; ++k) sc->ri[bk->bend_v[t->i0 + k]] = (int32_t)k;
+    sc->pos = kly_alloc(sizeof(KlyVec3) * b->nv);
+    sc->tri = kly_alloc(sizeof(uint32_t) * 6 * (b->nf ? b->nf : 1));
+    sc->cls = kly_alloc(2 * (b->nf ? b->nf : 1));
+    sc->vl = kly_alloc(sizeof(uint32_t) * (b->nv ? b->nv : 1));
+    uint8_t *seen = kly_calloc(b->nv ? b->nv : 1, 1);
+    for (uint32_t f = 0; f < b->nf; ++f) {
+        const uint32_t *q = &b->quads[4 * f];
+        bool skip = false, close = false;
+        uint8_t cl = 0;
+        for (int k = 0; k < 4; ++k) {
+            uint32_t v = q[k];
+            if (b->vfixed[v]) skip = true;
+            if (kly_v3_dist(bk->pw[v], t->pj) < near) close = true;
+            int best = 0;
+            for (int m = 1; m < 4; ++m)
+                if (b->sw[v][m] > b->sw[v][best]) best = m;
+            int32_t j = b->sj[v][best];
+            if (j >= 0 && J_IS_TWIST(j)) j = char_joint_parent[j];
+            if (j == t->bd.a) cl |= 1;
+            if (j == t->bd.j) cl |= 2;
+        }
+        if (skip || !close || !cl) continue;
+        for (int s = 0; s < 2; ++s) {
+            uint32_t *o = &sc->tri[3 * sc->nt];
+            o[0] = q[0], o[1] = q[1 + s], o[2] = q[2 + s];
+            sc->cls[sc->nt++] = cl;
+        }
+        for (int k = 0; k < 4; ++k)
+            if (!seen[q[k]]) seen[q[k]] = 1, sc->vl[sc->nvl++] = q[k];
+    }
+    kly_free(seen);
+}
+
+static void tube_sec_free(TubeSec *sc) {
+    kly_free(sc->tri);
+    kly_free(sc->cls);
+    kly_free(sc->vl);
+    kly_free(sc->ri);
+    kly_free(sc->pos);
+}
+
+/* The section by the plane through c across a (unit), of the triangles of
+ * class mask, within reach of c. */
+static float tube_area(const TubeSec *sc, KlyVec3 c, KlyVec3 a, uint8_t mask) {
+    double area = 0;
+    for (uint32_t t = 0; t < sc->nt; ++t) {
+        if (!(sc->cls[t] & mask)) continue;
+        KlyVec3 p[3], x[2];
+        float d[3];
+        for (int k = 0; k < 3; ++k) p[k] = sc->pos[sc->tri[3 * t + k]], d[k] = kly_v3_dot(kly_v3_sub(p[k], c), a);
+        int n = 0;
+        for (int k = 0; k < 3 && n < 2; ++k) {
+            float d0 = d[k], d1 = d[(k + 1) % 3];
+            if ((d0 < 0) == (d1 < 0)) continue;
+            x[n++] = kly_v3_lerp(p[k], p[(k + 1) % 3], d0 / (d0 - d1));
+        }
+        if (n < 2 || kly_v3_dist(x[0], c) > sc->reach || kly_v3_dist(x[1], c) > sc->reach) continue;
+        KlyVec3 nf = kly_v3_cross(kly_v3_sub(p[1], p[0]), kly_v3_sub(p[2], p[0])), seg = kly_v3_sub(x[1], x[0]);
+        if (kly_v3_dot(seg, kly_v3_cross(a, nf)) < 0) seg = kly_v3_neg(seg), x[0] = x[1];
+        area += 0.5 * (double)kly_v3_dot(a, kly_v3_cross(kly_v3_sub(x[0], c), seg));
+    }
+    return (float)fabs(area);
+}
+
+/* The sections across ax (unit) at s = step * b from c (b < nb), of the
+ * triangles of class mask, within reach of each one's centre: one pass,
+ * each triangle at the planes between its vertices. */
+static void tube_area_bins(const TubeSec *sc, KlyVec3 c, KlyVec3 ax, uint8_t mask, float step, int nb, float *out) {
+    double area[32] = { 0 };
+    for (uint32_t t = 0; t < sc->nt; ++t) {
+        if (!(sc->cls[t] & mask)) continue;
+        KlyVec3 p[3];
+        float e[3], lo = 1e30f, hi = -1e30f;
+        for (int k = 0; k < 3; ++k) {
+            p[k] = sc->pos[sc->tri[3 * t + k]], e[k] = kly_v3_dot(kly_v3_sub(p[k], c), ax);
+            lo = fminf(lo, e[k]), hi = fmaxf(hi, e[k]);
+        }
+        int b0 = (int)ceilf(lo / step), b1 = (int)floorf(hi / step);
+        if (b0 < 0) b0 = 0;
+        if (b1 > nb - 1) b1 = nb - 1;
+        KlyVec3 nf = kly_v3_cross(kly_v3_sub(p[1], p[0]), kly_v3_sub(p[2], p[0]));
+        for (int b = b0; b <= b1; ++b) {
+            float sb = step * (float)b, d[3] = { e[0] - sb, e[1] - sb, e[2] - sb };
+            KlyVec3 cb = kly_v3_add(c, kly_v3_scale(ax, sb)), x[2];
+            int n = 0;
+            for (int k = 0; k < 3 && n < 2; ++k) {
+                float d0 = d[k], d1 = d[(k + 1) % 3];
+                if ((d0 < 0) == (d1 < 0)) continue;
+                x[n++] = kly_v3_lerp(p[k], p[(k + 1) % 3], d0 / (d0 - d1));
+            }
+            if (n < 2 || kly_v3_dist(x[0], cb) > sc->reach || kly_v3_dist(x[1], cb) > sc->reach) continue;
+            KlyVec3 seg = kly_v3_sub(x[1], x[0]);
+            if (kly_v3_dot(seg, kly_v3_cross(ax, nf)) < 0) seg = kly_v3_neg(seg), x[0] = x[1];
+            area[b] += 0.5 * (double)kly_v3_dot(ax, kly_v3_cross(kly_v3_sub(x[0], cb), seg));
+        }
+    }
+    for (int b = 0; b < nb; ++b) out[b] = (float)fabs(area[b]);
+}
+
+/* The sections bent to th with the correctives d1 and d2 (bind moves of
+ * the tube's skin, NULL none) at weights w1 and w2, of their rest's (the
+ * worst of the three's change returned). */
+static float tube_sections(const KlyCharBaker *bk, const Tube *t, TubeSec *sc, float th, const KlyVec3 *d1, float w1,
+                           const KlyVec3 *d2, float w2, float q[3]) {
+    const KlyVec3 pj = t->pj, h = t->h;
+    KlyQuat qb = cm_quat_axis_angle(h, th);
+    const float ch = cm_cos(0.5f * th), sh = cm_sin(0.5f * th);
+    for (uint32_t k = 0; k < sc->nvl; ++k) {
+        uint32_t v = sc->vl[k];
+        int32_t r = sc->ri[v];
+        if (r < 0) {
+            sc->pos[v] = bk->pw[v];
+            continue;
+        }
+        float W = bk->bend_w[t->i0 + (uint32_t)r];
+        KlyQuat qv = bend_turn(h, W, ch, sh);
+        KlyVec3 dd = kly_v3(0, 0, 0);
+        if (d1) dd = kly_v3_add(dd, kly_v3_scale(d1[r], w1));
+        if (d2) dd = kly_v3_add(dd, kly_v3_scale(d2[r], w2));
+        sc->pos[v] = kly_v3_add(bend_place(bk, v, bk->pw[v], pj, qb, qv, W), kly_quat_rotate(qv, dd));
+    }
+    KlyVec3 pe1 = kly_v3_add(pj, kly_quat_rotate(qb, kly_v3_sub(t->pe, pj)));
+    KlyVec3 u = kly_v3_norm(kly_v3_sub(pj, t->pa)), w = kly_v3_norm(kly_v3_sub(pe1, pj));
+    float a[3] = { tube_area(sc, pj, kly_v3_norm(kly_v3_add(u, w)), 3),
+                   tube_area(sc, kly_v3_sub(pj, kly_v3_scale(u, 0.2f * sc->lu)), u, 1),
+                   tube_area(sc, kly_v3_add(pj, kly_v3_scale(w, 0.2f * sc->lw)), w, 2) };
+    float worst = 0;
+    for (int k = 0; k < 3; ++k) {
+        q[k] = sc->rest[k] > 0 ? a[k] / sc->rest[k] : a[k];
+        worst = fmaxf(worst, fabsf(q[k] - 1.0f));
+    }
+    return worst;
+}
+
+/* Flesh pressed flat where the limb's halves meet spreads sideways: along
+ * each half (every quarter radius out to three from the joint) the bent
+ * section's area short of its rest's is made up by widening the flesh
+ * along the hinge (parallel to where they meet, so it stays apart), never
+ * narrowing it. d (the corrective's bind moves) gets the widening. */
+#define SPREAD_BINS 13
+static void tube_spread(const KlyCharBaker *bk, const Tube *t, TubeSec *sc, float th, float most, KlyVec3 *d,
+                        const float rest_bins[2][SPREAD_BINS]) {
+    if (most <= 1.0f) return;
+    float q[3];
+    tube_sections(bk, t, sc, th, d, 1.0f, NULL, 0, q); /* posed: sc->pos */
+    const KlyVec3 pj = t->pj, h = t->h;
+    KlyQuat qb = cm_quat_axis_angle(h, th);
+    KlyVec3 pe1 = kly_v3_add(pj, kly_quat_rotate(qb, kly_v3_sub(t->pe, pj)));
+    KlyVec3 ax[2] = { kly_v3_norm(kly_v3_sub(t->pa, pj)), kly_v3_norm(kly_v3_sub(pe1, pj)) };
+    float k[2][SPREAD_BINS], a[SPREAD_BINS];
+    for (int half = 0; half < 2; ++half) {
+        tube_area_bins(sc, pj, ax[half], (uint8_t)(1 << half), 0.25f * t->R, SPREAD_BINS, a);
+        for (int b = 0; b < SPREAD_BINS; ++b) {
+            float r = a[b] > 0 ? rest_bins[half][b] / a[b] : 1.0f;
+            /* fading out towards the last */
+            k[half][b] = 1.0f + (fminf(fmaxf(r, 1.0f), most) - 1.0f) * (1.0f - cm_smoothstep(0.6f, 1.0f, (float)b / (float)(SPREAD_BINS - 1)));
+        }
+    }
+    const float ch = cm_cos(0.5f * th), sh = cm_sin(0.5f * th);
+    for (uint32_t i = 0; i < t->n; ++i) {
+        uint32_t v = bk->bend_v[t->i0 + i];
+        float W = bk->bend_w[t->i0 + i];
+        if (sc->ri[v] < 0) continue;
+        KlyQuat qv = bend_turn(h, W, ch, sh);
+        KlyVec3 p = kly_v3_add(bend_place(bk, v, bk->pw[v], pj, qb, qv, W), kly_quat_rotate(qv, d[i]));
+        int half = W < 0.5f ? 0 : 1;
+        float sb = kly_v3_dot(kly_v3_sub(p, pj), ax[half]) / (0.25f * t->R);
+        if (sb >= (float)(SPREAD_BINS - 1)) continue;
+        float f = sb <= 0 ? k[half][0] : cm_lerp(k[half][(int)sb], k[half][(int)sb + 1], sb - (float)(int)sb);
+        if (f <= 1.0f) continue;
+        KlyVec3 dpos = kly_v3_scale(h, kly_v3_dot(kly_v3_sub(p, pj), h) * (f - 1.0f));
+        d[i] = kly_v3_add(d[i], kly_quat_rotate(kly_quat_conj(qv), dpos));
+    }
+}
+
+/* The rest's areas for tube_spread. */
+static void tube_spread_rest(const KlyCharBaker *bk, const Tube *t, TubeSec *sc, float rest_bins[2][SPREAD_BINS]) {
+    float q[3];
+    float keep[3] = { sc->rest[0], sc->rest[1], sc->rest[2] };
+    tube_sections(bk, t, sc, 0.0f, NULL, 0, NULL, 0, q);
+    KlyVec3 ax[2] = { kly_v3_norm(kly_v3_sub(t->pa, t->pj)), t->dl };
+    for (int half = 0; half < 2; ++half) tube_area_bins(sc, t->pj, ax[half], (uint8_t)(1 << half), 0.25f * t->R, SPREAD_BINS, rest_bins[half]);
+    memcpy(sc->rest, keep, sizeof keep);
+}
+
 /* Pose correctives of the joints' bends (kly_char_joint_bend_name: the
  * elbow, knee, shoulder and hip of each side, each direction sampled at a
  * few bends; the secondary motion weights each by where the pose's bend
@@ -1840,111 +2163,100 @@ static void clavicle_morph(KlyCharBaker *bk, MorphScratch *ms, uint32_t c) {
  * everything under it) is turned about the joint's hinge, and the skin
  * skinned as the GPU does (centre-of-rotation skinning, bend_place: a
  * vertex with share W of the turning bones turns by the angle their blend
- * gives, about its centre). The bent skin is then moved back to the distance from the
- * limb's axis it had at rest (the bent axis: the bones joined by an arc
- * round the joint, as a smoothly bent tube; inside the bend the skin
- * stops short of the arc's centre, a crease; the outside stays round),
- * within the corrective's region around the joint, and that move, turned
- * back into the bind pose, is the morph: so bends keep the limb's volume.
- * The hip's axis continues up from the joint (the torso's side bends as
- * the tube's other half: the groin's crease, the buttock round), the
- * torso far from it left alone, the other leg too. Bound parts (garments)
- * follow their skin. Deterministic: fixed order, the module's own
- * trigonometry. */
+ * gives, about its centre). The bent skin is then moved back to the
+ * distance from the limb's axis it had at rest (the bent axis: the bones
+ * joined by an arc round the joint, as a smoothly bent tube; inside the
+ * bend the skin stops short of the arc's centre, a crease; the outside
+ * stays round), within the corrective's region around the joint, and that
+ * move, turned back into the bind pose, is the morph: so bends keep the
+ * limb's volume. The elbow's and the knee's correctives are each fitted
+ * to their sample on this body (tube_fit: the arc's length, the crease's
+ * depth and the push's strength chosen among a few for the sections at
+ * the sample, and halfway from the sample before, blended with its
+ * corrective as the drivers blend them), and their limb's halves stop
+ * where they meet. The hip's axis continues up from the joint (the
+ * torso's side bends as the tube's other half: the groin's crease, the
+ * buttock round), the torso far from it left alone, the other leg too.
+ * Bound parts (garments) follow their skin. Deterministic: fixed order,
+ * the module's own trigonometry. */
 static void joint_bend_morphs(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *part_first) {
     float S = bk->scale;
+    /* the limb's last sample's corrective (the one before in its direction) */
+    KlyVec3 *prev = NULL;
+    int32_t prev_c = -1;
     for (uint32_t c = 0; c < CHAR_BEND_COUNT; ++c) {
-        CharBend bd;
-        char_bend(c, &bd);
-        if (bd.kind != CB_TUBE) {
-            kly_vec_clear(&ms->sup);
-            if (bd.kind == CB_AXILLA) axilla_morph(bk, ms, c);
+        Tube t;
+        tube_init(bk, c, &t);
+        kly_vec_clear(&ms->sup);
+        if (t.bd.kind != CB_TUBE) {
+            if (t.bd.kind == CB_AXILLA) axilla_morph(bk, ms, c);
             else clavicle_morph(bk, ms, c);
             bend_emit(bk, ms, part_first, c);
             continue;
         }
-        KlyVec3 pj = bk->jw[bd.j], pe = bk->jw[bd.e];
-        KlyVec3 pa = bd.a >= 0 ? bk->jw[bd.a] : bd.torso ? kly_v3_add(pj, kly_v3(0, kly_v3_dist(pj, pe), 0)) : pj;
-        KlyVec3 h = char_bend_hinge(&bd, pj, pe), dl = kly_v3_norm(kly_v3_sub(pe, pj));
-        float R = bd.radius * S, th = bd.angle;
-        KlyQuat qb = cm_quat_axis_angle(h, th);
-        KlyVec3 pe1 = kly_v3_add(pj, kly_quat_rotate(qb, kly_v3_sub(pe, pj)));
-        /* the bent limb's axis: the bone above, an arc of radius rho round
-         * the joint (a smoothly bent tube keeps its sections), the bent bone */
-        KlyVec3 u = kly_v3_norm(kly_v3_sub(pj, pa)), w = kly_v3_norm(kly_v3_sub(pe1, pj));
-        float rho = 1.15f * R, td = 0;
-        KlyVec3 t1 = pj, t2 = pj, cc = pj, pn = h;
-        bool arc = bd.a >= 0 || bd.torso;
-        if (arc) {
-            KlyVec3 x = kly_v3_cross(u, w);
-            td = rho * kly_v3_len(x) / (1.0f + kly_v3_dot(u, w)); /* rho tan(half the turn) */
-            td = fminf(td, 0.5f * fminf(kly_v3_dist(pa, pj), kly_v3_dist(pj, pe1)));
-            /* a limb's joint (the elbow, the knee): the arc no longer than
-             * 1.2 radii either side, so a deep bend creases at the joint
-             * instead of rounding the limb off a fifth of the way along
-             * its bones (the MakeHuman arms' and legs' skin weights reach
-             * that far) */
-            if (bd.a >= 0) td = fminf(td, 1.2f * R);
-            rho = td * (1.0f + kly_v3_dot(u, w)) / fmaxf(kly_v3_len(x), 1e-6f);
-            pn = kly_v3_norm(x);
-            t1 = kly_v3_sub(pj, kly_v3_scale(u, td)), t2 = kly_v3_add(pj, kly_v3_scale(w, td));
-            cc = kly_v3_add(t1, kly_v3_scale(kly_v3_norm(kly_v3_sub(w, kly_v3_scale(u, kly_v3_dot(u, w)))), rho));
-        }
-        /* the hip: the other leg is not this joint's */
-        int8_t other = bd.torso ? (pj.x >= 0 ? -1 : 1) : 0;
-        kly_vec_clear(&ms->sup);
-        const float ch = cm_cos(0.5f * th), sh = cm_sin(0.5f * th);
-        for (uint32_t i = bk->bend_start[c]; i < bk->bend_start[c + 1]; ++i) {
-            uint32_t v = bk->bend_v[i];
-            if (other && bk->leg_side[v] == other) continue;
-            KlyVec3 p = bk->pw[v];
-            float f = 1.0f - cm_smoothstep(1.0f * R, 2.2f * R, kly_v3_dist(p, pj));
-            /* the shoulder: the limb's side of the joint only */
-            float limb_side = cm_smoothstep(-0.6f * R, 0.0f, kly_v3_dot(kly_v3_sub(p, pj), dl));
-            if (bd.a < 0 && !bd.torso) f *= limb_side;
-            /* the shoulder: the torso round the joint keeps its own shape
-             * (pushed out from the arm's axis it would swell the armpit
-             * and the chest): the push takes the arm's share of the skin */
-            if (bd.keep_torso) f *= cm_smoothstep(0.15f, 0.75f, bk->bend_w[i]);
-            if (f <= 0) continue;
-            /* the blended turn of the bent skin about the hinge */
-            KlyQuat qv = bend_turn(h, bk->bend_w[i], ch, sh);
-            KlyVec3 pp = bend_place(bk, v, p, pj, qb, qv, bk->bend_w[i]);
-            /* rest distance from the limb's axis, the bent skin's from the bent axis */
-            float r0 = kly_v3_dist(p, seg_closest(p, pj, pe));
-            if (arc) r0 = fminf(r0, kly_v3_dist(p, seg_closest(p, pa, pj)));
-            /* the hip: the torso's side only near the joint's axis (the
-             * buttock, the groin, the flank over the joint) */
-            if (bd.torso) f *= cm_lerp(1.0f - cm_smoothstep(1.4f * R, 2.2f * R, r0), 1.0f, limb_side);
-            if (f <= 0) continue;
-            KlyVec3 cp = seg_closest(pp, arc ? t2 : pj, pe1);
-            bool on_arc = false;
-            if (arc) {
-                KlyVec3 c1 = seg_closest(pp, pa, t1);
-                if (kly_v3_dist(pp, c1) < kly_v3_dist(pp, cp)) cp = c1;
-                KlyVec3 q = kly_v3_sub(pp, cc);
-                q = kly_v3_sub(q, kly_v3_scale(pn, kly_v3_dot(pn, q)));
-                float ql = kly_v3_len(q);
-                KlyVec3 e1 = kly_v3_sub(t1, cc), e2 = kly_v3_sub(t2, cc);
-                if (ql > 1e-6f * bk->scale && kly_v3_dot(kly_v3_cross(e1, q), pn) >= 0 && kly_v3_dot(kly_v3_cross(q, e2), pn) >= 0) {
-                    KlyVec3 ca = kly_v3_add(cc, kly_v3_scale(q, rho / ql));
-                    if (kly_v3_dist(pp, ca) <= kly_v3_dist(pp, cp)) cp = ca, on_arc = true;
-                }
+        KlyVec3 *d = kly_alloc(sizeof(KlyVec3) * (t.n ? t.n : 1));
+        TubeShape best = { t.bd.a >= 0 ? 1.2f : 1e6f, 0.9f, 1.0f, t.bd.a >= 0 ? 1.6f : 1.0f };
+        if (t.bd.a >= 0) {
+            /* the sample before in the same direction (its skin the same) */
+            CharBend pb;
+            bool chained = false;
+            if (prev_c >= 0) {
+                char_bend((uint32_t)prev_c, &pb);
+                chained = pb.kind == CB_TUBE && pb.j == t.bd.j && pb.e == t.bd.e && pb.toward.x == t.bd.toward.x &&
+                          pb.toward.y == t.bd.toward.y && pb.toward.z == t.bd.toward.z && pb.angle < t.bd.angle &&
+                          bk->bend_start[prev_c + 1] - bk->bend_start[prev_c] == t.n;
             }
-            float dist = kly_v3_dist(pp, cp);
-            if (dist < 1e-6f * bk->scale) continue;
-            /* inside the bend the skin stops short of the arc's centre (a crease) */
-            float rt = r0;
-            if (on_arc && kly_v3_dot(kly_v3_sub(pp, cp), kly_v3_sub(cc, cp)) > 0) rt = fminf(rt, 0.9f * rho);
-            KlyVec3 dpos = kly_v3_scale(kly_v3_sub(kly_v3_add(cp, kly_v3_scale(kly_v3_sub(pp, cp), rt / dist)), pp), f);
-            float dl2 = kly_v3_len(dpos);
-            if (dl2 > 0.7f * R) dpos = kly_v3_scale(dpos, 0.7f * R / dl2);
-            KlyVec3 d = kly_quat_rotate(kly_quat_conj(qv), dpos);
-            if (kly_v3_len2(d) < 1e-12f * S * S) continue;
-            bend_record(bk, ms, v, d);
-        }
+            float th0 = chained ? pb.angle : t.bd.lo, mid = 0.5f * (th0 + t.bd.angle);
+            float wp = chained ? char_bend_weight(&pb, mid) : 0.0f, wc = char_bend_weight(&t.bd, mid);
+            TubeSec sc;
+            tube_sec_init(bk, &t, &sc);
+            float q[3];
+            /* the rest's areas (q: the areas themselves while rest is 0) */
+            tube_sections(bk, &t, &sc, 0.0f, NULL, 0, NULL, 0, q);
+            sc.rest[0] = q[0], sc.rest[1] = q[1], sc.rest[2] = q[2];
+            float rest_bins[2][SPREAD_BINS];
+            tube_spread_rest(bk, &t, &sc, rest_bins);
+            /* each of the shape's choices in turn (the others as chosen so
+             * far), twice over: the sections at the sample, and halfway
+             * from the sample before with its corrective, as close to
+             * their rest's as they get (the section across the bend, the
+             * plane where the halves meet, may grow a quarter for the
+             * sides' tenth: the halves pressed together) */
+            static const float choice[4][5] = { { 1.0f, 1.3f, 1.6f, 2.0f, 2.5f }, { 0.8f, 1.2f, 1.6f, 2.4f, 1e6f },
+                                                { 0.9f, 0.6f, 0.3f, 0.3f, 0.3f }, { 1.0f, 0.7f, 0.4f, 0.4f, 0.4f } };
+            static const int nchoice[4] = { 5, 5, 3, 3 };
+            float best_e = 1e30f;
+            for (int pass = 0; pass < 2; ++pass)
+                for (int pr = 0; pr < 4; ++pr)
+                    for (int ci = 0; ci < nchoice[pr]; ++ci) {
+                        TubeShape ts = best;
+                        float *f = pr == 0 ? &ts.spread : pr == 1 ? &ts.td : pr == 2 ? &ts.crease : &ts.gain;
+                        *f = choice[pr][ci];
+                        tube_push(bk, &t, t.bd.angle, &ts, d);
+                        tube_spread(bk, &t, &sc, t.bd.angle, ts.spread, d, rest_bins);
+                        float q1[3], q2[3];
+                        tube_sections(bk, &t, &sc, t.bd.angle, d, 1.0f, NULL, 0, q1);
+                        tube_sections(bk, &t, &sc, mid, chained ? prev : NULL, wp, d, wc, q2);
+                        float e = 0;
+                        for (int k = 0; k < 2; ++k) {
+                            const float *qq = k ? q2 : q1;
+                            e = fmaxf(e, qq[0] > 1.0f ? 0.4f * (qq[0] - 1.0f) : 1.0f - qq[0]);
+                            e = fmaxf(e, fmaxf(fabsf(qq[1] - 1.0f), fabsf(qq[2] - 1.0f)));
+                        }
+                        if (e < best_e) best_e = e, best = ts;
+                    }
+            tube_push(bk, &t, t.bd.angle, &best, d);
+            tube_spread(bk, &t, &sc, t.bd.angle, best.spread, d, rest_bins);
+            tube_sec_free(&sc);
+        } else
+            tube_push(bk, &t, t.bd.angle, &best, d);
+        for (uint32_t k = 0; k < t.n; ++k)
+            if (kly_v3_len2(d[k]) >= 1e-12f * S * S) bend_record(bk, ms, bk->bend_v[t.i0 + k], d[k]);
+        kly_free(prev);
+        prev = d, prev_c = (int32_t)c;
         bend_emit(bk, ms, part_first, c);
     }
+    kly_free(prev);
 }
 
 /* A bend corrective's end: the bound parts on the skin it moved follow

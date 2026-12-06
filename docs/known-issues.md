@@ -18,14 +18,27 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   head; all of them move the skeleton, so they re-bake (as presentation,
   age and height do) rather than move live shape weights.
 - Deep bends (`joint_bend_morphs` in `char_bake.c`, `char_correct.c`): the
-  elbow's, knee's, hip's and the arm's raise correctives are made at 45,
-  90 and 135 degrees (the arm forward at 45 and 90, the arm back and the
-  thigh out at 45) and blended by hat weights, so sections are kept
-  within 12% of rest at those angles and 14% between them
-  (`character_bends_and_twists_keep_volume`). Past the last sample the
-  corrective holds, and the limb's arc is at most 1.2 radii either side
-  of the joint, so an elbow or knee bent further than 135 degrees thins
-  across the crease.
+  elbow's and knee's correctives are made at 45, 90, 112.5 and 135
+  degrees, each fitted to the body at bake time (arc length, crease
+  depth, strength and sideways spread chosen for the sections at the
+  sample and halfway from the one before); the hip's and the arm's raise
+  correctives at 45, 90 and 135 (the arm forward at 45 and 90, the arm
+  back and the thigh out at 45), not fitted. All are blended by hat
+  weights. Up to 112.5 degrees the elbow's and knee's sections stay
+  within 10% of rest either side of the joint and within 0.87 to 1.22
+  across it (the plane bisecting the bones) on the test's four bodies
+  (`character_bends_and_twists_keep_volume`). Past it the limb's halves
+  are in contact: the flesh stops where they meet and spreads sideways
+  (up to 2.5 times) instead of passing through, but not all the pressed
+  volume comes back. At 124 and 135 degrees the worst measured is the
+  calf under the thigh at 135 (0.84 of its rest section on the default
+  and the heavy body, 0.89 muscular), the forearm and upper arm of the
+  muscular body at 135 (0.80 / 0.89) and the default's (0.86 / 0.89),
+  and across the bend 0.80 to 1.43 (the most at 124, halfway between two
+  fitted samples); the test allows 0.75 either side and 0.75 to 1.5
+  across there. Real flesh compresses too; a contact solve moving the
+  volume along the limb would close the rest. Past the last sample the
+  corrective holds. The fit costs about a second of a debug build's bake.
 - The armpit (`axilla_morph` in `char_bake.c`, `CHAR_BEND_AXILLA`): the
   hollow under a raised arm is one corrective made with the arm raised to
   the side and driven by the arm's elevation, its folds rounded cords at

@@ -72,8 +72,12 @@ void char_bend(uint32_t i, CharBend *out) {
 #define BACK_ J_ARM_L, J_SHOULDER_L, -1, J_ARM_L, J_FOREARM_L, { 0, 0, -1 }, 0.060f, true, false, CB_TUBE   /* the arm back */
 #define OUT_ J_UPLEG_L, J_HIPS, -1, J_UPLEG_L, J_LEG_L, { 1, 0, 0 }, 0.090f, false, true, CB_TUBE            /* the thigh out to the side */
     const CharBend left[CHAR_BEND_SIDE] = {
-        { ELBOW_, 45 * D, 0, 90 * D, 0 }, { ELBOW_, 90 * D, 45 * D, 135 * D, 0 }, { ELBOW_, 135 * D, 90 * D, 135 * D, 0 },
-        { KNEE_, 45 * D, 0, 90 * D, 0 },  { KNEE_, 90 * D, 45 * D, 135 * D, 0 },  { KNEE_, 135 * D, 90 * D, 135 * D, 0 },
+        /* the elbow and the knee also at 112.5 degrees (deep bends: where
+         * the limb's halves start to meet, each fitted, char_bake.c) */
+        { ELBOW_, 45 * D, 0, 90 * D, 0 }, { ELBOW_, 90 * D, 45 * D, 112.5f * D, 0 }, { ELBOW_, 112.5f * D, 90 * D, 135 * D, 0 },
+        { ELBOW_, 135 * D, 112.5f * D, 135 * D, 0 },
+        { KNEE_, 45 * D, 0, 90 * D, 0 },  { KNEE_, 90 * D, 45 * D, 112.5f * D, 0 },  { KNEE_, 112.5f * D, 90 * D, 135 * D, 0 },
+        { KNEE_, 135 * D, 112.5f * D, 135 * D, 0 },
         { SIDE_, 45 * D, 0, 90 * D, 0 },  { SIDE_, 90 * D, 45 * D, 135 * D, 0 },  { SIDE_, 135 * D, 90 * D, 135 * D, 0 },
         { HIP_, 45 * D, 0, 90 * D, 0 },   { HIP_, 90 * D, 45 * D, 135 * D, 0 },   { HIP_, 135 * D, 90 * D, 135 * D, 0 },
         /* the forward raise fades as the arm goes on overhead (the side
