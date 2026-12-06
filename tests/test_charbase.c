@@ -1009,3 +1009,210 @@ KLY_TEST(charbase_mh_missing_package) {
     MhBuildDesc none = { NULL, NULL, NULL };
     KLY_EXPECT(!mh_build_run(&none, &b, err, sizeof err) && err[0]);
 }
+
+/* ---- centres of rotation (COR) and the UV charts ---- */
+
+static float seg_dist(KlyVec3 p, KlyVec3 a, KlyVec3 b) {
+    KlyVec3 ab = kly_v3_sub(b, a);
+    float t = kly_v3_dot(kly_v3_sub(p, a), ab) / fmaxf(kly_v3_len2(ab), 1e-12f);
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    return kly_v3_dist(p, kly_v3_add(a, kly_v3_scale(ab, t)));
+}
+
+KLY_TEST(charbase_mh_centers) {
+    NEED_MH(s);
+    const CharBase *b = s->build.base;
+    uint32_t nvh = b->nv + b->nh;
+    KLY_REQUIRE(b->c0);
+    uint32_t blended = 0;
+    for (uint32_t v = 0; v < nvh; ++v) {
+        KlyVec3 c = b->c0[v];
+        KLY_EXPECT(isfinite(c.x) && isfinite(c.y) && isfinite(c.z));
+        if (!(b->sw[v][1] > 0)) KLY_EXPECT(c.x == b->v0[v].x && c.y == b->v0[v].y && c.z == b->v0[v].z);
+        else blended++;
+    }
+    KLY_EXPECT(blended > b->nv / 4);
+    /* exactly mirrored, as the mesh is */
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        KlyVec3 c = b->c0[v], m = b->c0[b->mirror[v]];
+        KLY_EXPECT(m.x == -c.x && m.y == c.y && m.z == c.z);
+    }
+    /* a blended limb vertex turns about a centre near its bone's axis: on
+     * the arms and legs (every influence one of the limb's joints), the
+     * centre sits much nearer the bone chain than the vertex */
+    static const int arm[] = { J_ARM_L, J_FOREARM_L, J_ARM_TWIST_L, J_FOREARM_TWIST_L, J_ELBOW_TWIST_L };
+    static const int leg[] = { J_UPLEG_L, J_LEG_L, J_UPLEG_TWIST_L };
+    uint32_t checked = 0, near = 0;
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        if (!(b->sw[v][1] > 0)) continue;
+        for (int limb = 0; limb < 4; ++limb) {
+            bool is_arm = limb < 2, right = limb & 1;
+            const int *set = is_arm ? arm : leg;
+            int n = is_arm ? 5 : 3, off = right ? (is_arm ? J_SIDE_OFFSET : J_LEG_OFFSET) : 0;
+            bool all = true;
+            for (int k = 0; k < 4 && all; ++k) {
+                if (!(b->sw[v][k] > 0)) continue;
+                bool in = false;
+                for (int i = 0; i < n; ++i) {
+                    int jj = right ? char_joint_mirror(set[i]) : set[i];
+                    in = in || b->sj[v][k] == jj;
+                }
+                all = in;
+            }
+            if (!all) continue;
+            int a = is_arm ? J_ARM_L + off : J_UPLEG_L + off, m = a + 1, e = a + 2; /* the chain's three heads */
+            KlyVec3 pa = b->j0[a], pm = b->j0[m], pe = b->j0[e];
+            float dv = fminf(seg_dist(b->v0[v], pa, pm), seg_dist(b->v0[v], pm, pe));
+            float dc = fminf(seg_dist(b->c0[v], pa, pm), seg_dist(b->c0[v], pm, pe));
+            checked++;
+            near += dc < 0.5f * dv;
+        }
+    }
+    kly_log_info("COR: %u limb vertices, %u with the centre within half the vertex's distance to the bone", checked, near);
+    KLY_EXPECT(checked > 200);
+    KLY_EXPECT(near >= checked * 9 / 10);
+    /* the chunk's round trip */
+    CharBase *l = char_base2_load(s->core.data, s->core.len);
+    KLY_REQUIRE(l && l->c0);
+    KLY_EXPECT(memcmp(l->c0, b->c0, sizeof(KlyVec3) * nvh) == 0);
+    kly_char_base_free((KlyCharBase *)l);
+}
+
+/* A bake's centres follow its joints: a limb shifted with its joints (a
+ * rigid move) keeps every centre where the shifted rest centre is, scaled
+ * with the stature; vertices on one joint and those after the body's turn
+ * about their own position. */
+KLY_TEST(charbase_mh_bake_centers_rigid_limb) {
+    NEED_MH(s);
+    const CharBase *b = s->build.base;
+    KLY_REQUIRE(b->c0);
+    /* the left forearm and hand, and everything below them, shifted */
+    bool moved[J_COUNT] = { false };
+    for (int j = J_FOREARM_L; j <= J_PINKY3_L; ++j) moved[j] = true;
+    moved[J_FOREARM_TWIST_L] = moved[J_ELBOW_TWIST_L] = true;
+    KlyVec3 d = kly_v3(0.031f, -0.017f, 0.0125f);
+    KlyVec3 ju[J_COUNT];
+    for (int j = 0; j < J_COUNT; ++j) ju[j] = moved[j] ? kly_v3_add(b->j0[j], d) : b->j0[j];
+    float S = 1.25f;
+    uint32_t extra = 7, n = b->nr + extra;
+    KlyVec3 *pos = kly_alloc(sizeof(KlyVec3) * n), *out = kly_alloc(sizeof(KlyVec3) * n);
+    for (uint32_t r = 0; r < b->nr; ++r) {
+        uint32_t v = b->r_geo[r];
+        bool in = true;
+        for (int k = 0; k < 4; ++k)
+            if (b->sw[v][k] > 0 && !moved[b->sj[v][k]]) in = false;
+        pos[r] = kly_v3_scale(in ? kly_v3_add(b->v0[v], d) : b->v0[v], S);
+    }
+    for (uint32_t i = 0; i < extra; ++i) pos[b->nr + i] = kly_v3((float)i, 1.0f, -2.0f);
+    KLY_REQUIRE(char_bake_centers(b, ju, S, pos, n, out));
+    uint32_t inside = 0;
+    for (uint32_t r = 0; r < b->nr; ++r) {
+        uint32_t v = b->r_geo[r];
+        bool in = true, none = true;
+        for (int k = 0; k < 4; ++k)
+            if (b->sw[v][k] > 0) {
+                if (!moved[b->sj[v][k]]) in = false;
+                else none = false;
+            }
+        if (!(b->sw[v][1] > 0)) {
+            KLY_EXPECT(memcmp(&out[r], &pos[r], sizeof(KlyVec3)) == 0);
+            continue;
+        }
+        KlyVec3 want = kly_v3_scale(in ? kly_v3_add(b->c0[v], d) : b->c0[v], S);
+        if (in || none) {
+            KLY_EXPECT(kly_v3_near(out[r], want, 2e-6f));
+            /* the vertex keeps its offset from its centre (scaled) */
+            KLY_EXPECT(kly_v3_near(kly_v3_sub(pos[r], out[r]), kly_v3_scale(kly_v3_sub(b->v0[v], b->c0[v]), S), 4e-6f));
+            inside += in;
+        }
+    }
+    KLY_EXPECT(inside > 100);
+    for (uint32_t i = 0; i < extra; ++i) KLY_EXPECT(memcmp(&out[b->nr + i], &pos[b->nr + i], sizeof(KlyVec3)) == 0);
+    /* a base without centres has none */
+    CharBase plain = *b;
+    plain.c0 = NULL;
+    KLY_EXPECT(!char_bake_centers(&plain, ju, S, pos, n, out));
+    kly_free(pos);
+    kly_free(out);
+}
+
+static bool rect_empty(ChartRect r) { return !(r.u1 > r.u0 && r.v1 > r.v0); }
+
+KLY_TEST(charbase_mh_uv_charts) {
+    NEED_MH(s);
+    const CharBase *b = s->build.base;
+    KLY_REQUIRE(b->chart_count >= MH_CH_COUNT && b->chart_rect);
+    /* every UV in range, under the strip */
+    for (uint32_t r = 0; r < b->nr; ++r)
+        KLY_EXPECT(b->r_uv[r].x >= 0 && b->r_uv[r].x < MH_UV_LIMIT && b->r_uv[r].y >= 0 && b->r_uv[r].y < MH_UV_LIMIT);
+    /* the named charts are there, the caps strip right of the islands */
+    static const int need[] = { CH_TORSO, CH_HEAD, CH_INNER, CH_HAND_L_TOP, CH_HAND_R_TOP, CH_FOOT_L_TOP, CH_FOOT_R_TOP,
+                                MH_CH_SOCKET_L, MH_CH_SOCKET_R, CH_CAPS };
+    for (size_t i = 0; i < sizeof need / sizeof need[0]; ++i) KLY_EXPECT(!rect_empty(b->chart_rect[need[i]]));
+    ChartRect caps = b->chart_rect[CH_CAPS];
+    KLY_EXPECT(caps.u0 >= MH_UV_LIMIT && caps.u1 <= 1 && caps.v0 >= 0 && caps.v1 <= 1);
+    ChartRect cr = char_caps_rect(b);
+    KLY_EXPECT(memcmp(&cr, &caps, sizeof cr) == 0);
+    /* no two charts overlap (a gap between them) */
+    for (uint32_t a = 0; a < b->chart_count; ++a)
+        for (uint32_t c = a + 1; c < b->chart_count; ++c) {
+            ChartRect p = b->chart_rect[a], q = b->chart_rect[c];
+            if (rect_empty(p) || rect_empty(q)) continue;
+            bool apart = p.u1 + 0.004f <= q.u0 || q.u1 + 0.004f <= p.u0 || p.v1 + 0.004f <= q.v0 || q.v1 + 0.004f <= p.v0;
+            if (!apart) kly_test_fail(__FILE__, __LINE__, "charts %u and %u overlap", a, c);
+        }
+    /* each face inside its chart; the hands and feet on their side */
+    uint32_t *faces = kly_calloc(b->chart_count, sizeof(uint32_t));
+    for (uint32_t f = 0; f < b->nf; ++f) {
+        uint8_t ch = b->f_chart[f];
+        KLY_REQUIRE(ch < b->chart_count && ch != CH_CAPS);
+        faces[ch]++;
+        ChartRect rc = b->chart_rect[ch];
+        float sx = 0;
+        for (int k = 0; k < 4; ++k) {
+            KlyVec2 uv = b->r_uv[b->corner_r[4 * f + k]];
+            KLY_EXPECT(uv.x >= rc.u0 - 1e-6f && uv.x <= rc.u1 + 1e-6f && uv.y >= rc.v0 - 1e-6f && uv.y <= rc.v1 + 1e-6f);
+            sx += b->v0[b->quads[4 * f + k]].x;
+        }
+        if (ch == CH_HAND_L_TOP || ch == CH_FOOT_L_TOP || ch == MH_CH_SOCKET_L) KLY_EXPECT(sx > 0);
+        if (ch == CH_HAND_R_TOP || ch == CH_FOOT_R_TOP || ch == MH_CH_SOCKET_R) KLY_EXPECT(sx < 0);
+    }
+    for (size_t i = 0; i + 1 < sizeof need / sizeof need[0]; ++i) KLY_EXPECT(faces[need[i]] > 0);
+    KLY_EXPECT(faces[CH_TORSO] > faces[CH_HEAD] && faces[CH_HEAD] > faces[CH_HAND_L_TOP]);
+    /* mirrored islands stay mirrored: the right one's UVs the left one's
+     * reflected across its chart (u), at the same size */
+    uint32_t *rstart = kly_calloc(b->nv + 1, sizeof(uint32_t)), *rlist = kly_alloc(sizeof(uint32_t) * b->nr);
+    for (uint32_t r = 0; r < b->nr; ++r) rstart[b->r_geo[r] + 1]++;
+    for (uint32_t v = 0; v < b->nv; ++v) rstart[v + 1] += rstart[v];
+    uint32_t *fill = kly_calloc(b->nv, sizeof(uint32_t));
+    for (uint32_t r = 0; r < b->nr; ++r) rlist[rstart[b->r_geo[r]] + fill[b->r_geo[r]]++] = r;
+    uint8_t *rchart = kly_alloc(b->nr);
+    for (uint32_t f = 0; f < b->nf; ++f)
+        for (int k = 0; k < 4; ++k) rchart[b->corner_r[4 * f + k]] = b->f_chart[f];
+    static const int pairs[][2] = { { CH_HAND_L_TOP, CH_HAND_R_TOP }, { CH_FOOT_L_TOP, CH_FOOT_R_TOP }, { MH_CH_SOCKET_L, MH_CH_SOCKET_R } };
+    for (size_t pi = 0; pi < 3; ++pi) {
+        ChartRect L = b->chart_rect[pairs[pi][0]], R = b->chart_rect[pairs[pi][1]];
+        KLY_EXPECT(fabsf((L.u1 - L.u0) - (R.u1 - R.u0)) < 1e-5f && fabsf((L.v1 - L.v0) - (R.v1 - R.v0)) < 1e-5f);
+        uint32_t seen = 0, bad = 0;
+        for (uint32_t r = 0; r < b->nr; ++r) {
+            if (rchart[r] != pairs[pi][0]) continue;
+            uint32_t m = b->mirror[b->r_geo[r]];
+            KlyVec2 uv = b->r_uv[r];
+            bool found = false;
+            for (uint32_t i = rstart[m]; i < rstart[m + 1] && !found; ++i) {
+                uint32_t q = rlist[i];
+                if (rchart[q] != pairs[pi][1]) continue;
+                KlyVec2 w = b->r_uv[q];
+                found = fabsf((w.x - R.u0) - (L.u1 - uv.x)) < 2e-5f && fabsf((w.y - R.v0) - (uv.y - L.v0)) < 2e-5f;
+            }
+            seen++;
+            bad += !found;
+        }
+        KLY_EXPECT(seen > 0 && bad == 0);
+    }
+    kly_free(rchart);
+    kly_free(fill);
+    kly_free(rlist);
+    kly_free(rstart);
+    kly_free(faces);
+}

@@ -92,6 +92,11 @@ typedef struct SkinCtx {
     float scar_w[8];
     int nscars;
     PaintCoarse coarse; /* the dabs and the broad variation */
+    /* how a hand texel is told the back from the palm: 0 by its chart
+     * (KCB1's atlas: separate back and palm charts), 1 by the faces'
+     * FL_PALM tags, 2 by the side of the hand's plane (a KCB2 base without
+     * palm tags: MakeHuman's hand is one chart) */
+    int top_mode;
 } SkinCtx;
 
 static void skin_coarse(const void *ctxp, KlyVec3 p, float *out) {
@@ -137,6 +142,40 @@ static float line_soft(float d, float w, float tx) {
     return cm_exp(-(d / we) * (d / we)) * (w / we);
 }
 
+/* How much a hand texel is on the palm (0 the back, 1 the palm): by the
+ * side of the hand's mid-plane it is on, softly (the split between them
+ * zigzags round the thumb's root), a finger by its own bones. */
+static float hand_palm(const CharRest *bd, const CharTexel *t, KlyVec3 p, bool finger) {
+    int so = p.x >= 0 ? 0 : J_SIDE_OFFSET;
+    KlyVec3 wr = bd->joint[J_HAND_L + so], hax = kly_v3_norm(kly_v3_sub(wr, bd->joint[J_FOREARM_L + so]));
+    KlyVec3 hw = kly_v3_norm(kly_v3_sub(kly_v3(0, 0, 1), kly_v3_scale(hax, hax.z)));
+    KlyVec3 hpn = kly_v3_norm(kly_v3_cross(hw, hax));
+    if (kly_v3_dot(hpn, kly_v3(p.x >= 0 ? -1.0f : 1.0f, -1.0f, 0)) < 0) hpn = kly_v3_neg(hpn);
+    KlyVec3 at = wr;
+    float own = 1; /* how far the texel goes by its finger's bones rather than the hand's plane */
+    if (finger) { /* a finger: about its own bones (they curl towards the palm) */
+        int f = t->part - (p.x >= 0 ? G_THUMB_L : G_THUMB_R);
+        int j1 = (f == 0 ? J_THUMB1_L : J_INDEX1_L + 3 * (f - 1)) + so;
+        float best = 1e9f;
+        for (int k = 0; k < 3; ++k) {
+            KlyVec3 a = bd->joint[j1 + k], b2 = bd->tail[j1 + k], ab = kly_v3_sub(b2, a);
+            float u = cm_saturate(kly_v3_dot(kly_v3_sub(p, a), ab) / fmaxf(kly_v3_len2(ab), 1e-10f));
+            KlyVec3 q = kly_v3_add(a, kly_v3_scale(ab, u));
+            float d = kly_v3_dist(p, q);
+            if (d < best) best = d, at = q;
+        }
+        /* the thumb grows from the hand's whole outer side: its root
+         * is the hand's, palm and back by the hand's plane, going over
+         * to the thumb's own from its knuckle out */
+        if (f == 0) {
+            KlyVec3 t1 = bd->joint[j1], ta = kly_v3_sub(bd->joint[j1 + 1], t1);
+            own = cm_smoothstep(0.7f, 1.2f, kly_v3_dot(kly_v3_sub(p, t1), ta) / fmaxf(kly_v3_len2(ta), 1e-10f));
+        }
+    }
+    float side = cm_lerp(kly_v3_dot(kly_v3_sub(p, wr), hpn), kly_v3_dot(kly_v3_sub(p, at), hpn), own);
+    return cm_smoothstep(-0.003f, 0.004f, side);
+}
+
 static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out) {
     const SkinCtx *s = ctxp;
     const CharTexel *t = &s->g[(size_t)y * s->size + x];
@@ -164,7 +203,10 @@ static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out
     bool arm = t->part == G_ARM_L || t->part == G_ARM_R, leg = t->part == G_LEG_L || t->part == G_LEG_R;
     bool hand = (t->part >= G_HAND_L && t->part <= G_PINKY_L) || (t->part >= G_HAND_R && t->part <= G_PINKY_R);
     bool finger = hand && t->part != G_HAND_L && t->part != G_HAND_R;
-    bool top = t->chart == CH_HAND_L_TOP || t->chart == CH_HAND_R_TOP;
+    float palm = hand ? hand_palm(bd, t, p, finger) : 0.0f;
+    bool top = hand && (s->top_mode == 0   ? t->chart == CH_HAND_L_TOP || t->chart == CH_HAND_R_TOP
+                        : s->top_mode == 1 ? !(t->flags & FL_PALM)
+                                           : palm < 0.5f);
     bool foot = t->part == G_FOOT_L || t->part == G_FOOT_R;
     KlyVec3 m = bd->land[L_MOUTH];
     float ax = fabsf(p.x);
@@ -228,39 +270,10 @@ static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out
     }
     /* palms and soles are lighter at every tone; nails pinker */
     if (hand) {
-        /* palm or back by the side of the hand's mid-plane the texel is on, softly
-         * (the atlas's split between them zigzags round the thumb's root) */
-        KlyVec3 wr = bd->joint[J_HAND_L + so], hax = kly_v3_norm(kly_v3_sub(wr, bd->joint[J_FOREARM_L + so]));
-        KlyVec3 hw = kly_v3_norm(kly_v3_sub(kly_v3(0, 0, 1), kly_v3_scale(hax, hax.z)));
-        KlyVec3 hpn = kly_v3_norm(kly_v3_cross(hw, hax));
-        if (kly_v3_dot(hpn, kly_v3(p.x >= 0 ? -1.0f : 1.0f, -1.0f, 0)) < 0) hpn = kly_v3_neg(hpn);
-        KlyVec3 at = wr;
-        float own = 1; /* how far the texel goes by its finger's bones rather than the hand's plane */
-        if (finger) { /* a finger: about its own bones (they curl towards the palm) */
-            int f = t->part - (p.x >= 0 ? G_THUMB_L : G_THUMB_R);
-            int j1 = (f == 0 ? J_THUMB1_L : J_INDEX1_L + 3 * (f - 1)) + so;
-            float best = 1e9f;
-            for (int k = 0; k < 3; ++k) {
-                KlyVec3 a = bd->joint[j1 + k], b2 = bd->tail[j1 + k], ab = kly_v3_sub(b2, a);
-                float u = cm_saturate(kly_v3_dot(kly_v3_sub(p, a), ab) / fmaxf(kly_v3_len2(ab), 1e-10f));
-                KlyVec3 q = kly_v3_add(a, kly_v3_scale(ab, u));
-                float d = kly_v3_dist(p, q);
-                if (d < best) best = d, at = q;
-            }
-            /* the thumb grows from the hand's whole outer side: its root
-             * is the hand's, palm and back by the hand's plane, going over
-             * to the thumb's own from its knuckle out */
-            if (f == 0) {
-                KlyVec3 t1 = bd->joint[j1], ta = kly_v3_sub(bd->joint[j1 + 1], t1);
-                own = cm_smoothstep(0.7f, 1.2f, kly_v3_dot(kly_v3_sub(p, t1), ta) / fmaxf(kly_v3_len2(ta), 1e-10f));
-            }
-        }
-        float side = cm_lerp(kly_v3_dot(kly_v3_sub(p, wr), hpn), kly_v3_dot(kly_v3_sub(p, at), hpn), own);
-        float palm = cm_smoothstep(-0.003f, 0.004f, side);
         col = mixc(col, s->palm, 0.75f * palm);
         rough = cm_lerp(rough, 0.62f, palm);
     }
-    if (foot && p.y < 0.012f) col = mixc(col, s->palm, 0.7f), rough = 0.66f;
+    if (foot && (p.y < 0.012f || (t->flags & FL_SOLE))) col = mixc(col, s->palm, 0.7f), rough = 0.66f;
     if (finger && top) {
         for (int f = 0; f < 5; ++f) {
             int j = (f == 0 ? J_THUMB3_L : J_INDEX3_L + 3 * (f - 1)) + so;
@@ -660,6 +673,9 @@ void skin_texture(const CharBase *b, const CharTexel *g, uint32_t size, const Kl
     SkinCtx s;
     memset(&s, 0, sizeof s);
     s.b = b, s.bd = &b->rest0, s.c = c, s.g = g, s.size = size, s.nudity = nudity, s.chest = chest;
+    s.top_mode = b->chart_rect ? 2 : 0;
+    for (uint32_t f = 0; f < b->nf && s.top_mode; ++f)
+        if (b->ftag[f].flags & FL_PALM) s.top_mode = 1;
     s.seed = (uint32_t)(c->seed ^ (c->seed >> 32)) * 2654435761u + 17u;
     KlyVec3 lab = kly_char_skin_lab(c->skin.tone, (KlyCharUndertone)c->skin.undertone, c->skin.undertone_strength);
     float L = lab.x, deep = cm_saturate((70.0f - L) / 46.0f);

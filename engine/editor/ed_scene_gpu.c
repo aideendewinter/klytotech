@@ -973,8 +973,11 @@ static uint32_t add_skins_in(EdSceneGpu *s, SkinInstVec *list, const EdScene *sc
                                            .orm_texture = sk->mat_texture[m][2] };
                     mats[m] = kly_char_material_desc(&cm, bind, nbind);
                 }
+                /* a mesh with centres of rotation (characters) skins with them, as in the runtime */
                 k->inst = kly_skin_instance_create(s->skin, sk->mesh, mats, mc,
-                                                   sk->dual_quaternion ? KLY_SKINNING_DUAL_QUATERNION : KLY_SKINNING_LINEAR);
+                                                   kly_anim_mesh_centers(sk->mesh) ? KLY_SKINNING_CENTER_OF_ROTATION
+                                                   : sk->dual_quaternion          ? KLY_SKINNING_DUAL_QUATERNION
+                                                                                  : KLY_SKINNING_LINEAR);
                 k->mesh_gen = sk->mesh_gen;
             }
             k->used = true;

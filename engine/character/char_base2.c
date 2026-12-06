@@ -231,6 +231,11 @@ static bool write_core(const CharBase *b, KlyBinWriter *w) {
         for (int k = 0; k < 4; ++k) kly_bin_f32(w, b->sw[v][k]);
     }
     chunk_end(w, at);
+    if (b->c0) {
+        at = chunk_begin(w, C_COR);
+        for (uint32_t v = 0; v < nvh; ++v) put_v3(w, b->c0[v]);
+        chunk_end(w, at);
+    }
     return put_targets(w, b, 0, b->nt);
 }
 
@@ -508,6 +513,21 @@ static bool read_skin(CharBase *b, Span s) {
     return !r.failed;
 }
 
+/* COR: a finite centre per body and helper vertex; one on a single joint
+ * is its own position. */
+static bool read_cor(CharBase *b, Span s) {
+    uint32_t nvh = b->nv + b->nh;
+    if ((uint64_t)nvh * 12 != s.size) return false;
+    KlyBinReader r = kly_bin_reader(s.p, s.size);
+    b->c0 = kly_alloc(sizeof(KlyVec3) * nvh);
+    for (uint32_t v = 0; v < nvh; ++v) {
+        if (!get_v3(&r, &b->c0[v], 100.0f)) return false;
+        KlyVec3 c = b->c0[v], p = b->v0[v];
+        if (!(b->sw[v][1] > 0) && (c.x != p.x || c.y != p.y || c.z != p.z)) return false;
+    }
+    return !r.failed;
+}
+
 /* Derived data of a loaded KCB2 base. */
 static void finish(CharBase *b, const void *data, size_t size) {
     b->vf_start = kly_calloc(b->nv + 1, sizeof(uint32_t));
@@ -547,7 +567,8 @@ CharBase *char_base2_load(const void *data, size_t size) {
     ok = ok && !r.failed && read_chunks(&r, c) && c[C_TOPO].present && c[C_UV].present && c[C_SKEL].present &&
          c[C_SKIN].present && c[C_TGTS].present;
     ok = ok && read_topo(b, c[C_TOPO]) && read_uv(b, c[C_UV]) && read_skel(b, c[C_SKEL]) && read_skin(b, c[C_SKIN]);
-    /* COR, RING and FIELD: read from M2 on; skipped until then */
+    ok = ok && (!c[C_COR].present || read_cor(b, c[C_COR]));
+    /* RING and FIELD: read from M2 on; skipped until then */
     ok = ok && read_targets(b, c[C_TGTS], CORE_KINDS, 0, &added);
     if (!ok) {
         kly_log_warn("character base: invalid KCB2 core file");
