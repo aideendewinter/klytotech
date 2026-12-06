@@ -10,6 +10,7 @@
 #include "kly_test.h"
 #include "character/character_internal.h"
 #include "character/build/mh_build.h"
+#include "char_parts_stub.h"
 #include "fuzz_mutate.h"
 #include "kly/char_anim.h"
 #include "kly/fs.h"
@@ -2046,62 +2047,6 @@ static int cmp_u64_asc(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
-/* The closest point to p on triangle abc: b's and c's weights. */
-static KlyVec3 tri_closest(KlyVec3 p, KlyVec3 a, KlyVec3 b, KlyVec3 c, float *u, float *v) {
-    KlyVec3 ab = kly_v3_sub(b, a), ac = kly_v3_sub(c, a), ap = kly_v3_sub(p, a);
-    float d1 = kly_v3_dot(ab, ap), d2 = kly_v3_dot(ac, ap);
-    if (d1 <= 0 && d2 <= 0) return *u = 0, *v = 0, a;
-    KlyVec3 bp = kly_v3_sub(p, b);
-    float d3 = kly_v3_dot(ab, bp), d4 = kly_v3_dot(ac, bp);
-    if (d3 >= 0 && d4 <= d3) return *u = 1, *v = 0, b;
-    float vc = d1 * d4 - d3 * d2;
-    if (vc <= 0 && d1 >= 0 && d3 <= 0) {
-        float t = d1 / (d1 - d3);
-        return *u = t, *v = 0, kly_v3_add(a, kly_v3_scale(ab, t));
-    }
-    KlyVec3 cp = kly_v3_sub(p, c);
-    float d5 = kly_v3_dot(ab, cp), d6 = kly_v3_dot(ac, cp);
-    if (d6 >= 0 && d5 <= d6) return *u = 0, *v = 1, c;
-    float vb = d5 * d2 - d1 * d6;
-    if (vb <= 0 && d2 >= 0 && d6 <= 0) {
-        float t = d2 / (d2 - d6);
-        return *u = 0, *v = t, kly_v3_add(a, kly_v3_scale(ac, t));
-    }
-    float va = d3 * d6 - d5 * d4;
-    if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) {
-        float t = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        return *u = 1 - t, *v = t, kly_v3_add(b, kly_v3_scale(kly_v3_sub(c, b), t));
-    }
-    float den = 1.0f / (va + vb + vc);
-    *u = vb * den, *v = vc * den;
-    return kly_v3_add(a, kly_v3_add(kly_v3_scale(ab, *u), kly_v3_scale(ac, *v)));
-}
-
-/* p bound to the nearest body triangle of the template (as klyto-charbase
- * binds a part's vertices): BIND_TRIANGLE with its frame offset. */
-static CharBind bind_nearest(const CharBase *b, KlyVec3 p) {
-    float best = 1e30f;
-    CharBind bd = { .kind = BIND_TRIANGLE };
-    for (uint32_t f = 0; f < b->nf; ++f) {
-        const uint32_t *q = &b->quads[4 * f];
-        for (int t = 0; t < 2; ++t) {
-            uint32_t ia = q[0], ib = q[t + 1], ic = q[t + 2];
-            float u, v;
-            KlyVec3 c = tri_closest(p, b->v0[ia], b->v0[ib], b->v0[ic], &u, &v);
-            float d = kly_v3_dist(p, c);
-            if (d >= best) continue;
-            best = d;
-            KlyVec3 pa = b->v0[ia], pb = b->v0[ib], pc = b->v0[ic];
-            KlyVec3 n = kly_v3_norm(kly_v3_cross(kly_v3_sub(pb, pa), kly_v3_sub(pc, pa)));
-            KlyVec3 t1 = kly_v3_norm(kly_v3_sub(pb, pa)), t2 = kly_v3_cross(n, t1);
-            KlyVec3 dd = kly_v3_sub(p, c);
-            bd.a = ia, bd.b = ib, bd.c = ic, bd.u = u, bd.v = v;
-            bd.off = kly_v3(kly_v3_dot(dd, n), kly_v3_dot(dd, t1), kly_v3_dot(dd, t2));
-        }
-    }
-    return bd;
-}
-
 /* Edges used by exactly one triangle of the bake's submeshes, the body's
  * render vertices welded (UV seams aren't holes). */
 static uint32_t open_edges(const CharBase *b, const KlyCharBake *o) {
@@ -2180,10 +2125,10 @@ KLY_TEST_SLOW(charbase_mh_parts) {
         uint32_t v = ring->loop.data[i];
         ear.bind[i] = (CharBind){ .kind = BIND_VERTEX, .a = v };
         KlyVec3 m = kly_v3_add(kly_v3_lerp(core->v0[v], lc, 0.4f), kly_v3_scale(out, h * 0.5f));
-        ear.bind[n + i] = bind_nearest(core, m);
+        ear.bind[n + i] = test_part_bind_nearest(core, m);
         ear.skin[n + i] = (CharSkinW){ { J_HEAD, J_COUNT, 0, 0 }, { 0.5f, 0.5f, 0, 0 } };
     }
-    ear.bind[2 * n] = bind_nearest(core, tip);
+    ear.bind[2 * n] = test_part_bind_nearest(core, tip);
     ear.skin[2 * n] = (CharSkinW){ { J_COUNT, 0, 0, 0 }, { 1, 0, 0, 0 } };
     for (uint32_t i = 0; i < n; ++i) ear.skin[i] = (CharSkinW){ { J_HEAD, 0, 0, 0 }, { 1, 0, 0, 0 } };
     /* the band and the cap, wound as the far faces hold the loop's edges */
@@ -2199,7 +2144,7 @@ KLY_TEST_SLOW(charbase_mh_parts) {
     ear.bone = kly_calloc(1, sizeof(CharPartBone));
     snprintf(ear.bone[0].name, sizeof ear.bone[0].name, "TestEarTip");
     ear.bone[0].parent = J_HEAD;
-    ear.bone[0].head = bind_nearest(core, kly_v3_add(lc, kly_v3_scale(out, h * 0.4f)));
+    ear.bone[0].head = test_part_bind_nearest(core, kly_v3_add(lc, kly_v3_scale(out, h * 0.4f)));
     ear.bone[0].tail = ear.bind[2 * n];
     ear.bone[0].chain = CHAR_PART_NO_CHAIN;
     /* "point": the tip 8 mm along its triangle's normal, the ring 3 mm */
@@ -2233,7 +2178,7 @@ KLY_TEST_SLOW(charbase_mh_parts) {
     horn.uv = kly_calloc(4, sizeof(KlyVec2));
     horn.skin = kly_calloc(4, sizeof(CharSkinW));
     for (int i = 0; i < 4; ++i) {
-        horn.bind[i] = bind_nearest(core, hp[i]);
+        horn.bind[i] = test_part_bind_nearest(core, hp[i]);
         horn.skin[i] = (CharSkinW){ { (uint16_t)(i == 3 ? J_COUNT + 1 : J_HEAD), 0, 0, 0 }, { 1, 0, 0, 0 } };
     }
     static const uint32_t htri[12] = { 0, 1, 2, 1, 0, 3, 2, 1, 3, 0, 2, 3 };
@@ -2245,8 +2190,8 @@ KLY_TEST_SLOW(charbase_mh_parts) {
     KlyVec3 hm = kly_v3_add(hc, kly_v3(0, hh * 0.5f, 0));
     snprintf(horn.bone[0].name, sizeof horn.bone[0].name, "TestHorn1");
     horn.bone[0].parent = J_HEAD;
-    horn.bone[0].head = bind_nearest(core, hc);
-    horn.bone[0].tail = bind_nearest(core, hm);
+    horn.bone[0].head = test_part_bind_nearest(core, hc);
+    horn.bone[0].tail = test_part_bind_nearest(core, hm);
     snprintf(horn.bone[1].name, sizeof horn.bone[1].name, "TestHorn2");
     horn.bone[1].parent = J_COUNT;
     horn.bone[1].head = horn.bone[0].tail;
@@ -2428,6 +2373,24 @@ KLY_TEST_SLOW(charbase_mh_parts) {
     moved_bits = kly_char_secondary_step(sec, m1, nbb, kly_mat4_translate(kly_v3(0.05f, 0, 0)), 1.0f / 60.0f);
     KLY_EXPECT((moved_bits & KLY_CHAR_SECONDARY_HAIR) && memcmp(&m1[hb + 1], &rest[hb + 1], sizeof(KlyMat4)) != 0);
     kly_char_secondary_destroy(sec);
+    /* the bake as an animation mesh (every morph of the base and the parts
+     * within its limits), garments in creases moved by a weight edit
+     * written into it: each crease vertex one of the mesh's */
+    c.live_morphs = true;
+    c.shape.fat_thighs = 1.0f, c.shape.fat_hips = 1.0f;
+    kly_char_add_garment(&c, KLY_CHAR_GARMENT_PANTS, kly_v3(0.2f, 0.2f, 0.3f));
+    kly_char_baker_update(bk, &c, &opt);
+    c.shape.fat_thighs = 0.7f;
+    KLY_EXPECT_EQ_INT(kly_char_baker_update(bk, &c, &opt), KLY_CHAR_DIRTY_MORPH_WEIGHTS | KLY_CHAR_DIRTY_CREASES);
+    o = kly_char_baker_result(bk);
+    KlyAnimMesh *am = kly_char_bake_anim_mesh(o, "character", 1);
+    kly_log_info("parts: the animation mesh: %u morphs (at most %u), %u crease vertices", o->morph_count, KLY_ANIM_MAX_MORPHS, o->crease_count);
+    KLY_REQUIRE(am != NULL);
+    uint32_t bad_crease = 0;
+    for (uint32_t k = 0; k < o->crease_count; ++k) bad_crease += o->crease_indices[k] >= kly_anim_mesh_geometry(am).vertex_count;
+    KLY_EXPECT(o->crease_count > 0 && bad_crease == 0);
+    KLY_EXPECT(kly_char_bake_apply_creases(o, am));
+    kly_anim_mesh_destroy(am);
     kly_free(m1);
     kly_free(m2);
     kly_free(rest);
