@@ -146,8 +146,8 @@ typedef enum KlyCharParamFlags {
     X(fat_thighs, "Thighs", FAT, -1, 1, 0, KLY_CHAR_MO, "Slim", "Full")                                   \
     X(fat_arms, "Upper arms", FAT, -1, 1, 0, KLY_CHAR_MO, "Slim", "Full")                                 \
     X(fat_face, "Face fullness", FAT, -1, 1, 0, KLY_CHAR_MO, "Gaunt", "Full")                             \
-    X(face_width, "Face width", FACE, -1, 1, 0, KLY_CHAR_MO, "Narrow", "Wide")                            \
-    X(face_length, "Face length", FACE, -1, 1, 0, KLY_CHAR_MO, "Short", "Long")                           \
+    X(face_width, "Face width", FACE, -1, 1, 0, KLY_CHAR_SK, "Narrow", "Wide")                            \
+    X(face_length, "Face length", FACE, -1, 1, 0, KLY_CHAR_SK, "Short", "Long")                           \
     X(eye_size, "Eye size", EYES, -1, 1, 0, KLY_CHAR_SK, "Small", "Large")                                \
     X(eye_spacing, "Eye spacing", EYES, -1, 1, 0, KLY_CHAR_SK, "Close", "Wide")                           \
     X(eye_height, "Eye height", EYES, -1, 1, 0, KLY_CHAR_SK, "Low", "High")                               \
@@ -166,7 +166,7 @@ typedef enum KlyCharParamFlags {
     X(ear_size, "Ear size", EARS, -1, 1, 0, KLY_CHAR_MO, "Small", "Large")                                \
     X(ear_angle, "Ear angle", EARS, -1, 1, 0, KLY_CHAR_MO, "Flat", "Protruding")                          \
     X(ear_point, "Ear point", EARS, 0, 1, 0, KLY_CHAR_MO, "Round", "Pointed")                             \
-    X(jaw_width, "Jaw width", JAW, -1, 1, 0, KLY_CHAR_MO, "Narrow", "Wide")                               \
+    X(jaw_width, "Jaw width", JAW, -1, 1, 0, KLY_CHAR_SK, "Narrow", "Wide")                               \
     X(chin_length, "Chin length", JAW, -1, 1, 0, KLY_CHAR_MO, "Short", "Long")                            \
     X(chin_width, "Chin width", JAW, -1, 1, 0, KLY_CHAR_MO, "Pointed", "Square")                          \
     X(cheekbones, "Cheekbones", CHEEKS, -1, 1, 0, KLY_CHAR_MO, "Soft", "Prominent")                       \
