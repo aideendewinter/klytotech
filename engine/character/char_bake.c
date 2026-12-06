@@ -359,6 +359,9 @@ struct KlyCharBaker {
     char part_morph_names[CHAR_PART_MAX][KLY_CHAR_PART_PARAMS][KLY_CHAR_PART_ID_MAX + KLY_CHAR_PART_PARAM_NAME_MAX + 8];
     PartInst pinst[2 * CHAR_PART_MAX];
     uint32_t pinst_n;
+    /* the sides of each part a limb difference takes away (bit 1 << side):
+     * a replace part with a cut on its far side isn't drawn there */
+    uint8_t part_off[CHAR_PART_MAX];
     uint32_t part_joint0; /* the parts' first bone (after the hair rig's) */
     /* the parts' joint overrides: which standard joints moved, their tails */
     bool jovr_on[J_COUNT];
@@ -3836,7 +3839,7 @@ static void part_joint_overrides(KlyCharBaker *bk) {
         const PartCache *e = &bk->pcache.data[bk->part_of[s]];
         int sides = part_mirrored(e) ? 2 : 1;
         for (int side = 0; side < sides; ++side)
-            for (uint32_t i = 0; i < e->f->njovr; ++i) {
+            for (uint32_t i = 0; !(bk->part_off[s] >> side & 1) && i < e->f->njovr; ++i) {
                 const CharPartJovr *o = &e->f->jovr[i];
                 int32_t j = part_side_joint(o->joint, side);
                 CharBind h = part_side_bind(bk->b, &o->head, side), t = part_side_bind(bk->b, &o->tail, side);
@@ -3864,6 +3867,26 @@ static void part_override_centers(KlyCharBaker *bk, KlyVec3 *cor) {
     }
 }
 
+/* The sides of the replace parts a limb difference reaches (face_removed
+ * holds the cuts' faces): one that cuts any of a ring's far faces, or the
+ * ring itself, keeps the limb as the description chose it. */
+static void part_sides_cut(KlyCharBaker *bk) {
+    const CharBase *b = bk->b;
+    for (uint32_t s = 0; s < bk->part_n; ++s) {
+        const PartCache *e = &bk->pcache.data[bk->part_of[s]];
+        bk->part_off[s] = 0;
+        if (e->f->desc.kind != KLY_CHAR_PART_REPLACE) continue;
+        int sides = part_mirrored(e) ? 2 : 1;
+        for (int side = 0; side < sides; ++side)
+            for (uint32_t r = 0; r < e->f->desc.ring_count; ++r) {
+                const CharRing *rg = &b->rings[side ? char_ring_mirror(e->ring[r]) : e->ring[r]];
+                bool cut = false;
+                for (uint32_t k = 0; k < rg->far.len && !cut; ++k) cut = bk->face_removed[rg->far.data[k]] != 0;
+                if (cut) bk->part_off[s] |= (uint8_t)(1u << side);
+            }
+    }
+}
+
 /* Replace parts remove their rings' far faces. */
 static void part_faces_removed(KlyCharBaker *bk) {
     const CharBase *b = bk->b;
@@ -3872,7 +3895,7 @@ static void part_faces_removed(KlyCharBaker *bk) {
         if (e->f->desc.kind != KLY_CHAR_PART_REPLACE) continue;
         int sides = part_mirrored(e) ? 2 : 1;
         for (int side = 0; side < sides; ++side)
-            for (uint32_t r = 0; r < e->f->desc.ring_count; ++r) {
+            for (uint32_t r = 0; !(bk->part_off[s] >> side & 1) && r < e->f->desc.ring_count; ++r) {
                 int g = side ? char_ring_mirror(e->ring[r]) : e->ring[r];
                 const CharRing *rg = &b->rings[g];
                 for (uint32_t k = 0; k < rg->far.len; ++k) bk->face_removed[rg->far.data[k]] = 1;
@@ -3921,6 +3944,7 @@ static void part_instances(KlyCharBaker *bk) {
         const CharPartFile *f = e->f;
         int sides = part_mirrored(e) ? 2 : 1;
         for (int side = 0; side < sides; ++side) {
+            if (bk->part_off[s] >> side & 1) continue;
             PartInst *pi = &bk->pinst[bk->pinst_n++];
             pi->slot = s, pi->side = (uint8_t)side, pi->part = -1;
             pi->joint0 = bk->joint_count;
@@ -4799,6 +4823,16 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     for (uint32_t v = 0; v < b->nv + b->nh; ++v) bk->pw[v] = scaled_rest(bk, v, bk->pu[v]);
     for (int j = 0; j < J_COUNT; ++j) bk->jw[j] = kly_v3_scale(bk->ju[j], S);
     for (int l = 0; l < L_COUNT; ++l) bk->lw[l] = kly_v3_scale(bk->lu[l], S);
+    memset(bk->face_removed, 0, b->nf);
+    for (int l = 0; l < KLY_CHAR_LIMB_COUNT; ++l) {
+        int cut = c.limbs[l].cut;
+        if (cut == KLY_CHAR_LIMB_FULL) continue;
+        CutLoop cl = cut_loop(l, cut);
+        if (!b->loops[cl].len) continue; /* a base without its limb rings */
+        for (uint32_t f = 0; f < b->nf; ++f)
+            if (limb_face(&b->ftag[f], l, b->cut_band[cl])) bk->face_removed[f] = 1;
+    }
+    part_sides_cut(bk);
     part_joint_overrides(bk);
     body_normals(bk);
     CharPose ps = { b, bk->pw, bk->nw, bk->jw, bk->lw, bk->eu * S, S };
@@ -4816,16 +4850,8 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     }
     memcpy(bk->pw_mn, bk->pw, sizeof(KlyVec3) * nvh);
 
-    /* 4. limb differences */
-    memset(bk->face_removed, 0, b->nf);
-    for (int l = 0; l < KLY_CHAR_LIMB_COUNT; ++l) {
-        int cut = c.limbs[l].cut;
-        if (cut == KLY_CHAR_LIMB_FULL) continue;
-        CutLoop cl = cut_loop(l, cut);
-        if (!b->loops[cl].len) continue; /* a base without its limb rings */
-        for (uint32_t f = 0; f < b->nf; ++f)
-            if (limb_face(&b->ftag[f], l, b->cut_band[cl])) bk->face_removed[f] = 1;
-    }
+    /* 4. limb differences (their faces, with the parts' sides they take
+     * away, are found before the joint overrides above) */
     part_faces_removed(bk);
     /* the body drawn: less the faces under the wear (each item's HIDE
      * faces; the bound parts are still kept out of them) */
