@@ -337,6 +337,42 @@ static void blend_skin(const CharBase *b, const uint32_t *v, const float *w, int
     for (int k = 0; k < 4; ++k) out->w[k] = total > 0 ? out->w[k] / total : (k == 0 ? 1.0f : 0.0f);
 }
 
+/* BIND_MHCLO (MakeHuman's clothes binding, read from the .mhclo data):
+ * weights on three vertices plus an offset whose components scale with
+ * the distance along their axis between two reference vertices, over its
+ * value when the asset was fitted (x_scale, y_scale, z_scale). Fixed
+ * evaluation order, so the same positions give the same bits. */
+void attach_mhclo_verts(const CharBind *bd, const CharBindScale *sc, uint32_t out[9]) {
+    out[0] = bd->a, out[1] = bd->b, out[2] = bd->c;
+    for (int k = 0; k < 3; ++k) {
+        bool on = sc && sc->d0[k] > 0;
+        out[3 + 2 * k] = on ? sc->a[k] : bd->a;
+        out[4 + 2 * k] = on ? sc->b[k] : bd->a;
+    }
+}
+
+KlyVec3 attach_mhclo_eval_at(const CharBind *bd, const CharBindScale *sc, const KlyVec3 q[9]) {
+    float s[3];
+    for (int k = 0; k < 3; ++k) {
+        if (!sc || !(sc->d0[k] > 0)) {
+            s[k] = 1.0f;
+            continue;
+        }
+        float da = k == 0 ? q[3].x : k == 1 ? q[5].y : q[7].z, db = k == 0 ? q[4].x : k == 1 ? q[6].y : q[8].z;
+        s[k] = fabsf(da - db) / sc->d0[k];
+    }
+    KlyVec3 p = kly_v3_add(kly_v3_add(kly_v3_scale(q[0], bd->u), kly_v3_scale(q[1], bd->v)), kly_v3_scale(q[2], bd->w));
+    return kly_v3_add(p, kly_v3(bd->off.x * s[0], bd->off.y * s[1], bd->off.z * s[2]));
+}
+
+KlyVec3 attach_mhclo_eval(const CharBind *bd, const CharBindScale *sc, const KlyVec3 *p) {
+    uint32_t v[9];
+    KlyVec3 q[9];
+    attach_mhclo_verts(bd, sc, v);
+    for (int i = 0; i < 9; ++i) q[i] = p[v[i]];
+    return attach_mhclo_eval_at(bd, sc, q);
+}
+
 KlyVec3 attach_eval_point(const CharAttach *a, const CharPose *ps, uint32_t i) {
     const CharBind *bd = &a->bind.data[i];
     float S = ps->scale;

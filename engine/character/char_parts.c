@@ -183,12 +183,40 @@ static void blob(CharPart *p, KlyVec3 c, KlyVec3 ax, KlyVec3 ay, KlyVec3 az, Kly
 
 /* ---- eyes, teeth, tongue ---- */
 
+/* A KCB2 system mesh (CharBase.sys) placed rigidly on bone: its rest
+ * positions about o0, scaled by k per axis, turned into the frame ax, ay,
+ * az and moved to o. */
+static void sys_rigid(CharPart *p, const CharSysMesh *m, KlyVec3 o0, KlyVec3 o, KlyVec3 ax, KlyVec3 ay, KlyVec3 az, KlyVec3 k,
+                      int bone) {
+    uint32_t first = p->p.len;
+    for (uint32_t i = 0; i < m->nv; ++i) {
+        KlyVec3 l = kly_v3_sub(m->rest[i], o0);
+        KlyVec3 q = kly_v3_add(kly_v3_add(kly_v3_scale(ax, l.x * k.x), kly_v3_scale(ay, l.y * k.y)), kly_v3_scale(az, l.z * k.z));
+        part_vertex(p, kly_v3_add(o, q), m->uv[i], bone);
+    }
+    for (uint32_t t = 0; t < 3 * m->ntri; t += 3) part_tri(p, first + m->tri[t], first + m->tri[t + 1], first + m->tri[t + 2]);
+}
+
+static bool has_sys(const CharBase *b, int id) { return b && b->sys && b->sys[id].nv && b->sys[id].rest; }
+
 void parts_eyes(const CharPose *ps, float gaze, CharPartVec *out) {
     CharPart *p = new_part(out, MAT_EYES, PART_RIGID);
     /* the resting gaze: the eyeball turned down about its joint (the
      * texture's iris is on its +z pole), a calm lowered look */
     float ga = gaze * CHAR_GAZE_DOWN;
     KlyVec3 ay = kly_v3(0, cm_cos(ga), cm_sin(ga)), az = kly_v3(0, -cm_sin(ga), cm_cos(ga));
+    const CharBase *b = ps->base;
+    if (has_sys(b, SYS_EYE_L) && has_sys(b, SYS_EYE_R) && b->eye_r0 > 0) {
+        /* the MakeHuman eyes, about their joints (the helper eyeballs'
+         * centres), scaled with the eyeball's radius */
+        float k = ps->eye_radius / b->eye_r0;
+        for (int s = 0; s < 2; ++s) {
+            int j = s ? J_EYE_R : J_EYE_L;
+            sys_rigid(p, &b->sys[SYS_EYE_L + s], b->j0[j], ps->joint[j], kly_v3(1, 0, 0), ay, az, kly_v3(k, k, k), j);
+        }
+        part_normals(p);
+        return;
+    }
     for (int s = 0; s < 2; ++s) {
         int j = s ? J_EYE_R : J_EYE_L;
         float r = ps->eye_radius;
@@ -208,6 +236,22 @@ void parts_mouth(const CharPose *ps, CharPartVec *out) {
     float S = ps->scale;
     KlyVec3 m = ps->land[L_MOUTH];
     float hw = 0.5f * (ps->land[L_MOUTH_L].x - ps->land[L_MOUTH_R].x);
+    const CharBase *b = ps->base;
+    if (has_sys(b, SYS_TEETH_UPPER) && has_sys(b, SYS_TEETH_LOWER) && has_sys(b, SYS_TONGUE)) {
+        /* the MakeHuman teeth and tongue about the mouth, their arch as
+         * wide as the mouth (the upper teeth on the head, the lower and the
+         * tongue on the jaw) */
+        float hw0 = 0.5f * (b->l0[L_MOUTH_L].x - b->l0[L_MOUTH_R].x);
+        KlyVec3 k = kly_v3(hw0 > 0 ? hw / hw0 : S, S, S);
+        static const int ids[3] = { SYS_TEETH_UPPER, SYS_TEETH_LOWER, SYS_TONGUE };
+        for (int i = 0; i < 3; ++i) {
+            const CharSysMesh *sm = &b->sys[ids[i]];
+            CharPart *p = new_part(out, sm->material, sm->part_kind);
+            sys_rigid(p, sm, b->l0[L_MOUTH], m, kly_v3(1, 0, 0), kly_v3(0, 1, 0), kly_v3(0, 0, 1), k, sm->joint);
+            part_normals(p);
+        }
+        return;
+    }
     for (int lower = 0; lower < 2; ++lower) {
         CharPart *p = new_part(out, MAT_TEETH, lower ? PART_JAW : PART_RIGID);
         KlyVec3 pts[9];

@@ -38,6 +38,7 @@ Chunk tags are four bytes, padded with spaces: `TOPO`, `UV␣␣`, `SKEL`, `SKIN
 | `RING` | `u32 ring_count`; per ring a `u8` name length and the name, `u32 n` then `n` vertex indices (a closed loop, in order), and `u32 m` then `m` face indices (the far side). Names: `cut_*` (the 12 limb cuts), `neck`, `shoulder_l/r`, `wrist_l/r`, `waist`, `hip_l/r`, `knee_l/r`, `ankle_l/r`, `head_top`, `ear_l/r`, `sacrum`. |
 | `TGTS` | `u32 target_count`; per target the CharTarget record below. |
 | `FIELD` | Head-and-neck signed distance grid: `f32×3 origin, f32 cell, u32 nx, ny, nz`, then `nx·ny·nz` `i16` distances in units of `cell / 256`. |
+| `SYSM` | System meshes (optional, after `FIELD`): `u32 mesh_count`; per mesh `u8 id` (`SYS_*`, ascending), `u8 part kind` (`PART_*`), `u8 material` (`MAT_*`), `u8 0`, `u16 joint` (`J_*`); per axis `u32 a, b, f32 d0` (the offset scale); `u32 nv`, per vertex `u32 a, b, c, f32 wa, wb, wc, f32×3 offset` (BIND_MHCLO, base vertices) and `f32 u, v`; `u32 ntri` and `3·ntri` vertex indices. |
 
 **CharTarget record:**
 - `u8` name length and the name;
@@ -49,6 +50,24 @@ Chunk tags are four bytes, padded with spaces: `TOPO`, `UV␣␣`, `SKEL`, `SKIN
 - `i8 k`, the index runs, and the quantised deltas.
 
 **Target kinds:** `TK_MACRO` (universal macro corners), `TK_SHAPE` (pre-summed slider ends), `TK_EXPRESSION` (face units) and `TK_CORRECTIVE`.
+
+**Expressions:** the 52 face units of `art_makehuman_faceunits`, one `TK_EXPRESSION` target each, named as the engine's expressions (`jawOpen`, `eyeBlinkLeft` and so on).
+- Their deltas cover the helpers they move (eyelashes, eyeballs, lower teeth, tongue), so bindings to those helpers follow.
+- They have no joint, landmark or eyeball deltas.
+- `jawOpen`, `jawForward`, `jawLeft` and `jawRight` store the jaw's rigid motion in `jaw_rot` and `jaw_t`: a turn about the `J_JAW` hinge's +X axis, then a translation (metres), so a point `p` moves to `hinge + R(p - hinge) + jaw_t`.
+- The motion is a least-squares fit to the lower teeth's helper, which moves rigidly with the jaw. The chin's skin slides over the bone, and a fit to it would misplace the teeth by up to a centimetre.
+- The bake moves the lower teeth and the tongue with this motion.
+
+**System meshes:** `SYSM` holds MakeHuman's system assets (`art_makehuman_system`): the eyes (`eyes/high-poly`), the teeth (`teeth/teeth_base`), the tongue (`tongue/tongue01`) and the eyelashes (`eyelashes/eyelashes01`). Eyebrows stay painted on the skin.
+
+- **Bindings:** each vertex is a BIND_MHCLO binding read from the asset's `.mhclo`. Its position is `wa·a + wb·b + wc·c + offset`, and each offset component is scaled by the distance along its axis between that axis' two reference vertices, over `d0`. The loader evaluates the bindings on the default body for the rest positions, so they are exact at rest.
+- **Splitting:** the eyes split by the eyeball helper they bind to (`SYS_EYE_L`, `SYS_EYE_R`), and the teeth by their helper (`SYS_TEETH_UPPER`, `SYS_TEETH_LOWER`).
+- **Vertices:** an asset vertex with several texture vertices becomes several mesh vertices. Quads are split along the shorter diagonal.
+- **Eye texture coordinates:** the eyes use the engine's eye map, a disk about the front pole; the left eye takes `u` 0 to 0.5 and the right takes 0.5 to 1.
+- **How the bake places them:**
+  - The eyes are rigid on `J_EYE_L/R` about the eye joint (the helper eyeball's centre), scaled with the eyeball radius.
+  - The teeth and tongue are rigid about the mouth landmark, their arch as wide as the mouth. The upper teeth hang on `J_HEAD` (`PART_RIGID`); the lower teeth (`PART_JAW`) and the tongue (`PART_TONGUE`) hang on `J_JAW`.
+  - The eyelashes (`PART_BOUND`, MAT_HAIR_CARDS) are stored but not baked yet.
 
 ## Anatomy: `humanoid_anatomy.kcb2` ("KCA2")
 

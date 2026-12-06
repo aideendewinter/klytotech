@@ -19,10 +19,11 @@
 #define TAG(a, b, c, d) ((uint32_t)(a) | (uint32_t)(b) << 8 | (uint32_t)(c) << 16 | (uint32_t)(d) << 24)
 
 /* Chunks in file order. */
-enum { C_TOPO, C_UV, C_SKEL, C_SKIN, C_COR, C_RING, C_TGTS, C_FIELD, C_COUNT };
+enum { C_TOPO, C_UV, C_SKEL, C_SKIN, C_COR, C_RING, C_TGTS, C_FIELD, C_SYSM, C_COUNT };
 static const uint32_t g_tags[C_COUNT] = {
     TAG('T', 'O', 'P', 'O'), TAG('U', 'V', ' ', ' '), TAG('S', 'K', 'E', 'L'), TAG('S', 'K', 'I', 'N'),
     TAG('C', 'O', 'R', ' '), TAG('R', 'I', 'N', 'G'), TAG('T', 'G', 'T', 'S'), TAG('F', 'I', 'L', 'D'),
+    TAG('S', 'Y', 'S', 'M'),
 };
 
 #define MAX_VERTS 4000000u
@@ -182,6 +183,70 @@ static bool put_targets(KlyBinWriter *w, const CharBase *b, uint32_t first, uint
     return true;
 }
 
+/* ---- system meshes (SYSM) ---- */
+
+#define SYS_MAX_VERTS 200000u
+
+void char_sys_free(CharBase *b) {
+    if (!b->sys) return;
+    for (int i = 0; i < SYS_COUNT; ++i) {
+        CharSysMesh *m = &b->sys[i];
+        kly_free(m->bind);
+        kly_free(m->uv);
+        kly_free(m->tri);
+        kly_free(m->rest);
+    }
+    kly_free(b->sys);
+    b->sys = NULL;
+}
+
+void char_sys_rest(CharBase *b) {
+    for (int i = 0; b->sys && i < SYS_COUNT; ++i) {
+        CharSysMesh *m = &b->sys[i];
+        kly_free(m->rest);
+        m->rest = m->nv ? kly_alloc(sizeof(KlyVec3) * m->nv) : NULL;
+        for (uint32_t v = 0; v < m->nv; ++v) m->rest[v] = attach_mhclo_eval(&m->bind[v], &m->scale, b->v0);
+    }
+}
+
+static void put_sysm(KlyBinWriter *w, const CharBase *b) {
+    uint32_t n = 0;
+    for (int i = 0; b->sys && i < SYS_COUNT; ++i) n += b->sys[i].nv > 0;
+    if (!n) return;
+    uint32_t at = chunk_begin(w, C_SYSM);
+    kly_bin_u32(w, n);
+    for (int i = 0; i < SYS_COUNT; ++i) {
+        const CharSysMesh *m = &b->sys[i];
+        if (!m->nv) continue;
+        kly_bin_u8(w, (uint8_t)i);
+        kly_bin_u8(w, m->part_kind);
+        kly_bin_u8(w, m->material);
+        kly_bin_u8(w, 0);
+        put_u16(w, m->joint);
+        for (int k = 0; k < 3; ++k) {
+            kly_bin_u32(w, m->scale.a[k]);
+            kly_bin_u32(w, m->scale.b[k]);
+            kly_bin_f32(w, m->scale.d0[k]);
+        }
+        kly_bin_u32(w, m->nv);
+        for (uint32_t v = 0; v < m->nv; ++v) {
+            const CharBind *bd = &m->bind[v];
+            kly_bin_u32(w, bd->a);
+            kly_bin_u32(w, bd->b);
+            kly_bin_u32(w, bd->c);
+            kly_bin_f32(w, bd->u);
+            kly_bin_f32(w, bd->v);
+            kly_bin_f32(w, bd->w);
+            put_v3(w, bd->off);
+            kly_bin_f32(w, m->uv[v].x);
+            kly_bin_f32(w, m->uv[v].y);
+        }
+        kly_bin_u32(w, m->ntri);
+        for (uint32_t i3 = 0; i3 < 3 * m->ntri; ++i3) kly_bin_u32(w, m->tri[i3]);
+    }
+    chunk_end(w, at);
+}
+
 static bool write_core(const CharBase *b, KlyBinWriter *w) {
     uint32_t nvh = b->nv + b->nh;
     kly_bin_u32(w, CHAR_KCB2_MAGIC);
@@ -236,7 +301,9 @@ static bool write_core(const CharBase *b, KlyBinWriter *w) {
         for (uint32_t v = 0; v < nvh; ++v) put_v3(w, b->c0[v]);
         chunk_end(w, at);
     }
-    return put_targets(w, b, 0, b->nt);
+    if (!put_targets(w, b, 0, b->nt)) return false;
+    put_sysm(w, b);
+    return true;
 }
 
 static void take(KlyCharBytes *out, KlyBinWriter *w) {
@@ -528,6 +595,65 @@ static bool read_cor(CharBase *b, Span s) {
     return !r.failed;
 }
 
+static bool read_sysm(CharBase *b, Span s) {
+    KlyBinReader r = kly_bin_reader(s.p, s.size);
+    uint32_t nvh = b->nv + b->nh, n = kly_bin_read_u32(&r);
+    if (r.failed || n == 0 || n > SYS_COUNT) return false;
+    b->sys = kly_calloc(SYS_COUNT, sizeof(CharSysMesh));
+    int last = -1;
+    for (uint32_t i = 0; i < n; ++i) {
+        int id = kly_bin_read_u8(&r);
+        if (r.failed || id <= last || id >= SYS_COUNT) return false;
+        last = id;
+        CharSysMesh *m = &b->sys[id];
+        m->part_kind = kly_bin_read_u8(&r);
+        m->material = kly_bin_read_u8(&r);
+        uint8_t pad = kly_bin_read_u8(&r);
+        m->joint = get_u16(&r);
+        if (r.failed || pad || m->part_kind > PART_TONGUE || m->material >= MAT_COUNT || m->joint >= J_COUNT) return false;
+        for (int k = 0; k < 3; ++k) {
+            m->scale.a[k] = kly_bin_read_u32(&r);
+            m->scale.b[k] = kly_bin_read_u32(&r);
+            m->scale.d0[k] = kly_bin_read_f32(&r);
+            if (r.failed || m->scale.a[k] >= nvh || m->scale.b[k] >= nvh || !fin(m->scale.d0[k], 10.0f) || m->scale.d0[k] < 0)
+                return false;
+        }
+        uint32_t nv = kly_bin_read_u32(&r);
+        if (r.failed || nv == 0 || nv > SYS_MAX_VERTS || (uint64_t)nv * 44 > kly_bin_remaining(&r)) return false;
+        m->bind = kly_alloc(sizeof(CharBind) * nv);
+        m->uv = kly_alloc(sizeof(KlyVec2) * nv);
+        m->nv = nv;
+        for (uint32_t v = 0; v < nv; ++v) {
+            CharBind *bd = &m->bind[v];
+            memset(bd, 0, sizeof *bd);
+            bd->kind = BIND_MHCLO;
+            bd->a = kly_bin_read_u32(&r);
+            bd->b = kly_bin_read_u32(&r);
+            bd->c = kly_bin_read_u32(&r);
+            bd->u = kly_bin_read_f32(&r);
+            bd->v = kly_bin_read_f32(&r);
+            bd->w = kly_bin_read_f32(&r);
+            bool ok = get_v3(&r, &bd->off, 1.0f);
+            m->uv[v].x = kly_bin_read_f32(&r);
+            m->uv[v].y = kly_bin_read_f32(&r);
+            if (!ok || r.failed || bd->a >= nvh || bd->b >= nvh || bd->c >= nvh || !fin(bd->u, 2.0f) || !fin(bd->v, 2.0f) ||
+                !fin(bd->w, 2.0f) || !fin(m->uv[v].x, 16.0f) || !fin(m->uv[v].y, 16.0f))
+                return false;
+        }
+        uint32_t nt = kly_bin_read_u32(&r);
+        if (r.failed || nt == 0 || nt > 4 * SYS_MAX_VERTS || (uint64_t)nt * 12 > kly_bin_remaining(&r)) return false;
+        m->tri = kly_alloc(sizeof(uint32_t) * 3 * nt);
+        m->ntri = nt;
+        for (uint32_t i3 = 0; i3 < 3 * nt; ++i3) {
+            m->tri[i3] = kly_bin_read_u32(&r);
+            if (r.failed || m->tri[i3] >= nv) return false;
+        }
+    }
+    if (r.failed || kly_bin_remaining(&r) != 0) return false;
+    char_sys_rest(b);
+    return true;
+}
+
 /* Derived data of a loaded KCB2 base. */
 static void finish(CharBase *b, const void *data, size_t size) {
     b->vf_start = kly_calloc(b->nv + 1, sizeof(uint32_t));
@@ -568,6 +694,7 @@ CharBase *char_base2_load(const void *data, size_t size) {
          c[C_SKIN].present && c[C_TGTS].present;
     ok = ok && read_topo(b, c[C_TOPO]) && read_uv(b, c[C_UV]) && read_skel(b, c[C_SKEL]) && read_skin(b, c[C_SKIN]);
     ok = ok && (!c[C_COR].present || read_cor(b, c[C_COR]));
+    ok = ok && (!c[C_SYSM].present || read_sysm(b, c[C_SYSM]));
     /* RING and FIELD: read from M2 on; skipped until then */
     ok = ok && read_targets(b, c[C_TGTS], CORE_KINDS, 0, &added);
     if (!ok) {

@@ -1282,9 +1282,18 @@ static KlyVec3 live_push(const KlyCharBaker *bk, const MorphScratch *ms, uint32_
 /* How a bound vertex moves with the displaced body: its binding evaluated
  * on the displaced and on the rest body (an offset along the normal turns
  * with it, like a re-bake's). Strands only take their root's motion. */
-static KlyVec3 bound_delta(const KlyCharBaker *bk, const MorphScratch *ms, const CharBind *bd, bool frame) {
+static KlyVec3 bound_delta(const KlyCharBaker *bk, const MorphScratch *ms, const CharBind *bd, const CharBindScale *sc, bool frame) {
     float S = bk->scale;
 #define DW_(v) (ms->in_s[v] ? ms->dw[v] : kly_v3(0, 0, 0))
+    if (bd->kind == BIND_MHCLO) {
+        /* the binding on the displaced body less on this one (its vertices
+         * may be helpers: a KCB2 bake's pw, dw and in_s cover them) */
+        uint32_t v[9];
+        KlyVec3 q0[9], q1[9];
+        attach_mhclo_verts(bd, sc, v);
+        for (int i = 0; i < 9; ++i) q0[i] = bk->pw[v[i]], q1[i] = kly_v3_add(q0[i], DW_(v[i]));
+        return kly_v3_sub(attach_mhclo_eval_at(bd, sc, q1), attach_mhclo_eval_at(bd, sc, q0));
+    }
     if (bd->kind == 0) {
         KlyVec3 d = DW_(bd->a);
         if (frame && ms->in_r[bd->a] && bd->off.x != 0) {
@@ -1681,7 +1690,7 @@ static void bend_emit(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *part_f
         ms->bmark[o] = 0;
         if (o - bk->strand_v0 < bk->strand_vn) continue;
         const CharPart *bp = &bk->parts.data[ms->part_of[o]];
-        KlyVec3 d = bound_delta(bk, ms, &bp->bind.data[o - part_first[ms->part_of[o]]], false);
+        KlyVec3 d = bound_delta(bk, ms, &bp->bind.data[o - part_first[ms->part_of[o]]], &bp->mscale, false);
         if (d.x == 0 && d.y == 0 && d.z == 0) continue;
         if (!ms->rm[o]) kly_vec_push(&ms->marked, o);
         ms->rm[o] = 1;
@@ -2610,7 +2619,7 @@ static void plan_morph(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t, 
             if (small && !ms->in_s[v] && kly_v3_len2(dn) < 9e-6f) continue;
         } else {
             const CharPart *bp = &bk->parts.data[ms->part_of[o]];
-            d = bound_delta(bk, ms, &bp->bind.data[o - part_first[ms->part_of[o]]], bp->kind == PART_BOUND);
+            d = bound_delta(bk, ms, &bp->bind.data[o - part_first[ms->part_of[o]]], &bp->mscale, bp->kind == PART_BOUND);
             if (d.x == 0 && d.y == 0 && d.z == 0) continue;
         }
         ms->oidx->data[first + k] = o;
@@ -2866,7 +2875,7 @@ static void build_morph(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t,
         if (strands && o - bk->strand_v0 < bk->strand_vn) continue;
         const CharPart *bp = &bk->parts.data[ms->part_of[o]];
         const CharBind *bd = &bp->bind.data[o - part_first[ms->part_of[o]]];
-        KlyVec3 d = bound_delta(bk, ms, bd, bp->kind == PART_BOUND);
+        KlyVec3 d = bound_delta(bk, ms, bd, &bp->mscale, bp->kind == PART_BOUND);
         if (kind == KLY_CHAR_MORPH_SHAPE && (d.x != 0 || d.y != 0 || d.z != 0)) d = live_push(bk, ms, ms->part_of[o], bd, o, d);
         if (d.x != 0 || d.y != 0 || d.z != 0) {
             if (!ms->rm[o]) kly_vec_push(&ms->marked, o);
@@ -2918,9 +2927,16 @@ static void morph_finish(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t
                         expr == EXPR_TONGUE_OUT;
         if ((p->kind == PART_JAW || p->kind == PART_TONGUE) && jaw_expr) {
             KlyVec3 piv = bk->jw[J_JAW];
+            /* a KCB2 face unit: the jaw's fitted motion (CharTarget.jaw_rot, jaw_t) */
+            bool fit = t->jaw_rot != 0 || !v3_zero(t->jaw_t);
             for (uint32_t i = 0; i < p->p.len; ++i) {
                 KlyVec3 q = p->p.data[i], d = kly_v3(0, 0, 0), dn = kly_v3(0, 0, 0);
-                if (expr == EXPR_JAW_OPEN) {
+                if (fit) {
+                    KlyVec3 r = kly_v3_add(kly_v3_add(piv, cm_rotate(kly_v3_sub(q, piv), kly_v3(1, 0, 0), t->jaw_rot)),
+                                           kly_v3_scale(t->jaw_t, S));
+                    d = kly_v3_sub(r, q);
+                    dn = kly_v3_sub(cm_rotate(p->n.data[i], kly_v3(1, 0, 0), t->jaw_rot), p->n.data[i]);
+                } else if (expr == EXPR_JAW_OPEN) {
                     KlyVec3 r = kly_v3_add(piv, cm_rotate(kly_v3_sub(q, piv), kly_v3(1, 0, 0), 0.30f));
                     d = kly_v3_sub(r, q);
                     dn = kly_v3_sub(cm_rotate(p->n.data[i], kly_v3(1, 0, 0), 0.30f), p->n.data[i]);
@@ -3019,7 +3035,7 @@ static void crease_correct(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *p
              * takes the fewest steps) */
             KlyVec3 total;
             if (ms->part_of[o] == (uint32_t)bk->follow_part[FOLLOW_HAIR] || ms->part_of[o] == (uint32_t)bk->follow_part[FOLLOW_FACIAL]) {
-                KlyVec3 u = kly_v3_add(cr->u0, bound_delta(bk, ms, bd, part->kind == PART_BOUND));
+                KlyVec3 u = kly_v3_add(cr->u0, bound_delta(bk, ms, bd, &part->mscale, part->kind == PART_BOUND));
                 total = kly_v3_sub(crease_push_disp(ms->cd, &ps, &md, bd, part->min_gap * S, u), cr->r0);
             } else {
                 KlyVec3 pp = kly_v3_add(base, d), r = crease_push_disp(ms->cd, &ps, &md, bd, part->min_gap * S, pp);
