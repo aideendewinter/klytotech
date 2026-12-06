@@ -257,6 +257,13 @@ struct KlyCharBaker {
     MorphSink *msink;
     uint32_t msink_cap;
     KlyVec(uint64_t) morder; /* the morph tasks by cost */
+    /* the expressions' and correctives' layout in the morph arrays the
+     * last bake left (chunks_end): per task its key, first entry and
+     * entry count; pl_end: where they end */
+    KlyVec(uint64_t) pl_key;
+    KlyVec(uint32_t) pl_base, pl_count;
+    uint32_t pl_end;
+    bool pl_valid;
     KlyCharMaterial o_mat[MAT_COUNT];
     char mat_names[MAT_COUNT][64];
     KlyCharTexture o_tex[KLY_CHAR_MAX_TEXTURES];
@@ -815,6 +822,9 @@ void kly_char_baker_destroy(KlyCharBaker *bk) {
         kly_vec_free(&bk->msink[i].nrm);
     }
     kly_free(bk->msink);
+    kly_vec_free(&bk->pl_key);
+    kly_vec_free(&bk->pl_base);
+    kly_vec_free(&bk->pl_count);
     kly_vec_free(&bk->morder);
     kly_free(bk->part_first);
     for (uint32_t i = 0; i < bk->lp_parts.len; ++i) part_free(&bk->lp_parts.data[i]);
@@ -4611,12 +4621,12 @@ static void morph_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk)
 
 /* The chunks' scratch for n tasks (the shared tables, read only, and each
  * chunk's own arrays; the first chunk's are ms's) and n sinks; the chunk
- * count (1: run them on ms). */
+ * count. */
 static uint32_t chunks_begin(KlyCharBaker *bk, const MorphScratch *ms, MorphScratch *cms, uint32_t n, uint32_t out_nv) {
     uint32_t nchunks = bk->jobs ? kly_jobs_worker_count(bk->jobs) + 1 : 1;
     if (nchunks > MORPH_CHUNKS) nchunks = MORPH_CHUNKS;
     if (nchunks > n) nchunks = n;
-    if (nchunks <= 1) return nchunks;
+    if (!nchunks) nchunks = 1;
     const CharBase *b = bk->b;
     if (bk->msink_cap < n) {
         bk->msink = kly_realloc(bk->msink, sizeof(MorphSink) * n);
@@ -4660,18 +4670,20 @@ static uint32_t chunks_begin(KlyCharBaker *bk, const MorphScratch *ms, MorphScra
     return nchunks;
 }
 
-/* The chunks' scratch freed and the n sinks' morphs appended to ms's
- * arrays in task order. */
+/* The sinks' entries copied to their places in the arrays (each to its
+ * own range); with `fresh_only`, only those of targets made this bake (a
+ * cache hit's are in place already). */
 typedef struct SinkCopy {
     const MorphSink *sink;
     MorphScratch *ms;
+    bool fresh_only;
 } SinkCopy;
 static void sink_copy(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
     SinkCopy *c = ctx;
     KLY_UNUSED(chunk);
     for (uint32_t i = begin; i < end; ++i) {
         const MorphSink *sk = &c->sink[i];
-        if (!sk->m.len) continue;
+        if (!sk->m.len || (c->fresh_only && sk->hit)) continue;
         const uint32_t *idx = sk->hit ? sk->hit->c_idx.data : sk->idx.data;
         const KlyVec3 *pos = sk->hit ? sk->hit->c_pos.data : sk->pos.data, *nrm = sk->hit ? sk->hit->c_nrm.data : sk->nrm.data;
         uint32_t k = sk->hit ? sk->hit->c_idx.len : sk->idx.len;
@@ -4681,7 +4693,23 @@ static void sink_copy(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
         memcpy(c->ms->onrm->data + sk->base, nrm, sizeof(KlyVec3) * k);
     }
 }
-static void chunks_end(KlyCharBaker *bk, MorphScratch *ms, MorphScratch *cms, uint32_t nchunks, uint32_t n) {
+
+/* A plain task's identity in the kept layout. */
+static uint64_t plain_key(const MorphTask *tk) {
+    return (uint64_t)tk->t | (uint64_t)(uint32_t)tk->kind << 32 | (uint64_t)(uint16_t)tk->expr << 40;
+}
+
+/* The chunks' scratch freed and the n sinks' morphs added to ms's arrays
+ * in task order. With `plain` (the bake's expressions and correctives,
+ * first in its arrays): when the last bake left the same targets there
+ * with the same entry counts, only the targets made again are written
+ * over their old places (a cache hit's entries are its last output, which
+ * is what that place holds: a target's cache changes only when the target
+ * is made, and then its place is written too); else every target's are
+ * copied, and the layout kept for the next bake. Either way the same
+ * bytes. */
+static void chunks_end(KlyCharBaker *bk, MorphScratch *ms, MorphScratch *cms, uint32_t nchunks, const MorphTask *tasks, uint32_t n,
+                       bool plain) {
     for (uint32_t c = 0; c < nchunks; ++c) {
         kly_vec_free(&cms[c].sup);
         kly_vec_free(&cms[c].ring);
@@ -4690,18 +4718,29 @@ static void chunks_end(KlyCharBaker *bk, MorphScratch *ms, MorphScratch *cms, ui
         kly_vec_free(&cms[c].marked);
         kly_vec_free(&cms[c].sort_tmp);
     }
-    /* each sink's place in the arrays, then the entries copied there (on
-     * the workers: each to its own range), then the morphs in order */
-    uint32_t at = ms->oidx->len;
-    for (uint32_t i = 0; i < n; ++i) {
-        MorphSink *sk = &bk->msink[i];
-        sk->base = at;
-        if (sk->m.len) at += sk->hit ? sk->hit->c_idx.len : sk->idx.len;
+    bool patch = plain && bk->pl_valid && ms->oidx->len == 0 && n == bk->pl_key.len && ms->oidx->cap >= bk->pl_end &&
+                 ms->opos->cap >= bk->pl_end && ms->onrm->cap >= bk->pl_end;
+    for (uint32_t i = 0; i < n && patch; ++i) {
+        const MorphSink *sk = &bk->msink[i];
+        patch = sk->m.len && bk->pl_key.data[i] == plain_key(&tasks[i]) &&
+                bk->pl_count.data[i] == (sk->hit ? sk->hit->c_idx.len : sk->idx.len);
     }
-    kly_vec_resize(ms->oidx, at);
-    kly_vec_resize(ms->opos, at);
-    kly_vec_resize(ms->onrm, at);
-    SinkCopy sc = { bk->msink, ms };
+    uint32_t at = ms->oidx->len;
+    if (patch) {
+        for (uint32_t i = 0; i < n; ++i) bk->msink[i].base = bk->pl_base.data[i];
+        /* (the arrays' contents up to there are the last bake's: no clearing) */
+        ms->oidx->len = ms->opos->len = ms->onrm->len = bk->pl_end;
+    } else {
+        for (uint32_t i = 0; i < n; ++i) {
+            MorphSink *sk = &bk->msink[i];
+            sk->base = at;
+            if (sk->m.len) at += sk->hit ? sk->hit->c_idx.len : sk->idx.len;
+        }
+        kly_vec_resize(ms->oidx, at);
+        kly_vec_resize(ms->opos, at);
+        kly_vec_resize(ms->onrm, at);
+    }
+    SinkCopy sc = { bk->msink, ms, patch };
     kly_job_parallel_for(bk->jobs, n, 16, sink_copy, &sc);
     for (uint32_t i = 0; i < n; ++i) {
         const MorphSink *sk = &bk->msink[i];
@@ -4710,20 +4749,35 @@ static void chunks_end(KlyCharBaker *bk, MorphScratch *ms, MorphScratch *cms, ui
         m.indices = (const uint32_t *)(uintptr_t)sk->base;
         kly_vec_push(ms->om, m);
     }
+    if (plain && !patch) {
+        bk->pl_valid = bk->msink[0].base == 0;
+        kly_vec_resize(&bk->pl_key, n);
+        kly_vec_resize(&bk->pl_base, n);
+        kly_vec_resize(&bk->pl_count, n);
+        for (uint32_t i = 0; i < n; ++i) {
+            const MorphSink *sk = &bk->msink[i];
+            bk->pl_valid = bk->pl_valid && sk->m.len;
+            bk->pl_key.data[i] = plain_key(&tasks[i]);
+            bk->pl_base.data[i] = sk->base;
+            bk->pl_count.data[i] = sk->hit ? sk->hit->c_idx.len : sk->idx.len;
+        }
+        bk->pl_end = at;
+    }
 }
 
-/* Builds the tasks' morphs into ms's arrays, in task order. With workers
- * the targets are built by chunks (each with its own scratch, every
- * target on its own: a target reads nothing another writes) into one sink
- * each, appended in order after: the same bytes as one after another. */
+/* Builds the tasks' morphs into ms's arrays, in task order (`plain`: see
+ * chunks_end). With workers the targets are built by chunks (each with
+ * its own scratch, every target on its own: a target reads nothing
+ * another writes) into one sink each, added in order after: the same
+ * bytes as one after another. */
 static void build_morphs(KlyCharBaker *bk, MorphScratch *ms, const MorphTask *tasks, uint32_t n, const uint32_t *part_first,
-                         uint32_t out_nv) {
-    MorphScratch cms[MORPH_CHUNKS];
-    uint32_t nchunks = chunks_begin(bk, ms, cms, n, out_nv);
-    if (nchunks <= 1) {
-        for (uint32_t i = 0; i < n; ++i) morph_task_run(bk, ms, &tasks[i], part_first, out_nv);
+                         uint32_t out_nv, bool plain) {
+    if (!n) {
+        if (plain) bk->pl_valid = false;
         return;
     }
+    MorphScratch cms[MORPH_CHUNKS];
+    uint32_t nchunks = chunks_begin(bk, ms, cms, n, out_nv);
     const CharBase *b = bk->b;
     /* live shapes (pushes in creases), then the rest, larger supports first */
     kly_vec_resize(&bk->morder, n);
@@ -4735,9 +4789,10 @@ static void build_morphs(KlyCharBaker *bk, MorphScratch *ms, const MorphTask *ta
     uint32_t *order = kly_alloc(sizeof(uint32_t) * n);
     for (uint32_t i = 0; i < n; ++i) order[i] = 0xfffffu - (uint32_t)(bk->morder.data[i] & 0xfffffu);
     MorphJob j = { bk, cms, tasks, n, nchunks, out_nv, part_first, order, 0 };
-    kly_job_parallel_for(bk->jobs, nchunks, 1, morph_chunk, &j);
+    if (nchunks > 1) kly_job_parallel_for(bk->jobs, nchunks, 1, morph_chunk, &j);
+    else morph_chunk(&j, 0, n, 0);
     kly_free(order);
-    chunks_end(bk, ms, cms, nchunks, n);
+    chunks_end(bk, ms, cms, nchunks, tasks, n, plain);
 }
 
 
@@ -4994,7 +5049,7 @@ static void refine_run(KlyCharBaker *bk) {
         kly_vec_push(&bk->r_target, bk->morph_target.data[i]);
     }
     for (uint32_t i = 0; i < tasks.len; ++i) kly_vec_push(&bk->r_target, tasks.data[i].t);
-    build_morphs(bk, &ms, tasks.data, tasks.len, part_first, out_nv);
+    build_morphs(bk, &ms, tasks.data, tasks.len, part_first, out_nv, false);
     kly_vec_free(&tasks);
     if (!atomic_load(&bk->r_cancel)) {
         if (!bk->lp_valid || bk->lp_w.len != bk->ntt || memcmp(bk->lp_w.data, bk->wl, sizeof(float) * bk->ntt) != 0) live_push_prepare(bk);
@@ -5059,6 +5114,7 @@ static void morph_tangents(KlyCharBaker *bk) {
 static uint32_t refine_land(KlyCharBaker *bk) {
     MorphVec m = bk->o_morph;
     bk->o_morph = bk->r_morph, bk->r_morph = m;
+    bk->pl_valid = false; /* (other arrays now) */
     U32Vec u = bk->o_midx;
     bk->o_midx = bk->r_midx, bk->r_midx = u;
     u = bk->morph_target, bk->morph_target = bk->r_target, bk->r_target = u;
@@ -5648,10 +5704,10 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
      * it; the output is the same arrays as one stage over every task) */
     uint32_t n_plain = 0;
     while (n_plain < tasks.len && tasks.data[n_plain].kind != KLY_CHAR_MORPH_SHAPE) n_plain++;
-    build_morphs(bk, &ms, tasks.data, n_plain, part_first, out_nv);
+    build_morphs(bk, &ms, tasks.data, n_plain, part_first, out_nv, true);
     if (any_live && bk->jobs) kly_job_wait(bk->jobs, &lrc);
     else if (any_live) live_rigs(bk, bk->strand_vn);
-    build_morphs(bk, &ms, tasks.data + n_plain, tasks.len - n_plain, part_first, out_nv);
+    build_morphs(bk, &ms, tasks.data + n_plain, tasks.len - n_plain, part_first, out_nv, false);
     kly_vec_free(&tasks);
     if (any_live && bk->jobs) kly_job_wait(bk->jobs, &lpc);
     else if (any_live) live_push_prepare(bk);
