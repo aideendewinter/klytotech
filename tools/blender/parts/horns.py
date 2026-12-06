@@ -88,7 +88,8 @@ def build(g, out_dir, script="horns"):
     tris = B.triangles()
     B.free()
     P.write_glb(out_dir + "/horns.glb", rest, tris, uvs=uvs, joints=[(0, 0, 0, 0)] * len(rest),
-                weights=[(1.0, 0.0, 0.0, 0.0)] * len(rest), targets=[d_len, d_curl], target_names=["length", "curl"])
+                weights=[(1.0, 0.0, 0.0, 0.0)] * len(rest), targets=[d_len, d_curl], target_names=["length", "curl"],
+                fit=[(i, g.v[i]) for i in anchor])
     P.write_kpart(out_dir + "/part.kpart", {
         "script": script, "id": "horns", "label": "Horns", "kind": "addon", "mirror": True, "material": True,
         "mesh": "horns.glb", "anchors": [anchor], "params": [("length", 0.0, 1.0, 0.4), ("curl", -1.0, 1.0, 0.0)],

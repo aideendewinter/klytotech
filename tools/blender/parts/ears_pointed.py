@@ -58,7 +58,8 @@ def build(g, out_dir, script="ears_pointed"):
     tris = B.triangles()
     pos = B.pos
     B.free()
-    P.write_glb(out_dir + "/ears_pointed.glb", pos, tris, targets=[point], target_names=["point"])
+    P.write_glb(out_dir + "/ears_pointed.glb", pos, tris, targets=[point], target_names=["point"],
+                body=g.body_of([RING], pos))
     P.write_kpart(out_dir + "/part.kpart", {
         "script": script, "id": "ears_pointed", "label": "Pointed ears", "kind": "replace", "mirror": True,
         "mesh": "ears_pointed.glb", "anchors": [anchor], "rings": [RING], "params": [("point", 0.0, 1.0, 0.5)],

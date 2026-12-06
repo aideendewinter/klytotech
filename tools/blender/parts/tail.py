@@ -132,7 +132,8 @@ def build(g, out_dir, script="tail"):
     tris = B.triangles()
     B.free()
     names = ["Tail%d" % (i + 1) for i in range(BONES)]
-    P.write_glb(out_dir + "/tail.glb", B.pos, tris, joints=joints, weights=weights, points=points)
+    P.write_glb(out_dir + "/tail.glb", B.pos, tris, joints=joints, weights=weights, points=points,
+                body=g.body_of([ring], B.pos))
     P.write_kpart(out_dir + "/part.kpart", {
         "script": script, "id": "tail", "label": "Tail", "kind": "replace", "mesh": "tail.glb",
         "anchors": [anchor], "rings": [ring], "joints": ["Hips"] + names,

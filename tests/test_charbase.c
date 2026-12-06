@@ -2665,6 +2665,7 @@ KLY_TEST_SLOW(charbase_mh_part_sources) {
     KLY_REQUIRE(core && char_base2_load_extra(core, s->young.data, s->young.len));
     static const char *const ids[4] = { "ears_pointed", "horns", "tail", "goat_legs" };
     uint32_t part_nv[4] = { 0 };
+    KlyStrBuf kept[4] = { 0 };
     snprintf(dir, sizeof dir, "%s/part_sources", kly_test_tmpdir());
     snprintf(sub, sizeof sub, "%s/parts", dir);
     KLY_REQUIRE(kly_fs_mkdirs(sub));
@@ -2700,7 +2701,7 @@ KLY_TEST_SLOW(charbase_mh_part_sources) {
         char_part_free(f);
         snprintf(path, sizeof path, "%s/%s.kpb", sub, ids[i]);
         KLY_REQUIRE(kly_fs_write(path, a.data, a.len));
-        kly_sb_free(&a);
+        kept[i] = a;
         kly_sb_free(&b);
     }
     KlyCharLibrary *lib = kly_char_library_create();
@@ -2818,6 +2819,44 @@ KLY_TEST_SLOW(charbase_mh_part_sources) {
     kly_char_fini(&c);
     kly_char_baker_destroy(bk);
     kly_char_library_close(lib);
+    /* the base moved up 6.5 mm and scaled by 1.01 as a whole: the sources
+     * still compile (fitted by _BODY and the fit points), to the same
+     * bindings, their offsets scaled */
+    for (uint32_t v = 0; v < core->nv; ++v)
+        core->v0[v] = kly_v3_add(kly_v3_scale(core->v0[v], 1.01f), kly_v3(0, 0.0065f, 0));
+    for (int i = 0; i < 4; ++i) {
+        char pd[700];
+        snprintf(pd, sizeof pd, "%s/%s", src, ids[i]);
+        KlyStrBuf a = { 0 };
+        bool ok = part_compile(core, pd, &a, err, sizeof err);
+        if (!ok) kly_log_info("part %s on the moved base: %s", ids[i], err);
+        KLY_REQUIRE(ok);
+        CharPartFile *f = char_part_load(a.data, a.len, core->hash, core->nv, NULL);
+        CharPartFile *g = char_part_load(kept[i].data, kept[i].len, core->hash, core->nv, NULL);
+        KLY_REQUIRE(f && g && f->nv == g->nv);
+        uint32_t differ = 0;
+        float off = 0;
+        for (uint32_t v = 0; v < f->nv; ++v) {
+            const CharBind *p = &f->bind[v], *q = &g->bind[v];
+            differ += p->kind != q->kind || p->a != q->a || (p->kind == BIND_TRIANGLE && (p->b != q->b || p->c != q->c ||
+                                                                                        fabsf(p->u - q->u) > 1e-3f || fabsf(p->v - q->v) > 1e-3f));
+            off = fmaxf(off, kly_v3_dist(p->off, kly_v3_scale(q->off, 1.01f)));
+        }
+        kly_log_info("part %s on the moved base: %u bindings differ, offsets within %.4f mm", ids[i], differ, (double)off * 1e3);
+        KLY_EXPECT_EQ_U64(differ, 0);
+        KLY_EXPECT(off < 1e-5f);
+        char_part_free(f);
+        char_part_free(g);
+        kly_sb_free(&a);
+    }
+    /* a ring's shape changed (one sacrum vertex 1 mm out): the tail fails */
+    core->v0[core->rings[char_ring_find("sacrum")].loop.data[0]].z -= 0.001f;
+    KlyStrBuf a = { 0 };
+    char tp[700];
+    snprintf(tp, sizeof tp, "%s/tail", src);
+    KLY_EXPECT(!part_compile(core, tp, &a, err, sizeof err) && strstr(err, "regenerate") != NULL);
+    kly_sb_free(&a);
+    for (int i = 0; i < 4; ++i) kly_sb_free(&kept[i]);
     kly_char_base_free((KlyCharBase *)core);
 }
 
