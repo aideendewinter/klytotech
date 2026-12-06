@@ -1,7 +1,9 @@
 /* The embeddable character creator (kly/char_creator.h).
  *
  * The screen is built once from the metadata tables (character.h): one
- * page per tab, one row per parameter, choice, toggle, colour and garment.
+ * page per tab, one row per parameter, choice, toggle, colour and garment,
+ * and per part (with a row per part parameter) and wear item of the
+ * library the game passes (KlyCharCreatorDesc.library).
  * Rows are kept in a table; after every change sync() writes the
  * character's values into the controls and re-evaluates which rows are
  * available (age moving out of the adult range hides anatomy at once).
@@ -32,6 +34,8 @@ static const struct {
 };
 #define TAB_COUNT ((uint32_t)KLY_ARRAY_COUNT(g_tabs))
 #define TAB_ANATOMY 6u
+#define TAB_BODY 0u
+#define TAB_CLOTHING 4u
 
 uint32_t kly_char_creator_tab_count(void) { return TAB_COUNT; }
 const char *kly_char_creator_tab_label(uint32_t t) { return t < TAB_COUNT ? g_tabs[t].label : ""; }
@@ -59,6 +63,17 @@ static const KlyVec3 p_metal[] = {
     { 0.10f, 0.10f, 0.10f }, { 0.75f, 0.55f, 0.20f }, { 0.55f, 0.55f, 0.58f }, { 0.45f, 0.20f, 0.15f },
     { 0.80f, 0.78f, 0.74f }, { 0.25f, 0.42f, 0.60f }, { 0.85f, 0.25f, 0.55f }, { 0.95f, 0.85f, 0.30f },
 };
+/* part materials (horn, bone, claw), the default first */
+static const KlyVec3 p_part[] = {
+    KLY_CHAR_PART_COLOR_DEFAULT, { 0.90f, 0.88f, 0.82f }, { 0.55f, 0.45f, 0.35f }, { 0.30f, 0.25f, 0.22f },
+    { 0.12f, 0.10f, 0.10f },     { 0.45f, 0.20f, 0.15f }, { 0.35f, 0.40f, 0.45f }, { 0.60f, 0.55f, 0.30f },
+};
+/* wear tints, none (white) first */
+static const KlyVec3 p_tint[] = {
+    { 1.00f, 1.00f, 1.00f }, { 0.85f, 0.55f, 0.15f }, { 0.15f, 0.20f, 0.35f }, { 0.30f, 0.55f, 0.45f },
+    { 0.45f, 0.18f, 0.35f }, { 0.55f, 0.15f, 0.12f }, { 0.35f, 0.32f, 0.25f }, { 0.95f, 0.85f, 0.30f },
+    { 0.10f, 0.10f, 0.12f }, { 0.22f, 0.45f, 0.62f }, { 0.60f, 0.40f, 0.70f }, { 0.40f, 0.50f, 0.20f },
+};
 static Palette palette_for(const char *color_id) {
     if (!strncmp(color_id, "iris", 4)) return (Palette){ p_iris, KLY_ARRAY_COUNT(p_iris) };
     if (!strcmp(color_id, "hair_dye")) return (Palette){ p_bright, KLY_ARRAY_COUNT(p_bright) };
@@ -68,11 +83,11 @@ static Palette palette_for(const char *color_id) {
 
 /* ---- rows ---- */
 
-typedef enum RowKind { ROW_PARAM, ROW_TONE, ROW_CHOICE, ROW_TOGGLE, ROW_COLOR, ROW_GARMENT } RowKind;
+typedef enum RowKind { ROW_PARAM, ROW_TONE, ROW_CHOICE, ROW_TOGGLE, ROW_COLOR, ROW_GARMENT, ROW_PART, ROW_PART_PARAM, ROW_WEAR } RowKind;
 
 typedef struct Row {
     RowKind kind;
-    uint32_t index;      /* metadata index (garment: kind) */
+    uint32_t index;      /* metadata index (garment: kind; part, part parameter, wear: library index) */
     uint32_t tab;
     KlyEntity node;      /* the row's box */
     KlyEntity control;   /* slider or toggle button */
@@ -80,6 +95,8 @@ typedef struct Row {
     KlyEntity first_opt; /* first option / swatch: options are its following siblings */
     uint32_t opt_count;
     KlyEntity opts_box;  /* garment colours */
+    uint32_t sub;        /* part parameter: its index in the part */
+    KlyEntity note;      /* part: what adding it would replace */
 } Row;
 
 typedef KlyVec(KlyCharacter) CharVec;
@@ -104,6 +121,7 @@ struct KlyCharCreator {
     KlyMap by_node;            /* node -> (row + 1) << 8 | option + 1 */
     KlyCharacter c;
     KlyCharGates gates;
+    const KlyCharLibrary *lib;
     KlyCharCreatorState state;
     uint32_t tab;
     CharVec undo, redo;
@@ -138,6 +156,7 @@ static const char g_style[] =
     "style \"#cc-scroll\" { grow 1; shrink 1; basis 0; padding-right 8 }\n"
     "style \".cc-page\" { gap 12; padding-bottom 12 }\n"
     "style \".cc-section\" { font-size 20; color \"#ffd27a\"; margin-top 6 }\n"
+    "style \".cc-note\" { color \"#c8ccd4\"; font-size 16 }\n"
     "style \".cc-row\" { gap 4; padding 6; radius 6; background \"#1a202bcc\" }\n"
     "style \".cc-head\" { direction \"row\"; justify \"space-between\" }\n"
     "style \".cc-value\" { color \"#bcd8ff\" }\n"
@@ -205,7 +224,7 @@ static KlyEntity b_button(KlyGuiBuilder *b, const char *id, const char *label, c
 }
 
 static Row *add_row(KlyCharCreator *cc, RowKind kind, uint32_t index, uint32_t tab) {
-    Row r = { kind, index, tab, 0, 0, 0, 0, 0, 0 };
+    Row r = { .kind = kind, .index = index, .tab = tab };
     kly_vec_push(&cc->rows, r);
     return &kly_vec_last(&cc->rows);
 }
@@ -335,6 +354,100 @@ static void build_color(KlyCharCreator *cc, KlyGuiBuilder *b, uint32_t i, uint32
     (void)row;
 }
 
+/* A part's parameter name as a label: "length" -> "Length". */
+static void param_label(const char *name, char *buf, size_t cap) {
+    snprintf(buf, cap, "%s", name);
+    for (char *p = buf; *p; ++p)
+        if (*p == '_') *p = ' ';
+    if (buf[0] >= 'a' && buf[0] <= 'z') buf[0] = (char)(buf[0] - 'a' + 'A');
+}
+
+/* A toggle button with the item's label and On/Off, as garments have. */
+static void build_toggle_button(KlyCharCreator *cc, KlyGuiBuilder *b, uint32_t ri, const char *id, const char *label) {
+    KlyEntity t = kly_gui_b_button(b, id, NULL);
+    kly_gui_b_class(b, "cc-toggle");
+    kly_gui_b_text(b, label);
+    KlyEntity v = kly_gui_b_text(b, "Off");
+    kly_gui_b_class(b, "cc-value");
+    kly_gui_b_close(b);
+    cc->rows.data[ri].control = t;
+    cc->rows.data[ri].value = v;
+    row_map(cc, t, ri, -1);
+}
+
+/* Parts: a toggle per installed part, its colour when it has its own
+ * material, a note on what it would replace, then a slider per declared
+ * parameter (shown while the part is on). */
+static void build_parts(KlyCharCreator *cc, KlyGuiBuilder *b, uint32_t tab) {
+    b_text(b, "Parts", "cc-section", "cc-sec-parts");
+    uint32_t n = kly_char_library_part_count(cc->lib);
+    if (!n) b_text(b, "No parts installed", "cc-note", "cc-parts-none");
+    for (uint32_t i = 0; i < n; ++i) {
+        const KlyCharPartDesc *d = kly_char_library_part(cc->lib, i);
+        char id[96];
+        uint32_t ri = cc->rows.len;
+        Row *row = add_row(cc, ROW_PART, i, tab);
+        snprintf(id, sizeof id, "cc-row-part-%s", d->id);
+        row->node = kly_gui_b_open(b, KLY_GUI_BOX, id);
+        kly_gui_b_class(b, "cc-row");
+        snprintf(id, sizeof id, "cc-part-%s", d->id);
+        build_toggle_button(cc, b, ri, id, d->label[0] ? d->label : d->id);
+        snprintf(id, sizeof id, "cc-part-note-%s", d->id);
+        cc->rows.data[ri].note = kly_gui_b_text(b, "");
+        kly_gui_b_class(b, "cc-note");
+        kly_gui_b_id(b, id);
+        if (d->material) {
+            snprintf(id, sizeof id, "cc-pc-%s", d->id);
+            build_swatches(cc, b, &cc->rows.data[ri], ri, id, (Palette){ p_part, KLY_ARRAY_COUNT(p_part) });
+        }
+        kly_gui_b_close(b);
+        for (uint32_t k = 0; k < d->param_count; ++k) {
+            char label[KLY_CHAR_PART_PARAM_NAME_MAX];
+            param_label(d->params[k].name, label, sizeof label);
+            uint32_t pi = cc->rows.len;
+            Row *pr = add_row(cc, ROW_PART_PARAM, i, tab);
+            pr->sub = k;
+            snprintf(id, sizeof id, "cc-row-pp-%s-%u", d->id, k);
+            pr->node = kly_gui_b_open(b, KLY_GUI_BOX, id);
+            kly_gui_b_class(b, "cc-row");
+            kly_gui_b_open(b, KLY_GUI_BOX, NULL);
+            kly_gui_b_class(b, "cc-head");
+            b_text(b, label, "cc-label", NULL);
+            snprintf(id, sizeof id, "cc-pv-%s-%u", d->id, k);
+            cc->rows.data[pi].value = kly_gui_b_text(b, "");
+            kly_gui_b_class(b, "cc-value");
+            kly_gui_b_id(b, id);
+            kly_gui_b_close(b);
+            snprintf(id, sizeof id, "cc-pp-%s-%u", d->id, k);
+            cc->rows.data[pi].control = kly_gui_b_slider(b, id, d->params[k].min, d->params[k].max, d->params[k].def, 0);
+            kly_gui_b_class(b, "cc-slider");
+            row_map(cc, cc->rows.data[pi].control, pi, -1);
+            kly_gui_b_close(b);
+        }
+    }
+}
+
+/* Wear: a toggle per installed item and its tint. */
+static void build_wear(KlyCharCreator *cc, KlyGuiBuilder *b, uint32_t tab) {
+    b_text(b, "Wear", "cc-section", "cc-sec-wear");
+    uint32_t n = kly_char_library_wear_count(cc->lib);
+    if (!n) b_text(b, "No wear installed", "cc-note", "cc-wear-none");
+    for (uint32_t i = 0; i < n; ++i) {
+        const KlyCharWearDesc *d = kly_char_library_wear(cc->lib, i);
+        char id[96];
+        uint32_t ri = cc->rows.len;
+        Row *row = add_row(cc, ROW_WEAR, i, tab);
+        snprintf(id, sizeof id, "cc-row-wear-%s", d->id);
+        row->node = kly_gui_b_open(b, KLY_GUI_BOX, id);
+        kly_gui_b_class(b, "cc-row");
+        snprintf(id, sizeof id, "cc-wear-%s", d->id);
+        build_toggle_button(cc, b, ri, id, d->label[0] ? d->label : d->id);
+        snprintf(id, sizeof id, "cc-wt-%s", d->id);
+        build_swatches(cc, b, &cc->rows.data[ri], ri, id, (Palette){ p_tint, KLY_ARRAY_COUNT(p_tint) });
+        kly_gui_b_close(b);
+    }
+}
+
 /* Toggles that are the game's rendering and rig choices, not part of a look. */
 static bool rig_toggle(const char *id) { return !strcmp(id, "live_morphs") || !strcmp(id, "aligned_rest"); }
 
@@ -387,6 +500,8 @@ static void build_page(KlyCharCreator *cc, KlyGuiBuilder *b, uint32_t tab) {
                 kly_gui_b_close(b);
             }
     }
+    if (tab == TAB_BODY) build_parts(cc, b, tab);
+    if (tab == TAB_CLOTHING) build_wear(cc, b, tab);
 }
 
 static void build(KlyCharCreator *cc) {
@@ -554,7 +669,10 @@ static bool row_visible(const KlyCharCreator *cc, const Row *r) {
     case ROW_CHOICE: return kly_char_choice_available(&cc->c, r->index, &cc->gates);
     case ROW_TOGGLE: return toggle_visible(cc, kly_char_toggle_info(r->index));
     case ROW_COLOR: return color_visible(cc, kly_char_color_info(r->index));
-    case ROW_GARMENT: return true;
+    case ROW_GARMENT:
+    case ROW_PART:
+    case ROW_WEAR: return true;
+    case ROW_PART_PARAM: return kly_char_find_part(&cc->c, kly_char_library_part(cc->lib, r->index)->id) >= 0;
     }
     return true;
 }
@@ -572,12 +690,49 @@ static void set_text_if(KlyCharCreator *cc, KlyEntity e, const char *t) {
     if (!cur || strcmp(cur, t) != 0) kly_gui_set_text(cc->gui, e, t);
 }
 
+static Palette row_palette(const Row *r) {
+    switch (r->kind) {
+    case ROW_GARMENT: return (Palette){ p_cloth, KLY_ARRAY_COUNT(p_cloth) };
+    case ROW_PART: return (Palette){ p_part, KLY_ARRAY_COUNT(p_part) };
+    case ROW_WEAR: return (Palette){ p_tint, KLY_ARRAY_COUNT(p_tint) };
+    default: return palette_for(kly_char_color_info(r->index)->id);
+    }
+}
+
+/* What adding the part would take off ("Replaces Horns, Boots"), or "". */
+static void part_note(const KlyCharCreator *cc, const KlyCharPartDesc *d, char *buf, size_t cap) {
+    buf[0] = 0;
+    size_t n = 0;
+    const KlyCharacter *c = &cc->c;
+    for (uint32_t pass = 0; pass < 2; ++pass) {
+        uint32_t count = pass ? c->wear.len : c->parts.len;
+        for (uint32_t i = 0; i < count && n < cap; ++i) {
+            const char *other = pass ? c->wear.data[i].id : c->parts.data[i].id;
+            if (!strcmp(other, d->id) || !kly_char_library_conflict(cc->lib, d->id, other)) continue;
+            const char *label = other;
+            if (pass) {
+                const KlyCharWearDesc *w = kly_char_library_find_wear(cc->lib, other);
+                if (w && w->label[0]) label = w->label;
+            } else {
+                const KlyCharPartDesc *p = kly_char_library_find_part(cc->lib, other);
+                if (p && p->label[0]) label = p->label;
+            }
+            int k = snprintf(buf + n, cap - n, "%s%s", n ? ", " : "Replaces ", label);
+            if (k > 0) n += (size_t)k;
+        }
+    }
+}
+
+static void format_part_value(const KlyCharPartParam *q, float v, char *buf, size_t cap) {
+    if (q->min >= 0 && q->max <= 1) snprintf(buf, cap, "%.0f%%", (double)(v * 100.0f));
+    else snprintf(buf, cap, "%.2f", (double)v);
+}
+
 static void sync_swatches(KlyCharCreator *cc, const Row *r, KlyVec3 value, bool on) {
     KlyEntity parent = kly_gui_parent(cc->gui, r->first_opt);
     for (uint32_t k = 0; k < r->opt_count; ++k) {
         KlyEntity sw = kly_gui_child(cc->gui, parent, k);
-        Palette pal = r->kind == ROW_GARMENT ? (Palette){ p_cloth, KLY_ARRAY_COUNT(p_cloth) }
-                                             : palette_for(kly_char_color_info(r->index)->id);
+        Palette pal = row_palette(r);
         set_checked(cc, sw, on && k < pal.n && color_near(value, pal.c[k]));
     }
 }
@@ -640,6 +795,41 @@ static void sync(KlyCharCreator *cc) {
             set_text_if(cc, r->value, gm ? "On" : "Off");
             set_hidden(cc, kly_gui_parent(cc->gui, r->first_opt), gm == NULL);
             if (gm) sync_swatches(cc, r, gm->color, true);
+            break;
+        }
+        case ROW_PART: {
+            const KlyCharPartDesc *d = kly_char_library_part(cc->lib, r->index);
+            int32_t at = kly_char_find_part(c, d->id);
+            set_checked(cc, r->control, at >= 0);
+            set_text_if(cc, r->value, at >= 0 ? "On" : "Off");
+            char note[160];
+            if (at >= 0) note[0] = 0;
+            else part_note(cc, d, note, sizeof note);
+            set_text_if(cc, r->note, note);
+            set_hidden(cc, r->note, note[0] == 0);
+            if (r->first_opt) {
+                set_hidden(cc, kly_gui_parent(cc->gui, r->first_opt), at < 0);
+                if (at >= 0) sync_swatches(cc, r, c->parts.data[at].color, true);
+            }
+            break;
+        }
+        case ROW_PART_PARAM: {
+            const KlyCharPartDesc *d = kly_char_library_part(cc->lib, r->index);
+            int32_t at = kly_char_find_part(c, d->id);
+            if (at < 0) break;
+            float v = c->parts.data[at].params[r->sub];
+            if (kly_gui_value(cc->gui, r->control) != v) kly_gui_set_value(cc->gui, r->control, v);
+            format_part_value(&d->params[r->sub], v, buf, sizeof buf);
+            set_text_if(cc, r->value, buf);
+            break;
+        }
+        case ROW_WEAR: {
+            const KlyCharWearDesc *d = kly_char_library_wear(cc->lib, r->index);
+            int32_t at = kly_char_find_wear(c, d->id);
+            set_checked(cc, r->control, at >= 0);
+            set_text_if(cc, r->value, at >= 0 ? "On" : "Off");
+            set_hidden(cc, kly_gui_parent(cc->gui, r->first_opt), at < 0);
+            if (at >= 0) sync_swatches(cc, r, c->wear.data[at].tint, true);
             break;
         }
         }
@@ -712,7 +902,7 @@ bool kly_char_creator_can_redo(const KlyCharCreator *cc) { return cc->redo.len >
 void kly_char_creator_set_character(KlyCharCreator *cc, const KlyCharacter *c) {
     push_undo(cc, 0);
     kly_char_copy(&cc->c, c);
-    kly_char_sanitize(&cc->c, &cc->gates);
+    kly_char_sanitize_with_library(&cc->c, &cc->gates, cc->lib);
     cc->gesture = 0;
     sync(cc);
 }
@@ -972,7 +1162,7 @@ static void change_param(KlyCharCreator *cc, KlyEntity control, uint32_t index, 
     if (kly_char_get(&cc->c, index) == v) return;
     push_undo(cc, control);
     kly_char_set(&cc->c, index, v, &cc->gates);
-    kly_char_sanitize(&cc->c, &cc->gates); /* e.g. a body leaving the adult range drops its permission */
+    kly_char_sanitize_with_library(&cc->c, &cc->gates, cc->lib); /* e.g. a body leaving the adult range drops its permission */
     sync(cc);
 }
 
@@ -1021,9 +1211,50 @@ static void click_row(KlyCharCreator *cc, KlyEntity node, Row *r, int32_t opt) {
         sync(cc);
         break;
     }
+    case ROW_PART: {
+        const KlyCharPartDesc *d = kly_char_library_part(cc->lib, r->index);
+        int32_t at = kly_char_find_part(&cc->c, d->id);
+        if (opt < 0) {
+            push_undo(cc, 0);
+            if (at >= 0) kly_char_remove_part(&cc->c, d->id);
+            else kly_char_add_part(&cc->c, cc->lib, d->id);
+        } else if (at >= 0 && (uint32_t)opt < KLY_ARRAY_COUNT(p_part)) {
+            push_undo(cc, 0);
+            cc->c.parts.data[at].color = p_part[opt];
+        }
+        sync(cc);
+        break;
+    }
+    case ROW_WEAR: {
+        const KlyCharWearDesc *d = kly_char_library_wear(cc->lib, r->index);
+        int32_t at = kly_char_find_wear(&cc->c, d->id);
+        if (opt < 0) {
+            push_undo(cc, 0);
+            if (at >= 0) kly_char_remove_wear(&cc->c, d->id);
+            else kly_char_add_wear(&cc->c, cc->lib, d->id);
+        } else if (at >= 0 && (uint32_t)opt < KLY_ARRAY_COUNT(p_tint)) {
+            push_undo(cc, 0);
+            cc->c.wear.data[at].tint = p_tint[opt];
+        }
+        sync(cc);
+        break;
+    }
     default: break;
     }
     KLY_UNUSED(node);
+}
+
+/* A part parameter's slider: clamped to the declared range. */
+static void change_part_param(KlyCharCreator *cc, const Row *r, float v) {
+    const KlyCharPartDesc *d = kly_char_library_part(cc->lib, r->index);
+    int32_t at = kly_char_find_part(&cc->c, d->id);
+    if (at < 0) return;
+    const KlyCharPartParam *q = &d->params[r->sub];
+    v = isfinite(v) ? fminf(fmaxf(v, q->min), q->max) : q->def;
+    if (cc->c.parts.data[at].params[r->sub] == v) return;
+    push_undo(cc, r->control);
+    cc->c.parts.data[at].params[r->sub] = v;
+    sync(cc);
 }
 
 static bool id_is(const char *id, const char *prefix, int *n) {
@@ -1045,6 +1276,8 @@ bool kly_char_creator_event(KlyCharCreator *cc, const KlyGuiEvent *ev) {
         int32_t opt = (int32_t)(v & 0xFF) - 1;
         if (ev->type == KLY_GUI_EV_CHANGED && (r->kind == ROW_PARAM || r->kind == ROW_TONE) && ev->node == r->control) {
             change_param(cc, r->control, r->index, (float)ev->value);
+        } else if (ev->type == KLY_GUI_EV_CHANGED && r->kind == ROW_PART_PARAM && ev->node == r->control) {
+            change_part_param(cc, r, (float)ev->value);
         } else if (ev->type == KLY_GUI_EV_DRAG_END) {
             cc->gesture = 0; /* the next drag is a new step */
         } else if (ev->type == KLY_GUI_EV_CLICK) {
@@ -1094,6 +1327,7 @@ KlyCharCreator *kly_char_creator_open(const KlyCharCreatorDesc *desc) {
     cc->desc = *desc;
     cc->gui = desc->gui;
     cc->gates = desc->gates;
+    cc->lib = desc->library;
     snprintf(cc->title, sizeof cc->title, "%s", desc->title ? desc->title : "Create your character");
     cc->desc.title = cc->title;
     cc->save_dir = -1;
@@ -1114,7 +1348,7 @@ KlyCharCreator *kly_char_creator_open(const KlyCharCreatorDesc *desc) {
     cc->desc.style = NULL;
     kly_char_init(&cc->c);
     if (desc->initial) kly_char_copy(&cc->c, desc->initial);
-    kly_char_sanitize(&cc->c, &cc->gates);
+    kly_char_sanitize_with_library(&cc->c, &cc->gates, cc->lib);
     cc->dist = 1.0f; /* the whole body fits the preview area */
     cc->pitch = 0.08f;
     cc->pose = KLY_CHAR_POSE_IDLE;
@@ -1170,7 +1404,7 @@ const KlyCharacter *kly_char_creator_character(const KlyCharCreator *cc) { retur
 
 void kly_char_creator_set_gates(KlyCharCreator *cc, const KlyCharGates *g) {
     cc->gates = *g;
-    kly_char_sanitize(&cc->c, &cc->gates);
+    kly_char_sanitize_with_library(&cc->c, &cc->gates, cc->lib);
     sync(cc);
 }
 

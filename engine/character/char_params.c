@@ -357,13 +357,28 @@ static uint64_t hash_fields(const KlyCharacter *c) {
         h = kly_hash_combine(h, kly_hash_bytes(&c->garments.data[i].color, sizeof(KlyVec3), 0));
         h = kly_hash_combine(h, (uint32_t)c->garments.data[i].fabric);
     }
+    h = kly_hash_combine(h, c->parts.len);
+    for (uint32_t i = 0; i < c->parts.len; ++i) {
+        const KlyCharPart *p = &c->parts.data[i];
+        h = kly_hash_combine(h, kly_hash_bytes(p->id, strnlen(p->id, sizeof p->id), 0));
+        h = kly_hash_combine(h, kly_hash_bytes(p->params, sizeof p->params, 0));
+        h = kly_hash_combine(h, kly_hash_bytes(&p->color, sizeof(KlyVec3), 0));
+    }
+    h = kly_hash_combine(h, c->wear.len);
+    for (uint32_t i = 0; i < c->wear.len; ++i) {
+        const KlyCharWear *w = &c->wear.data[i];
+        h = kly_hash_combine(h, kly_hash_bytes(w->id, strnlen(w->id, sizeof w->id), 0));
+        h = kly_hash_combine(h, kly_hash_bytes(&w->tint, sizeof(KlyVec3), 0));
+    }
     return h;
 }
 
 uint64_t kly_char_hash(const KlyCharacter *c) { return hash_fields(c); }
 
 bool kly_char_equal(const KlyCharacter *a, const KlyCharacter *b) {
-    if (a->seed != b->seed || a->garments.len != b->garments.len) return false;
+    if (a->seed != b->seed || a->garments.len != b->garments.len || a->parts.len != b->parts.len ||
+        a->wear.len != b->wear.len)
+        return false;
     for (uint32_t i = 0; i < PARAM_COUNT; ++i)
         if (*param_cptr(a, i) != *param_cptr(b, i)) return false;
     for (uint32_t i = 0; i < CHOICE_COUNT; ++i)
@@ -377,6 +392,16 @@ bool kly_char_equal(const KlyCharacter *a, const KlyCharacter *b) {
         if (a->garments.data[i].kind != b->garments.data[i].kind || a->garments.data[i].fabric != b->garments.data[i].fabric ||
             memcmp(&a->garments.data[i].color, &b->garments.data[i].color, sizeof(KlyVec3)))
             return false;
+    for (uint32_t i = 0; i < a->parts.len; ++i) {
+        const KlyCharPart *p = &a->parts.data[i], *q = &b->parts.data[i];
+        if (strncmp(p->id, q->id, sizeof p->id) || memcmp(p->params, q->params, sizeof p->params) ||
+            memcmp(&p->color, &q->color, sizeof(KlyVec3)))
+            return false;
+    }
+    for (uint32_t i = 0; i < a->wear.len; ++i) {
+        const KlyCharWear *p = &a->wear.data[i], *q = &b->wear.data[i];
+        if (strncmp(p->id, q->id, sizeof p->id) || memcmp(&p->tint, &q->tint, sizeof(KlyVec3))) return false;
+    }
     return true;
 }
 
@@ -397,7 +422,84 @@ static uint32_t fix_color(KlyVec3 *v, KlyVec3 def) {
     return n;
 }
 
-uint32_t kly_char_sanitize(KlyCharacter *c, const KlyCharGates *g) {
+bool kly_char_id_valid(const char *id, uint32_t max) {
+    if (!id || !max || !id[0]) return false;
+    for (uint32_t i = 0; i < max; ++i) {
+        char ch = id[i];
+        if (!ch) return true;
+        if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_')) return false;
+    }
+    return false; /* no NUL within max */
+}
+
+/* Bytes after an id's NUL: zeroed so copies compare and save alike (not
+ * counted as a correction: the id is the same). */
+static void clear_id_tail(char *id, uint32_t max) {
+    size_t n = strnlen(id, max);
+    if (n < max) memset(id + n, 0, max - n);
+}
+
+static const KlyVec3 g_part_color = KLY_CHAR_PART_COLOR_DEFAULT;
+
+static uint32_t sanitize_parts(KlyCharacter *c, const KlyCharLibrary *lib) {
+    uint32_t fixes = 0;
+    for (uint32_t i = 0; i < c->parts.len;) {
+        KlyCharPart *p = &c->parts.data[i];
+        bool drop = !kly_char_id_valid(p->id, KLY_CHAR_PART_ID_MAX);
+        for (uint32_t j = 0; j < i && !drop; ++j) drop = !strcmp(c->parts.data[j].id, p->id);
+        /* a later part conflicting with an earlier one goes */
+        for (uint32_t j = 0; j < i && !drop && lib; ++j) drop = kly_char_library_conflict(lib, c->parts.data[j].id, p->id);
+        if (drop) {
+            kly_vec_remove_at(&c->parts, i);
+            fixes++;
+            continue;
+        }
+        clear_id_tail(p->id, KLY_CHAR_PART_ID_MAX);
+        const KlyCharPartDesc *d = lib ? kly_char_library_find_part(lib, p->id) : NULL;
+        for (uint32_t k = 0; k < KLY_CHAR_PART_PARAMS; ++k) {
+            float *v = &p->params[k];
+            if (d && k >= d->param_count) {
+                if (*v != 0) {
+                    *v = 0;
+                    fixes++;
+                }
+            } else if (!isfinite(*v)) {
+                *v = d ? d->params[k].def : 0;
+                fixes++;
+            } else if (d && (*v < d->params[k].min || *v > d->params[k].max)) {
+                *v = cm_clamp(*v, d->params[k].min, d->params[k].max);
+                fixes++;
+            }
+        }
+        fixes += fix_color(&p->color, g_part_color);
+        i++;
+    }
+    return fixes;
+}
+
+static uint32_t sanitize_wear(KlyCharacter *c, const KlyCharLibrary *lib) {
+    uint32_t fixes = 0;
+    for (uint32_t i = 0; i < c->wear.len;) {
+        KlyCharWear *w = &c->wear.data[i];
+        bool drop = !kly_char_id_valid(w->id, KLY_CHAR_WEAR_ID_MAX);
+        for (uint32_t j = 0; j < i && !drop; ++j) drop = !strcmp(c->wear.data[j].id, w->id);
+        /* a part and a wear item that can't be worn together: the part stays */
+        for (uint32_t j = 0; j < c->parts.len && !drop && lib; ++j) drop = kly_char_library_conflict(lib, c->parts.data[j].id, w->id);
+        if (drop) {
+            kly_vec_remove_at(&c->wear, i);
+            fixes++;
+            continue;
+        }
+        clear_id_tail(w->id, KLY_CHAR_WEAR_ID_MAX);
+        fixes += fix_color(&w->tint, kly_v3(1, 1, 1));
+        i++;
+    }
+    return fixes;
+}
+
+uint32_t kly_char_sanitize(KlyCharacter *c, const KlyCharGates *g) { return kly_char_sanitize_with_library(c, g, NULL); }
+
+uint32_t kly_char_sanitize_with_library(KlyCharacter *c, const KlyCharGates *g, const KlyCharLibrary *lib) {
     uint32_t fixes = 0;
     /* data that describes a body below the adult age keeps no anatomy, even
      * when the gates then clamp the age up into the adult range */
@@ -444,6 +546,8 @@ uint32_t kly_char_sanitize(KlyCharacter *c, const KlyCharGates *g) {
         }
         i++;
     }
+    fixes += sanitize_parts(c, lib);
+    fixes += sanitize_wear(c, lib);
     if (was_young || !kly_char_is_adult(c)) {
         fixes += clear_anatomy(c);
         if (c->nudity) {
@@ -515,6 +619,8 @@ static const KlyFieldDesc char_f[] = {
       .count = KLY_CHAR_LIMB_COUNT },
     { .name = "accessories", .type_name = "KlyCharAccessories", .offset = offsetof(KlyCharacter, accessories) },
     { .name = "garments", .type_name = "KlyVec(KlyCharGarment)", .offset = offsetof(KlyCharacter, garments) },
+    { .name = "parts", .type_name = "KlyVec(KlyCharPart)", .offset = offsetof(KlyCharacter, parts) },
+    { .name = "wear", .type_name = "KlyVec(KlyCharWear)", .offset = offsetof(KlyCharacter, wear) },
     { .name = "shading", .type_name = "KlyCharShading", .offset = offsetof(KlyCharacter, shading) },
     { .name = "nudity", .type = KLY_TYPE_BOOL, .offset = offsetof(KlyCharacter, nudity) },
     { .name = "cover_top", .type = KLY_TYPE_BOOL, .offset = offsetof(KlyCharacter, cover_top) },
@@ -597,6 +703,17 @@ static void register_nested(KlyTypeRegistry *t) {
         { .name = "color", .type = KLY_TYPE_VEC3, .offset = offsetof(KlyCharGarment, color), .color = true },
         { .name = "fabric", .type_name = "KlyCharFabric", .offset = offsetof(KlyCharGarment, fabric) },
     };
+    static const KlyFieldDesc part_f[] = {
+        { .name = "id", .type = KLY_TYPE_U8, .offset = offsetof(KlyCharPart, id), .count = KLY_CHAR_PART_ID_MAX,
+          .text = true, .hidden = true },
+        { .name = "params", .type = KLY_TYPE_F32, .offset = offsetof(KlyCharPart, params), .count = KLY_CHAR_PART_PARAMS },
+        { .name = "color", .type = KLY_TYPE_VEC3, .offset = offsetof(KlyCharPart, color), .color = true },
+    };
+    static const KlyFieldDesc wear_f[] = {
+        { .name = "id", .type = KLY_TYPE_U8, .offset = offsetof(KlyCharWear, id), .count = KLY_CHAR_WEAR_ID_MAX,
+          .text = true, .hidden = true },
+        { .name = "tint", .type = KLY_TYPE_VEC3, .offset = offsetof(KlyCharWear, tint), .color = true },
+    };
 #define REG_STRUCT_(nm, T, fl)                                                                          \
     kly_types_register(t, &(KlyTypeDesc){ .name = nm, .kind = KLY_KIND_STRUCT, .size = sizeof(T),            \
                                           .align = _Alignof(T), .fields = fl,                              \
@@ -609,6 +726,8 @@ static void register_nested(KlyTypeRegistry *t) {
     REG_STRUCT_("KlyCharLimb", KlyCharLimb, limb_f);
     REG_STRUCT_("KlyCharAccessories", KlyCharAccessories, acc_f);
     REG_STRUCT_("KlyCharGarment", KlyCharGarment, garment_f);
+    REG_STRUCT_("KlyCharPart", KlyCharPart, part_f);
+    REG_STRUCT_("KlyCharWear", KlyCharWear, wear_f);
 #undef REG_STRUCT_
 }
 

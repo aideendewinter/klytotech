@@ -2,8 +2,9 @@
  * the inspector, save games and hot-reload migration all share one field
  * list (character.h). Writing is deterministic. Reading starts from the
  * defaults, applies what the file has (unknown entries are skipped with a
- * warning), then sanitises: values clamped, choices validated, the age
- * gated and anatomy dropped from bodies below the adult age. */
+ * warning), migrates version 1 (ear_point -> the pointed-ears part), then
+ * sanitises: values clamped, choices validated, the age gated and anatomy
+ * dropped from bodies below the adult age. */
 #include "character_internal.h"
 #include "kly/assets.h"
 #include "kly/fs.h"
@@ -25,6 +26,17 @@ void kly_char_write_kdl(const KlyCharacter *c, KlyStrBuf *out) {
     kly_kdl_write(&doc.root, out);
     kly_kdl_free(&doc);
     kly_types_destroy(types);
+}
+
+/* Version 1 had no parts: a pointed ear shape becomes the pointed-ears
+ * part. ear_point keeps its value (the body still reads it). */
+static void migrate_v1(KlyCharacter *c) {
+    float pt = c->shape.ear_point;
+    if (!(pt > 0) || kly_char_find_part(c, "ears_pointed") >= 0) return;
+    KlyCharPart p = { .color = KLY_CHAR_PART_COLOR_DEFAULT };
+    snprintf(p.id, sizeof p.id, "%s", "ears_pointed");
+    p.params[0] = pt;
+    kly_vec_push(&c->parts, p);
 }
 
 bool kly_char_read_kdl(KlyCharacter *c, KlyStr text, const KlyCharGates *g, KlyStrBuf *warnings) {
@@ -57,6 +69,7 @@ bool kly_char_read_kdl(KlyCharacter *c, KlyStr text, const KlyCharGates *g, KlyS
     bool ok = kly_serial_read_kdl(&ctx, t, c, node);
     kly_types_destroy(types);
     kly_kdl_free(&doc);
+    if (version < 2) migrate_v1(c);
     /* the file's own gates never widen the caller's: only young_ages matters */
     KlyCharGates gates = kly_char_gates_default();
     if (g) gates.young_ages = g->young_ages;

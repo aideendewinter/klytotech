@@ -114,6 +114,7 @@ struct EdChar {
     uint64_t doc_guid, doc_saved;  /* the asset; the hash of its text on disk */
     char doc_path[700], doc_rel[256];
     char new_name[64];
+    KlyCharLibrary *lib;   /* installed parts and wear (loaded with the panel) */
 };
 
 static void retired_free(EdChar *c);
@@ -146,6 +147,7 @@ void ed_char_free(KlyEditor *ed) {
     kly_char_baker_destroy(c->baker);
     kly_jobs_destroy(c->jobs);
     kly_char_base_free(c->base);
+    kly_char_library_close(c->lib);
     kly_free(c->px);
     kly_free(c);
     ed->chr = NULL;
@@ -700,6 +702,20 @@ static uint64_t panel_scene(KlyEditor *ed, EdChar *c, KlyEntity e) {
     return ed_gpu_panel_scene_texture(ed->gpu, s);
 }
 
+/* The parts and wear library: the project's cooked files first, then the
+ * generated ones (KLY_CHAR_BASE_DIR or the editor install's share). */
+static const KlyCharLibrary *load_library(KlyEditor *ed, EdChar *c) {
+    if (c->lib) return c->lib;
+    char cooked[700], installed[700];
+    snprintf(cooked, sizeof cooked, "%s/.klyto/cooked/character", ed->root);
+    const char *env = getenv("KLY_CHAR_BASE_DIR");
+    if ((!env || !env[0]) && kly_module_install_path("share/klytotech/character", true, installed, sizeof installed))
+        env = installed;
+    const char *dirs[2] = { cooked, env && env[0] ? env : NULL };
+    c->lib = kly_char_library_open(dirs, dirs[1] ? 2u : 1u, 0);
+    return c->lib;
+}
+
 /* ---- widgets ---- */
 
 static void track(EdChar *c) {
@@ -816,6 +832,120 @@ static bool draw_garments(EdChar *c, KlyCharacter *ch) {
         }
         igPopID();
     }
+    return changed;
+}
+
+/* What adding the part would take off ("Replaces Horns, Boots"), or "". */
+static void part_note(const KlyCharLibrary *lib, const KlyCharacter *ch, const char *id, char *buf, size_t cap) {
+    buf[0] = 0;
+    size_t n = 0;
+    for (uint32_t pass = 0; pass < 2; ++pass) {
+        uint32_t count = pass ? ch->wear.len : ch->parts.len;
+        for (uint32_t i = 0; i < count && n < cap; ++i) {
+            const char *other = pass ? ch->wear.data[i].id : ch->parts.data[i].id;
+            if (!strcmp(other, id) || !kly_char_library_conflict(lib, id, other)) continue;
+            const char *label = other;
+            const KlyCharWearDesc *w = pass ? kly_char_library_find_wear(lib, other) : NULL;
+            const KlyCharPartDesc *p = pass ? NULL : kly_char_library_find_part(lib, other);
+            if (w && w->label[0]) label = w->label;
+            if (p && p->label[0]) label = p->label;
+            int k = snprintf(buf + n, cap - n, "%s%s", n ? ", " : "Replaces ", label);
+            if (k > 0) n += (size_t)k;
+        }
+    }
+}
+
+/* Parts: a checkbox per installed part, a slider per declared parameter
+ * and its colour (parts with their own material) while it is on. */
+static bool draw_parts(EdChar *c, KlyCharacter *ch, const KlyCharLibrary *lib) {
+    bool changed = false;
+    for (uint32_t i = 0; i < kly_char_library_part_count(lib); ++i) {
+        const KlyCharPartDesc *d = kly_char_library_part(lib, i);
+        const char *label = d->label[0] ? d->label : d->id;
+        int32_t at = kly_char_find_part(ch, d->id);
+        bool on = at >= 0;
+        igPushID_Str(d->id);
+        if (kui_prop_bool(label, &on)) {
+            changed = true;
+            if (on) kly_char_add_part(ch, lib, d->id);
+            else kly_char_remove_part(ch, d->id);
+            at = kly_char_find_part(ch, d->id);
+        }
+        track(c);
+        if (at < 0) {
+            char note[160];
+            part_note(lib, ch, d->id, note, sizeof note);
+            if (note[0]) {
+                kui_same_line();
+                kui_text_dim("%s", note);
+            }
+        }
+        for (uint32_t k = 0; at >= 0 && k < d->param_count; ++k) {
+            char row[128], id[48];
+            snprintf(row, sizeof row, "%s %s", label, d->params[k].name);
+            for (char *q = row + strlen(label); *q; ++q)
+                if (*q == '_') *q = ' ';
+            kui_prop_label(row, NULL);
+            snprintf(id, sizeof id, "##p%u", k);
+            float v = ch->parts.data[at].params[k];
+            if (igSliderFloat(id, &v, d->params[k].min, d->params[k].max, "%.2f", ImGuiSliderFlags_AlwaysClamp)) {
+                ch->parts.data[at].params[k] = fminf(fmaxf(v, d->params[k].min), d->params[k].max);
+                changed = true;
+            }
+            c->started |= igIsItemActivated();
+            c->finished |= igIsItemDeactivatedAfterEdit();
+            ed_kui_anchor(row);
+        }
+        if (at >= 0 && d->material) {
+            char row[96];
+            snprintf(row, sizeof row, "%s colour", label);
+            KlyVec3 *v = &ch->parts.data[at].color;
+            float rgba[4] = { v->x, v->y, v->z, 1 };
+            if (kui_prop_color(row, rgba, false)) {
+                *v = kly_v3(rgba[0], rgba[1], rgba[2]);
+                changed = true;
+            }
+            track(c);
+        }
+        igPopID();
+    }
+    /* parts the description names that aren't installed: kept, not drawn */
+    for (uint32_t i = 0; i < ch->parts.len; ++i)
+        if (!kly_char_library_find_part(lib, ch->parts.data[i].id)) kui_prop_readonly(ch->parts.data[i].id, "Not installed");
+    return changed;
+}
+
+/* Wear: a checkbox per installed item and its tint while it is on. */
+static bool draw_wear(EdChar *c, KlyCharacter *ch, const KlyCharLibrary *lib) {
+    bool changed = false;
+    for (uint32_t i = 0; i < kly_char_library_wear_count(lib); ++i) {
+        const KlyCharWearDesc *d = kly_char_library_wear(lib, i);
+        const char *label = d->label[0] ? d->label : d->id;
+        int32_t at = kly_char_find_wear(ch, d->id);
+        bool on = at >= 0;
+        igPushID_Str(d->id);
+        if (kui_prop_bool(label, &on)) {
+            changed = true;
+            if (on) kly_char_add_wear(ch, lib, d->id);
+            else kly_char_remove_wear(ch, d->id);
+            at = kly_char_find_wear(ch, d->id);
+        }
+        track(c);
+        if (at >= 0) {
+            char row[96];
+            snprintf(row, sizeof row, "%s tint", label);
+            KlyVec3 *v = &ch->wear.data[at].tint;
+            float rgba[4] = { v->x, v->y, v->z, 1 };
+            if (kui_prop_color(row, rgba, false)) {
+                *v = kly_v3(rgba[0], rgba[1], rgba[2]);
+                changed = true;
+            }
+            track(c);
+        }
+        igPopID();
+    }
+    for (uint32_t i = 0; i < ch->wear.len; ++i)
+        if (!kly_char_library_find_wear(lib, ch->wear.data[i].id)) kui_prop_readonly(ch->wear.data[i].id, "Not installed");
     return changed;
 }
 
@@ -1295,6 +1425,26 @@ void ed_char_panel(KlyEditor *ed, void *user) {
         }
         igPopID();
     }
+    /* parts and wear from the installed library */
+    const KlyCharLibrary *lib = load_library(ed, c);
+    igPushID_Str("parts");
+    if (kui_component_header("Parts", NULL, NULL)) {
+        if (!kly_char_library_part_count(lib) && !ch->parts.len) kui_text_dim("No parts installed");
+        else if (kui_props_begin("rows")) {
+            c->changed |= draw_parts(c, ch, lib);
+            kui_props_end();
+        }
+    }
+    igPopID();
+    igPushID_Str("wear");
+    if (kui_component_header("Wear", NULL, NULL)) {
+        if (!kly_char_library_wear_count(lib) && !ch->wear.len) kui_text_dim("No wear installed");
+        else if (kui_props_begin("rows")) {
+            c->changed |= draw_wear(c, ch, lib);
+            kui_props_end();
+        }
+    }
+    igPopID();
     bool capturing = kly_undo_capturing(ed->undo, e, KLY_ID(KlyCharacter));
     if (!capturing && (c->started || c->changed || c->finished)) {
         kly_undo_capture_value(ed->undo, e, KLY_ID(KlyCharacter), &before);

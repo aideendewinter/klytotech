@@ -587,3 +587,73 @@ KLY_TEST(editor_char_retarget_a_clip) {
     KLY_EXPECT(kly_anim_library_clip(kly_editor_anim_library(t.ed), id) == NULL);
     edt_fini(&t);
 }
+
+/* The Parts and Wear sections list the project's cooked parts and wear:
+ * a part's checkbox adds it with its declared defaults (one undo step),
+ * its parameters show as sliders while it is on, a part that would
+ * replace another says so. */
+KLY_TEST(editor_char_panel_parts_and_wear) {
+    EdT t;
+    edt_init(&t, "char_parts", 1400, 2400, true);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Chars", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    const char *root = kly_editor_project_root(t.ed);
+    install_base(root);
+    /* the library, cooked into the project before the panel first shows */
+    char dir[900], path[1000];
+    snprintf(dir, sizeof dir, "%s/.klyto/cooked/character", root);
+    KlyStrBuf sb = { 0 };
+    KlyCharPartDesc horns = { .id = "horns", .label = "Horns", .kind = KLY_CHAR_PART_ADDON, .material = 1, .param_count = 2 };
+    horns.params[0] = (KlyCharPartParam){ "length", 0, 1, 0.4f };
+    horns.params[1] = (KlyCharPartParam){ "curl", -1, 1, 0 };
+    kly_char_part_write_head(&horns, &sb);
+    snprintf(path, sizeof path, "%s/parts", dir);
+    kly_fs_mkdirs(path);
+    snprintf(path, sizeof path, "%s/parts/horns.kpb", dir);
+    KLY_CHECK(kly_fs_write(path, sb.data, sb.len));
+    kly_sb_clear(&sb);
+    KlyCharPartDesc tail = { .id = "tail", .label = "Tail", .param_count = 1, .conflict_count = 1 };
+    tail.params[0] = (KlyCharPartParam){ "length", 0.2f, 1.5f, 1.0f };
+    snprintf(tail.conflicts[0], sizeof tail.conflicts[0], "horns");
+    kly_char_part_write_head(&tail, &sb);
+    snprintf(path, sizeof path, "%s/parts/tail.kpb", dir);
+    KLY_CHECK(kly_fs_write(path, sb.data, sb.len));
+    kly_sb_clear(&sb);
+    KlyCharWearDesc boots = { .id = "boots01", .label = "Boots" };
+    kly_char_wear_write_head(&boots, &sb);
+    snprintf(path, sizeof path, "%s/wear", dir);
+    kly_fs_mkdirs(path);
+    snprintf(path, sizeof path, "%s/wear/boots01.kwear", dir);
+    KLY_CHECK(kly_fs_write(path, sb.data, sb.len));
+    kly_sb_free(&sb);
+
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyEntity e = kly_editor_create_entity(t.ed, "Villager", kly_v3(4, 0, 4));
+    KLY_REQUIRE(e);
+    kly_editor_select(t.ed, e);
+    KLY_REQUIRE(kly_editor_show_panel(t.ed, "Character", true));
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "Add character", false));
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_scroll_to(&t, "Horns"));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "Tail", NULL));
+    KLY_EXPECT(!kly_editor_ui_find(t.ed, "Horns length", NULL));
+    uint32_t depth = kly_undo_depth(kly_editor_undo_stack(t.ed));
+    KLY_REQUIRE(edt_click(&t, "Horns", false));
+    edt_frames(&t, 3);
+    const KlyCharacter *c = kly_get(ecs, e, KlyCharacter);
+    KLY_REQUIRE(c && c->parts.len == 1);
+    KLY_EXPECT_STR(c->parts.data[0].id, "horns");
+    KLY_EXPECT(c->parts.data[0].params[0] == 0.4f);
+    KLY_EXPECT_EQ_INT(kly_undo_depth(kly_editor_undo_stack(t.ed)), depth + 1);
+    KLY_EXPECT(edt_scroll_to(&t, "Horns length"));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "Horns curl", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "Horns colour", NULL));
+    /* the wear section lists the boots */
+    KLY_EXPECT(edt_scroll_to(&t, "Boots"));
+    /* undo takes the horns off again */
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    edt_frames(&t, 2);
+    c = kly_get(ecs, e, KlyCharacter);
+    KLY_EXPECT(c && c->parts.len == 0);
+    edt_fini(&t);
+}

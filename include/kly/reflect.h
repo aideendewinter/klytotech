@@ -90,6 +90,10 @@ typedef struct KlyFieldDesc {
     /* The Inspector's label (KLY_DISPLAY); NULL = the name, humanised
      * ("half_extents" shows as "Half Extents"). */
     const char *display;
+    /* A fixed char array (type U8 or I8, count > 1) holding NUL-terminated
+     * text: text files save it as one string (cut to count - 1 bytes on
+     * reading); binary streams keep the array. */
+    bool text;
     /* Set by the registry: the exact descriptor of `type` at registration
      * time, so old layouts stay readable during migration. */
     const struct KlyTypeDesc *type_desc;
