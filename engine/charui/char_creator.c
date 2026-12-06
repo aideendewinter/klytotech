@@ -96,7 +96,8 @@ typedef struct Row {
     uint32_t opt_count;
     KlyEntity opts_box;  /* garment colours */
     uint32_t sub;        /* part parameter: its index in the part */
-    KlyEntity note;      /* part: what adding it would replace */
+    KlyEntity note;      /* part, wear: what putting it on would take off */
+    bool dimmed;         /* part, wear: the toggle greyed (a conflict) */
 } Row;
 
 typedef KlyVec(KlyCharacter) CharVec;
@@ -375,9 +376,43 @@ static void build_toggle_button(KlyCharCreator *cc, KlyGuiBuilder *b, uint32_t r
     row_map(cc, t, ri, -1);
 }
 
-/* Parts: a toggle per installed part, its colour when it has its own
- * material, a note on what it would replace, then a slider per declared
- * parameter (shown while the part is on). */
+/* What a part or wear item is: "Add-on", "Replaces ear l", "Hair". */
+static void item_kind(const KlyCharPartDesc *p, const KlyCharWearDesc *w, char *buf, size_t cap) {
+    static const char *const wk[KLY_CHAR_WEAR_KIND_COUNT] = { "Clothing", "Hair", "Eyebrows", "Eyelashes" };
+    if (w) {
+        snprintf(buf, cap, "%s", w->kind < KLY_CHAR_WEAR_KIND_COUNT ? wk[w->kind] : "Wear");
+        return;
+    }
+    if (p->kind == KLY_CHAR_PART_ADDON || !p->ring_count) {
+        snprintf(buf, cap, "Add-on");
+        return;
+    }
+    size_t n = (size_t)snprintf(buf, cap, "Replaces ");
+    for (uint32_t r = 0; r < p->ring_count && n < cap; ++r) {
+        int k = snprintf(buf + n, cap - n, "%s%s", r ? ", " : "", p->rings[r]);
+        if (k > 0) n += (size_t)k;
+    }
+    for (char *q = buf; *q; ++q)
+        if (*q == '_') *q = ' ';
+}
+
+/* The item's kind and, below the toggle, what putting it on would take off. */
+static void build_item_notes(KlyCharCreator *cc, KlyGuiBuilder *b, uint32_t ri, const char *what, const char *id,
+                             const KlyCharPartDesc *p, const KlyCharWearDesc *w) {
+    char kind[96], nid[96];
+    item_kind(p, w, kind, sizeof kind);
+    snprintf(nid, sizeof nid, "cc-%s-kind-%s", what, id);
+    b_text(b, kind, "cc-note", nid);
+    snprintf(nid, sizeof nid, "cc-%s-note-%s", what, id);
+    cc->rows.data[ri].note = kly_gui_b_text(b, "");
+    kly_gui_b_class(b, "cc-note");
+    kly_gui_b_id(b, nid);
+}
+
+/* Parts: a toggle per installed part, its kind, its colour when it has its
+ * own material, a note on what it would take off (the toggle greyed while
+ * there is one), then a slider per declared parameter (shown while the
+ * part is on). */
 static void build_parts(KlyCharCreator *cc, KlyGuiBuilder *b, uint32_t tab) {
     b_text(b, "Parts", "cc-section", "cc-sec-parts");
     uint32_t n = kly_char_library_part_count(cc->lib);
@@ -392,10 +427,7 @@ static void build_parts(KlyCharCreator *cc, KlyGuiBuilder *b, uint32_t tab) {
         kly_gui_b_class(b, "cc-row");
         snprintf(id, sizeof id, "cc-part-%s", d->id);
         build_toggle_button(cc, b, ri, id, d->label[0] ? d->label : d->id);
-        snprintf(id, sizeof id, "cc-part-note-%s", d->id);
-        cc->rows.data[ri].note = kly_gui_b_text(b, "");
-        kly_gui_b_class(b, "cc-note");
-        kly_gui_b_id(b, id);
+        build_item_notes(cc, b, ri, "part", d->id, d, NULL);
         if (d->material) {
             snprintf(id, sizeof id, "cc-pc-%s", d->id);
             build_swatches(cc, b, &cc->rows.data[ri], ri, id, (Palette){ p_part, KLY_ARRAY_COUNT(p_part) });
@@ -427,7 +459,8 @@ static void build_parts(KlyCharCreator *cc, KlyGuiBuilder *b, uint32_t tab) {
     }
 }
 
-/* Wear: a toggle per installed item and its tint. */
+/* Wear: a toggle per installed item, its kind, what it would take off,
+ * and its tint. */
 static void build_wear(KlyCharCreator *cc, KlyGuiBuilder *b, uint32_t tab) {
     b_text(b, "Wear", "cc-section", "cc-sec-wear");
     uint32_t n = kly_char_library_wear_count(cc->lib);
@@ -442,6 +475,7 @@ static void build_wear(KlyCharCreator *cc, KlyGuiBuilder *b, uint32_t tab) {
         kly_gui_b_class(b, "cc-row");
         snprintf(id, sizeof id, "cc-wear-%s", d->id);
         build_toggle_button(cc, b, ri, id, d->label[0] ? d->label : d->id);
+        build_item_notes(cc, b, ri, "wear", d->id, NULL, d);
         snprintf(id, sizeof id, "cc-wt-%s", d->id);
         build_swatches(cc, b, &cc->rows.data[ri], ri, id, (Palette){ p_tint, KLY_ARRAY_COUNT(p_tint) });
         kly_gui_b_close(b);
@@ -699,8 +733,9 @@ static Palette row_palette(const Row *r) {
     }
 }
 
-/* What adding the part would take off ("Replaces Horns, Boots"), or "". */
-static void part_note(const KlyCharCreator *cc, const KlyCharPartDesc *d, char *buf, size_t cap) {
+/* What putting on the part or wear item `id` would take off ("Takes off
+ * Horns, Boots"), or "". */
+static void part_note(const KlyCharCreator *cc, const char *id, char *buf, size_t cap) {
     buf[0] = 0;
     size_t n = 0;
     const KlyCharacter *c = &cc->c;
@@ -708,7 +743,7 @@ static void part_note(const KlyCharCreator *cc, const KlyCharPartDesc *d, char *
         uint32_t count = pass ? c->wear.len : c->parts.len;
         for (uint32_t i = 0; i < count && n < cap; ++i) {
             const char *other = pass ? c->wear.data[i].id : c->parts.data[i].id;
-            if (!strcmp(other, d->id) || !kly_char_library_conflict(cc->lib, d->id, other)) continue;
+            if (!strcmp(other, id) || !kly_char_library_conflict(cc->lib, id, other)) continue;
             const char *label = other;
             if (pass) {
                 const KlyCharWearDesc *w = kly_char_library_find_wear(cc->lib, other);
@@ -717,7 +752,7 @@ static void part_note(const KlyCharCreator *cc, const KlyCharPartDesc *d, char *
                 const KlyCharPartDesc *p = kly_char_library_find_part(cc->lib, other);
                 if (p && p->label[0]) label = p->label;
             }
-            int k = snprintf(buf + n, cap - n, "%s%s", n ? ", " : "Replaces ", label);
+            int k = snprintf(buf + n, cap - n, "%s%s", n ? ", " : "Takes off ", label);
             if (k > 0) n += (size_t)k;
         }
     }
@@ -735,6 +770,19 @@ static void sync_swatches(KlyCharCreator *cc, const Row *r, KlyVec3 value, bool 
         Palette pal = row_palette(r);
         set_checked(cc, sw, on && k < pal.n && color_near(value, pal.c[k]));
     }
+}
+
+/* The note on what the item would take off, its toggle greyed while there
+ * is one (still clickable: putting it on takes the others off). */
+static void sync_note(KlyCharCreator *cc, Row *r, const char *id, bool on) {
+    char note[160];
+    if (on) note[0] = 0;
+    else part_note(cc, id, note, sizeof note);
+    set_text_if(cc, r->note, note);
+    set_hidden(cc, r->note, note[0] == 0);
+    bool dim = note[0] != 0;
+    if (dim != r->dimmed) kly_gui_set_float(cc->gui, r->control, KLY_GUI_P_OPACITY, dim ? 0.5f : 1.0f);
+    r->dimmed = dim;
 }
 
 static void sync(KlyCharCreator *cc) {
@@ -802,11 +850,7 @@ static void sync(KlyCharCreator *cc) {
             int32_t at = kly_char_find_part(c, d->id);
             set_checked(cc, r->control, at >= 0);
             set_text_if(cc, r->value, at >= 0 ? "On" : "Off");
-            char note[160];
-            if (at >= 0) note[0] = 0;
-            else part_note(cc, d, note, sizeof note);
-            set_text_if(cc, r->note, note);
-            set_hidden(cc, r->note, note[0] == 0);
+            sync_note(cc, r, d->id, at >= 0);
             if (r->first_opt) {
                 set_hidden(cc, kly_gui_parent(cc->gui, r->first_opt), at < 0);
                 if (at >= 0) sync_swatches(cc, r, c->parts.data[at].color, true);
@@ -828,6 +872,7 @@ static void sync(KlyCharCreator *cc) {
             int32_t at = kly_char_find_wear(c, d->id);
             set_checked(cc, r->control, at >= 0);
             set_text_if(cc, r->value, at >= 0 ? "On" : "Off");
+            sync_note(cc, r, d->id, at >= 0);
             set_hidden(cc, kly_gui_parent(cc->gui, r->first_opt), at < 0);
             if (at >= 0) sync_swatches(cc, r, c->wear.data[at].tint, true);
             break;

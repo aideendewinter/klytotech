@@ -720,6 +720,8 @@ static const KlyCharLibrary *load_library(KlyEditor *ed, EdChar *c) {
     return c->lib;
 }
 
+const KlyCharLibrary *ed_char_library(KlyEditor *ed) { return load_library(ed, state_of(ed)); }
+
 /* ---- widgets ---- */
 
 static void track(EdChar *c) {
@@ -839,7 +841,28 @@ static bool draw_garments(EdChar *c, KlyCharacter *ch) {
     return changed;
 }
 
-/* What adding the part would take off ("Replaces Horns, Boots"), or "". */
+/* What a part or wear item is: "Add-on", "Replaces ear l", "Hair". */
+static void item_kind(const KlyCharPartDesc *p, const KlyCharWearDesc *w, char *buf, size_t cap) {
+    static const char *const wk[KLY_CHAR_WEAR_KIND_COUNT] = { "Clothing", "Hair", "Eyebrows", "Eyelashes" };
+    if (w) {
+        snprintf(buf, cap, "%s", w->kind < KLY_CHAR_WEAR_KIND_COUNT ? wk[w->kind] : "Wear");
+        return;
+    }
+    if (p->kind == KLY_CHAR_PART_ADDON || !p->ring_count) {
+        snprintf(buf, cap, "Add-on");
+        return;
+    }
+    size_t n = (size_t)snprintf(buf, cap, "Replaces ");
+    for (uint32_t r = 0; r < p->ring_count && n < cap; ++r) {
+        int k = snprintf(buf + n, cap - n, "%s%s", r ? ", " : "", p->rings[r]);
+        if (k > 0) n += (size_t)k;
+    }
+    for (char *q = buf; *q; ++q)
+        if (*q == '_') *q = ' ';
+}
+
+/* What putting on the part or wear item would take off ("Takes off
+ * Horns, Boots"), or "". */
 static void part_note(const KlyCharLibrary *lib, const KlyCharacter *ch, const char *id, char *buf, size_t cap) {
     buf[0] = 0;
     size_t n = 0;
@@ -853,14 +876,16 @@ static void part_note(const KlyCharLibrary *lib, const KlyCharacter *ch, const c
             const KlyCharPartDesc *p = pass ? NULL : kly_char_library_find_part(lib, other);
             if (w && w->label[0]) label = w->label;
             if (p && p->label[0]) label = p->label;
-            int k = snprintf(buf + n, cap - n, "%s%s", n ? ", " : "Replaces ", label);
+            int k = snprintf(buf + n, cap - n, "%s%s", n ? ", " : "Takes off ", label);
             if (k > 0) n += (size_t)k;
         }
     }
 }
 
-/* Parts: a checkbox per installed part, a slider per declared parameter
- * and its colour (parts with their own material) while it is on. */
+/* Parts: a checkbox per installed part with its kind (greyed, with the
+ * reason, while putting it on would take something off), a slider per
+ * declared parameter and its colour (parts with their own material)
+ * while it is on. */
 static bool draw_parts(EdChar *c, KlyCharacter *ch, const KlyCharLibrary *lib) {
     bool changed = false;
     for (uint32_t i = 0; i < kly_char_library_part_count(lib); ++i) {
@@ -869,21 +894,28 @@ static bool draw_parts(EdChar *c, KlyCharacter *ch, const KlyCharLibrary *lib) {
         int32_t at = kly_char_find_part(ch, d->id);
         bool on = at >= 0;
         igPushID_Str(d->id);
+        /* greyed while it conflicts with what is on, with the reason */
+        char note[160], kind[96];
+        part_note(lib, ch, d->id, note, sizeof note);
+        item_kind(d, NULL, kind, sizeof kind);
+        bool grey = !on && note[0];
+        if (grey) igPushStyleColor_Vec4(ImGuiCol_Text, igGetStyle()->Colors[ImGuiCol_TextDisabled]);
         if (kui_prop_bool(label, &on)) {
             changed = true;
             if (on) kly_char_add_part(ch, lib, d->id);
             else kly_char_remove_part(ch, d->id);
             at = kly_char_find_part(ch, d->id);
         }
+        if (grey) igPopStyleColor(1);
         track(c);
-        if (at < 0) {
-            char note[160];
-            part_note(lib, ch, d->id, note, sizeof note);
-            if (note[0]) {
-                kui_same_line();
-                kui_text_dim("%s", note);
-            }
-        }
+        kui_same_line();
+        char why[300];
+        if (grey) snprintf(why, sizeof why, "%s. %s", kind, note);
+        else snprintf(why, sizeof why, "%s", kind);
+        kui_text_dim("%s", why);
+        char anchor[400];
+        snprintf(anchor, sizeof anchor, "%s: %s", label, why);
+        ed_kui_anchor(anchor);
         for (uint32_t k = 0; at >= 0 && k < d->param_count; ++k) {
             char row[128], id[48];
             snprintf(row, sizeof row, "%s %s", label, d->params[k].name);
@@ -919,7 +951,9 @@ static bool draw_parts(EdChar *c, KlyCharacter *ch, const KlyCharLibrary *lib) {
     return changed;
 }
 
-/* Wear: a checkbox per installed item and its tint while it is on. */
+/* Wear: a checkbox per installed item with its kind (greyed, with the
+ * reason, while putting it on would take a part off) and its tint while
+ * it is on. */
 static bool draw_wear(EdChar *c, KlyCharacter *ch, const KlyCharLibrary *lib) {
     bool changed = false;
     for (uint32_t i = 0; i < kly_char_library_wear_count(lib); ++i) {
@@ -928,13 +962,27 @@ static bool draw_wear(EdChar *c, KlyCharacter *ch, const KlyCharLibrary *lib) {
         int32_t at = kly_char_find_wear(ch, d->id);
         bool on = at >= 0;
         igPushID_Str(d->id);
+        char note[160], kind[96];
+        part_note(lib, ch, d->id, note, sizeof note);
+        item_kind(NULL, d, kind, sizeof kind);
+        bool grey = !on && note[0];
+        if (grey) igPushStyleColor_Vec4(ImGuiCol_Text, igGetStyle()->Colors[ImGuiCol_TextDisabled]);
         if (kui_prop_bool(label, &on)) {
             changed = true;
             if (on) kly_char_add_wear(ch, lib, d->id);
             else kly_char_remove_wear(ch, d->id);
             at = kly_char_find_wear(ch, d->id);
         }
+        if (grey) igPopStyleColor(1);
         track(c);
+        kui_same_line();
+        char why[300];
+        if (grey) snprintf(why, sizeof why, "%s. %s", kind, note);
+        else snprintf(why, sizeof why, "%s", kind);
+        kui_text_dim("%s", why);
+        char anchor[400];
+        snprintf(anchor, sizeof anchor, "%s: %s", label, why);
+        ed_kui_anchor(anchor);
         if (at >= 0) {
             char row[96];
             snprintf(row, sizeof row, "%s tint", label);

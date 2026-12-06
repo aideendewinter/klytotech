@@ -340,8 +340,16 @@ Choices, checkboxes and colours:
 | Limbs | Left / Right arm, Left / Right leg, a prosthesis checkbox and colour per limb |
 | Accessories | Glasses, Glasses frame, Hearing aids and their colour |
 | Clothing | the garments and their colours, Underwear top, May appear unclothed (adult, nudity allowed) |
+| Parts | a checkbox per installed part (ears, horns, tails), a slider per setting it has, its colour |
+| Wear | a checkbox per installed clothing or hair item, its tint |
 | Genitals | Genitals (None, Vulva, Penis), Form (Form 1-3) |
 | Rendering | Shading (Soft, Toon), Live shape morphs, Bone-aligned rest |
+
+**Parts** and **Wear** list what is installed in your project, with what
+kind of item each is. An item that can't be worn with something the
+character already has is greyed out and says what it would take off.
+You can still tick it: it replaces the other item. In the game's creator
+screen, parts are on the **Body** tab and wear on the **Clothing** tab.
 
 Skin tone walks through measured skin colours, spaced so equal steps look
 equally different; the undertone shifts the hue on top.
