@@ -554,6 +554,63 @@ void char_wear_skin(const CharBase *b, const CharBind *bd, CharSkinW *out);
  * core hash, META fields); *body: the offset just past the META chunk. */
 bool char_wear_read_head(const void *data, size_t size, KlyCharWearDesc *w, size_t *body, const char **why);
 
+/* Compiled parts (parts/<id>.kpb, "KCP1", char_partfile.c;
+ * docs/character-formats.md): a part's whole file, for the bake. Each
+ * vertex is a seam alias (BIND_VERTEX, offset zero: the body vertex
+ * itself, which the bake draws in its place, so the seam is the body's
+ * own edges) or bound to a body triangle (BIND_TRIANGLE: u, v and an
+ * offset in the triangle's frame, template metres). */
+#define CHAR_PART_MAX 8           /* parts one bake draws */
+#define CHAR_PART_BONES_MAX 16    /* bones of one part */
+#define CHAR_PART_JOVR_MAX 16     /* joint overrides of one part */
+#define CHAR_PART_CHAIN_BONES 8   /* bones of one verlet chain */
+#define CHAR_PART_BONE_NAME_MAX 24
+#define CHAR_PART_NO_CHAIN 0xffu
+typedef struct CharPartBone {
+    char name[CHAR_PART_BONE_NAME_MAX];
+    int32_t parent;        /* a J_* joint, or J_COUNT + an earlier bone of the part */
+    CharBind head, tail;   /* BIND_TRIANGLE: where the bone starts and ends */
+    uint8_t chain;         /* verlet chain id (CHAR_PART_NO_CHAIN: none) */
+} CharPartBone;
+typedef struct CharPartJovr {
+    uint16_t joint;        /* J_* */
+    CharBind head, tail;
+} CharPartJovr;
+/* A parameter's morph: per listed vertex its delta at parameter value 1,
+ * in the vertex's binding frame (normal, first edge, their cross product;
+ * template metres). */
+typedef struct CharPartTarget {
+    uint8_t param;
+    uint32_t n;
+    uint32_t *idx;         /* ascending part vertices, none a seam alias */
+    KlyVec3 *d;
+} CharPartTarget;
+typedef struct CharPartFile {
+    KlyCharPartDesc desc;  /* desc.path NULL */
+    uint32_t nv, ntri, nbone, njovr, ntgt;
+    CharBind *bind;        /* nv */
+    KlyVec2 *uv;           /* nv */
+    uint32_t *tri;         /* 3 * ntri, counter-clockwise from outside */
+    CharSkinW *skin;       /* nv (NULL: from the bindings); joints from J_COUNT: the part's bones */
+    CharPartBone *bone;
+    CharPartJovr *jovr;
+    CharPartTarget *tgt;
+} CharPartFile;
+/* A whole KCP1 file, validated against the base: body vertex indices
+ * below nv, finite numbers, chunks in order, bones' parents earlier, a
+ * chain's bones one after another, each the next one's parent. core_hash:
+ * the core base it must be built for (0: any). NULL (*why set) if invalid. */
+CharPartFile *char_part_load(const void *data, size_t size, uint64_t core_hash, uint32_t nv, const char **why);
+/* The same from a file (one warning when it fails). */
+CharPartFile *char_part_read(const char *path, uint64_t core_hash, uint32_t nv);
+void char_part_free(CharPartFile *p);
+/* The file's bytes (header and META by kly_char_part_write_head, then
+ * VERT, TRIS, SKIN when skin is set, BONE, JOVR, TGTS), appended to out. */
+void char_part_write(const CharPartFile *p, KlyStrBuf *out);
+/* The header and META of a whole KCP1 file (char_library.c); *body: the
+ * offset just past the META chunk. */
+bool char_part_read_head(const void *data, size_t size, KlyCharPartDesc *p, size_t *body, const char **why);
+
 /* How char_png_maps filters a texture's mips. */
 typedef enum CharPngKind { CHAR_PNG_COLOR, CHAR_PNG_COVERAGE, CHAR_PNG_NORMAL } CharPngKind;
 /* A PNG's pixels as RGBA8 (rows top first, flipped when flip: OBJ
