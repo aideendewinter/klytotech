@@ -247,6 +247,19 @@ bool char_wear_read_head(const void *data, size_t size, KlyCharWearDesc *w, size
     return true;
 }
 
+bool char_part_read_head(const void *data, size_t size, KlyCharPartDesc *p, size_t *body, const char **why) {
+    Head h = { 0 };
+    size_t need = 0;
+    memset(p, 0, sizeof *p);
+    if (!data || parse_head(data, size, true, PART_MAGIC, KLY_CHAR_PART_ID_MAX, &h, &need, why) <= 0) return false;
+    memcpy(p->id, h.id, KLY_CHAR_PART_ID_MAX);
+    p->core_hash = h.core;
+    KlyBinReader r = kly_bin_reader(h.meta, h.meta_size);
+    if (!parse_part_meta(&r, p, why)) return false;
+    *body = (size_t)(h.meta + h.meta_size - (const uint8_t *)data);
+    return true;
+}
+
 static bool ends_with(const char *s, const char *suffix) {
     size_t n = strlen(s), m = strlen(suffix);
     return n > m && !strcmp(s + n - m, suffix);

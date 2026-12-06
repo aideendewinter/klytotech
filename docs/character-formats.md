@@ -52,7 +52,7 @@ Chunk tags are four bytes, padded with spaces: `TOPO`, `UV␣␣`, `SKEL`, `SKIN
 
 **Target kinds:** `TK_MACRO` (universal macro corners), `TK_SHAPE` (pre-summed slider ends), `TK_EXPRESSION` (face units) and `TK_CORRECTIVE`.
 
-**How a bake weights the macro corners** (`char_macro_values`, `char_bake.c`): gender `= 0.5 + 0.5·presentation`; age 1, 11, 25, 90 years map to 0, 0.1875, 0.5, 1 (piecewise linear; below 11 only with the young file loaded and `young_ages` on); muscle 0, 0.3, 1 and body fat 0, 0.25, 1 map to 0, 0.5, 1; the breast's cup is `0.5 + 0.5·chest size` (0: the body's own) and its firmness `0.5 − 0.5·chest shape`. The bake then scales the body uniformly by `height / H_young(gender)`, the head-top height of the young adult of average build at that gender, so `height` is a young adult's stature and age and build change it as MakeHuman's corners do. It also lifts the body so the lowest heel or toe tip stays where the base's is, as MakeHuman grounds a body (a longer leg reaches down, not through the floor). Body fat and muscle are macro axes, which move the skeleton, so they are skeletal parameters (a re-bake), not live shapes. Helper vertices are summed with every target but never rendered.
+**How a bake weights the macro corners** (`char_macro_values`, `char_bake.c`): gender `= 0.5 + 0.5·presentation`; age 1, 11, 25, 90 years map to 0, 0.1875, 0.5, 1 (piecewise linear; below 11 only with the young file loaded and `young_ages` on); muscle 0, 0.3, 1 and body fat 0, 0.25, 1 map to 0, 0.5, 1; the breast's cup is `0.5 + 0.5·chest size` (0: the body's own) and its firmness `0.5 − 0.5·chest shape`. The bake then scales the body uniformly by `height / H_young(gender)`, the head-top height of the young adult of average build at that gender, so `height` is a young adult's stature and age and build change it as MakeHuman's corners do. It also lifts the body so the lowest heel or toe tip stays where the base's is, as MakeHuman grounds a body (a longer leg reaches down, not through the floor). Body fat and muscle are macro axes, which move the skeleton, so they are skeletal parameters (a re-bake), not live shapes; so are face width, face length and jaw width, whose MakeHuman targets scale the whole head (the eyes, the head joint and the head top move). Helper vertices are summed with every target but never rendered.
 
 **Expressions:** the 52 face units of `art_makehuman_faceunits`, one `TK_EXPRESSION` target each, named as the engine's expressions (`jawOpen`, `eyeBlinkLeft` and so on).
 - Their deltas cover the helpers they move (eyelashes, eyeballs, lower teeth, tongue), so bindings to those helpers follow.
@@ -91,12 +91,24 @@ The runtime's library (`char_library.c`) reads only the header and `META`; `kly_
 | Tag | Contents |
 | --- | --- |
 | `META` | `u8 kind` (0 replace, 1 addon); `u8 mirror` (0 or 1); `u8 material` (0 skin, else its own); the label (string, cut at 63 bytes); ring names (list, at most 8, each under 24 bytes); conflicting part and wear ids (list, at most 16); parameters: `u8 count` (at most `KLY_CHAR_PART_PARAMS`), then per parameter its name (string, under 32 bytes) and `f32 min, max, default` (finite, `min < max`, default within). |
-| `VERT` | `u32 n`; per vertex `u8 type`: 0 is a seam alias (`u32` body vertex); 1 is a binding (`u32 a, b, c`, `f32 u, v`, `f32×3` offset in the triangle's frame, the triangle possibly one the part removes). Then `f32×3 normal` and `f32 u, v` UVs. |
-| `TRIS` | `u32 count`, then `3·count` part vertex indices. |
-| `SKIN` | Per vertex `u16 joint[4], f32 weight[4]`. Joint indices at or above `J_COUNT` name the part's bones in `BONE` order. |
-| `BONE` | `u32 n`; per bone the name, `i16 parent` (a `J_*` or an earlier part bone), its head and tail as bindings, `u8 chain` (verlet chain id, or 0xff). |
-| `JOVR` | Joint overrides: `u32 n`; per override the `u16 J_*` index and its new head and tail as bindings. |
-| `TGTS` | The part's parameter targets, in the CharTarget record form, indexed into part vertices. |
+| `VERT` | `u32 n`; per vertex `u8 type`: 0 is a seam alias (`u32` body vertex); 1 is a binding. Then `f32 u, v` UVs. |
+| `TRIS` | `u32 count`, then `3·count` part vertex indices, counter-clockwise from outside. |
+| `SKIN` | Optional. Per vertex `u16 joint[4], f32 weight[4]`. Joint indices at or above `J_COUNT` name the part's bones in `BONE` order. Without it, each vertex takes the skin of the triangle it is bound to. |
+| `BONE` | Optional. `u32 n` (at most 16); per bone its name (string, under 24 bytes, not a standard joint's), `i16 parent` (a `J_*` joint, or `J_COUNT` plus an earlier bone), its head and tail as bindings, and `u8 chain` (a verlet chain id, or `0xff`). A chain's bones follow one another, each the next one's parent, at most 8. |
+| `JOVR` | Optional. Joint overrides: `u32 n`; per override the `u16 J_*` index and its new head and tail as bindings. |
+| `TGTS` | Optional. The parameters' targets: `u8 count`; per target `u8` parameter index, `u32 n`, then `n` times `u32` part vertex (ascending, none a seam alias) and `f32×3` delta at parameter value 1, in the vertex's binding frame. |
+
+A binding is `u32 a, b, c` (body vertices), `f32 u, v` (the weights of `b` and `c`; `a` has `1 - u - v`), then `f32×3` offset along the triangle's normal, its first edge (`a` to `b`) and their cross product, in template metres. The triangle may be one the part removes. Chunks come in the order above; unknown chunks are skipped.
+
+In the bake:
+
+- A replace part removes its rings' far faces. A seam alias is drawn as the body's own vertex, so the seam is the body's edge and watertight.
+- Bound vertices follow every macro, slider, expression and live shape their triangle does.
+- With live morphs, each parameter with a target is a shape morph named `part.<id>.<parameter>`, its weight the parameter. Otherwise the parameters are baked into the bindings.
+- The part's bones come after the hair rig's. Each chain is a strand, which the secondary motion simulates and saves like a hair strand.
+- Joint overrides move a standard joint and keep its name, so clips still play.
+- A mirrored part is built again on the other side: on the mirror vertices and rings, with its joints mirrored and its bones' names ending in `_R` (from `_L`) or `.R`.
+- A part with its own material draws in the part's colour, as `part.<id>`.
 
 ## Wear: `wear/<id>.kwear` ("KCW1")
 

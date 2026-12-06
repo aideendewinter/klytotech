@@ -177,6 +177,13 @@ static bool convert_item(const MhBuild *mb, uint64_t core_hash, const char *root
     w.nv = m.nv, w.ntri = m.ntri, w.nhide = hide.len;
     w.bind = m.bind, w.uv = m.uv, w.tri = m.tri, w.hide = hide.data;
     char_wear_write(&w, &bytes);
+    {
+        /* what the engine reads back: the item must load */
+        const char *why = NULL;
+        CharWear *back = char_wear_load(bytes.data, bytes.len, core_hash, b->nv + b->nh, b->nf, &why);
+        char_wear_free(back);
+        if (!back) FAIL("%s: the converted item doesn't read back (%s)", id, why ? why : "invalid");
+    }
     char name[96];
     snprintf(name, sizeof name, "%s.kwear", id);
     add_file(o, name, bytes.data, bytes.len);

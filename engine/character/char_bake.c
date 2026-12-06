@@ -108,9 +108,25 @@ typedef struct RigidGen {
 #define FOLLOW_TIPS (KLY_CHAR_GARMENT_COUNT + 4)         /* the hair's small locks (left out far away) */
 #define FOLLOW_COUNT (KLY_CHAR_GARMENT_COUNT + 5)
 
-#define BAKE_JOINT_MAX 128 /* the standard skeleton and the hair rig (KLY_CHAR_JOINT_MAX) */
+#define BAKE_JOINT_MAX 256 /* the standard skeleton, the hair rig and the parts' bones (KLY_CHAR_JOINT_MAX) */
 #define BAKE_COLLIDER_MAX 32
-#define BAKE_STRAND_MAX ((BAKE_JOINT_MAX - J_COUNT) / HAIR_BONES)
+#define BAKE_HAIR_STRAND_MAX ((128 - J_COUNT) / HAIR_BONES) /* the hair rig's guides */
+#define BAKE_STRAND_MAX 32      /* strands: the hair rig's, then the parts' chains (the secondary motion's) */
+_Static_assert(BAKE_JOINT_MAX <= KLY_CHAR_JOINT_MAX, "bake joints");
+_Static_assert(BAKE_HAIR_STRAND_MAX + 2 * CHAR_PART_MAX <= BAKE_STRAND_MAX, "strand room");
+
+/* A part drawn by this bake (a mirrored part twice): its entry in the
+ * bake's parts (part_of), its side (1: the mirror image), its CharPart and
+ * its first bone (joint index) and bone count. */
+typedef struct PartInst {
+    uint32_t slot;
+    uint8_t side;
+    int32_t part;
+    uint32_t joint0, nbone;
+} PartInst;
+/* An output morph's target that is a part's parameter (morph_target):
+ * the tag, the part's entry << 4, the parameter. */
+#define PART_TARGET_TAG 0x80000000u
 
 /* Painted textures: skin, eyes, clothes (every garment), hair (shells,
  * tubes, the bun). */
@@ -321,6 +337,26 @@ struct KlyCharBaker {
     uint32_t lashes_size;
     bool lashes_ok;
     int32_t lashes_ti;
+    /* the parts read from the library (pcache: every part used since the
+     * library was set, its file, NULL if it didn't load or its rings
+     * aren't in the base), this bake's in the description's order (their
+     * entries, parameters and colours), whether their parameters are live
+     * morphs, their key (a change makes the bindings again) and morph
+     * names */
+    KlyVec(struct PartCache) pcache;
+    uint32_t part_n;
+    uint32_t part_of[CHAR_PART_MAX];
+    float part_par[CHAR_PART_MAX][KLY_CHAR_PART_PARAMS];
+    KlyVec3 part_color[CHAR_PART_MAX];
+    bool part_live;
+    uint64_t part_key;
+    char part_morph_names[CHAR_PART_MAX][KLY_CHAR_PART_PARAMS][KLY_CHAR_PART_ID_MAX + KLY_CHAR_PART_PARAM_NAME_MAX + 8];
+    PartInst pinst[2 * CHAR_PART_MAX];
+    uint32_t pinst_n;
+    uint32_t part_joint0; /* the parts' first bone (after the hair rig's) */
+    /* the parts' joint overrides: which standard joints moved, their tails */
+    bool jovr_on[J_COUNT];
+    KlyVec3 jovr_tail[J_COUNT];
 };
 
 /* A wear item read from the library: its file (NULL: it didn't load),
@@ -335,6 +371,21 @@ typedef struct WearCache {
     uint64_t hash[2];
     bool alpha;
 } WearCache;
+
+/* A part read from the library: its file (NULL: it didn't load, or a ring
+ * it replaces isn't in the base) and its rings (RING_*, -1: none). */
+typedef struct PartCache {
+    char id[KLY_CHAR_PART_ID_MAX];
+    CharPartFile *f;
+    int8_t ring[KLY_CHAR_PART_RINGS_MAX];
+} PartCache;
+
+static void part_cache_free(KlyCharBaker *bk) {
+    kly_vec_foreach(PartCache, e, &bk->pcache) char_part_free(e->f);
+    kly_vec_free(&bk->pcache);
+    bk->part_n = 0;
+    bk->pinst_n = 0;
+}
 
 static void wear_cache_free(KlyCharBaker *bk) {
     kly_vec_foreach(WearCache, e, &bk->wcache) {
@@ -699,6 +750,7 @@ void kly_char_baker_destroy(KlyCharBaker *bk) {
     kly_free(bk->gbuf);
     for (int t = 0; t < TEX_COUNT; ++t) char_maps_free(&bk->tex[t]);
     wear_cache_free(bk);
+    part_cache_free(bk);
     char_maps_free(&bk->lashes);
     for (uint32_t i = 0; i < bk->parts.len; ++i) part_free(&bk->parts.data[i]);
     kly_vec_free(&bk->parts);
@@ -856,6 +908,9 @@ static bool same_but_live(const KlyCharBaker *bk, const KlyCharacter *a, const K
         int sp = tg->param; /* (only shape targets are live) */
         if (sp >= 0 && sp < SP_SHAPE_COUNT) (&x.shape.presentation)[sp] = (&y.shape.presentation)[sp] = 0;
     }
+    /* (part parameters are live morphs too) */
+    for (uint32_t i = 0; i < x.parts.len; ++i) memset(x.parts.data[i].params, 0, sizeof x.parts.data[i].params);
+    for (uint32_t i = 0; i < y.parts.len; ++i) memset(y.parts.data[i].params, 0, sizeof y.parts.data[i].params);
     bool eq = kly_char_equal(&x, &y);
     kly_char_fini(&x);
     kly_char_fini(&y);
@@ -3350,7 +3405,16 @@ static void material_for(KlyCharBaker *bk, int slot, const KlyCharacter *c, bool
         d->roughness = 0.4f;
         break;
     default:
-        if (slot >= MAT_WEAR) {
+        if (slot >= MAT_PART) {
+            /* a part with a material of its own (horns): its colour */
+            uint32_t k = (uint32_t)(slot - MAT_PART);
+            snprintf(name, 64, "part.%s", bk->pcache.data[bk->part_of[k]].id);
+            d->base_color = lin4(bk->part_color[k], 1);
+            d->roughness = 0.45f;
+            d->toon = toon ? 3.0f : 0.0f;
+            d->tempera = toon ? 0.0f : 1.0f;
+            contour_for(d, kly_v3(0.36f, 0.30f, 0.26f), 1.6f);
+        } else if (slot >= MAT_WEAR) {
             /* a wear item: its texture tinted (hair, eyebrows and eyelashes
              * as alpha cards, clothes alpha-tested where they are see-through) */
             uint32_t k = (uint32_t)(slot - MAT_WEAR);
@@ -3424,6 +3488,7 @@ void kly_char_baker_set_library(KlyCharBaker *bk, const KlyCharLibrary *lib) {
     if (!bk) return;
     refine_stop(bk);
     wear_cache_free(bk);
+    part_cache_free(bk);
     bk->lib = lib;
     bk->lib_reset = true;
     bk->bind_gen++; /* the same ids may name other files */
@@ -3560,6 +3625,341 @@ static void wear_textures(KlyCharBaker *bk, WearCache *e, uint32_t size) {
         for (size_t i = 0; !k && i < (size_t)w * h && !e->alpha; ++i) e->alpha = px->data[4 * i + 3] < 128;
         e->hash[k] = kly_hash_bytes(px->data, px->len, (uint64_t)k + 0x77656172);
     }
+}
+
+/* ---- parts (parts/<id>.kpb) ----
+ *
+ * A part's vertices are seam aliases (a ring's body vertices: the body's
+ * own render vertex is drawn in their place, so the seam is the body's
+ * edge and watertight) or bound to a body triangle (BIND_TRIANGLE, as
+ * the attachments are: they follow every macro, slider, expression and
+ * live shape the triangle does). A replace part removes its rings' far
+ * faces (face_removed). Parameters are morphs: live (weights, kept across
+ * weight-only updates) when the description's shapes are, else baked into
+ * the bindings' offsets. Bones follow the hair rig's; a run of bones with
+ * a chain id is a verlet chain (KlyCharStrand). Joint overrides move a
+ * standard joint, keeping its name. A mirrored part is built again on the
+ * other side: its vertices on the mirror vertices, its rings, joints and
+ * bones mirrored. */
+
+/* The part's binding on side 1: the same triangle mirrored (its frame's
+ * normal turns over: the offset along it changes sign). */
+static CharBind part_side_bind(const CharBase *b, const CharBind *bd, int side) {
+    CharBind m = *bd;
+    if (!side) return m;
+    m.a = b->mirror[bd->a];
+    if (bd->kind == BIND_TRIANGLE) {
+        m.b = b->mirror[bd->b], m.c = b->mirror[bd->c];
+        m.off.x = -bd->off.x;
+    }
+    return m;
+}
+
+static KlyVec3 part_side_delta(KlyVec3 d, int side) { return side ? kly_v3(-d.x, d.y, d.z) : d; }
+
+static int32_t part_side_joint(int32_t j, int side) { return side && j >= 0 && j < J_COUNT ? char_joint_mirror(j) : j; }
+
+/* A BIND_TRIANGLE binding (or a seam alias) on positions p, offsets
+ * scaled by S (attach_eval's arithmetic). */
+static KlyVec3 part_bind_eval(const KlyVec3 *p, const CharBind *bd, float S) {
+    if (bd->kind != BIND_TRIANGLE) return p[bd->a];
+    KlyVec3 pa = p[bd->a], pb = p[bd->b], pc = p[bd->c];
+    KlyVec3 q = kly_v3_add(kly_v3_add(kly_v3_scale(pa, 1.0f - bd->u - bd->v), kly_v3_scale(pb, bd->u)), kly_v3_scale(pc, bd->v));
+    KlyVec3 n = kly_v3_norm(kly_v3_cross(kly_v3_sub(pb, pa), kly_v3_sub(pc, pa)));
+    KlyVec3 t1 = kly_v3_norm(kly_v3_sub(pb, pa)), t2 = kly_v3_cross(n, t1);
+    return kly_v3_add(q, kly_v3_scale(kly_v3_add(kly_v3_add(kly_v3_scale(n, bd->off.x), kly_v3_scale(t1, bd->off.y)), kly_v3_scale(t2, bd->off.z)), S));
+}
+
+/* A frame offset (normal, first edge, cross) of a triangle binding in
+ * bake space, scaled by S. */
+static KlyVec3 part_frame_vec(const KlyVec3 *p, const CharBind *bd, KlyVec3 o, float S) {
+    KlyVec3 pa = p[bd->a], pb = p[bd->b], pc = p[bd->c];
+    KlyVec3 n = kly_v3_norm(kly_v3_cross(kly_v3_sub(pb, pa), kly_v3_sub(pc, pa)));
+    KlyVec3 t1 = kly_v3_norm(kly_v3_sub(pb, pa)), t2 = kly_v3_cross(n, t1);
+    return kly_v3_scale(kly_v3_add(kly_v3_add(kly_v3_scale(n, o.x), kly_v3_scale(t1, o.y)), kly_v3_scale(t2, o.z)), S);
+}
+
+static bool part_mirrored(const PartCache *e) {
+    if (!e->f->desc.mirror) return false;
+    for (uint32_t r = 0; r < e->f->desc.ring_count; ++r)
+        if (e->ring[r] >= 0 && char_ring_mirror(e->ring[r]) == e->ring[r]) return false; /* (a mid-plane part) */
+    return true;
+}
+
+/* The description's parts this bake draws (at most CHAR_PART_MAX of those
+ * the library has and that load), in its order; each read once while the
+ * library is set. */
+static void parts_resolve(KlyCharBaker *bk, const KlyCharacter *c) {
+    const CharBase *b = bk->b;
+    bk->part_n = 0;
+    bk->part_live = c->live_morphs;
+    uint64_t key = kly_hash_u64(c->live_morphs);
+    for (uint32_t i = 0; bk->lib && i < c->parts.len && bk->part_n < CHAR_PART_MAX; ++i) {
+        const KlyCharPart *cp = &c->parts.data[i];
+        const KlyCharPartDesc *d = kly_char_library_find_part(bk->lib, cp->id);
+        if (!d) continue;
+        int32_t at = -1;
+        for (uint32_t k = 0; k < bk->pcache.len && at < 0; ++k)
+            if (!strcmp(bk->pcache.data[k].id, d->id)) at = (int32_t)k;
+        if (at < 0) {
+            PartCache *e = kly_vec_push_zero(&bk->pcache);
+            snprintf(e->id, sizeof e->id, "%s", d->id);
+            e->f = d->path ? char_part_read(d->path, b->hash, b->nv) : NULL;
+            for (uint32_t r = 0; e->f && r < e->f->desc.ring_count; ++r) {
+                int id = char_ring_find(e->f->desc.rings[r]);
+                e->ring[r] = (int8_t)(id >= 0 && b->rings[id].loop.len ? id : -1);
+                if (e->ring[r] < 0 && e->f->desc.kind == KLY_CHAR_PART_REPLACE) {
+                    kly_log_warn("character part %s: ring %s isn't in the base", e->id, e->f->desc.rings[r]);
+                    char_part_free(e->f);
+                    e->f = NULL;
+                }
+            }
+            at = (int32_t)(bk->pcache.len - 1);
+        }
+        if (!bk->pcache.data[at].f) continue;
+        uint32_t s = bk->part_n++;
+        bk->part_of[s] = (uint32_t)at;
+        memcpy(bk->part_par[s], cp->params, sizeof bk->part_par[s]);
+        bk->part_color[s] = cp->color;
+        key = kly_hash_combine(key, kly_hash_cstr(d->id) + (uint64_t)at);
+        /* baked parameters are in the bindings */
+        if (!c->live_morphs) key = kly_hash_combine(key, kly_hash_bytes(cp->params, sizeof cp->params, 0x70617274));
+    }
+    key = kly_hash_combine(key, bk->part_n);
+    if (key != bk->part_key) bk->bind_gen++;
+    bk->part_key = key;
+}
+
+/* The parts' joint overrides on the scaled rest joints (jw), from the
+ * body's rest (pw). */
+static void part_joint_overrides(KlyCharBaker *bk) {
+    memset(bk->jovr_on, 0, sizeof bk->jovr_on);
+    for (uint32_t s = 0; s < bk->part_n; ++s) {
+        const PartCache *e = &bk->pcache.data[bk->part_of[s]];
+        int sides = part_mirrored(e) ? 2 : 1;
+        for (int side = 0; side < sides; ++side)
+            for (uint32_t i = 0; i < e->f->njovr; ++i) {
+                const CharPartJovr *o = &e->f->jovr[i];
+                int32_t j = part_side_joint(o->joint, side);
+                CharBind h = part_side_bind(bk->b, &o->head, side), t = part_side_bind(bk->b, &o->tail, side);
+                bk->jw[j] = part_bind_eval(bk->pw, &h, bk->scale);
+                bk->jovr_tail[j] = kly_v3_sub(part_bind_eval(bk->pw, &t, bk->scale), bk->jw[j]);
+                bk->jovr_on[j] = true;
+            }
+    }
+}
+
+/* Replace parts remove their rings' far faces. */
+static void part_faces_removed(KlyCharBaker *bk) {
+    const CharBase *b = bk->b;
+    for (uint32_t s = 0; s < bk->part_n; ++s) {
+        const PartCache *e = &bk->pcache.data[bk->part_of[s]];
+        if (e->f->desc.kind != KLY_CHAR_PART_REPLACE) continue;
+        int sides = part_mirrored(e) ? 2 : 1;
+        for (int side = 0; side < sides; ++side)
+            for (uint32_t r = 0; r < e->f->desc.ring_count; ++r) {
+                int g = side ? char_ring_mirror(e->ring[r]) : e->ring[r];
+                const CharRing *rg = &b->rings[g];
+                for (uint32_t k = 0; k < rg->far.len; ++k) bk->face_removed[rg->far.data[k]] = 1;
+            }
+    }
+}
+
+/* The body render vertex drawn for welded vertex v: its corner in the
+ * first face round it that is kept (else the first face). */
+static uint32_t part_alias_render(const CharBase *b, const uint8_t *face_removed, uint32_t v) {
+    uint32_t pick = UINT32_MAX;
+    for (uint32_t k = b->vf_start[v]; k < b->vf_start[v + 1]; ++k) {
+        uint32_t f = b->vf_list[k];
+        for (int q = 0; q < 4; ++q) {
+            if (b->quads[4 * f + q] != v) continue;
+            if (pick == UINT32_MAX || !face_removed[f]) pick = b->corner_r[4 * f + q];
+            if (!face_removed[f]) return pick;
+        }
+    }
+    return pick;
+}
+
+/* A bone's mirrored name: a last "L" or "R" after '_' or '.' swapped,
+ * else ".R" appended. */
+static void part_bone_name(char *dst, size_t cap, const char *name, int side) {
+    snprintf(dst, cap, "%s", name);
+    if (!side) return;
+    size_t n = strlen(dst);
+    if (n >= 2 && (dst[n - 2] == '_' || dst[n - 2] == '.') && strchr("LRlr", dst[n - 1])) {
+        dst[n - 1] = dst[n - 1] == 'L' ? 'R' : dst[n - 1] == 'R' ? 'L' : dst[n - 1] == 'l' ? 'r' : 'l';
+        return;
+    }
+    if (n + 2 >= cap) n = cap - 3;
+    dst[n] = '.', dst[n + 1] = 'R', dst[n + 2] = 0;
+}
+
+/* The parts' bones after the joints so far (bk->joint_count; their
+ * chains as strands), then their meshes (bound parts). */
+static void part_instances(KlyCharBaker *bk) {
+    const CharBase *b = bk->b;
+    float S = bk->scale;
+    bk->pinst_n = 0;
+    bk->part_joint0 = bk->joint_count;
+    for (uint32_t s = 0; s < bk->part_n; ++s) {
+        const PartCache *e = &bk->pcache.data[bk->part_of[s]];
+        const CharPartFile *f = e->f;
+        int sides = part_mirrored(e) ? 2 : 1;
+        for (int side = 0; side < sides; ++side) {
+            PartInst *pi = &bk->pinst[bk->pinst_n++];
+            pi->slot = s, pi->side = (uint8_t)side, pi->part = -1;
+            pi->joint0 = bk->joint_count;
+            pi->nbone = bk->joint_count + f->nbone <= BAKE_JOINT_MAX ? f->nbone : 0;
+            if (pi->nbone < f->nbone)
+                kly_log_warn("character part %s: its %u bones don't fit the skeleton (%u of %u joints used); its vertices "
+                             "hang on the joint it hangs from",
+                             f->desc.id, f->nbone, bk->joint_count, BAKE_JOINT_MAX);
+            /* bones */
+            for (uint32_t i = 0; i < pi->nbone; ++i) {
+                const CharPartBone *bn = &f->bone[i];
+                uint32_t h = pi->joint0 + i - J_COUNT;
+                CharBind hb = part_side_bind(b, &bn->head, side), tb = part_side_bind(b, &bn->tail, side);
+                bk->hj[h].pos = part_bind_eval(bk->pw, &hb, S);
+                bk->hj[h].tail = kly_v3_sub(part_bind_eval(bk->pw, &tb, S), bk->hj[h].pos);
+                bk->hj[h].parent = bn->parent < J_COUNT ? part_side_joint(bn->parent, side) : (int32_t)pi->joint0 + bn->parent - J_COUNT;
+                part_bone_name(bk->joint_names[h], sizeof bk->joint_names[h], bn->name, side);
+            }
+            bk->joint_count += pi->nbone;
+            /* chains: runs of bones with one id */
+            for (uint32_t i = 0; i < pi->nbone;) {
+                uint8_t ch = f->bone[i].chain;
+                uint32_t n = 1;
+                while (ch != CHAR_PART_NO_CHAIN && i + n < pi->nbone && f->bone[i + n].chain == ch) n++;
+                if (ch != CHAR_PART_NO_CHAIN && bk->nstrand < BAKE_STRAND_MAX)
+                    bk->o_strand[bk->nstrand++] = (KlyCharStrand){ pi->joint0 + i, n, 0.02f * S, 0.08f };
+                else if (ch != CHAR_PART_NO_CHAIN)
+                    kly_log_warn("character part %s: more than %u strands; a chain of it stays rigid", f->desc.id, BAKE_STRAND_MAX);
+                i += n;
+            }
+            /* the mesh */
+            CharPart *p = kly_vec_push_zero(&bk->parts);
+            pi->part = (int32_t)(bk->parts.len - 1);
+            p->material = (uint8_t)(f->desc.material ? MAT_PART + (int)s : MAT_SKIN);
+            p->kind = PART_BOUND;
+            p->min_gap = 0;
+            kly_vec_resize(&p->p, f->nv);
+            kly_vec_resize(&p->n, f->nv);
+            kly_vec_resize(&p->uv, f->nv);
+            kly_vec_resize(&p->skin, f->nv);
+            kly_vec_resize(&p->bind, f->nv);
+            kly_vec_resize(&p->alias, f->nv);
+            for (uint32_t v = 0; v < f->nv; ++v) p->bind.data[v] = part_side_bind(b, &f->bind[v], side);
+            /* parameters not live: in the offsets */
+            for (uint32_t t = 0; !bk->part_live && t < f->ntgt; ++t) {
+                const CharPartTarget *tg = &f->tgt[t];
+                float w = bk->part_par[s][tg->param];
+                for (uint32_t k = 0; w != 0 && k < tg->n; ++k) {
+                    CharBind *bd = &p->bind.data[tg->idx[k]];
+                    bd->off = kly_v3_add(bd->off, kly_v3_scale(part_side_delta(tg->d[k], side), w));
+                }
+            }
+            for (uint32_t v = 0; v < f->nv; ++v) {
+                const CharBind *bd = &p->bind.data[v];
+                p->p.data[v] = part_bind_eval(bk->pw, bd, S);
+                p->uv.data[v] = f->uv[v];
+                p->alias.data[v] = bd->kind == BIND_VERTEX ? part_alias_render(b, bk->face_removed, bd->a) : UINT32_MAX;
+                CharSkinW *sw = &p->skin.data[v];
+                if (bd->kind == BIND_VERTEX) {
+                    for (int k = 0; k < 4; ++k) sw->j[k] = b->sj[bd->a][k], sw->w[k] = b->sw[bd->a][k];
+                } else if (f->skin) {
+                    *sw = f->skin[v];
+                    for (int k = 0; k < 4; ++k) {
+                        uint32_t j = sw->j[k];
+                        if (j >= J_COUNT) {
+                            /* a bone that didn't fit: its part's root joint */
+                            uint32_t bi = j - J_COUNT;
+                            while (bi >= pi->nbone && f->bone[bi].parent >= J_COUNT) bi = (uint32_t)(f->bone[bi].parent - J_COUNT);
+                            j = bi < pi->nbone ? pi->joint0 + bi : (uint32_t)part_side_joint(f->bone[bi].parent, side);
+                        } else
+                            j = (uint32_t)part_side_joint((int32_t)j, side);
+                        sw->j[k] = (uint16_t)j;
+                    }
+                } else {
+                    CharBind m = { BIND_MHCLO, bd->a, bd->b, bd->c, 1.0f - bd->u - bd->v, bd->u, { 0, 0, 0 }, bd->v };
+                    char_wear_skin(b, &m, sw);
+                }
+            }
+            kly_vec_resize(&p->tri, 3 * f->ntri);
+            for (uint32_t t = 0; t < f->ntri; ++t) {
+                const uint32_t *q = &f->tri[3 * t];
+                /* (the mirror image winds the other way) */
+                p->tri.data[3 * t] = q[0];
+                p->tri.data[3 * t + 1] = side ? q[2] : q[1];
+                p->tri.data[3 * t + 2] = side ? q[1] : q[2];
+            }
+            part_normals(p);
+        }
+    }
+}
+
+/* Live part parameters: one shape morph per part parameter with a target
+ * (both sides of a mirrored part), its deltas the target's offsets turned
+ * into each vertex's frame on this bake's body, its normal deltas the
+ * part's normals made again on the moved vertices. Weight: the parameter. */
+static void part_param_morphs(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *part_first, uint32_t out_nv) {
+    if (!bk->part_live) return;
+    float S = bk->scale;
+    for (uint32_t s = 0; s < bk->part_n; ++s) {
+        const PartCache *e = &bk->pcache.data[bk->part_of[s]];
+        const CharPartFile *f = e->f;
+        for (uint32_t t = 0; t < f->ntgt; ++t) {
+            const CharPartTarget *tg = &f->tgt[t];
+            if (!tg->n) continue;
+            for (uint32_t ii = 0; ii < bk->pinst_n; ++ii) {
+                const PartInst *pi = &bk->pinst[ii];
+                if (pi->slot != s || pi->part < 0) continue;
+                const CharPart *p = &bk->parts.data[pi->part];
+                uint32_t o0 = part_first[pi->part];
+                CharPart tmp = { 0 };
+                kly_vec_resize(&tmp.p, p->p.len);
+                memcpy(tmp.p.data, p->p.data, sizeof(KlyVec3) * p->p.len);
+                kly_vec_resize(&tmp.tri, p->tri.len);
+                memcpy(tmp.tri.data, p->tri.data, sizeof(uint32_t) * p->tri.len);
+                kly_vec_resize(&tmp.n, p->p.len);
+                for (uint32_t k = 0; k < tg->n; ++k) {
+                    uint32_t v = tg->idx[k];
+                    KlyVec3 d = part_frame_vec(bk->pw, &p->bind.data[v], part_side_delta(tg->d[k], pi->side), S);
+                    tmp.p.data[v] = kly_v3_add(tmp.p.data[v], d);
+                    uint32_t o = o0 + v;
+                    if (!ms->rm[o]) {
+                        ms->rm[o] = 1;
+                        kly_vec_push(&ms->marked, o);
+                    }
+                    ms->ro[o] = d;
+                }
+                part_normals(&tmp);
+                for (uint32_t v = 0; v < p->p.len; ++v) {
+                    KlyVec3 dn = kly_v3_sub(tmp.n.data[v], p->n.data[v]);
+                    if (dn.x == 0 && dn.y == 0 && dn.z == 0) continue;
+                    uint32_t o = o0 + v;
+                    if (!ms->rm[o]) {
+                        ms->rm[o] = 1;
+                        ms->ro[o] = kly_v3(0, 0, 0);
+                        kly_vec_push(&ms->marked, o);
+                    }
+                    ms->rn[o] = dn;
+                }
+                part_free(&tmp);
+            }
+            char *name = bk->part_morph_names[s][tg->param];
+            snprintf(name, sizeof bk->part_morph_names[s][tg->param], "part.%s.%s", f->desc.id, f->desc.params[tg->param].name);
+            emit_morph(bk, ms, name, KLY_CHAR_MORPH_SHAPE, -1, bk->part_par[s][tg->param], out_nv);
+            kly_vec_push(ms->otarget, PART_TARGET_TAG | s << 4 | tg->param);
+        }
+    }
+}
+
+/* A part parameter morph's weight for description c (its part by id). */
+static float part_morph_weight(const KlyCharBaker *bk, const KlyCharacter *c, uint32_t tag) {
+    uint32_t s = (tag & ~PART_TARGET_TAG) >> 4, k = tag & 15u;
+    if (s >= bk->part_n) return 0;
+    int32_t i = kly_char_find_part(c, bk->pcache.data[bk->part_of[s]].id);
+    return i >= 0 ? c->parts.data[i].params[k] : 0.0f;
 }
 
 static uint64_t hair_key(const KlyCharHair *h) {
@@ -3917,7 +4317,9 @@ static void morph_fixup(KlyCharBaker *bk, MorphVec *om, const U32Vec *idx, const
         m->normals = nrm->data + first;
         m->joint_deltas = m->tail_deltas = NULL;
         m->collider_deltas = NULL;
-        int32_t li = m->kind == KLY_CHAR_MORPH_SHAPE && bk->lrig_of && i < targets->len ? bk->lrig_of[targets->data[i]] : -1;
+        int32_t li = m->kind == KLY_CHAR_MORPH_SHAPE && bk->lrig_of && i < targets->len && targets->data[i] < bk->ntt
+                         ? bk->lrig_of[targets->data[i]]
+                         : -1;
         if (li < 0) continue;
         const LiveRig *lr = &bk->lrig[li];
         if (lr->any_joint) m->joint_deltas = lr->joints, m->tail_deltas = lr->joints + bk->joint_count;
@@ -4030,6 +4432,7 @@ static void refine_run(KlyCharBaker *bk) {
     KlyVec(MorphTask) tasks = { 0 };
     for (uint32_t i = 0; i < bk->o_morph.len; ++i) {
         const KlyCharMorph *m = &bk->o_morph.data[i];
+        if (i < bk->morph_target.len && (bk->morph_target.data[i] & PART_TARGET_TAG)) break; /* (made again below) */
         if (m->kind == KLY_CHAR_MORPH_SHAPE) {
             kly_vec_push(&tasks, (MorphTask){ bk->morph_target.data[i], -1, KLY_CHAR_MORPH_SHAPE, m->weight, { -1, -1 } });
             continue;
@@ -4055,6 +4458,7 @@ static void refine_run(KlyCharBaker *bk) {
         live_garment_corrective(bk, &ms, part_first, out_nv);
         legs_press_morph(bk, &ms, out_nv);
         joint_bend_morphs(bk, &ms, part_first);
+        part_param_morphs(bk, &ms, part_first, out_nv);
         morph_fixup(bk, &bk->r_morph, &bk->r_midx, &bk->r_mpos, &bk->r_mnrm, &bk->r_target);
     }
     ms_end(&ms);
@@ -4169,6 +4573,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     /* (conflicts between parts and wear resolved by the library's) */
     kly_char_sanitize_with_library(&c, &opt.gates, bk->lib);
     wear_resolve(bk, &c);
+    parts_resolve(bk, &c);
     bool nudity = kly_char_nudity_allowed(&c, &opt.gates) && b->has_anatomy;
     /* the breast macro, as the chest form was: allowed, loaded and asked
      * for (at chest size 0 it adds nothing) */
@@ -4198,7 +4603,8 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         for (uint32_t i = 0; i < bk->o_morph.len; ++i) {
             KlyCharMorph *m = &bk->o_morph.data[i];
             if (m->kind != KLY_CHAR_MORPH_SHAPE) continue;
-            float w = bk->wl[bk->morph_target.data[i]];
+            uint32_t t = bk->morph_target.data[i];
+            float w = t & PART_TARGET_TAG ? part_morph_weight(bk, &c, t) : bk->wl[t];
             if (w != m->weight) m->weight = w, changed = true;
         }
         kly_char_copy(&bk->desc, &c);
@@ -4231,6 +4637,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     for (uint32_t v = 0; v < b->nv + b->nh; ++v) bk->pw[v] = scaled_rest(bk, bk->pu[v]);
     for (int j = 0; j < J_COUNT; ++j) bk->jw[j] = kly_v3_scale(bk->ju[j], S);
     for (int l = 0; l < L_COUNT; ++l) bk->lw[l] = kly_v3_scale(bk->lu[l], S);
+    part_joint_overrides(bk);
     body_normals(bk);
     CharPose ps = { b, bk->pw, bk->nw, bk->jw, bk->lw, bk->eu * S, S };
     /* the body vertices that moved since the last update (what the morph
@@ -4257,6 +4664,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         for (uint32_t f = 0; f < b->nf; ++f)
             if (limb_face(&b->ftag[f], l, b->cut_band[cl])) bk->face_removed[f] = 1;
     }
+    part_faces_removed(bk);
     /* the body drawn: less the faces under the wear (each item's HIDE
      * faces; the bound parts are still kept out of them) */
     for (uint32_t f = 0; f < b->nf; ++f) bk->face_drawn[f] = !bk->face_removed[f];
@@ -4304,7 +4712,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     /* the strand rig and what follows it */
     if (!bk->rig_valid || bk->rig_key != hk) {
         hair_rig_free(&bk->rig);
-        bk->rig_ok = hair_rig_build(b, &c.hair, &bk->sculpt, &bk->rig) && bk->rig.guides.len <= BAKE_STRAND_MAX;
+        bk->rig_ok = hair_rig_build(b, &c.hair, &bk->sculpt, &bk->rig) && bk->rig.guides.len <= BAKE_HAIR_STRAND_MAX;
         bk->rig_key = hk;
         bk->rig_valid = true;
         bk->bind_gen++;
@@ -4421,6 +4829,8 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         const CharWear *w = bk->wcache.data[bk->wear_of[k]].w;
         mhclo_part(bk, MAT_WEAR + (int)k, w->bind, w->uv, w->weld, w->nv, w->tri, w->ntri, &w->scale);
     }
+    /* the parts (their bones after the hair rig's) */
+    part_instances(bk);
     /* with live shapes, on jobs once the parts are pushed out, while the
      * output and the other morphs are made: their strand rig and collider
      * deltas (which read the body, its colliders and the strand parts, none
@@ -4490,7 +4900,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         /* hair without data of its own: open, neutral, covered */
         bool hairm = p->material == MAT_HAIR || p->material == MAT_HAIR_CARDS || p->material == MAT_HAIR_LOCKS || p->material == MAT_HAIR_TIPS ||
                      p->material == MAT_LASHES ||
-                     (p->material >= MAT_WEAR && bk->wcache.data[bk->wear_of[p->material - MAT_WEAR]].w->desc.kind != KLY_CHAR_WEAR_CLOTHING);
+                     (p->material >= MAT_WEAR && p->material < MAT_PART && bk->wcache.data[bk->wear_of[p->material - MAT_WEAR]].w->desc.kind != KLY_CHAR_WEAR_CLOTHING);
         KlyVec4 dc = hairm ? kly_v4(1, 0.5f, 0.5f, 1) : kly_v4(1, 1, 1, 1);
         for (uint32_t k = 0; k < n; ++k) {
             bk->o_vcol.data[o + k] = p->col.len == n ? p->col.data[k] : dc;
@@ -4514,6 +4924,9 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         uint32_t *t = &bk->o_idx.data[fill[p->material]];
         fill[p->material] += p->tri.len;
         for (uint32_t k = 0; k < p->tri.len; ++k) t[k] = part_first[i] + p->tri.data[k];
+        /* seam aliases: the body's vertex */
+        for (uint32_t k = 0; p->alias.len && k < p->tri.len; ++k)
+            if (p->alias.data[p->tri.data[k]] != UINT32_MAX) t[k] = p->alias.data[p->tri.data[k]];
     }
     kly_vec_clear(&bk->o_sub);
     uint32_t slot_to_mat[MAT_COUNT];
@@ -4572,7 +4985,8 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     for (uint32_t h = 0; h + J_COUNT < bk->joint_count; ++h) {
         const HairJoint *hj = &bk->hj[h];
         KlyCharJoint *oj = &bk->o_joints[J_COUNT + h];
-        snprintf(bk->joint_names[h], sizeof bk->joint_names[h], "HairStrand%u_%u", h / HAIR_BONES, h % HAIR_BONES);
+        if (J_COUNT + h < bk->part_joint0) /* (the parts' bones are named) */
+            snprintf(bk->joint_names[h], sizeof bk->joint_names[h], "HairStrand%u_%u", h / HAIR_BONES, h % HAIR_BONES);
         oj->name = bk->joint_names[h];
         oj->parent = hj->parent;
         KlyVec3 par = hj->parent >= J_COUNT ? bk->hj[hj->parent - J_COUNT].pos : bk->jw[hj->parent];
@@ -4598,6 +5012,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
             }
         if (kly_v3_len2(oj->tail) == 0)
             oj->tail = kly_v3_scale(kly_v3_sub(bk->b->jt0[j], bk->b->j0[j]), bk->scale);
+        if (bk->jovr_on[j]) oj->tail = bk->jovr_tail[j];
     }
 
     /* 8. morph targets (normal deltas follow the body where it moved) */
@@ -4694,6 +5109,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     if (any_live) live_garment_corrective(bk, &ms, part_first, out_nv);
     legs_press_morph(bk, &ms, out_nv);
     joint_bend_morphs(bk, &ms, part_first);
+    part_param_morphs(bk, &ms, part_first, out_nv);
     morph_fixup(bk, &bk->o_morph, &bk->o_midx, &bk->o_mpos, &bk->o_mnrm, &bk->morph_target);
     ms_end(&ms);
     if (carry_made) carry_land(bk);
@@ -4870,6 +5286,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         h[2] = hash_bytes(h[2], &bk->o_joints[j].position, sizeof(KlyVec3));
         h[2] = hash_bytes(h[2], &bk->o_joints[j].tail, sizeof(KlyVec3));
         h[2] = hash_bytes(h[2], &bk->o_joints[j].parent, sizeof(int32_t));
+        h[2] = kly_hash_combine(h[2], kly_hash_cstr(bk->o_joints[j].name));
     }
     h[2] = hash_bytes(h[2], bk->o_col, sizeof(KlyCharCollider) * bk->ncol);
     h[2] = hash_bytes(h[2], bk->o_strand, sizeof(KlyCharStrand) * bk->nstrand);
