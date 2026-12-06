@@ -729,6 +729,32 @@ void attach_bind_near(const CharBase *b, CharAttach *a, uint32_t part_mask, floa
 bool attach_hair(const CharBase *b, const KlyCharHair *h, CharAttach *out);
 bool attach_facial_hair(const CharBase *b, int facial, CharAttach *out);
 bool attach_garment(const CharBase *b, KlyCharGarmentKind kind, uint32_t rank, CharAttach *out);
+/* Replace parts' holes in what covers the body: a value that is 0 on a
+ * smooth line just outside each ring (its loop smoothed, every ring
+ * vertex at least 2 mm inside), negative over the faces the ring removes
+ * and positive elsewhere, about the distance from that line (metres).
+ * rings: the rings (mirrored for the right side); removed: per body face,
+ * the faces they remove; helper_body: per helper vertex its nearest body
+ * vertex at rest (NULL: none). char_holes_phi: the value per base vertex
+ * (body and helpers). */
+typedef struct CharHoles CharHoles;
+CharHoles *char_holes_create(const CharBase *b, const uint32_t *rings, uint32_t nring, const uint8_t *removed, const uint32_t *helper_body);
+const float *char_holes_phi(const CharHoles *h);
+void char_holes_free(CharHoles *h);
+/* The value at a vertex bound by bd, at its place p at rest (as the cuts
+ * below measure it). */
+float char_holes_at(const CharBase *b, const CharHoles *h, const CharBind *bd, KlyVec3 p);
+/* `in` cut along the holes' zero line (kept where the value is positive,
+ * measured at each vertex's place at rest): the triangles across it cut,
+ * a vertex where it crosses each edge (bound to the nearest triangle among
+ * part_mask), those beyond it gone; tri_face and tri_lod follow. False
+ * (out empty) when nothing is cut. */
+bool attach_cut(const CharBase *b, const CharAttach *in, const CharHoles *holes, uint32_t part_mask, CharAttach *out);
+/* A worn item cut along the holes' zero line as attach_cut cuts
+ * (a vertex on the cut bound as the nearer end of its edge, its offset
+ * refitted to its place at rest); no HIDE list (the item's own still
+ * applies). NULL when nothing is cut; char_wear_free frees it. */
+CharWear *char_wear_cut(const CharBase *b, const CharWear *in, const CharHoles *holes);
 /* Where a garment covers the template (> 0) at c on body part `part`
  * (G_*); about metres from its hem (along an arm: arm lengths). */
 float char_garment_field(const CharRest *bd, KlyCharGarmentKind kind, int part, KlyVec3 c);

@@ -247,10 +247,11 @@ static void tri_frame(KlyVec3 a, KlyVec3 b, KlyVec3 c, KlyVec3 *n, KlyVec3 *t1, 
     *t2 = kly_v3_cross(*n, *t1);
 }
 
-void attach_bind(const CharBase *b, CharAttach *a, uint32_t part_mask) {
+/* attach_bind for the vertices from `first` on */
+static void attach_bind_from(const CharBase *b, CharAttach *a, uint32_t part_mask, uint32_t first) {
     TriGrid g;
     grid_build(&g, b, b->v0, part_mask, NULL, 0.03f);
-    for (uint32_t i = 0; i < a->p.len; ++i) {
+    for (uint32_t i = first; i < a->p.len; ++i) {
         CharBind *bd = &a->bind.data[i];
         if (bd->kind != 1) continue;
         uint32_t t = 0;
@@ -271,6 +272,8 @@ void attach_bind(const CharBase *b, CharAttach *a, uint32_t part_mask) {
     }
     grid_free(&g);
 }
+
+void attach_bind(const CharBase *b, CharAttach *a, uint32_t part_mask) { attach_bind_from(b, a, part_mask, 0); }
 
 void attach_bind_near(const CharBase *b, CharAttach *a, uint32_t part_mask, float reach) {
     /* a finer grid, and the search bounded (its quads culled by their
@@ -1468,6 +1471,393 @@ bool attach_garment(const CharBase *b, KlyCharGarmentKind kind, uint32_t rank, C
         flare(b->field0, out, 1, bd->joint[J_HIPS].y - 0.04f, bd->joint[J_UPLEG_L].y - 0.24f, off, 0.04f);
     attach_bind(b, out, GB(G_NECK) | GB(G_TORSO) | GB(G_LEG_L) | GB(G_LEG_R) | GB(G_ARM_L) | GB(G_ARM_R) | GB(G_FOOT_L) | GB(G_FOOT_R));
     return out->p.len > 0;
+}
+
+/* ---- holes: cuts along a value's zero line ---- */
+
+/* A replace part's hole: its ring's loop resampled and smoothed, each
+ * sample with the direction across the loop, along the skin, away from the
+ * faces it removes. */
+#define HOLE_SAMPLES 64
+#define HOLE_BAND 0.03f /* within this of the loop the value is measured across it */
+
+typedef struct HoleLoop {
+    KlyVec3 p[HOLE_SAMPLES], m[HOLE_SAMPLES];
+    float margin; /* the cut this far out from the smoothed loop: past all of the ring's vertices */
+} HoleLoop;
+
+/* The loop's nearest point to p (distance; q, m there). */
+static float hole_nearest(const HoleLoop *h, KlyVec3 p, KlyVec3 *q, KlyVec3 *m) {
+    float best = 1e30f;
+    for (int s = 0; s < HOLE_SAMPLES; ++s) {
+        int s1 = (s + 1) % HOLE_SAMPLES;
+        KlyVec3 e = kly_v3_sub(h->p[s1], h->p[s]);
+        float ee = kly_v3_len2(e), t = ee > 0 ? cm_saturate(kly_v3_dot(kly_v3_sub(p, h->p[s]), e) / ee) : 0.0f;
+        KlyVec3 c = kly_v3_add(h->p[s], kly_v3_scale(e, t));
+        float d = kly_v3_len2(kly_v3_sub(p, c));
+        if (d < best) best = d, *q = c, *m = kly_v3_norm(kly_v3_lerp(h->m[s], h->m[s1], t));
+    }
+    return sqrtf(best);
+}
+
+static void hole_loop(const CharBase *b, const CharRing *rg, const KlyVec3 *n, HoleLoop *h) {
+    const uint32_t *L = rg->loop.data;
+    uint32_t nl = rg->loop.len;
+    float per = 0;
+    for (uint32_t i = 0; i < nl; ++i) per += kly_v3_dist(b->v0[L[i]], b->v0[L[(i + 1) % nl]]);
+    /* resampled by length, normals interpolated */
+    KlyVec3 nn[HOLE_SAMPLES];
+    uint32_t seg = 0;
+    float at = 0;
+    for (int s = 0; s < HOLE_SAMPLES; ++s) {
+        float want = per * (float)s / (float)HOLE_SAMPLES;
+        float len = kly_v3_dist(b->v0[L[seg]], b->v0[L[(seg + 1) % nl]]);
+        while (seg + 1 < nl && at + len < want) {
+            at += len;
+            seg++;
+            len = kly_v3_dist(b->v0[L[seg]], b->v0[L[(seg + 1) % nl]]);
+        }
+        float t = len > 0 ? cm_saturate((want - at) / len) : 0.0f;
+        uint32_t v0 = L[seg], v1 = L[(seg + 1) % nl];
+        h->p[s] = kly_v3_lerp(b->v0[v0], b->v0[v1], t);
+        nn[s] = kly_v3_lerp(n[v0], n[v1], t);
+    }
+    /* smoothed (the ring's steps from the face grid gone) */
+    for (int it = 0; it < 8; ++it) {
+        KlyVec3 sm[HOLE_SAMPLES];
+        for (int s = 0; s < HOLE_SAMPLES; ++s) {
+            KlyVec3 a = h->p[(s + HOLE_SAMPLES - 1) % HOLE_SAMPLES], c = h->p[(s + 1) % HOLE_SAMPLES];
+            sm[s] = kly_v3_add(kly_v3_scale(h->p[s], 0.5f), kly_v3_scale(kly_v3_add(a, c), 0.25f));
+        }
+        memcpy(h->p, sm, sizeof sm);
+    }
+    /* across the loop, along the skin; away from the removed faces */
+    KlyVec3 far = kly_v3(0, 0, 0);
+    uint32_t nfar = 0;
+    for (uint32_t k = 0; k < rg->far.len; ++k)
+        for (int c = 0; c < 4; ++c) far = kly_v3_add(far, b->v0[b->quads[4 * rg->far.data[k] + c]]), nfar++;
+    far = kly_v3_scale(far, nfar ? 1.0f / (float)nfar : 0.0f);
+    float side = 0;
+    for (int s = 0; s < HOLE_SAMPLES; ++s) {
+        KlyVec3 t = kly_v3_sub(h->p[(s + 1) % HOLE_SAMPLES], h->p[(s + HOLE_SAMPLES - 1) % HOLE_SAMPLES]);
+        h->m[s] = kly_v3_norm(kly_v3_cross(t, nn[s]));
+        side += kly_v3_dot(h->m[s], kly_v3_sub(far, h->p[s]));
+    }
+    if (side > 0)
+        for (int s = 0; s < HOLE_SAMPLES; ++s) h->m[s] = kly_v3_scale(h->m[s], -1.0f);
+    /* every ring vertex 2 mm inside the cut */
+    float out = 0;
+    for (uint32_t i = 0; i < nl; ++i) {
+        KlyVec3 q, m;
+        hole_nearest(h, b->v0[L[i]], &q, &m);
+        out = fmaxf(out, kly_v3_dot(kly_v3_sub(b->v0[L[i]], q), m));
+    }
+    h->margin = out + 0.002f;
+}
+
+struct CharHoles {
+    uint32_t n;
+    HoleLoop *loop;
+    float *phi; /* per base vertex */
+};
+
+/* The value at p, at rest: across the nearest loop within HOLE_BAND of
+ * it; farther, the distance, negative where both `far` (from the base
+ * vertices: over the removed faces) and the side of the loop say so (a
+ * helper over a cleft can lie nearest a removed vertex well outside). */
+static float holes_value(const CharHoles *h, KlyVec3 p, float far) {
+    float val = 1e9f;
+    for (uint32_t r = 0; r < h->n; ++r) {
+        KlyVec3 q, m;
+        float d = hole_nearest(&h->loop[r], p, &q, &m), x = kly_v3_dot(kly_v3_sub(p, q), m) - h->loop[r].margin;
+        val = fminf(val, d < HOLE_BAND ? x : far <= 0 && x < 0 ? -d : d);
+    }
+    return val;
+}
+
+CharHoles *char_holes_create(const CharBase *b, const uint32_t *rings, uint32_t nring, const uint8_t *removed, const uint32_t *helper_body) {
+    uint32_t nvh = b->nv + b->nh;
+    CharHoles *h = KLY_NEW(CharHoles);
+    float *phi = h->phi = kly_alloc(sizeof(float) * (nvh ? nvh : 1));
+    for (uint32_t v = 0; v < nvh; ++v) phi[v] = 1e9f;
+    h->loop = kly_alloc(sizeof(HoleLoop) * (nring ? nring : 1));
+    /* 2: a vertex of removed faces alone */
+    uint8_t *gone = kly_calloc(b->nv ? b->nv : 1, 1);
+    for (uint32_t f = 0; f < b->nf; ++f)
+        for (int c = 0; removed[f] && c < 4; ++c) gone[b->quads[4 * f + c]] = 2;
+    for (uint32_t f = 0; f < b->nf; ++f)
+        for (int c = 0; !removed[f] && c < 4; ++c)
+            if (gone[b->quads[4 * f + c]]) gone[b->quads[4 * f + c]] = 1;
+    KlyVec3 *n = kly_alloc(sizeof(KlyVec3) * (b->nv ? b->nv : 1));
+    char_vertex_normals(b->nv, b->v0, b->nf, b->quads, n);
+    for (uint32_t r = 0; r < nring; ++r)
+        if (b->rings[rings[r]].loop.len >= 3) hole_loop(b, &b->rings[rings[r]], n, &h->loop[h->n++]);
+    /* near a loop: across it (a smooth zero line); farther, the distance,
+     * negative over the removed faces */
+    for (uint32_t v = 0; v < nvh; ++v) {
+        bool in = v < b->nv ? gone[v] == 2 : helper_body && gone[helper_body[v - b->nv]] == 2;
+        phi[v] = holes_value(h, b->v0[v], in ? -1.0f : 1.0f);
+    }
+    kly_free(n);
+    kly_free(gone);
+    return h;
+}
+
+const float *char_holes_phi(const CharHoles *h) { return h->phi; }
+
+void char_holes_free(CharHoles *h) {
+    if (!h) return;
+    kly_free(h->loop);
+    kly_free(h->phi);
+    kly_free(h);
+}
+
+/* A binding's base vertices' values, weighted (the side far from the
+ * loops). */
+static float hole_far(const CharBase *b, const CharHoles *h, const CharBind *bd) {
+    uint32_t nvh = b->nv + b->nh;
+    const float *phi = h->phi;
+    if (!(bd->a < nvh && (bd->kind == BIND_VERTEX || (bd->b < nvh && bd->c < nvh)))) return 1;
+    return bd->kind == BIND_VERTEX     ? phi[bd->a]
+           : bd->kind == BIND_TRIANGLE ? phi[bd->a] * (1.0f - bd->u - bd->v) + phi[bd->b] * bd->u + phi[bd->c] * bd->v
+                                       : phi[bd->a] * bd->u + phi[bd->b] * bd->v + phi[bd->c] * bd->w;
+}
+
+float char_holes_at(const CharBase *b, const CharHoles *h, const CharBind *bd, KlyVec3 p) { return holes_value(h, p, hole_far(b, h, bd)); }
+
+/* Edge -> vertex (open addressing; keys never UINT64_MAX). */
+typedef struct EdgeMap {
+    uint64_t *key;
+    uint32_t *val, cap;
+} EdgeMap;
+
+static void edge_map_init(EdgeMap *m, uint32_t n) {
+    m->cap = 64;
+    while (m->cap < 2 * n) m->cap *= 2;
+    m->key = kly_alloc(sizeof(uint64_t) * m->cap);
+    m->val = kly_alloc(sizeof(uint32_t) * m->cap);
+    for (uint32_t i = 0; i < m->cap; ++i) m->key[i] = UINT64_MAX;
+}
+
+static uint32_t *edge_map_slot(EdgeMap *m, uint64_t k, bool *found) {
+    uint32_t h = (uint32_t)((k * 0x9E3779B97F4A7C15ull) >> 40) & (m->cap - 1);
+    while (m->key[h] != UINT64_MAX && m->key[h] != k) h = (h + 1) & (m->cap - 1);
+    *found = m->key[h] == k;
+    m->key[h] = k;
+    return &m->val[h];
+}
+
+static void edge_map_free(EdgeMap *m) {
+    kly_free(m->key);
+    kly_free(m->val);
+}
+
+/* A cut of a triangle mesh where val > 0 is kept: each crossed edge a new
+ * vertex (nv + its index), one per edge of the mesh's vertices and one
+ * per welded edge (first: the new vertex its welded copies share). */
+typedef struct MeshCut {
+    uint32_t nv;
+    const float *val;
+    /* the vertices at rest and their far values: the crossing found along
+     * the edge (else where the ends' values interpolate to 0) */
+    const CharHoles *holes;
+    const KlyVec3 *pos;
+    const float *far;
+    const uint32_t *weld;
+    U32Vec in, out, first; /* per new vertex: its edge's kept and cut end, its welded first */
+    KlyVec(float) t;       /* from the kept end */
+    EdgeMap ids, roots;
+} MeshCut;
+
+static uint32_t cut_vertex(MeshCut *mc, uint32_t in, uint32_t out) {
+    bool found;
+    uint32_t *s = edge_map_slot(&mc->ids, (uint64_t)in << 32 | out, &found);
+    if (found) return *s;
+    uint32_t id = mc->in.len;
+    *s = mc->nv + id;
+    kly_vec_push(&mc->in, in);
+    kly_vec_push(&mc->out, out);
+    float t = mc->val[in] / (mc->val[in] - mc->val[out]);
+    if (mc->holes) {
+        float lo = 0, hi = 1;
+        for (int it = 0; it < 16; ++it) {
+            float m = 0.5f * (lo + hi);
+            float x = holes_value(mc->holes, kly_v3_lerp(mc->pos[in], mc->pos[out], m), cm_lerp(mc->far[in], mc->far[out], m));
+            if (x > 0) lo = m;
+            else hi = m;
+        }
+        t = 0.5f * (lo + hi);
+    }
+    kly_vec_push(&mc->t, cm_clamp(t, 0.02f, 0.98f));
+    uint32_t ri = mc->weld ? mc->weld[in] : in, ro = mc->weld ? mc->weld[out] : out;
+    uint32_t *r = edge_map_slot(&mc->roots, (uint64_t)ri << 32 | ro, &found);
+    if (!found) *r = id;
+    kly_vec_push(&mc->first, *r);
+    return mc->nv + id;
+}
+
+/* Cuts n triangles into out (src: per kept triangle, the one it came
+ * from; may be NULL). Whether any was cut or dropped. */
+static bool cut_tris(MeshCut *mc, const uint32_t *tri, uint32_t n, U32Vec *out, U32Vec *src) {
+    bool any = false;
+    for (uint32_t t = 0; t < n; ++t) {
+        const uint32_t *v = &tri[3 * t];
+        int mask = (mc->val[v[0]] > 0) | (mc->val[v[1]] > 0) << 1 | (mc->val[v[2]] > 0) << 2, c = (mask & 1) + (mask >> 1 & 1) + (mask >> 2);
+        uint32_t o[6];
+        int m = 0;
+        if (c == 3) {
+            o[0] = v[0], o[1] = v[1], o[2] = v[2], m = 3;
+        } else if (c == 1) {
+            /* the kept corner first, in the triangle's order */
+            int k = mask == 1 ? 0 : mask == 2 ? 1 : 2;
+            uint32_t a = v[k], b1 = v[(k + 1) % 3], b2 = v[(k + 2) % 3];
+            o[0] = a, o[1] = cut_vertex(mc, a, b1), o[2] = cut_vertex(mc, a, b2), m = 3;
+        } else if (c == 2) {
+            /* the cut corner last */
+            int k = mask == 6 ? 0 : mask == 5 ? 1 : 2;
+            uint32_t z = v[k], a = v[(k + 1) % 3], b1 = v[(k + 2) % 3];
+            uint32_t xa = cut_vertex(mc, a, z), xb = cut_vertex(mc, b1, z);
+            o[0] = a, o[1] = b1, o[2] = xb, o[3] = a, o[4] = xb, o[5] = xa, m = 6;
+        }
+        any = any || c != 3;
+        for (int i = 0; i < m; ++i) kly_vec_push(out, o[i]);
+        for (int i = 0; src && i < m; i += 3) kly_vec_push(src, t);
+    }
+    return any;
+}
+
+static void cut_init(MeshCut *mc, uint32_t nv, const float *val, const uint32_t *weld, uint32_t ntri) {
+    memset(mc, 0, sizeof *mc);
+    mc->nv = nv, mc->val = val, mc->weld = weld;
+    /* (at most three edges a triangle: never full) */
+    edge_map_init(&mc->ids, 3 * ntri + 16);
+    edge_map_init(&mc->roots, 3 * ntri + 16);
+}
+
+static void cut_free(MeshCut *mc) {
+    kly_vec_free(&mc->in);
+    kly_vec_free(&mc->out);
+    kly_vec_free(&mc->first);
+    kly_vec_free(&mc->t);
+    edge_map_free(&mc->ids);
+    edge_map_free(&mc->roots);
+}
+
+bool attach_cut(const CharBase *b, const CharAttach *in, const CharHoles *holes, uint32_t part_mask, CharAttach *out) {
+    uint32_t nv = in->p.len, ntri = in->tri.len / 3;
+    memset(out, 0, sizeof *out);
+    float *val = kly_alloc(sizeof(float) * (nv ? nv : 1)), *far = kly_alloc(sizeof(float) * (nv ? nv : 1));
+    bool any = false;
+    for (uint32_t i = 0; i < nv; ++i) {
+        far[i] = hole_far(b, holes, &in->bind.data[i]);
+        any |= (val[i] = holes_value(holes, in->p.data[i], far[i])) <= 0;
+    }
+    if (!any) {
+        kly_free(val);
+        kly_free(far);
+        return false;
+    }
+    out->material = in->material, out->min_gap = in->min_gap;
+    MeshCut mc;
+    cut_init(&mc, nv, val, in->weld.len == nv ? in->weld.data : NULL, ntri + in->tri_lod[0].len / 3 + in->tri_lod[1].len / 3);
+    mc.holes = holes, mc.pos = in->p.data, mc.far = far;
+    U32Vec src = { 0 }, tri = { 0 };
+    cut_tris(&mc, in->tri.data, ntri, &tri, &src);
+    for (uint32_t i = 0; i < tri.len; ++i) kly_vec_push(&out->tri, tri.data[i]);
+    kly_vec_free(&tri);
+    if (in->tri_face.len == ntri)
+        for (uint32_t t = 0; t < src.len; ++t) kly_vec_push(&out->tri_face, in->tri_face.data[src.data[t]]);
+    for (int k = 0; k < 2; ++k) cut_tris(&mc, in->tri_lod[k].data, in->tri_lod[k].len / 3, &out->tri_lod[k], NULL);
+    kly_vec_free(&src);
+    /* the vertices, then those on the cut (bound to the nearest triangle) */
+    for (uint32_t i = 0; i < nv; ++i) {
+        kly_vec_push(&out->p, in->p.data[i]);
+        kly_vec_push(&out->uv, in->uv.data[i]);
+        kly_vec_push(&out->bind, in->bind.data[i]);
+        if (mc.weld) kly_vec_push(&out->weld, in->weld.data[i]);
+        if (in->col.len == nv) kly_vec_push(&out->col, in->col.data[i]);
+        if (in->dir.len == nv) kly_vec_push(&out->dir, in->dir.data[i]);
+    }
+    for (uint32_t i = 0; i < mc.in.len; ++i) {
+        uint32_t a = mc.in.data[i], z = mc.out.data[i];
+        float t = mc.t.data[i];
+        kly_vec_push(&out->p, kly_v3_lerp(in->p.data[a], in->p.data[z], t));
+        KlyVec2 ua = in->uv.data[a], uz = in->uv.data[z];
+        kly_vec_push(&out->uv, kly_v2(cm_lerp(ua.x, uz.x, t), cm_lerp(ua.y, uz.y, t)));
+        CharBind bd = { 0 };
+        bd.kind = BIND_TRIANGLE;
+        kly_vec_push(&out->bind, bd);
+        if (mc.weld) kly_vec_push(&out->weld, nv + mc.first.data[i]);
+        if (in->col.len == nv) {
+            KlyVec4 ca = in->col.data[a], cz = in->col.data[z];
+            kly_vec_push(&out->col, kly_v4(cm_lerp(ca.x, cz.x, t), cm_lerp(ca.y, cz.y, t), cm_lerp(ca.z, cz.z, t), cm_lerp(ca.w, cz.w, t)));
+        }
+        if (in->dir.len == nv) kly_vec_push(&out->dir, kly_v3_norm(kly_v3_lerp(in->dir.data[a], in->dir.data[z], t)));
+    }
+    attach_bind_from(b, out, part_mask, nv);
+    cut_free(&mc);
+    kly_free(val);
+    kly_free(far);
+    return true;
+}
+
+CharWear *char_wear_cut(const CharBase *b, const CharWear *in, const CharHoles *holes) {
+    uint32_t nv = in->nv;
+    float *val = kly_alloc(sizeof(float) * (nv ? nv : 1)), *far = kly_alloc(sizeof(float) * (nv ? nv : 1));
+    KlyVec3 *pos = kly_alloc(sizeof(KlyVec3) * (nv ? nv : 1));
+    bool any = false;
+    for (uint32_t i = 0; i < nv; ++i) {
+        pos[i] = attach_mhclo_eval(&in->bind[i], &in->scale, b->v0);
+        far[i] = hole_far(b, holes, &in->bind[i]);
+        any |= (val[i] = holes_value(holes, pos[i], far[i])) <= 0;
+    }
+    if (!any) {
+        kly_free(val);
+        kly_free(far);
+        kly_free(pos);
+        return NULL;
+    }
+    MeshCut mc;
+    cut_init(&mc, nv, val, in->weld, in->ntri);
+    mc.holes = holes, mc.pos = pos, mc.far = far;
+    U32Vec tri = { 0 };
+    cut_tris(&mc, in->tri, in->ntri, &tri, NULL);
+    CharWear *w = KLY_NEW(CharWear);
+    w->desc = in->desc;
+    w->scale = in->scale;
+    w->nv = nv + mc.in.len, w->ntri = tri.len / 3, w->nhide = 0;
+    w->bind = kly_alloc(sizeof(CharBind) * (w->nv ? w->nv : 1));
+    w->uv = kly_alloc(sizeof(KlyVec2) * (w->nv ? w->nv : 1));
+    w->weld = kly_alloc(sizeof(uint32_t) * (w->nv ? w->nv : 1));
+    w->tri = kly_alloc(sizeof(uint32_t) * (tri.len ? tri.len : 1));
+    if (tri.len) memcpy(w->tri, tri.data, sizeof(uint32_t) * tri.len);
+    memcpy(w->bind, in->bind, sizeof(CharBind) * nv);
+    memcpy(w->uv, in->uv, sizeof(KlyVec2) * nv);
+    for (uint32_t i = 0; i < nv; ++i) w->weld[i] = in->weld ? in->weld[i] : i;
+    /* a vertex on the cut: bound as the nearer end of its edge is (its
+     * triangle and weights), the offset refitted to its place at rest */
+    for (uint32_t i = 0; i < mc.in.len; ++i) {
+        uint32_t a = mc.in.data[i], z = mc.out.data[i];
+        float t = mc.t.data[i];
+        KlyVec3 want = kly_v3_lerp(pos[a], pos[z], t);
+        CharBind bd = in->bind[t < 0.5f ? a : z];
+        bd.off = kly_v3(0, 0, 0);
+        KlyVec3 base = attach_mhclo_eval(&bd, &in->scale, b->v0);
+        bd.off = kly_v3(1, 1, 1);
+        KlyVec3 s = kly_v3_sub(attach_mhclo_eval(&bd, &in->scale, b->v0), base);
+        bd.off = kly_v3(s.x > 1e-6f ? (want.x - base.x) / s.x : 0.0f, s.y > 1e-6f ? (want.y - base.y) / s.y : 0.0f,
+                        s.z > 1e-6f ? (want.z - base.z) / s.z : 0.0f);
+        w->bind[nv + i] = bd;
+        KlyVec2 ua = in->uv[a], uz = in->uv[z];
+        w->uv[nv + i] = kly_v2(cm_lerp(ua.x, uz.x, t), cm_lerp(ua.y, uz.y, t));
+        w->weld[nv + i] = nv + mc.first.data[i];
+    }
+    kly_vec_free(&tri);
+    cut_free(&mc);
+    kly_free(val);
+    kly_free(far);
+    kly_free(pos);
+    return w;
 }
 
 /* ---- the push-out on a displaced body (live morph correctives) ---- */
