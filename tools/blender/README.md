@@ -142,8 +142,9 @@ beside `build_parts.py`, the shared code in `partlib.py`:
   into a point (old `.kchar` files' `ear_point` becomes it).
 - `horns.py`: an addon on the crown, mirrored, in its own colour; `length`
   and `curl`.
-- `tail.py`: replaces the sacrum's ring; the root rounds out of the back
-  and follows the body's surface there (`blend`), then moves with the
+- `tail.py`: replaces the sacrum's ring (flat skin above the cleft); a
+  skirt on the body's surface rounds the ring's corners, the root rises
+  from there and follows the body's surface (`blend`), then moves with the
   sacrum; bones `Tail1` to `Tail8`, one verlet chain from `Hips`.
 - `goat_legs.py`: replaces the legs below the knees, mirrored; starts with
   copies of the shin's first edge loops (`follow`, so the knee shows no

@@ -113,7 +113,10 @@ Shorts, Trousers, Skirt, Shoes and Coat. Tick one and a colour for it
 appears (**Trousers colour**) with its fabric beside it (**Trousers
 fabric**: Knit, Weave, Denim, Leather or Linen). Garments fit any body.
 Under worn clothes from **Wear**, the parts of a garment the worn item
-covers aren't drawn, and the rest stays under the item's edge.
+covers aren't drawn, and the rest stays under the item's edge. Over a part
+that replaces the body, such as goat legs, they aren't drawn either:
+trousers end at the knee, and shoes come off. Worn clothes do the same: a
+suit's trousers end at a goat knee, and it leaves a hole for a tail.
 
 ### Try Randomize
 Click **Randomize**. Body, face, skin, hair and clothing are redrawn, each

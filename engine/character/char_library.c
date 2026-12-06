@@ -378,6 +378,13 @@ bool kly_char_library_conflict(const KlyCharLibrary *lib, const char *part_id, c
     return lists(kly_char_library_find_part(lib, part_id), other_id) || lists(kly_char_library_find_part(lib, other_id), part_id);
 }
 
+bool kly_char_library_conflict_garment(const KlyCharLibrary *lib, const char *part_id, KlyCharGarmentKind kind) {
+    if (!lib || !part_id || (unsigned)kind >= KLY_CHAR_GARMENT_COUNT) return false;
+    char id[KLY_CHAR_WEAR_ID_MAX];
+    snprintf(id, sizeof id, "garment_%s", kly_char_garment_id(kind));
+    return lists(kly_char_library_find_part(lib, part_id), id);
+}
+
 /* ---- writing (klyto-charbase, tests) ---- */
 
 static void write_str(KlyBinWriter *w, const char *s, size_t cap) {
@@ -466,6 +473,10 @@ bool kly_char_add_part(KlyCharacter *c, const KlyCharLibrary *lib, const char *i
     }
     for (uint32_t i = 0; i < c->wear.len;) {
         if (kly_char_library_conflict(lib, id, c->wear.data[i].id)) kly_vec_remove_at(&c->wear, i);
+        else i++;
+    }
+    for (uint32_t i = 0; i < c->garments.len;) {
+        if (kly_char_library_conflict_garment(lib, id, (KlyCharGarmentKind)c->garments.data[i].kind)) kly_vec_remove_at(&c->garments, i);
         else i++;
     }
     KlyCharPart p = { .color = KLY_CHAR_PART_COLOR_DEFAULT };

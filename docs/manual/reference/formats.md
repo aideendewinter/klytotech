@@ -760,6 +760,7 @@ blend 12972 12969 12979 from=0.06 to=0.18
 ring "knee_l"
 conflict "shoes02"
 conflict "shoes03"
+conflict "garment_shoes"
 joints "LeftUpLeg" "LeftLeg" "LeftFoot" "LeftToeBase"
 override "LeftFoot"
 override "LeftToeBase"
@@ -778,7 +779,7 @@ A part with settings and bones of its own adds, for example,
 | `follow #true` | Optional: a vertex on a vertex of the faces a replace part removes (exactly, or named by `_BODY`) stays on that vertex on every body (a part that starts with a copy of the body's own surface past the ring, so the seam shows no step). |
 | `blend A B C from= to=` | Optional, for a replace part without anchors: near its seam the part follows the body's own surface (the nearest of the faces it removes, or with `bind "kept"` of those it keeps), and from `from` to `to` metres out over the part it comes to move with the triangle of body vertices `A B C` as one piece. So the root of a tail or a leg has no ledge on any body, and the rest keeps its shape. |
 | `ring NAME` | A replace part's rings (at most 8): `neck`, `shoulder_l`, `wrist_l`, `waist`, `hip_l`, `knee_l`, `ankle_l`, `head_top`, `ear_l`, `sacrum` and the right side's `_r`. |
-| `conflict ID` | A part or wear id it can't be worn with (at most 16). |
+| `conflict ID` | A part or wear id it can't be worn with, or one of the creator's garments as `garment_` and its id (`garment_shoes`, `garment_pants`), at most 16. Garments are also cut away over the body a replace part removes, so trousers over goat legs end at the knee. |
 | `param NAME min= max= default=` | A setting the Character panel shows as a slider (at most 4). |
 | `joints NAME...` | What the mesh's `JOINTS_0` indexes: standard joints and the part's own bones. |
 | `bone NAME parent= chain=` | A bone of the part's own (at most 16), its parent a standard joint or an earlier bone. Bones with the same `chain` swing as a chain, like long hair. |

@@ -15,8 +15,8 @@
  * waist the trunk's shortest loop, head_top a band round the head above the
  * brow and the ears (the cheapest edge path near the level plane a quarter
  * of the way from the brow to the crown), the ear its outermost loop
- * (where it leaves the head), the sacrum the boundary of the faces at the
- * top of the cleft and those beside them. */
+ * (where it leaves the head), the sacrum the boundary of the faces over
+ * the flat skin just above the cleft. */
 MHR("cut_arm_l_root",
     8092, 8143, 8093, 8094, 10426, 8095, 8096, 8097, 8133, 8325, 8336, 8304, 8303, 10510, 10448, 8357, 8302,
     8301, 8297, 8298, 8299, 8300)
@@ -66,4 +66,4 @@ MHR("ear_l",
     12344, 12363, 12348, 12357, 12345, 12355, 12353, 12364, 12352, 12362, 12366, 12351, 12360, 12347, 12356,
     12349, 12358, 12365, 12350, 12359, 12361, 12367, 12354, 12346)
 MHR("sacrum",
-    4203, 4204, 4205, 10842, 10841, 10850, 10857, 10865, 10866, 4232, 4231, 4230, 4221, 4213)
+    4179, 4180, 4181, 10821, 10820, 10826, 10832, 10833, 4195, 4194, 4193, 4186)

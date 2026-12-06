@@ -192,6 +192,7 @@ struct KlyCharBaker {
     uint32_t *bend_v;
     float *bend_w;
     uint8_t *face_removed;
+    uint32_t *helper_body; /* per helper vertex: the body vertex nearest it at rest (made when first needed) */
     uint8_t *face_drawn; /* 0: removed or under wear (the drawn body; the push-out sees the body under wear) */
     int8_t *leg_side;  /* +1 / -1 for vertices only on the left / right leg's faces */
     uint8_t *vpart;    /* body part of each welded vertex (colliders) */
@@ -802,6 +803,7 @@ void kly_char_baker_destroy(KlyCharBaker *bk) {
     kly_free(bk->bend_v);
     kly_free(bk->bend_w);
     kly_free(bk->face_removed);
+    kly_free(bk->helper_body);
     kly_free(bk->face_drawn);
     kly_free(bk->leg_side);
     kly_free(bk->vpart);
@@ -4547,6 +4549,54 @@ static void mhclo_part(KlyCharBaker *bk, int material, const CharBind *bind, con
     part_normals(p);
 }
 
+/* The body vertex nearest each helper vertex at rest (the tights and
+ * skirt helpers clothes bind to lie just off the body): made once. */
+static const uint32_t *helper_body(KlyCharBaker *bk) {
+    const CharBase *b = bk->b;
+    if (bk->helper_body || !b->nh) return bk->helper_body;
+    bk->helper_body = kly_alloc(sizeof(uint32_t) * b->nh);
+    for (uint32_t h = 0; h < b->nh; ++h) {
+        KlyVec3 p = b->v0[b->nv + h];
+        float best = 1e30f;
+        uint32_t at = 0;
+        for (uint32_t v = 0; v < b->nv; ++v) {
+            float d = kly_v3_len2(kly_v3_sub(b->v0[v], p));
+            if (d < best) best = d, at = v;
+        }
+        bk->helper_body[h] = at;
+    }
+    return bk->helper_body;
+}
+
+/* Wear part p (mhclo_part) without its triangles over the faces replace
+ * parts remove: those whose three vertices are each bound mostly to a body
+ * vertex of a removed face, or to a helper vertex nearest one, one of them
+ * inside the removed region (gone: per body vertex, 1 on a removed face, 2
+ * on removed faces alone; hb: helper_body). So the hole keeps within the
+ * removed faces, and no body hidden under the item shows through it. Its
+ * vertices stay. */
+static void wear_uncover(const CharBase *b, const uint8_t *gone, const uint32_t *hb, CharPart *p) {
+    uint32_t n = 0, nt = p->tri.len / 3;
+    for (uint32_t t = 0; t < nt; ++t) {
+        bool over = true, inside = false;
+        for (int k = 0; k < 3 && over; ++k) {
+            const CharBind *bd = &p->bind.data[p->tri.data[3 * t + (uint32_t)k]];
+            uint32_t v = bd->u >= bd->v && bd->u >= bd->w ? bd->a : bd->v >= bd->w ? bd->b : bd->c;
+            if (v >= b->nv && hb && v < b->nv + b->nh) v = hb[v - b->nv];
+            over = v < b->nv && gone[v];
+            inside = inside || (over && gone[v] == 2);
+        }
+        over = over && inside;
+        if (over) continue;
+        for (int k = 0; k < 3; ++k) p->tri.data[3 * n + (uint32_t)k] = p->tri.data[3 * t + (uint32_t)k];
+        n++;
+    }
+    if (n != nt) {
+        kly_vec_resize(&p->tri, 3 * n);
+        part_normals(p);
+    }
+}
+
 static bool has_sys_mesh(const CharBase *b, int id) { return b->sys && b->sys[id].nv && b->sys[id].ntri; }
 
 /* The system eyelashes' texture at size (decoded once per size). */
@@ -4770,8 +4820,8 @@ static void part_sides_cut(KlyCharBaker *bk) {
     }
 }
 
-/* Replace parts remove their rings' far faces. */
-static void part_faces_removed(KlyCharBaker *bk) {
+/* Replace parts remove their rings' far faces (set to 1 in mask). */
+static void part_faces_mark(const KlyCharBaker *bk, uint8_t *mask) {
     const CharBase *b = bk->b;
     for (uint32_t s = 0; s < bk->part_n; ++s) {
         const PartCache *e = &bk->pcache.data[bk->part_of[s]];
@@ -4781,9 +4831,24 @@ static void part_faces_removed(KlyCharBaker *bk) {
             for (uint32_t r = 0; !(bk->part_off[s] >> side & 1) && r < e->f->desc.ring_count; ++r) {
                 int g = side ? char_ring_mirror(e->ring[r]) : e->ring[r];
                 const CharRing *rg = &b->rings[g];
-                for (uint32_t k = 0; k < rg->far.len; ++k) bk->face_removed[rg->far.data[k]] = 1;
+                for (uint32_t k = 0; k < rg->far.len; ++k) mask[rg->far.data[k]] = 1;
             }
     }
+}
+
+static void part_faces_removed(KlyCharBaker *bk) { part_faces_mark(bk, bk->face_removed); }
+
+/* Whether a part on the character can't be worn with garment kind g (its
+ * conflicts list "garment_<id>"). */
+static bool part_conflicts_garment(const KlyCharBaker *bk, int g) {
+    char id[KLY_CHAR_WEAR_ID_MAX];
+    snprintf(id, sizeof id, "garment_%s", kly_char_garment_id((KlyCharGarmentKind)g));
+    for (uint32_t s = 0; s < bk->part_n; ++s) {
+        const KlyCharPartDesc *d = &bk->pcache.data[bk->part_of[s]].f->desc;
+        for (uint32_t i = 0; i < d->conflict_count; ++i)
+            if (!strcmp(d->conflicts[i], id)) return true;
+    }
+    return false;
 }
 
 /* The body render vertex drawn for welded vertex v: its corner in the
@@ -4925,6 +4990,18 @@ static void part_instances(KlyCharBaker *bk) {
                 p->tri.data[3 * t + 2] = side ? q[1] : q[2];
             }
             part_normals(p);
+            /* a vertex on the body's own surface (bound to a body triangle
+             * at offset zero, not blended: a copy of the skin, the start of
+             * a root over the faces the part removes) shades as the body
+             * does there (its normals interpolated), so the part's first
+             * rows show no shading step at the seam */
+            for (uint32_t v = 0; v < f->nv; ++v) {
+                const CharBind *bd = &p->bind.data[v];
+                if (bd->kind != BIND_TRIANGLE || (f->blend && f->blend[v] > 0) || kly_v3_len2(bd->off) > 1e-10f) continue;
+                KlyVec3 n = kly_v3_add(kly_v3_add(kly_v3_scale(bk->nw[bd->a], 1.0f - bd->u - bd->v), kly_v3_scale(bk->nw[bd->b], bd->u)),
+                                       kly_v3_scale(bk->nw[bd->c], bd->v));
+                if (kly_v3_len2(n) > 0) p->n.data[v] = kly_v3_norm(n);
+            }
         }
     }
 }
@@ -4988,8 +5065,18 @@ static void part_param_morphs(KlyCharBaker *bk, MorphScratch *ms, const uint32_t
 
 /* The seams' normals: each body vertex a part's seam alias draws gets
  * the normal of the triangles drawn round it (the body's kept faces and
- * the part's, area weighted, summed in index order), on every render
- * vertex of it, so body and part shade as one surface across the seam. */
+ * the part's, each weighted by its angle at the vertex, summed in index
+ * order), on every render vertex of it, so body and part shade as one
+ * surface across the seam. (By angle, not area: a part whose first rows
+ * lie on the faces it removes, in strips narrower than those faces, then
+ * gives the seam the body's own normal there, with no shading step.) */
+/* The angle at p of the triangle p, q, r (radians; 0 when degenerate). */
+static float seam_angle(KlyVec3 p, KlyVec3 q, KlyVec3 r) {
+    KlyVec3 u = kly_v3_sub(q, p), v = kly_v3_sub(r, p);
+    float s = kly_v3_len(kly_v3_cross(u, v)), c = kly_v3_dot(u, v);
+    return s > 0 || c > 0 ? cm_atan2(s, c) : 0.0f;
+}
+
 static void part_seam_normals(KlyCharBaker *bk, uint32_t nidx) {
     const CharBase *b = bk->b;
     bool any = false;
@@ -5015,11 +5102,11 @@ static void part_seam_normals(KlyCharBaker *bk, uint32_t nidx) {
         for (int k = 0; k < 3 && !touch; ++k) touch = ix[t + k] < b->nr && seam[b->r_geo[ix[t + k]]];
         if (!touch) continue;
         KlyVec3 a = pos[ix[t]], c1 = pos[ix[t + 1]], c2 = pos[ix[t + 2]];
-        KlyVec3 n = kly_v3_cross(kly_v3_sub(c1, a), kly_v3_sub(c2, a));
+        KlyVec3 n = kly_v3_norm(kly_v3_cross(kly_v3_sub(c1, a), kly_v3_sub(c2, a)));
         for (int k = 0; k < 3; ++k)
             if (ix[t + k] < b->nr && seam[b->r_geo[ix[t + k]]]) {
                 uint32_t g = b->r_geo[ix[t + k]];
-                acc[g] = kly_v3_add(acc[g], n);
+                acc[g] = kly_v3_add(acc[g], kly_v3_scale(n, seam_angle(pos[ix[t + k]], pos[ix[t + (k + 1) % 3]], pos[ix[t + (k + 2) % 3]])));
             }
     }
     for (uint32_t r = 0; r < b->nr; ++r) {
@@ -6071,8 +6158,10 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         wear[KLY_CHAR_GARMENT_BRIEFS] = true;
         if (c.cover_top) wear[KLY_CHAR_GARMENT_TOP] = true;
     }
-    /* the body faces worn clothes hide: a garment over them loses those
-     * triangles, and a garment left with none of its own is not drawn */
+    /* the body faces worn clothes hide, and those replace parts remove: a
+     * garment over them loses those triangles (trousers over goat legs end
+     * at the knee), and a garment left with none of its own is not drawn
+     * (shoes over hooves) */
     uint8_t *worn = NULL;
     for (uint32_t k = 0; k < bk->wear_n; ++k) {
         const CharWear *w = bk->wcache.data[bk->wear_of[k]].w;
@@ -6080,6 +6169,9 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         if (!worn) worn = kly_calloc(b->nf ? b->nf : 1, 1);
         for (uint32_t i = 0; i < w->nhide; ++i) worn[w->hide[i]] = 1;
     }
+    for (uint32_t s = 0; s < bk->part_n && !worn; ++s)
+        if (bk->pcache.data[bk->part_of[s]].f->desc.kind == KLY_CHAR_PART_REPLACE) worn = kly_calloc(b->nf ? b->nf : 1, 1);
+    if (worn) part_faces_mark(bk, worn);
     uint32_t rank = 0;
     for (int g = 0; g < KLY_CHAR_GARMENT_COUNT; ++g) bk->garment_part[g] = bk->follow_part[g] = -1;
     for (uint32_t layer = 0; layer < 3; ++layer)
@@ -6093,7 +6185,8 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
                 bk->bind_gen++;
             }
             rank++;
-            if (!bk->garment_ok[g] || garment_covered(&bk->garment[g], worn)) continue;
+            /* (a garment kind a part can't be worn with: not drawn) */
+            if (!bk->garment_ok[g] || garment_covered(&bk->garment[g], worn) || part_conflicts_garment(bk, g)) continue;
             CharPart *gp = kly_vec_push_zero(&bk->parts);
             bk->garment_part[g] = (int32_t)(bk->parts.len - 1);
             bk->follow_part[g] = bk->garment_part[g];
@@ -6110,11 +6203,28 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     const CharSysMesh *lash = b->sys && has_sys_mesh(b, SYS_EYELASHES) ? &b->sys[SYS_EYELASHES] : NULL;
     if (lash && !opt.no_textures && !wear_has(bk, KLY_CHAR_WEAR_EYELASHES) && lashes_texture(bk, tex_size))
         mhclo_part(bk, MAT_LASHES, lash->bind, lash->uv, NULL, lash->nv, lash->tri, lash->ntri, &lash->scale);
-    /* the wear items, each with a material of its own (drawing order) */
+    /* the wear items, each with a material of its own (drawing order),
+     * without their triangles over the faces replace parts remove (a hole
+     * for a tail, trousers ending at goat legs' knees) */
+    uint8_t *gone = NULL;
+    for (uint32_t s = 0; s < bk->part_n && !gone && bk->wear_n; ++s)
+        if (bk->pcache.data[bk->part_of[s]].f->desc.kind == KLY_CHAR_PART_REPLACE) {
+            uint8_t *rm = kly_calloc(b->nf ? b->nf : 1, 1);
+            part_faces_mark(bk, rm);
+            gone = kly_calloc(b->nv ? b->nv : 1, 1);
+            for (uint32_t f = 0; f < b->nf; ++f)
+                for (int q = 0; rm[f] && q < 4; ++q) gone[b->quads[4 * f + q]] = 2;
+            for (uint32_t f = 0; f < b->nf; ++f)
+                for (int q = 0; !rm[f] && q < 4; ++q)
+                    if (gone[b->quads[4 * f + q]]) gone[b->quads[4 * f + q]] = 1;
+            kly_free(rm);
+        }
     for (uint32_t k = 0; k < bk->wear_n; ++k) {
         const CharWear *w = bk->wcache.data[bk->wear_of[k]].w;
         mhclo_part(bk, MAT_WEAR + (int)k, w->bind, w->uv, w->weld, w->nv, w->tri, w->ntri, &w->scale);
+        if (gone) wear_uncover(b, gone, helper_body(bk), &bk->parts.data[bk->parts.len - 1]);
     }
+    kly_free(gone);
     /* the parts (their bones after the hair rig's) */
     part_instances(bk);
     /* with live shapes, on jobs once the parts are pushed out, while the

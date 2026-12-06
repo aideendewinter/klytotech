@@ -224,7 +224,7 @@ def build(g, out_dir, script="goat_legs"):
     P.write_kpart(out_dir + "/part.kpart", {
         "script": script, "id": "goat_legs", "label": "Goat legs", "kind": "replace", "mirror": True,
         "mesh": "goat_legs.glb", "follow": True, "blend": blend, "rings": [ring],
-        "conflicts": ["shoes02", "shoes03"], "joints": ["LeftUpLeg", "LeftLeg", "LeftFoot", "LeftToeBase"],
+        "conflicts": ["shoes02", "shoes03", "garment_shoes"], "joints": ["LeftUpLeg", "LeftLeg", "LeftFoot", "LeftToeBase"],
         "overrides": ["LeftFoot", "LeftToeBase"],
     })
     return len(pos), len(tris)

@@ -473,7 +473,8 @@ typedef struct KlyCharPartDesc {
     uint8_t material; /* 0: drawn with the skin; else its own material (KlyCharPart.color) */
     uint32_t ring_count, conflict_count, param_count;
     char rings[KLY_CHAR_PART_RINGS_MAX][KLY_CHAR_RING_NAME_MAX];
-    /* part and wear ids this part can't be worn with (either side may list it) */
+    /* part and wear ids this part can't be worn with (either side may list
+     * it), and the creator's garment kinds as "garment_<id>" (garment_shoes) */
     char conflicts[KLY_CHAR_PART_CONFLICTS_MAX][KLY_CHAR_WEAR_ID_MAX];
     KlyCharPartParam params[KLY_CHAR_PART_PARAMS];
     uint64_t core_hash;
@@ -513,6 +514,9 @@ const KlyCharWearDesc *kly_char_library_find_wear(const KlyCharLibrary *lib, con
 /* Whether a part and another part or wear item can't be worn together:
  * either part lists the other id. */
 bool kly_char_library_conflict(const KlyCharLibrary *lib, const char *part_id, const char *other_id);
+/* Whether a part can't be worn with one of the creator's garment kinds: it
+ * lists "garment_<id>" (kly_char_garment_id: "garment_shoes"). */
+bool kly_char_library_conflict_garment(const KlyCharLibrary *lib, const char *part_id, KlyCharGarmentKind kind);
 
 /* The header and META chunk of a part or wear file (all the library
  * reads), appended to out. klyto-charbase appends the geometry chunks;
@@ -528,14 +532,15 @@ bool kly_char_id_valid(const char *id, uint32_t max);
 /* kly_char_sanitize, plus what needs the library: part parameters clamped
  * to their declared ranges (unused ones zeroed) and conflicts resolved (a
  * part conflicting with an earlier part is dropped; a wear item
- * conflicting with a part is dropped). Without a library (NULL) parts and
+ * conflicting with a part is dropped, and so is a garment of a kind a part
+ * conflicts with). Without a library (NULL) parts and
  * wear only lose malformed and repeated ids, non-finite values and
  * colours outside 0..1. Ids the library doesn't have are kept. */
 uint32_t kly_char_sanitize_with_library(KlyCharacter *c, const KlyCharGates *g, const KlyCharLibrary *lib);
 
 /* Parts and wear on a description. Adding a part gives it its declared
- * defaults and the default part colour and removes the parts and wear
- * it conflicts with (the newest choice wins); adding a wear item removes
+ * defaults and the default part colour and removes the parts, wear and
+ * garments it conflicts with (the newest choice wins); adding a wear item removes
  * the parts it conflicts with. Adding fails for an id the library
  * doesn't have or one already there. */
 #define KLY_CHAR_PART_COLOR_DEFAULT { 0.78f, 0.72f, 0.62f }
