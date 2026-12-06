@@ -788,13 +788,14 @@ KLY_TEST(charbase_mh_weights) {
     /* the twist bones share the limbs: no forearm weight is left on the
      * forearm itself */
     KLY_EXPECT(used[J_FOREARM_L] == 0 && used[J_FOREARM_TWIST_L] > 0 && used[J_ELBOW_TWIST_L] > 0);
-    /* faces: groups by their weights, each side of the body tagged */
+    /* faces: groups by their weights, each side of the body tagged (the
+     * chest is part of G_TORSO on this base) */
     uint32_t groups[G_COUNT] = { 0 };
     for (uint32_t f = 0; f < b->nf; ++f) {
         KLY_EXPECT(b->ftag[f].part < G_COUNT);
         groups[b->ftag[f].part]++;
     }
-    static const int want[] = { G_TORSO, G_NECK, G_HEAD, G_ARM_L, G_HAND_L, G_THUMB_L, G_INDEX_L, G_PINKY_L, G_LEG_R, G_FOOT_R, G_CHEST };
+    static const int want[] = { G_TORSO, G_NECK, G_HEAD, G_ARM_L, G_HAND_L, G_THUMB_L, G_INDEX_L, G_PINKY_L, G_LEG_R, G_FOOT_R };
     for (size_t i = 0; i < sizeof want / sizeof want[0]; ++i) KLY_EXPECT(groups[want[i]] > 0);
 }
 
