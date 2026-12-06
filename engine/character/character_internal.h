@@ -384,7 +384,49 @@ typedef struct CharBase {
     uint32_t *vf_start, *vf_list; /* vertex -> faces */
     uint64_t hash;
     CharBody body0;             /* body model at the defaults */
+    /* KCB2 (char_base2.c): nh hidden helper vertices follow the nv body
+     * vertices in v0, sj and sw (faces, mirror and the render vertices
+     * cover the body alone); the young-age targets follow the anatomy
+     * ones; the UV charts are data. */
+    uint32_t nh;
+    uint32_t nt_young;
+    bool has_young;
+    uint64_t source_hash;
+    uint32_t chart_count;
+    ChartRect *chart_rect;
 } CharBase;
+
+/* ---- KCB2 base files (char_base2.c; docs/character-formats.md) ---------- */
+
+#define CHAR_KCB2_MAGIC 0x3242434bu /* "KCB2" */
+#define CHAR_KCA2_MAGIC 0x3241434bu /* "KCA2" */
+#define CHAR_KCY2_MAGIC 0x3259434bu /* "KCY2" */
+/* The quantum exponent range of stored deltas (q = 2^-k metres). */
+#define CHAR_QUANT_K_MIN (-8)
+#define CHAR_QUANT_K_MAX 40
+/* The three files' bytes from a base whose targets hold float deltas
+ * (each target quantised to int16 with its own power-of-two quantum).
+ * Any output may be NULL; anatomy and young are tied to the core bytes'
+ * hash. */
+bool char_base2_save(const CharBase *b, KlyCharBytes *core, KlyCharBytes *anatomy, KlyCharBytes *young);
+/* A validated KCB2 core (NULL, with one logged warning, if invalid). */
+CharBase *char_base2_load(const void *data, size_t size);
+/* KCA2 (anatomy) or KCY2 (young ages) for that core: false, the base
+ * unchanged, if invalid, already loaded or for another core. */
+bool char_base2_load_extra(CharBase *b, const void *data, size_t size);
+/* The quantum exponent a target's deltas are stored with (the largest k
+ * that keeps every component within int16), and one component quantised. */
+int char_quant_k(const KlyVec3 *d, uint32_t n);
+int16_t char_quant(float x, int k);
+
+/* Macro corners: the number on each axis (MACRO_*), each corner's factor
+ * at an axis value in MakeHuman's units (0..1: gender 0 female .. 1 male;
+ * age 0 baby, 0.1875 child, 0.5 young, 1 old; the levels 0 min, 0.5
+ * average, 1 max), piecewise linear and summing to 1, and a macro
+ * target's weight: the product of its axes' factors. */
+uint32_t char_macro_corner_count(int axis);
+void char_macro_factors(int axis, float value, float out[4]);
+float char_macro_weight(const CharTarget *t, const float factors[MACRO_AXES][4]);
 
 /* Builds derived data (adjacency, hash, default body) after generate/load. */
 void base_finish(CharBase *b);

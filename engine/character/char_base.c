@@ -34,6 +34,7 @@ static void base_clear(CharBase *b) {
     kly_vec_free(&b->t_d);
     kly_free(b->vf_start);
     kly_free(b->vf_list);
+    kly_free(b->chart_rect);
 }
 
 void kly_char_base_free(KlyCharBase *kb) {

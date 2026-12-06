@@ -1,6 +1,7 @@
 .zig-cache/
 zig-out/
 build/
+!engine/character/build/
 .klyto/
 *.o
 *.so
