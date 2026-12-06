@@ -187,8 +187,19 @@ const KlyCharBake *kly_char_proxy_update(KlyCharProxy *p, const KlyCharacter *c_
     for (int j = 0; j < J_COUNT; ++j) {
         float r = (rt->radius[0][j] + (rt->radius[1][j] - rt->radius[0][j]) * gv) * S;
         if (!(r > 1e-4f)) continue;
+        /* no capsule above the head top (the head's tail is at it): its
+         * upper end drawn back along the bone, the radius kept */
+        KlyVec3 a = head[j], b = tail[j];
+        bool b_up = b.y >= a.y;
+        KlyVec3 lo = b_up ? a : b, hi = b_up ? b : a;
+        float top = c.shape.height - r;
+        if (hi.y > top) {
+            float span = hi.y - lo.y;
+            hi = span > 1e-6f ? kly_v3_lerp(lo, hi, cm_saturate((top - lo.y) / span)) : lo;
+            if (lo.y > top) r = fmaxf(c.shape.height - lo.y, 1e-3f);
+        }
         uint32_t before = p->pos.len;
-        capsule(p, head[j], tail[j], r);
+        capsule(p, b_up ? lo : hi, b_up ? hi : lo, r);
         for (uint32_t v = before; v < p->pos.len; ++v) kly_vec_push(&bone, (uint16_t)j);
     }
     uint32_t nv = p->pos.len;
