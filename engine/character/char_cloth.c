@@ -289,12 +289,15 @@ static bool cloth_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *o)
     int part = t->part;
     /* the outermost garment covering the texel; just past every hem, the
      * nearest one (a hem's texels filter in its own colour, not the
-     * background's) */
+     * background's). A skirt's or a coat's band reaches a few texels past
+     * its lower edge, under the flare: the band's edge filters in its own
+     * colour, not that of the garment under it. */
     int pick = -1;
-    float pf = -0.12f; /* hem vertices sample their template corner, up to a face beyond the hem */
+    float pf = -0.12f;
     for (int i = 0; i < cx->n; ++i) {
         float f = char_garment_field(bd, (KlyCharGarmentKind)cx->kind[i], part, p);
-        if (f > 0) {
+        bool band = (cx->kind[i] == KLY_CHAR_GARMENT_SKIRT || cx->kind[i] == KLY_CHAR_GARMENT_COAT) && p.y < bd->joint[J_HIPS].y;
+        if (f > (band ? -3.0f * tx : 0.0f)) {
             pick = i, pf = f;
             break;
         }

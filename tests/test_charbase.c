@@ -1276,6 +1276,85 @@ KLY_TEST(charbase_mh_rings) {
  * faces; the limbs, ears, head and neck within their rings; the analytic
  * faces in the groups the field maps them to; the lids round the socket
  * and the lips round the mouth's inside, both upper and lower. */
+/* Replace parts' holes: the value is negative on every ring vertex and
+ * over the faces the rings remove, positive on the skin away from them;
+ * trousers cut along it keep nothing on the hole's side, their new edge
+ * lies on the zero line (the hole's edge a smooth curve, not the faces'
+ * steps), and the cut is the same twice. */
+KLY_TEST(charbase_mh_holes) {
+    NEED_MH(s);
+    const CharBase *b = s->build.base;
+    const uint32_t rings[3] = { RING_KNEE_L, RING_KNEE_R, RING_SACRUM };
+    uint8_t *rm = kly_calloc(b->nf, 1);
+    for (int r = 0; r < 3; ++r)
+        for (uint32_t k = 0; k < b->rings[rings[r]].far.len; ++k) rm[b->rings[rings[r]].far.data[k]] = 1;
+    CharHoles *h = char_holes_create(b, rings, 3, rm, NULL);
+    const float *phi = char_holes_phi(h);
+    uint8_t *gone = kly_calloc(b->nv, 1);
+    for (uint32_t f = 0; f < b->nf; ++f)
+        for (int c = 0; rm[f] && c < 4; ++c) gone[b->quads[4 * f + c]] = 2;
+    for (uint32_t f = 0; f < b->nf; ++f)
+        for (int c = 0; !rm[f] && c < 4; ++c)
+            if (gone[b->quads[4 * f + c]]) gone[b->quads[4 * f + c]] = 1;
+    uint32_t bad_ring = 0, bad_in = 0, bad_out = 0, far_out = 0;
+    for (int r = 0; r < 3; ++r)
+        for (uint32_t k = 0; k < b->rings[rings[r]].loop.len; ++k) bad_ring += !(phi[b->rings[rings[r]].loop.data[k]] < -0.0015f);
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        if (gone[v] == 2) {
+            bad_in += !(phi[v] < 0);
+            continue;
+        }
+        if (gone[v]) continue;
+        float d = 1e9f;
+        for (int r = 0; r < 3; ++r)
+            for (uint32_t k = 0; k < b->rings[rings[r]].loop.len; ++k) d = fminf(d, kly_v3_dist(b->v0[v], b->v0[b->rings[rings[r]].loop.data[k]]));
+        if (d < 0.04f) continue;
+        far_out++;
+        bad_out += !(phi[v] > 0);
+    }
+    kly_log_info("holes: %u ring vertices not inside, %u removed vertices not negative, %u of %u far skin vertices not positive", bad_ring,
+                 bad_in, bad_out, far_out);
+    KLY_EXPECT(bad_ring == 0 && bad_in == 0 && bad_out == 0 && far_out > 0);
+    CharAttach a, c[2];
+    KLY_REQUIRE(attach_garment(b, KLY_CHAR_GARMENT_PANTS, 0, &a));
+    for (int run = 0; run < 2; ++run) KLY_REQUIRE(attach_cut(b, &a, h, 0xffffffffu, &c[run]));
+    KLY_EXPECT(c[0].p.len == c[1].p.len && c[0].tri.len == c[1].tri.len);
+    KLY_EXPECT(!memcmp(c[0].p.data, c[1].p.data, sizeof(KlyVec3) * c[0].p.len) && !memcmp(c[0].tri.data, c[1].tri.data, sizeof(uint32_t) * c[0].tri.len));
+    KLY_EXPECT(c[0].tri_face.len * 3 == c[0].tri.len && c[0].uv.len == c[0].p.len && c[0].bind.len == c[0].p.len && c[0].weld.len == c[0].p.len);
+    KLY_EXPECT(c[0].tri.len < a.tri.len && c[0].p.len > a.p.len);
+    /* nothing kept on the hole's side; the new vertices on its edge, bound
+     * to the body's triangles; every open edge either on the cut or one of
+     * the trousers' own hems (well away from the holes) */
+    uint32_t nv = c[0].p.len, under = 0, off_cut = 0, unbound = 0, stray = 0;
+    float *val = kly_alloc(sizeof(float) * nv);
+    for (uint32_t i = 0; i < nv; ++i) val[i] = char_holes_at(b, h, &c[0].bind.data[i], c[0].p.data[i]);
+    for (uint32_t i = 0; i < c[0].tri.len; ++i) under += val[c[0].tri.data[i]] < -0.0015f;
+    for (uint32_t i = a.p.len; i < nv; ++i) {
+        off_cut += fabsf(val[i]) > 0.0015f;
+        unbound += c[0].bind.data[i].kind != BIND_TRIANGLE;
+    }
+    for (uint32_t t = 0; t < c[0].tri.len; t += 3)
+        for (int k = 0; k < 3; ++k) {
+            uint32_t p = c[0].weld.data[c[0].tri.data[t + k]], q = c[0].weld.data[c[0].tri.data[t + (k + 1) % 3]];
+            /* an open edge: no triangle has it the other way round */
+            bool shared = false;
+            for (uint32_t u = 0; u < c[0].tri.len && !shared; u += 3)
+                for (int j = 0; j < 3 && !shared; ++j)
+                    shared = c[0].weld.data[c[0].tri.data[u + j]] == q && c[0].weld.data[c[0].tri.data[u + (j + 1) % 3]] == p;
+            if (!shared) stray += fabsf(val[p]) > 0.0015f && val[p] < 0.01f;
+        }
+    kly_log_info("holes: trousers %u -> %u vertices, %u -> %u triangles; %u corners under the holes, %u cut vertices off the line, %u unbound, "
+                 "%u open edges near the holes off the line",
+                 a.p.len, nv, a.tri.len / 3, c[0].tri.len / 3, under, off_cut, unbound, stray);
+    KLY_EXPECT(under == 0 && off_cut == 0 && unbound == 0 && stray == 0);
+    kly_free(val);
+    for (int run = 0; run < 2; ++run) attach_free(&c[run]);
+    attach_free(&a);
+    char_holes_free(h);
+    kly_free(gone);
+    kly_free(rm);
+}
+
 KLY_TEST(charbase_mh_face_tags) {
     NEED_MH(s);
     const CharBase *b = s->build.base;
