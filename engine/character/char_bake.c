@@ -34,7 +34,9 @@
  * alone. */
 #include "character_internal.h"
 #include "kly/char_anim.h"
+#include "kly/fs.h"
 #include "kly/job.h"
+#include "kly/log.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -138,6 +140,7 @@ struct KlyCharBaker {
     uint32_t *bend_v;
     float *bend_w;
     uint8_t *face_removed;
+    uint8_t *face_drawn; /* 0: removed or under wear (the drawn body; the push-out sees the body under wear) */
     int8_t *leg_side;  /* +1 / -1 for vertices only on the left / right leg's faces */
     uint8_t *vpart;    /* body part of each welded vertex (colliders) */
     BodyParts bparts;  /* and the vertices of each part */
@@ -229,7 +232,7 @@ struct KlyCharBaker {
     uint32_t msink_cap;
     KlyVec(uint64_t) morder; /* the morph tasks by cost */
     KlyCharMaterial o_mat[MAT_COUNT];
-    char mat_names[MAT_COUNT][32];
+    char mat_names[MAT_COUNT][64];
     KlyCharTexture o_tex[KLY_CHAR_MAX_TEXTURES];
     KlyCharBake out;
     uint64_t h[6];
@@ -297,7 +300,48 @@ struct KlyCharBaker {
     KlyVec(TanTri) tan_tri;
     uint32_t fk_gen, rk_gen;
     bool head_still;
+    /* the wear library and the items read from it (wcache: every item worn
+     * since the library was set, its file and textures), this bake's items
+     * in drawing order (their entries, tints and output textures: diffuse,
+     * normal) and their key (a change makes the bindings again) */
+    const KlyCharLibrary *lib;
+    bool lib_reset; /* the library changed: the next update is a full one */
+    KlyVec(struct WearCache) wcache;
+    uint32_t wear_n;
+    uint32_t wear_of[CHAR_WEAR_MAX];
+    KlyVec3 wear_tint[CHAR_WEAR_MAX];
+    int32_t wear_ti[CHAR_WEAR_MAX][2];
+    char wear_tex_names[CHAR_WEAR_MAX][2][64];
+    uint64_t wear_key;
+    /* the system eyelashes' texture (at lashes_size; tried once per size) */
+    CharMaps lashes;
+    uint64_t lashes_hash;
+    uint32_t lashes_size;
+    bool lashes_ok;
+    int32_t lashes_ti;
 };
+
+/* A wear item read from the library: its file (NULL: it didn't load),
+ * and its textures at tex_size (each tried once per size; a map with no
+ * texels: none), whether the base colour has see-through texels. */
+typedef struct WearCache {
+    char id[KLY_CHAR_WEAR_ID_MAX];
+    CharWear *w;
+    uint32_t tex_size;
+    CharMaps maps; /* albedo, normal */
+    uint32_t size[2][3]; /* each's width, height and levels */
+    uint64_t hash[2];
+    bool alpha;
+} WearCache;
+
+static void wear_cache_free(KlyCharBaker *bk) {
+    kly_vec_foreach(WearCache, e, &bk->wcache) {
+        char_wear_free(e->w);
+        char_maps_free(&e->maps);
+    }
+    kly_vec_free(&bk->wcache);
+    bk->wear_n = 0;
+}
 
 static void live_rig_free(KlyCharBaker *bk);
 
@@ -560,6 +604,7 @@ KlyCharBaker *kly_char_baker_create(const KlyCharBase *kb) {
     bk->nw = kly_alloc(sizeof(KlyVec3) * b->nv);
     bk->fx = kly_alloc(sizeof(KlyVec3) * (b->nf ? b->nf : 1));
     bk->face_removed = kly_calloc(b->nf, 1);
+    bk->face_drawn = kly_calloc(b->nf ? b->nf : 1, 1);
     bk->leg_side = leg_sides(b);
     bk->vpart = kly_alloc(b->nv ? b->nv : 1);
     memset(bk->vpart, 0xff, b->nv);
@@ -636,6 +681,7 @@ void kly_char_baker_destroy(KlyCharBaker *bk) {
     kly_free(bk->bend_v);
     kly_free(bk->bend_w);
     kly_free(bk->face_removed);
+    kly_free(bk->face_drawn);
     kly_free(bk->leg_side);
     kly_free(bk->vpart);
     kly_free(bk->bparts.list);
@@ -650,6 +696,8 @@ void kly_char_baker_destroy(KlyCharBaker *bk) {
     for (int g = 0; g < KLY_CHAR_GARMENT_COUNT; ++g) attach_free(&bk->garment[g]);
     kly_free(bk->gbuf);
     for (int t = 0; t < TEX_COUNT; ++t) char_maps_free(&bk->tex[t]);
+    wear_cache_free(bk);
+    char_maps_free(&bk->lashes);
     for (uint32_t i = 0; i < bk->parts.len; ++i) part_free(&bk->parts.data[i]);
     kly_vec_free(&bk->parts);
     for (uint32_t i = 0; i < RIGID_GEN_MAX; ++i) kly_vec_free(&bk->rgen[i].far);
@@ -1166,6 +1214,23 @@ typedef struct MorphScratch {
     const CreaseCarry *use;
 } MorphScratch;
 
+/* The welded vertices (body or helpers) a binding reads, each once, in
+ * order: a vertex, a triangle, or BIND_MHCLO's three and its offset
+ * scale's reference pairs. */
+static uint32_t bind_reads(const CharBind *bd, const CharBindScale *sc, uint32_t out[9]) {
+    uint32_t vs[9], m = 1;
+    if (bd->kind == BIND_MHCLO) attach_mhclo_verts(bd, sc, vs), m = 9;
+    else if (bd->kind != 0) vs[0] = bd->a, vs[1] = bd->b, vs[2] = bd->c, m = 3;
+    else vs[0] = bd->a;
+    uint32_t n = 0;
+    for (uint32_t k = 0; k < m; ++k) {
+        bool seen = false;
+        for (uint32_t q = 0; q < n && !seen; ++q) seen = out[q] == vs[k];
+        if (!seen) out[n++] = vs[k];
+    }
+    return n;
+}
+
 /* Builds the welded -> bound part vertex index (each part vertex listed
  * under every welded vertex its binding reads). */
 static void build_bind_index(const KlyCharBaker *bk, MorphScratch *ms, const uint32_t *part_first, uint32_t nv) {
@@ -1177,9 +1242,8 @@ static void build_bind_index(const KlyCharBaker *bk, MorphScratch *ms, const uin
             if (p->kind != PART_BOUND && p->kind != PART_STRAND) continue;
             for (uint32_t i = 0; i < p->bind.len; ++i) {
                 const CharBind *bd = &p->bind.data[i];
-                uint32_t vs[3] = { bd->a, bd->b, bd->c }, n = bd->kind == 0 ? 1 : 3;
+                uint32_t vs[9], n = bind_reads(bd, &p->mscale, vs);
                 for (uint32_t k = 0; k < n; ++k) {
-                    if (k && (vs[k] == vs[0] || (k == 2 && vs[2] == vs[1]))) continue;
                     if (!pass) ms->bind_start[vs[k] + 1]++;
                     else ms->bind_list[ms->bind_start[vs[k]] + fill[vs[k]]++] = part_first[pi] + i;
                 }
@@ -2484,6 +2548,14 @@ static void support_begin(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *
     }
 }
 
+/* A target's support with its helpers (which ms->sup leaves out: parts
+ * bound to helpers, wear and the system eyelashes, follow them too): the
+ * body's support, then the helpers it moves. */
+static uint32_t support_count(const MorphScratch *ms, const CharTarget *t) { return ms->sup.len + (t ? t->count - t->nb : 0); }
+static uint32_t support_vertex(const MorphScratch *ms, const CharBase *b, const CharTarget *t, uint32_t i) {
+    return i < ms->sup.len ? ms->sup.data[i] : b->t_idx.data[t->first + t->nb + (i - ms->sup.len)];
+}
+
 /* The welded scratch cleared for the next target. */
 static void support_end(KlyCharBaker *bk, MorphScratch *ms) {
     for (uint32_t i = 0; i < ms->sup.len; ++i) {
@@ -2604,8 +2676,8 @@ static void plan_morph(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t, 
             uint32_t v = mc->ring.data[i];
             for (uint32_t k = bk->gr_start[v]; k < bk->gr_start[v + 1]; ++k) kly_vec_push(&keys, ((uint64_t)bk->gr_list[k] << 32) | i);
         }
-        for (uint32_t i = 0; i < ms->sup.len; ++i) {
-            uint32_t v = ms->sup.data[i];
+        for (uint32_t i = 0, ns = support_count(ms, t); i < ns; ++i) {
+            uint32_t v = support_vertex(ms, b, t, i);
             for (uint32_t k = ms->bind_start[v]; k < ms->bind_start[v + 1]; ++k) {
                 uint32_t o = ms->bind_list[k];
                 if (ms->bmark[o]) continue;
@@ -2782,11 +2854,8 @@ static void face_keep(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *part_f
         uint32_t o = ms->touched.data[i], pi = ms->part_of[o];
         mc->f_bo.data[i] = o, mc->f_bpos.data[i] = bk->o_pos.data[o];
         const CharBind *bd = &bk->parts.data[pi].bind.data[o - part_first[pi]];
-        kly_vec_push(&mc->f_reads, bd->a);
-        if (bd->kind != 0) {
-            kly_vec_push(&mc->f_reads, bd->b);
-            kly_vec_push(&mc->f_reads, bd->c);
-        }
+        uint32_t vs[9], nr = bind_reads(bd, &bk->parts.data[pi].mscale, vs);
+        for (uint32_t k = 0; k < nr; ++k) kly_vec_push(&mc->f_reads, vs[k]);
     }
     mc->f_gen = bk->fk_gen;
     mc->f_bind = ms->bind_key;
@@ -2864,8 +2933,8 @@ static void build_morph(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t,
      * shape: a re-bake's place) those offset along the normal of a vertex
      * whose normal it turns */
     kly_vec_clear(&ms->touched);
-    for (uint32_t i = 0; i < ms->sup.len; ++i) {
-        uint32_t v = ms->sup.data[i];
+    for (uint32_t i = 0, ns = support_count(ms, t); i < ns; ++i) {
+        uint32_t v = support_vertex(ms, b, t, i);
         for (uint32_t k = ms->bind_start[v]; k < ms->bind_start[v + 1]; ++k) {
             uint32_t o = ms->bind_list[k];
             if (ms->bmark[o]) continue;
@@ -3114,6 +3183,16 @@ static void contour_for(KlyMaterialDesc *d, KlyVec3 mul, float width) {
     d->contour_color = mul;
 }
 
+/* Cards whose texture's alpha draws the strands (wear hair, eyebrows and
+ * eyelashes, the system eyelashes): alpha-tested and dithered, both sides,
+ * shaded as hair (their strands along the texture's v). */
+static void alpha_card(KlyMaterialDesc *d, bool toon) {
+    d->roughness = 0.5f;
+    d->flags = KLY_RENDER_MATERIAL_HAIR | KLY_RENDER_MATERIAL_ALPHA_MASK | KLY_RENDER_MATERIAL_ALPHA_DITHER | KLY_RENDER_MATERIAL_DOUBLE_SIDED;
+    d->alpha_cutoff = 0.5f;
+    d->toon = toon ? 3.0f : 0.0f;
+}
+
 static void material_for(KlyCharBaker *bk, int slot, const KlyCharacter *c, bool textures, KlyCharMaterial *m) {
     memset(m, 0, sizeof *m);
     KlyMaterialDesc *d = &m->desc;
@@ -3201,6 +3280,16 @@ static void material_for(KlyCharBaker *bk, int slot, const KlyCharacter *c, bool
         d->alpha_cutoff = 0.5f;
         d->toon = toon ? 3.0f : 0.0f;
         break;
+    case MAT_LASHES:
+        /* the system eyelashes: an alpha card, the texture's lashes */
+        snprintf(name, 32, "eyelashes");
+        alpha_card(d, toon);
+        d->base_color = lin4(kly_v3(0.06f, 0.045f, 0.04f), 1);
+        if (textures && bk->lashes_ti >= 0) {
+            m->texture = bk->lashes_ti;
+            d->base_color = kly_v4(1, 1, 1, 1);
+        }
+        break;
     case MAT_GLASSES_FRAME:
         snprintf(name, 32, "glasses_frame");
         d->base_color = lin4(c->accessories.glasses_color, 1);
@@ -3218,7 +3307,37 @@ static void material_for(KlyCharBaker *bk, int slot, const KlyCharacter *c, bool
         d->roughness = 0.4f;
         break;
     default:
-        if (slot >= MAT_PROSTHETIC && slot < MAT_GARMENT) {
+        if (slot >= MAT_WEAR) {
+            /* a wear item: its texture tinted (hair, eyebrows and eyelashes
+             * as alpha cards, clothes alpha-tested where they are see-through) */
+            uint32_t k = (uint32_t)(slot - MAT_WEAR);
+            const WearCache *e = &bk->wcache.data[bk->wear_of[k]];
+            snprintf(name, 64, "wear.%s", e->w->desc.id);
+            KlyVec3 tint = bk->wear_tint[k];
+            if (e->w->desc.kind == KLY_CHAR_WEAR_CLOTHING) {
+                d->roughness = 0.8f;
+                d->flags = KLY_RENDER_MATERIAL_DOUBLE_SIDED;
+                d->toon = toon ? 3.0f : 0.0f;
+                d->wrap = 0.2f;
+                contour_for(d, kly_v3(0.36f, 0.30f, 0.26f), 1.6f);
+                if (textures && e->alpha) {
+                    d->flags |= KLY_RENDER_MATERIAL_ALPHA_MASK;
+                    d->alpha_cutoff = 0.5f;
+                }
+            } else {
+                alpha_card(d, toon);
+            }
+            /* without its texture, the tint on a mid grey */
+            d->base_color = lin4(kly_v3_scale(tint, 0.6f), 1);
+            if (textures && bk->wear_ti[k][0] >= 0) {
+                m->texture = bk->wear_ti[k][0];
+                d->base_color = lin4(tint, 1);
+                if (bk->wear_ti[k][1] >= 0) {
+                    m->normal_texture = bk->wear_ti[k][1];
+                    d->normal_scale = 1.0f;
+                }
+            }
+        } else if (slot >= MAT_PROSTHETIC && slot < MAT_GARMENT) {
             int l = slot - MAT_PROSTHETIC;
             static const char *const ln[4] = { "arm_left", "arm_right", "leg_left", "leg_right" };
             snprintf(name, 32, "prosthetic.%s", ln[l]);
@@ -3257,6 +3376,148 @@ static void material_for(KlyCharBaker *bk, int slot, const KlyCharacter *c, bool
 }
 
 /* ---- the update ---- */
+
+void kly_char_baker_set_library(KlyCharBaker *bk, const KlyCharLibrary *lib) {
+    if (!bk) return;
+    refine_stop(bk);
+    wear_cache_free(bk);
+    bk->lib = lib;
+    bk->lib_reset = true;
+    bk->bind_gen++; /* the same ids may name other files */
+}
+
+/* The description's wear items this bake draws (at most CHAR_WEAR_MAX of
+ * those the library has and that load), inner layers first, as listed
+ * within a layer; each read once while the library is set. Worn hair
+ * replaces the hair style (bald under it), worn eyebrows the painted
+ * brows. */
+static void wear_resolve(KlyCharBaker *bk, KlyCharacter *c) {
+    const CharBase *b = bk->b;
+    bk->wear_n = 0;
+    uint64_t key = 0;
+    for (uint32_t i = 0; bk->lib && i < c->wear.len && bk->wear_n < CHAR_WEAR_MAX; ++i) {
+        const KlyCharWear *cw = &c->wear.data[i];
+        const KlyCharWearDesc *d = kly_char_library_find_wear(bk->lib, cw->id);
+        if (!d) continue;
+        int32_t at = -1;
+        for (uint32_t k = 0; k < bk->wcache.len && at < 0; ++k)
+            if (!strcmp(bk->wcache.data[k].id, d->id)) at = (int32_t)k;
+        if (at < 0) {
+            WearCache *e = kly_vec_push_zero(&bk->wcache);
+            snprintf(e->id, sizeof e->id, "%s", d->id);
+            e->w = d->path ? char_wear_read(d->path, b->hash, b->nv + b->nh, b->nf) : NULL;
+            at = (int32_t)(bk->wcache.len - 1);
+        }
+        if (!bk->wcache.data[at].w) continue;
+        /* inserted after the items of its layer and the inner ones */
+        uint8_t layer = bk->wcache.data[at].w->desc.layer;
+        uint32_t pos = bk->wear_n;
+        while (pos > 0 && bk->wcache.data[bk->wear_of[pos - 1]].w->desc.layer > layer) {
+            bk->wear_of[pos] = bk->wear_of[pos - 1];
+            bk->wear_tint[pos] = bk->wear_tint[pos - 1];
+            pos--;
+        }
+        bk->wear_of[pos] = (uint32_t)at;
+        bk->wear_tint[pos] = cw->tint;
+        bk->wear_n++;
+    }
+    for (uint32_t k = 0; k < bk->wear_n; ++k) {
+        const CharWear *w = bk->wcache.data[bk->wear_of[k]].w;
+        key = kly_hash_combine(key, kly_hash_cstr(w->desc.id) + bk->wear_of[k]);
+        if (w->desc.kind == KLY_CHAR_WEAR_HAIR) c->hair.style = KLY_CHAR_HAIR_BALD;
+        if (w->desc.kind == KLY_CHAR_WEAR_EYEBROWS) c->hair.brows = 0;
+    }
+    key = kly_hash_combine(key, bk->wear_n);
+    if (key != bk->wear_key) bk->bind_gen++;
+    bk->wear_key = key;
+}
+
+static bool wear_has(const KlyCharBaker *bk, uint8_t kind) {
+    for (uint32_t k = 0; k < bk->wear_n; ++k)
+        if (bk->wcache.data[bk->wear_of[k]].w->desc.kind == kind) return true;
+    return false;
+}
+
+/* A bound part from BIND_MHCLO bindings (a wear item, the system
+ * eyelashes): placed on the body and its helpers, skinned as the vertices
+ * it is bound to, never pushed out (MakeHuman fits them, and they hide
+ * the body faces under them). */
+static void mhclo_part(KlyCharBaker *bk, int material, const CharBind *bind, const KlyVec2 *uv, const uint32_t *weld, uint32_t nv,
+                       const uint32_t *tri, uint32_t ntri, const CharBindScale *sc) {
+    const CharBase *b = bk->b;
+    CharPart *p = kly_vec_push_zero(&bk->parts);
+    p->material = (uint8_t)material;
+    p->kind = PART_BOUND;
+    p->min_gap = 0;
+    p->mscale = *sc;
+    kly_vec_resize(&p->p, nv);
+    kly_vec_resize(&p->n, nv);
+    kly_vec_resize(&p->uv, nv);
+    kly_vec_resize(&p->skin, nv);
+    kly_vec_resize(&p->bind, nv);
+    if (weld) kly_vec_resize(&p->weld, nv);
+    for (uint32_t v = 0; v < nv; ++v) {
+        p->p.data[v] = attach_mhclo_eval(&bind[v], sc, bk->pw);
+        p->uv.data[v] = uv[v];
+        char_wear_skin(b, &bind[v], &p->skin.data[v]);
+        p->bind.data[v] = bind[v];
+        if (weld) p->weld.data[v] = weld[v];
+    }
+    kly_vec_resize(&p->tri, 3 * ntri);
+    if (ntri) memcpy(p->tri.data, tri, sizeof(uint32_t) * 3 * ntri);
+    part_normals(p);
+}
+
+static bool has_sys_mesh(const CharBase *b, int id) { return b->sys && b->sys[id].nv && b->sys[id].ntri; }
+
+/* The system eyelashes' texture at size (decoded once per size). */
+static bool lashes_texture(KlyCharBaker *bk, uint32_t size) {
+    const CharSysMesh *m = bk->b->sys ? &bk->b->sys[SYS_EYELASHES] : NULL;
+    if (!m || !m->png) return false;
+    if (bk->lashes_size != size) {
+        bk->lashes_size = size;
+        bk->lashes_ok = char_png_maps(m->png, m->png_len, size, true, CHAR_PNG_COVERAGE, &bk->lashes.albedo, &bk->lashes.w,
+                                      &bk->lashes.h, &bk->lashes.mips);
+        bk->lashes_hash = bk->lashes_ok ? kly_hash_bytes(bk->lashes.albedo.data, bk->lashes.albedo.len, 0x6c617368) : 0;
+    }
+    return bk->lashes_ok;
+}
+
+/* A wear item's textures at size (read once per size): the base colour
+ * (alpha cards' alpha-tested coverage) and the normal map. */
+static void wear_textures(KlyCharBaker *bk, WearCache *e, uint32_t size) {
+    if (e->tex_size == size) return;
+    e->tex_size = size;
+    char_maps_free(&e->maps);
+    e->hash[0] = e->hash[1] = 0;
+    e->alpha = false;
+    const KlyCharWearDesc *lw = bk->lib ? kly_char_library_find_wear(bk->lib, e->id) : NULL;
+    if (!lw || !lw->path) return;
+    const char *files[2] = { e->w->desc.diffuse, e->w->desc.normal };
+    for (int k = 0; k < 2; ++k) {
+        if (!files[k][0]) continue;
+        KlyStrBuf dir = { 0 }, path = { 0 };
+        kly_sb_append(&dir, kly_path_dirname(kly_str(lw->path)));
+        kly_path_join(&path, kly_sb_cstr(&dir), files[k]);
+        kly_sb_free(&dir);
+        size_t n = 0;
+        void *png = kly_fs_read(kly_sb_cstr(&path), &n);
+        KlyCharBytes *px = k ? &e->maps.normal : &e->maps.albedo;
+        uint32_t w = 0, h = 0, mips = 0;
+        CharPngKind kind = k ? CHAR_PNG_NORMAL : e->w->desc.kind == KLY_CHAR_WEAR_CLOTHING ? CHAR_PNG_COLOR : CHAR_PNG_COVERAGE;
+        bool ok = png && char_png_maps(png, n, size, true, kind, px, &w, &h, &mips);
+        if (!ok) kly_log_warn("character wear %s: texture %s doesn't read", e->id, kly_sb_cstr(&path));
+        kly_free(png);
+        kly_sb_free(&path);
+        if (!ok) {
+            kly_vec_free(px);
+            continue;
+        }
+        e->size[k][0] = w, e->size[k][1] = h, e->size[k][2] = mips;
+        for (size_t i = 0; !k && i < (size_t)w * h && !e->alpha; ++i) e->alpha = px->data[4 * i + 3] < 128;
+        e->hash[k] = kly_hash_bytes(px->data, px->len, (uint64_t)k + 0x77656172);
+    }
+}
 
 static uint64_t hair_key(const KlyCharHair *h) {
     uint64_t k = kly_hash_u64((uint64_t)h->style + 1);
@@ -3344,11 +3605,8 @@ static void morph_cache_keep(KlyCharBaker *bk, MorphScratch *ms, const CharTarge
         uint32_t o = mc->c_idx.data[i], pi = ms->part_of[o];
         if (pi == UINT32_MAX) continue;
         const CharBind *bd = &bk->parts.data[pi].bind.data[o - part_first[pi]];
-        kly_vec_push(&mc->c_reads, bd->a);
-        if (bd->kind != 0) {
-            kly_vec_push(&mc->c_reads, bd->b);
-            kly_vec_push(&mc->c_reads, bd->c);
-        }
+        uint32_t vs[9], nr = bind_reads(bd, &bk->parts.data[pi].mscale, vs);
+        for (uint32_t k = 0; k < nr; ++k) kly_vec_push(&mc->c_reads, vs[k]);
     }
     mc->c_scale = f32_bits(bk->scale);
     mc->c_bind = ms->bind_key;
@@ -3865,7 +4123,9 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     KlyCharacter c;
     kly_char_init(&c);
     kly_char_copy(&c, c_in);
-    kly_char_sanitize(&c, &opt.gates);
+    /* (conflicts between parts and wear resolved by the library's) */
+    kly_char_sanitize_with_library(&c, &opt.gates, bk->lib);
+    wear_resolve(bk, &c);
     bool nudity = kly_char_nudity_allowed(&c, &opt.gates) && b->has_anatomy;
     /* the breast macro, as the chest form was: allowed, loaded and asked
      * for (at chest size 0 it adds nothing) */
@@ -3889,7 +4149,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     }
     /* only live shape weights changed: the mesh, parts and morph targets
      * stay, the morphs' weights are updated in place */
-    if (bk->baked && same_options(&opt, &bk->opt_prev) && tex_size == bk->tex_prev &&
+    if (bk->baked && !bk->lib_reset && same_options(&opt, &bk->opt_prev) && tex_size == bk->tex_prev &&
         memcmp(bk->live, bk->live_prev, bk->ntt) == 0 && same_but_live(bk, &bk->desc, &c)) {
         bool changed = false;
         for (uint32_t i = 0; i < bk->o_morph.len; ++i) {
@@ -3909,6 +4169,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     }
     bk->opt_prev = opt;
     bk->tex_prev = tex_size;
+    bk->lib_reset = false;
     bk->rp_valid = false;
     bk->out.crease_count = 0;
     bk->out.crease_indices = NULL;
@@ -3929,15 +4190,17 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     CharPose ps = { b, bk->pw, bk->nw, bk->jw, bk->lw, bk->eu * S, S };
     /* the body vertices that moved since the last update (what the morph
      * stage and the live shapes' rigs keep reads) */
+    /* (the helpers too: wear and the system eyelashes are bound to them) */
+    uint32_t nvh = b->nv + b->nh;
     if (!bk->pw_mn) {
-        bk->pw_mn = kly_alloc(sizeof(KlyVec3) * b->nv);
-        bk->mn_moved = kly_alloc(b->nv ? b->nv : 1);
+        bk->pw_mn = kly_alloc(sizeof(KlyVec3) * (nvh ? nvh : 1));
+        bk->mn_moved = kly_alloc(nvh ? nvh : 1);
         bk->mn_all = true;
     } else {
         bk->mn_all = false;
-        for (uint32_t v = 0; v < b->nv; ++v) bk->mn_moved[v] = memcmp(&bk->pw_mn[v], &bk->pw[v], sizeof(KlyVec3)) != 0;
+        for (uint32_t v = 0; v < nvh; ++v) bk->mn_moved[v] = memcmp(&bk->pw_mn[v], &bk->pw[v], sizeof(KlyVec3)) != 0;
     }
-    memcpy(bk->pw_mn, bk->pw, sizeof(KlyVec3) * b->nv);
+    memcpy(bk->pw_mn, bk->pw, sizeof(KlyVec3) * nvh);
 
     /* 4. limb differences */
     memset(bk->face_removed, 0, b->nf);
@@ -3948,6 +4211,13 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         if (!b->loops[cl].len) continue; /* a base without its limb rings */
         for (uint32_t f = 0; f < b->nf; ++f)
             if (limb_face(&b->ftag[f], l, b->cut_band[cl])) bk->face_removed[f] = 1;
+    }
+    /* the body drawn: less the faces under the wear (each item's HIDE
+     * faces; the bound parts are still kept out of them) */
+    for (uint32_t f = 0; f < b->nf; ++f) bk->face_drawn[f] = !bk->face_removed[f];
+    for (uint32_t k = 0; k < bk->wear_n; ++k) {
+        const CharWear *w = bk->wcache.data[bk->wear_of[k]].w;
+        for (uint32_t i = 0; i < w->nhide; ++i) bk->face_drawn[w->hide[i]] = 0;
     }
 
     /* the body's capsules (hair rests on them, legs keep apart) */
@@ -4096,6 +4366,16 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     if (c.accessories.hearing_aids != KLY_CHAR_HEARING_NONE) rigid_gen_add(bk, &ps, RG_HEARING, 0, 0, c.accessories.hearing_aids, 0);
     if (nudity && c.anatomy.genitals == KLY_CHAR_GENITALS_PENIS)
         rigid_gen_add(bk, &ps, RG_GENITAL, 0, 0, c.anatomy.genital_variant, c.anatomy.genital_size);
+    /* the system eyelashes (with their texture: without it the cards would
+     * be solid), unless worn ones replace them */
+    const CharSysMesh *lash = b->sys && has_sys_mesh(b, SYS_EYELASHES) ? &b->sys[SYS_EYELASHES] : NULL;
+    if (lash && !opt.no_textures && !wear_has(bk, KLY_CHAR_WEAR_EYELASHES) && lashes_texture(bk, tex_size))
+        mhclo_part(bk, MAT_LASHES, lash->bind, lash->uv, NULL, lash->nv, lash->tri, lash->ntri, &lash->scale);
+    /* the wear items, each with a material of its own (drawing order) */
+    for (uint32_t k = 0; k < bk->wear_n; ++k) {
+        const CharWear *w = bk->wcache.data[bk->wear_of[k]].w;
+        mhclo_part(bk, MAT_WEAR + (int)k, w->bind, w->uv, w->weld, w->nv, w->tri, w->ntri, &w->scale);
+    }
     /* with live shapes, on jobs once the parts are pushed out, while the
      * output and the other morphs are made: their strand rig and collider
      * deltas (which read the body, its colliders and the strand parts, none
@@ -4131,7 +4411,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     uint32_t *part_first = kly_alloc(sizeof(uint32_t) * (bk->parts.len + 1));
     uint32_t out_nv = b->nr, mat_n[MAT_COUNT] = { 0 };
     for (uint32_t f = 0; f < b->nf; ++f) {
-        if (bk->face_removed[f]) continue;
+        if (!bk->face_drawn[f]) continue;
         mat_n[(b->ftag[f].flags & (FL_EYE_SOCKET | FL_MOUTH_IN)) ? MAT_INNER : MAT_SKIN] += 6;
     }
     for (uint32_t i = 0; i < bk->parts.len; ++i) {
@@ -4163,7 +4443,9 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         memcpy(&bk->o_uv.data[o], p->uv.data, sizeof(KlyVec2) * n);
         memcpy(&bk->o_skin.data[o], p->skin.data, sizeof(CharSkinW) * n);
         /* hair without data of its own: open, neutral, covered */
-        bool hairm = p->material == MAT_HAIR || p->material == MAT_HAIR_CARDS || p->material == MAT_HAIR_LOCKS || p->material == MAT_HAIR_TIPS;
+        bool hairm = p->material == MAT_HAIR || p->material == MAT_HAIR_CARDS || p->material == MAT_HAIR_LOCKS || p->material == MAT_HAIR_TIPS ||
+                     p->material == MAT_LASHES ||
+                     (p->material >= MAT_WEAR && bk->wcache.data[bk->wear_of[p->material - MAT_WEAR]].w->desc.kind != KLY_CHAR_WEAR_CLOTHING);
         KlyVec4 dc = hairm ? kly_v4(1, 0.5f, 0.5f, 1) : kly_v4(1, 1, 1, 1);
         for (uint32_t k = 0; k < n; ++k) {
             bk->o_vcol.data[o + k] = p->col.len == n ? p->col.data[k] : dc;
@@ -4176,7 +4458,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     uint32_t fill[MAT_COUNT];
     memcpy(fill, slot_first, sizeof fill);
     for (uint32_t f = 0; f < b->nf; ++f) {
-        if (bk->face_removed[f]) continue;
+        if (!bk->face_drawn[f]) continue;
         const uint32_t *q = &b->corner_r[4 * f];
         uint32_t *t = &bk->o_idx.data[fill[(b->ftag[f].flags & (FL_EYE_SOCKET | FL_MOUTH_IN)) ? MAT_INNER : MAT_SKIN]];
         fill[(b->ftag[f].flags & (FL_EYE_SOCKET | FL_MOUTH_IN)) ? MAT_INNER : MAT_SKIN] += 6;
@@ -4449,6 +4731,27 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
                 bk->ti[t][k] = (int32_t)ntex;
                 bk->o_tex[ntex++] = (KlyCharTexture){ names[t][k], m->w, m->h, m->mips, px[k]->data, px[k]->len, bk->tex_hash[t][k], k > 0 };
             }
+        }
+    }
+    /* the system eyelashes' and the wear items' own textures (read from
+     * their files, at most the skin's size), while there is room */
+    bk->lashes_ti = -1;
+    for (uint32_t k = 0; k < CHAR_WEAR_MAX; ++k) bk->wear_ti[k][0] = bk->wear_ti[k][1] = -1;
+    if (textures && mat_n[MAT_LASHES] && bk->lashes_ok && ntex < KLY_CHAR_MAX_TEXTURES) {
+        const CharMaps *m = &bk->lashes;
+        bk->lashes_ti = (int32_t)ntex;
+        bk->o_tex[ntex++] = (KlyCharTexture){ "eyelashes", m->w, m->h, m->mips, m->albedo.data, m->albedo.len, bk->lashes_hash, false };
+    }
+    for (uint32_t k = 0; textures && k < bk->wear_n; ++k) {
+        WearCache *e = &bk->wcache.data[bk->wear_of[k]];
+        wear_textures(bk, e, tex_size);
+        for (int i = 0; i < 2; ++i) {
+            const KlyCharBytes *px = i ? &e->maps.normal : &e->maps.albedo;
+            if (!px->len || ntex >= KLY_CHAR_MAX_TEXTURES || (i && bk->wear_ti[k][0] < 0)) continue;
+            snprintf(bk->wear_tex_names[k][i], sizeof bk->wear_tex_names[k][i], "wear.%s%s", e->id, i ? ".normal" : "");
+            bk->wear_ti[k][i] = (int32_t)ntex;
+            bk->o_tex[ntex++] = (KlyCharTexture){ bk->wear_tex_names[k][i], e->size[i][0], e->size[i][1], e->size[i][2], px->data, px->len,
+                                                  e->hash[i], i > 0 };
         }
     }
     for (int m = 0; m < MAT_COUNT; ++m) {

@@ -15,7 +15,7 @@
 #include <string.h>
 
 /* Bump on any change to the importer's output. */
-#define MH_IMPORTER_VERSION 4u
+#define MH_IMPORTER_VERSION 5u
 /* The arms' rest: 45 degrees below horizontal (radians). */
 #define ARM_REST_ANGLE 0.785398163f
 

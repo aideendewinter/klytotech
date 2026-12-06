@@ -299,8 +299,11 @@ pub fn build(b: *std.Build) void {
         const run = b.addRunArtifact(exe);
         const dir = run.addOutputDirectoryArg("character");
         addMakeHumanArgs(b, run);
+        const lic = addCharbaseLicences(run);
         const inst = b.addInstallDirectory(.{ .source_dir = dir, .install_dir = .prefix, .install_subdir = "share/klytotech/character" });
         charbase_step.dependOn(&inst.step);
+        const inst_lic = b.addInstallDirectory(.{ .source_dir = lic, .install_dir = .prefix, .install_subdir = "share/klytotech/licenses" });
+        charbase_step.dependOn(&inst_lic.step);
         break :blk dir;
     };
 
@@ -431,6 +434,7 @@ const charbuild_files = [_][]const u8{
     "engine/character/build/mh_cor.c",
     "engine/character/build/mh_face_units.c",
     "engine/character/build/mh_system.c",
+    "engine/character/build/mh_wear.c",
     "engine/character/build/char_build.c",
 };
 
@@ -457,6 +461,16 @@ fn addMakeHumanArgs(b: *std.Build, run: *std.Build.Step.Run) void {
             run.addDirectoryArg(dep.path(""));
         }
     }
+    // the starter wear converted from the system package
+    run.addArg("--wear-list");
+    run.addFileArg(b.path("tools/charbase/wear.list"));
+}
+
+/// klyto-charbase's licences output: the converted MakeHuman items'
+/// authors (share/klytotech/licenses/makehuman-assets.txt).
+fn addCharbaseLicences(run: *std.Build.Step.Run) std.Build.LazyPath {
+    run.addArg("--licences");
+    return run.addOutputDirectoryArg("licenses");
 }
 
 fn addMakeHumanTestArgs(b: *std.Build, run: *std.Build.Step.Run) void {
@@ -889,6 +903,7 @@ fn addDist(b: *std.Build, cfg: DistConfig) void {
     const charbase_run = b.addRunArtifact(charbase_exe);
     const charbase = charbase_run.addOutputDirectoryArg("character");
     addMakeHumanArgs(b, charbase_run);
+    const charbase_licences = addCharbaseLicences(charbase_run);
     const example_gen = addApp(b, hg.target, hg.opts, hg.engine, null, "klyto-example-jac", &.{ "apps/example-jac/main.c", "examples/jac/gen_jac.c" }, false);
 
     // ---- programs: optimised and stripped, on the players' engine ----
@@ -989,6 +1004,7 @@ fn addDist(b: *std.Build, cfg: DistConfig) void {
 
     // ---- data: character base, Blender script, icons, desktop entry ----
     d.tree(charbase, "share/klytotech/character");
+    d.tree(charbase_licences, "share/klytotech/licenses");
     d.file(b.path("tools/blender/blend_export.py"), "share/klytotech/blender/blend_export.py");
     d.file(b.path("tools/blender/README.md"), "share/klytotech/blender/README.md");
     d.tree(b.path("tools/blender/klytotech_kanim"), "share/klytotech/blender/klytotech_kanim");
