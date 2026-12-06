@@ -591,6 +591,35 @@ void char_sys_free(CharBase *b);
 /* Fills the rest positions of b's system meshes from v0. */
 void char_sys_rest(CharBase *b);
 
+/* Authored wear (wear/<id>.kwear, "KCW1", char_wear.c;
+ * docs/character-formats.md): an item's whole file, for the bake. */
+typedef struct CharWear {
+    KlyCharWearDesc desc; /* desc.path NULL */
+    CharBindScale scale;
+    uint32_t nv, ntri, nhide;
+    CharBind *bind;  /* nv, BIND_MHCLO onto base vertices (body and helpers) */
+    KlyVec2 *uv;     /* nv */
+    uint32_t *weld;  /* nv: the first vertex with the same binding (UV seam copies) */
+    uint32_t *tri;   /* 3 * ntri */
+    uint32_t *hide;  /* nhide body faces it hides, ascending */
+} CharWear;
+/* A whole KCW1 file, validated: indices below nvh (vertices) and nf (body
+ * faces), finite numbers, chunks in order. core_hash: the core base it must
+ * have been built for (0: any). NULL (*why set) if invalid. */
+CharWear *char_wear_load(const void *data, size_t size, uint64_t core_hash, uint32_t nvh, uint32_t nf, const char **why);
+/* The same from a file (one warning when it fails). */
+CharWear *char_wear_read(const char *path, uint64_t core_hash, uint32_t nvh, uint32_t nf);
+void char_wear_free(CharWear *w);
+/* The file's bytes (header and META by kly_char_wear_write_head, then
+ * VERT, SCAL, TRIS, HIDE), appended to out. */
+void char_wear_write(const CharWear *w, KlyStrBuf *out);
+/* A wear vertex's skin: its three base vertices' weights blended by the
+ * binding's weights (the four largest, normalised). */
+void char_wear_skin(const CharBase *b, const CharBind *bd, CharSkinW *out);
+/* The header and META of a whole KCW1 file (char_library.c): into w (id,
+ * core hash, META fields); *body: the offset just past the META chunk. */
+bool char_wear_read_head(const void *data, size_t size, KlyCharWearDesc *w, size_t *body, const char **why);
+
 /* PART_STRAND: skinned to the hair rig; follows morphs by its guide's root
  * binding (bind), never pushed out of the body. */
 typedef enum PartKind { PART_RIGID, PART_BOUND, PART_JAW, PART_TONGUE, PART_STRAND } PartKind;

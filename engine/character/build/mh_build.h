@@ -195,6 +195,68 @@ bool mh_face_units(const MhStage *s, const char *dir);
  * eyelashes as b's system meshes. dir: the package root or its assets
  * folder. */
 bool mh_system(const MhStage *s, const char *dir);
+/* ---- MakeHuman assets: .mhclo bindings and their OBJ (mh_system.c) ---- */
+
+/* An .mhclo file (bindings in original numbering until mh_clo_map). */
+typedef struct MhClo {
+    char name[128], obj[128], material[128];
+    int32_t z_depth;        /* -1: none given */
+    CharBindScale scale;
+    KlyVec(CharBind) bind;  /* BIND_MHCLO, one per OBJ vertex */
+    U32Vec del;             /* delete_verts (original numbering, as listed) */
+} MhClo;
+bool mh_clo_parse(const char *text, size_t len, MhClo *m);
+/* Bindings and scale vertices to KCB2 indices (false if one is out of
+ * range or a dropped joint cube vertex). delete_verts stay original. */
+bool mh_clo_map(const int32_t *map, uint32_t no, MhClo *m);
+void mh_clo_free(MhClo *m);
+
+/* An asset's OBJ: its vertex count, texture vertices and faces. */
+typedef struct MhAssetObj {
+    uint32_t nv;
+    KlyVec(KlyVec2) uv;
+    U32Vec fstart, fv, fvt; /* fvt: UINT32_MAX none */
+} MhAssetObj;
+bool mh_asset_obj_parse(const char *text, size_t len, MhAssetObj *o);
+void mh_asset_obj_free(MhAssetObj *o);
+
+typedef struct MhAsset {
+    MhClo clo;
+    MhAssetObj obj;
+    KlyVec3 *rest; /* per OBJ vertex: its binding on v0 */
+} MhAsset;
+/* <root>/<rel>.mhclo and the OBJ beside it, mapped onto the base (map: the
+ * original vertices' KCB2 indices; v0: the base's positions). Files read
+ * are folded into *hash (NULL: not). */
+bool mh_asset_read(const char *root, const char *rel, const int32_t *map, uint32_t no, const KlyVec3 *v0, uint64_t *hash,
+                   MhAsset *a, char *err, size_t errn);
+void mh_asset_free(MhAsset *a);
+/* The faces whose vertices all bind to group g (kgroup: base.obj's group of
+ * each KCB2 vertex; g -1: all) as mesh m: a vertex per (OBJ vertex,
+ * texture vertex) pair in order of first use (per OBJ vertex with the eye
+ * map about joint eye_joint when >= 0), quads split along the shorter
+ * diagonal. False if no face is left. */
+bool mh_asset_mesh(const CharBase *b, const MhAsset *a, const int32_t *kgroup, int32_t g, int eye_joint, CharSysMesh *m);
+
+/* ---- authored wear (mh_wear.c) ---- */
+
+typedef struct MhWearFile {
+    char name[96];       /* under wear/: <id>.kwear, <id>_diffuse.png ... */
+    KlyCharBytes bytes;
+} MhWearFile;
+typedef struct MhWearOut {
+    KlyVec(MhWearFile) files;
+    KlyStrBuf licences;  /* share/klytotech/licenses/makehuman-assets.txt */
+    uint64_t total;      /* bytes in files */
+} MhWearOut;
+/* Converts the items of a wear list ("<id> <kind> <asset>" lines, '#'
+ * comments; kind clothing, hair, eyebrows or eyelashes; asset the .mhclo
+ * path under the system package's assets folder, without extension) for
+ * the base mb, whose core file hashes to core_hash. */
+bool mh_wear_convert(const MhBuild *mb, uint64_t core_hash, const char *system_dir, const char *list, size_t list_len,
+                     MhWearOut *out, char *err, size_t errn);
+void mh_wear_out_free(MhWearOut *o);
+
 /* The jaw's motion fitted to the lower teeth's helper vertices (KCB2
  * numbering, in set) under target t, into its jaw_rot and jaw_t. */
 void mh_jaw_fit(const CharBase *b, const U32Vec *set, CharTarget *t);

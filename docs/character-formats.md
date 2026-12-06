@@ -103,12 +103,22 @@ Converted from MakeHuman `.mhclo` files listed in `tools/charbase/wear.list`.
 
 Header: `u32 magic "KCW1"`, `u32 version` (`KLY_CHAR_BASE_VERSION`), `u64 core hash`, then the id as a string (under `KLY_CHAR_WEAR_ID_MAX` bytes). `kly_char_wear_write_head` writes the header and `META`.
 
-Chunk tags are four bytes, padded with spaces: `TOPO`, `UV␣␣`, `SKEL`, `SKIN`, `COR␣`, `RING`, `TGTS`, `FILD` (the `FIELD` chunk). `COR`, `RING` and `FIELD` are optional until the importer writes them (M2). klyto-charbase writes the three files next to the KCB1 base, which the engine still loads.
+The chunks follow in the order below. `VERT`, `SCAL` and `TRIS` are required; unknown chunks are skipped. The library (`char_library.c`) reads only the header and `META`, and the bake reads the whole file (`char_wear.c`). Readers check every index (vertices below the core's `nv + nh`, faces below its `nf`) and every float.
 
 | Tag | Contents |
 | --- | --- |
 | `META` | The label (string), `u8 kind` (0 clothing, 1 hair, 2 eyebrows, 3 eyelashes), `u8 layer` (from `z_depth`), the author and licence lines (strings, cut at 127 bytes), and the texture file names (strings under 64 bytes, empty for none: diffuse, normal, opacity, siblings of the `.kwear` file). |
-| `VERT` | `u32 n`; per vertex `u32 a, b, c`, `f32 wa, wb, wc`, `f32×3` offset (BIND_MHCLO), and `f32 u, v`. |
+| `VERT` | `u32 n`; per vertex `u32 a, b, c` (core vertices, body or helpers), `f32 wa, wb, wc`, `f32×3` offset in metres (BIND_MHCLO), and `f32 u, v`. An asset vertex with several texture vertices is stored once per texture vertex, with the same binding; the loader welds those copies for normals. |
 | `SCAL` | Per axis `u32 a, b`, `f32 d0` (the reference distance). |
 | `TRIS` | `u32 count` then `3·count` indices (MHCLO quads split along the shorter diagonal). |
-| `HIDE` | Body faces this item hides (`delete_verts` mapped to faces), as index runs. |
+| `HIDE` | The body faces this item hides, as index runs: every face with a corner in the asset's `delete_verts`. |
+
+**Conversion:** `klyto-charbase --wear-list tools/charbase/wear.list` converts each listed item from the system package.
+- **The list:** one item per line, `<id> <kind> <asset>`; `#` starts a comment.
+  - `<id>` uses `a-z`, `0-9` and `_`.
+  - `<kind>` is `clothing`, `hair`, `eyebrows` or `eyelashes`.
+  - `<asset>` is the `.mhclo` path under the package's `assets` folder, without the extension.
+- **Geometry:** the bindings and faces are read the same way as the system meshes (`SYSM`); the layer comes from `z_depth`.
+- **Textures:** the textures the asset's `.mhmat` names (`diffuseTexture`, `normalmapTexture`, `transparencymapTexture`) are copied beside the item as `<id>_diffuse.png`, `<id>_normal.png` and `<id>_opacity.png`. Ambient occlusion maps are not copied.
+- **Credits:** the label, author and licence come from the package's `manifest.json`. `share/klytotech/licenses/makehuman-assets.txt` lists every converted item with its author, licence, source path and the copyright lines of its `.mhclo` header.
+- **Size:** the whole set, textures included, stays within 30 MB (checked by `test_charbase`).
