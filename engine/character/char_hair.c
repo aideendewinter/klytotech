@@ -407,6 +407,13 @@ static void add_tail(const CharBase *b, HairRig *r, uint32_t g, float R0) {
     }
 }
 
+/* Locs, box braids and twists of radius r in layer l (0 the lowest row's,
+ * which lies on the head): how far out their roots sit from the scalp
+ * (on the cap, the layers below them), and how far off the head they
+ * fall (over the layers below). */
+#define LOCK_LIFT_(r, l) (0.0025f + 1.05f * (r) + 0.9f * (r) * (float)(l))
+#define LOCK_CLEAR_(r, l) (0.0025f + 1.05f * (r) + 1.8f * (r) * (float)(l))
+
 bool hair_rig_build(const CharBase *b, const KlyCharHair *h, const HairSculpt *sc, HairRig *out) {
     memset(out, 0, sizeof *out);
     out->bun = -1;
@@ -426,7 +433,7 @@ bool hair_rig_build(const CharBase *b, const KlyCharHair *h, const HairSculpt *s
         /* locs, box braids and twists: tubes (each its own radius and count) */
         bool locs = h->style != KLY_CHAR_HAIR_LONG;
         float clump = 0.8f + 0.4f * cm_saturate(h->clump);
-        float tube_r = (h->style == KLY_CHAR_HAIR_BOX_BRAIDS ? 0.0042f : h->style == KLY_CHAR_HAIR_TWISTS ? 0.0058f : 0.0055f) * clump;
+        float tube_r = (h->style == KLY_CHAR_HAIR_BOX_BRAIDS ? 0.0052f : h->style == KLY_CHAR_HAIR_TWISTS ? 0.0064f : 0.0068f) * clump;
         if (h->style == KLY_CHAR_HAIR_TWISTS) L *= 0.75f;
         /* guides on a band around the back and sides of the head */
         enum { NG = 7 };
@@ -437,8 +444,17 @@ bool hair_rig_build(const CharBase *b, const KlyCharHair *h, const HairSculpt *s
             float a = (-0.62f + 1.24f * (float)g / (float)(NG - 1)) * KLY_PI;
             KlyVec3 dir = kly_v3(cm_sin(a), 0, -cm_cos(a)), root;
             if (!field_ray(fd, kly_v3(hc.x, hc.y + 0.0f, hc.z - 0.01f), dir, GB(G_HEAD), 0.2f, &root)) continue;
-            root = kly_v3_add(root, kly_v3_scale(dir, 0.004f + 0.006f * volume));
-            if (!grow_strand(fd, root, kly_v3_add(dir, kly_v3(0, 0.3f, 0)), L, 0.010f + 0.012f * volume, pts)) continue;
+            if (locs) {
+                /* (down the head from the top row's roots, over the locks) */
+                /* (down the head among the locks: the middle layer's) */
+                root = kly_v3_add(root, kly_v3_scale(dir, LOCK_LIFT_(tube_r, 1)));
+                if (!grow_strand(fd, root, kly_v3_add(kly_v3_scale(dir, 0.35f), kly_v3(0, -1, 0)), L, LOCK_CLEAR_(tube_r, 1) + 0.006f * volume,
+                                 pts))
+                    continue;
+            } else {
+                root = kly_v3_add(root, kly_v3_scale(dir, 0.004f + 0.006f * volume));
+                if (!grow_strand(fd, root, kly_v3_add(dir, kly_v3(0, 0.3f, 0)), L, 0.010f + 0.012f * volume, pts)) continue;
+            }
             ga[ng] = a;
             gi[ng++] = add_guide(b, out, pts);
         }
@@ -449,27 +465,68 @@ bool hair_rig_build(const CharBase *b, const KlyCharHair *h, const HairSculpt *s
             out->radius = 0.004f + 0.004f * volume;
             break;
         }
-        /* strips: three rows of roots across the same band */
+        /* strips: three rows of roots across the same band; locks start
+         * down the head, each row's lying over the row below (its roots
+         * and its fall that much further out: the hair's layers), and
+         * neighbours in a row pair up into loose clumps towards their
+         * tips */
         int rows = 3, cols = !locs ? 17 : h->style == KLY_CHAR_HAIR_BOX_BRAIDS ? 18 : 14;
         if (locs) cols = (int)((float)cols / clump + 0.5f);
-        for (int r = 0; r < rows; ++r)
+        enum { COLS_MAX = 32 };
+        if (cols > COLS_MAX) cols = COLS_MAX;
+        for (int r = 0; r < rows; ++r) {
+            KlyVec3 row[COLS_MAX][HAIR_PTS];
+            float row_a[COLS_MAX];
+            int row_c[COLS_MAX], nrow = 0;
             for (int c = 0; c < cols; ++c) {
                 float a = (-0.62f + 1.24f * (float)c / (float)(cols - 1)) * KLY_PI + (r & 1 ? 0.04f : 0.0f);
                 float y = hc.y + 0.035f - 0.035f * (float)r;
                 KlyVec3 dir = kly_v3(cm_sin(a), 0, -cm_cos(a)), root;
                 if (!field_ray(fd, kly_v3(hc.x, y, hc.z - 0.01f), dir, GB(G_HEAD), 0.2f, &root)) continue;
-                root = kly_v3_add(root, kly_v3_scale(dir, 0.004f + 0.006f * volume + 0.003f * (float)(2 - r)));
-                float len = L * (locs ? 1.0f : (0.85f + 0.15f * (float)((c * 7 + r * 3) % 5) / 4.0f));
-                if (!grow_strand(fd, root, kly_v3_add(dir, kly_v3(0, 0.3f, 0)), len, 0.008f + 0.012f * volume + 0.004f * (float)(2 - r),
-                                 pts))
-                    continue;
+                if (locs) {
+                    root = kly_v3_add(root, kly_v3_scale(dir, LOCK_LIFT_(tube_r, 2 - r)));
+                    if (!grow_strand(fd, root, kly_v3_add(kly_v3_scale(dir, 0.35f), kly_v3(0, -1, 0)), L,
+                                     LOCK_CLEAR_(tube_r, 2 - r) + 0.006f * volume, pts))
+                        continue;
+                } else {
+                    root = kly_v3_add(root, kly_v3_scale(dir, 0.004f + 0.006f * volume + 0.003f * (float)(2 - r)));
+                    float len = L * (0.85f + 0.15f * (float)((c * 7 + r * 3) % 5) / 4.0f);
+                    if (!grow_strand(fd, root, kly_v3_add(dir, kly_v3(0, 0.3f, 0)), len,
+                                     0.008f + 0.012f * volume + 0.004f * (float)(2 - r), pts))
+                        continue;
+                }
+                memcpy(row[nrow], pts, sizeof pts);
+                row_a[nrow] = a, row_c[nrow++] = c;
+            }
+            for (int q = 0; q < nrow; ++q) {
+                float a = row_a[q];
+                if (locs) {
+                    /* the clump: with its neighbour (pairs along the row,
+                     * every other row shifted by one), drawn towards their
+                     * middle from below the root, never closer than the
+                     * locks' width */
+                    int o = ((row_c[q] + r) & 1) ? q - 1 : q + 1;
+                    if (o >= 0 && o < nrow && (row_c[o] - row_c[q] == 1 || row_c[q] - row_c[o] == 1)) {
+                        for (int i = 1; i < HAIR_PTS; ++i) {
+                            float t = (float)i / (float)(HAIR_PTS - 1);
+                            KlyVec3 d = kly_v3_sub(row[o][i], row[q][i]);
+                            float dl = kly_v3_len(d), pull = 0.5f * cm_smoothstep(0.1f, 0.7f, t) * (0.3f + 0.4f * cm_saturate(h->clump));
+                            float most = 0.5f * (dl - 2.1f * tube_r);
+                            if (most <= 0 || dl < 1e-6f) continue;
+                            pts[i] = kly_v3_add(row[q][i], kly_v3_scale(d, fminf(pull * dl, most) / dl));
+                        }
+                        pts[0] = row[q][0];
+                    } else
+                        memcpy(pts, row[q], sizeof pts);
+                } else
+                    memcpy(pts, row[q], sizeof pts);
                 /* the two guides around this angle */
                 uint32_t k = 0;
                 while (k + 2 < ng && ga[k + 1] < a) k++;
                 float wg = cm_saturate((a - ga[k]) / (ga[k + 1] - ga[k]));
                 for (int i = 0; i < HAIR_PTS; ++i) {
                     float t = (float)i / (float)(HAIR_PTS - 1);
-                    width[i] = locs ? tube_r * (1.0f - 0.2f * t) : (0.023f + 0.010f * volume) * (1.0f - 0.40f * t * t);
+                    width[i] = locs ? tube_r * (1.0f - 0.15f * t) : (0.023f + 0.010f * volume) * (1.0f - 0.40f * t * t);
                 }
                 add_strip(out, locs ? HAIR_TUBE : HAIR_CARD, gi[k], gi[k + 1], wg, pts, width);
                 HairStrip *s = &kly_vec_last(&out->strips);
@@ -479,13 +536,13 @@ bool hair_rig_build(const CharBase *b, const KlyCharHair *h, const HairSculpt *s
                     s->relief = h->style == KLY_CHAR_HAIR_BOX_BRAIDS ? HAIR_RELIEF_BRAID
                                 : h->style == KLY_CHAR_HAIR_TWISTS  ? HAIR_RELIEF_TWIST
                                                                      : HAIR_RELIEF_LOC;
-                    /* (box braids are many and thin: fewer sides) */
-                    s->sides = h->style == KLY_CHAR_HAIR_BOX_BRAIDS ? 5 : 6;
                     s->rings = h->style == KLY_CHAR_HAIR_LOCS ? 16 : 18;
                     s->period = h->style == KLY_CHAR_HAIR_TWISTS ? 0.024f : 0.020f;
                 }
             }
-        out->radius = locs ? 0.006f : 0.004f + 0.004f * volume;
+        }
+        /* (the locks kept their width off what they fall past) */
+        out->radius = locs ? tube_r + 0.0015f : 0.004f + 0.004f * volume;
         break;
     }
     case KLY_CHAR_HAIR_PONYTAIL: {

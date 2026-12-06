@@ -1081,8 +1081,12 @@ What is sculpted from it:
   2024, and Dove and Unilever's "Code My Crown", 2022) are their own forms
   on the cap: cornrows (braided tubes on the scalp along their parting
   lines, the scalp showing between them), box braids, locs and twists
-  (tubes from parted sections over the crown down to where the rig's
-  tubes hang), bantu knots (coiled knots on their sections), each with a
+  (round tubes from parted sections over the crown, lying on the cap,
+  down to where the rig's tubes hang: as thick as those, radii of 5.2 mm
+  for box braids, 6.8 for locs and 6.4 for twists at the middle clump;
+  the hanging ones start down the head in three layers, each row's roots
+  and fall over the row below, and pair up into loose clumps towards
+  their tips), bantu knots (coiled knots on their sections), each with a
   relief in its geometry: box braids and braids the classic stylized
   braid's interlocking lobes (chevrons down it), twists two ropes wound
   round each other, locs rope-like with an irregular thickness; laid

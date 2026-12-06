@@ -302,19 +302,20 @@ void hair_scalp_extras(const CharBase *b, const HairVol *v0, CharAttach *cap) {
     case KLY_CHAR_HAIR_BOX_BRAIDS:
     case KLY_CHAR_HAIR_TWISTS: {
         /* the sections over the crown: their braids, locs or twists run
-         * down the scalp to where the strands hang from */
-        float r = v->style == KLY_CHAR_HAIR_LOCS ? 0.0055f : v->style == KLY_CHAR_HAIR_TWISTS ? 0.0062f : 0.0045f;
+         * down the scalp to where the strands hang from, round and as
+         * thick as the hanging ones (hair_rig_build), lying on the cap */
+        float r = v->style == KLY_CHAR_HAIR_LOCS ? 0.0068f : v->style == KLY_CHAR_HAIR_TWISTS ? 0.0064f : 0.0052f;
         r *= 0.8f + 0.4f * v->clump;
         KlyVec3 roots[64];
         uint32_t nr = scalp_roots(v, v->style == KLY_CHAR_HAIR_BOX_BRAIDS ? 150 : 110, 0.004f, NULL, roots, 64);
-        LockSpec ls = { .len = 0.16f, .h0 = 0.0012f + 0.7f * r, .h1 = 0.0012f + 0.8f * r, .pts = 10, .fall_y = -1e9f };
+        LockSpec ls = { .len = 0.16f, .h0 = 0.0012f + 1.0f * r, .h1 = 0.0012f + 1.05f * r, .pts = 10, .fall_y = -1e9f };
         for (uint32_t k = 0; k < nr; ++k) {
             if (roots[k].y < hc.y + 0.03f) continue; /* the band's strands start there */
             KlyVec3 P[10], N[10];
             float rad[10];
             int n = lock_path(v, roots[k], &ls, GB(G_HEAD), P, N), m = 0;
-            for (; m < n && P[m].y > hc.y + 0.012f; ++m) rad[m] = r * (0.7f + 0.3f * cm_smoothstep(0.0f, 2.0f, (float)m));
-            if (m >= 3) part_tube_mirrored(&tmp, P, rad, (uint32_t)m, 6, 0.85f, kly_v3(0, 1, 0), true, 0, s0, s1);
+            for (; m < n && P[m].y > hc.y + 0.004f; ++m) rad[m] = r * (0.75f + 0.25f * cm_smoothstep(0.0f, 2.0f, (float)m));
+            if (m >= 3) part_tube_mirrored(&tmp, P, rad, (uint32_t)m, 6, 1.0f, kly_v3(0, 1, 0), true, 0, s0, s1);
         }
         break;
     }
