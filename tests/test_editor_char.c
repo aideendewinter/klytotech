@@ -794,7 +794,8 @@ KLY_TEST(editor_char_parts_and_wear_end_to_end) {
     kly_editor_assets_wait(ed);
     kly_char_copy(kly_get_mut(ecs, e, KlyCharacter), &horned);
     edt_frames(&t, 3);
-    KLY_REQUIRE(edt_scroll_to(&t, "capped"));
+    /* (the presets are at the panel's top: the wheel over the panel) */
+    KLY_REQUIRE(edt_scroll_to_over(&t, "capped", "Test cap"));
     KLY_REQUIRE(edt_click(&t, "capped", false));
     edt_frames(&t, 2);
     KLY_EXPECT(kly_char_equal(kly_get(ecs, e, KlyCharacter), &capped));
