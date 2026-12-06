@@ -639,6 +639,90 @@ KLY_TEST(character_template_lies_on_the_field) {
     KLY_EXPECT(off * 1000 < fitted * 25);
 }
 
+/* The base mesh's own field (char_field.c, what attachments read) against
+ * the primitive field the template was fitted to: near the skin they
+ * agree to a few millimetres (each vertex's groups, a few millimetres
+ * inside and out along its normal), the scalp's rays from the head's
+ * centre land together, and the closed mesh's sign holds away from it. */
+KLY_TEST(character_mesh_field_matches_the_body_field) {
+    const CharBase *b = (const CharBase *)shared_base();
+    KLY_REQUIRE(b != NULL && b->field0 != NULL);
+    uint32_t *mk = vertex_masks(b);
+    KlyVec3 *n = kly_alloc(sizeof(KlyVec3) * b->nv);
+    char_vertex_normals(b->nv, b->v0, b->nf, b->quads, n);
+    static const float offs[] = { -0.003f, 0.0f, 0.003f, 0.010f };
+    uint32_t total = 0, apart = 0;
+    float worst = 0;
+    double sum = 0;
+    for (uint32_t v = 0; v < b->nv; v += 5) {
+        if (b->vfixed[v]) continue;
+        for (size_t k = 0; k < KLY_ARRAY_COUNT(offs); ++k) {
+            KlyVec3 p = kly_v3_add(b->v0[v], kly_v3_scale(n[v], offs[k]));
+            float e = fabsf(field_sdf(b->field0, p, mk[v]) - body_sdf(&b->body0, p, mk[v]));
+            total++, sum += e, worst = fmaxf(worst, e);
+            if (e > 0.003f) apart++;
+        }
+    }
+    kly_free(n);
+    kly_free(mk);
+    fprintf(stderr, "    note: mesh field against the body field: mean %.2f mm, worst %.1f mm, %u of %u over 3 mm\n",
+            sum / (double)total * 1000.0, worst * 1000.0f, apart, total);
+    KLY_EXPECT(sum / (double)total < 0.0015);
+    KLY_EXPECT(apart * 100 < total * 5);
+    /* the scalp seen from the head's centre */
+    KlyVec3 hc = b->rest0.land[L_HEAD_CENTER], o = kly_v3(hc.x, hc.y - 0.01f, hc.z - 0.01f);
+    uint32_t rays = 0, missed = 0;
+    float rworst = 0;
+    for (uint32_t i = 0; i < 64; ++i) {
+        float y = 1.0f - 1.2f * ((float)i + 0.5f) / 64.0f, r = sqrtf(fmaxf(0.0f, 1.0f - y * y)), a = 2.39996323f * (float)i;
+        KlyVec3 d = kly_v3(r * cm_cos(a), y, r * cm_sin(a)), pf, pb;
+        if (d.z > 0.3f) continue; /* (not the face) */
+        bool hb = body_ray(&b->body0, o, d, GB(G_HEAD), 0.25f, &pb), hf = field_ray(b->field0, o, d, GB(G_HEAD), 0.25f, &pf);
+        if (!hb) continue;
+        rays++;
+        if (!hf) {
+            missed++;
+            continue;
+        }
+        rworst = fmaxf(rworst, kly_v3_dist(pf, pb));
+    }
+    fprintf(stderr, "    note: scalp rays: %u, %u missed, worst %.1f mm apart\n", rays, missed, rworst * 1000.0f);
+    KLY_EXPECT(rays > 20 && missed == 0);
+    KLY_EXPECT(rworst < 0.006f);
+    /* the closed mesh: the skeleton's trunk inside, the air round it outside */
+    static const int inner[] = { J_HIPS, J_SPINE, J_SPINE1, J_SPINE2, J_NECK, J_ARM_L, J_FOREARM_L, J_UPLEG_R, J_LEG_R };
+    for (size_t k = 0; k < KLY_ARRAY_COUNT(inner); ++k) KLY_EXPECT(field_sdf(b->field0, b->rest0.joint[inner[k]], 0xffffffffu) < 0);
+    KLY_EXPECT(field_sdf(b->field0, kly_v3_add(b->rest0.joint[J_SPINE2], kly_v3(0, 0, 0.4f)), 0xffffffffu) > 0.2f);
+    KLY_EXPECT(field_sdf(b->field0, kly_v3_add(b->rest0.land[L_HEAD_TOP], kly_v3(0, 0.05f, 0)), GB(G_HEAD)) > 0.04f);
+    KLY_EXPECT(field_sdf(b->field0, hc, GB(G_HEAD)) < -0.03f);
+}
+
+/* Two builds of the field from one mesh are the same bytes, and queries
+ * on them the same bits. */
+KLY_TEST(character_mesh_field_is_deterministic) {
+    const CharBase *b = (const CharBase *)shared_base();
+    KLY_REQUIRE(b != NULL && b->field0 != NULL);
+    uint8_t *group = kly_alloc(b->nf);
+    char_field_groups(b->ftag, b->nf, group);
+    CharField *a = char_field_build(b->v0, b->quads, b->nf, group), *c = char_field_build(b->v0, b->quads, b->nf, group);
+    kly_free(group);
+    KLY_EXPECT(char_field_triangles(a) > b->nf && char_field_triangles(a) <= 2 * b->nf);
+    KLY_EXPECT(char_field_hash(a) == char_field_hash(c));
+    KLY_EXPECT(char_field_hash(a) == char_field_hash(b->field0));
+    KlyRng rng = kly_rng_seed(0x6669656cu, 1);
+    uint32_t differ = 0;
+    for (int i = 0; i < 2000; ++i) {
+        KlyVec3 p = kly_v3(1.8f * kly_rng_f32(&rng) - 0.9f, 1.9f * kly_rng_f32(&rng), 0.6f * kly_rng_f32(&rng) - 0.3f);
+        uint32_t mask = (i & 1) ? 0xffffffffu : GB(G_HEAD) | GB(G_NECK);
+        KlyVec3 ga, gc;
+        float da = field_sdf_grad(a, p, mask, &ga), dc = field_sdf_grad(c, p, mask, &gc);
+        if (memcmp(&da, &dc, sizeof da) || memcmp(&ga, &gc, sizeof ga)) differ++;
+    }
+    KLY_EXPECT_EQ_INT(differ, 0);
+    char_field_free(a);
+    char_field_free(c);
+}
+
 /* ---- bakes ---- */
 
 static int32_t find_texture(const KlyCharBake *r, const char *name) {
@@ -3285,7 +3369,7 @@ KLY_TEST(character_hair_tips_merge_into_the_mass) {
             KlyVec3 g[HAIR_PTS];
             SculptLock tail[HAIR_TAIL_LOCKS];
             float gs[HAIR_TAIL_LOCKS][SCULPT_PTS];
-            KLY_REQUIRE(hair_ponytail_guide(&b->body0, &c.hair, g));
+            KLY_REQUIRE(hair_ponytail_guide(&b->rest0, b->field0, &c.hair, g));
             hair_tail_shapes(g, hair_tail_radius(&c.hair), tail, gs);
             for (int t = 0; t < HAIR_TAIL_LOCKS; ++t, ++locks, ++joined) inside += hair_sculpt_field(&sc, tail[t].P[sculpt_lock_first(&tail[t])]) < 0;
         }

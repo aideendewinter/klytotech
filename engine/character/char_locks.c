@@ -99,38 +99,6 @@ static void bind_by_roots(const CharBase *b, CharAttach *a, const RootVec *own, 
 }
 
 
-/* The field's gradient by forward differences from its value d at p
- * (three evaluations, not six: the locks take thousands). */
-static KlyVec3 fgrad(const CharBody *bd, KlyVec3 p, uint32_t mask, float d) {
-    const float h = 2e-4f;
-    KlyVec3 g = kly_v3(body_sdf(bd, kly_v3(p.x + h, p.y, p.z), mask) - d, body_sdf(bd, kly_v3(p.x, p.y + h, p.z), mask) - d,
-                       body_sdf(bd, kly_v3(p.x, p.y, p.z + h), mask) - d);
-    return kly_v3_len2(g) > 0 ? kly_v3_norm(g) : kly_v3(0, 1, 0);
-}
-
-/* body_ray for the locks: inside, sphere-traced by the field's value
- * (steps of at least a millimetre), then bisected to a few micrometres. */
-bool hair_fast_ray(const CharBody *bd, KlyVec3 o, KlyVec3 d, uint32_t mask, float tmax, KlyVec3 *out) {
-    float prev_t = 0, prev = body_sdf(bd, o, mask), t = 0;
-    while (t < tmax) {
-        float step = prev < 0 ? fmaxf(-prev * 0.8f, 0.001f) : prev > 0.004f ? fminf(prev * 0.8f, 0.01f) : 0.002f;
-        t = fminf(t + step, tmax);
-        float s = body_sdf(bd, kly_v3_add(o, kly_v3_scale(d, t)), mask);
-        if (prev < 0 && s >= 0) {
-            float lo = prev_t, hi = t;
-            for (int it = 0; it < 12; ++it) {
-                float mid = 0.5f * (lo + hi);
-                if (body_sdf(bd, kly_v3_add(o, kly_v3_scale(d, mid)), mask) < 0) lo = mid;
-                else hi = mid;
-            }
-            *out = kly_v3_add(o, kly_v3_scale(d, 0.5f * (lo + hi)));
-            return true;
-        }
-        prev = s, prev_t = t;
-    }
-    return false;
-}
-
 static void bias_bin(const HairVol *v, KlyVec3 p, int *e, int *a) {
     KlyVec3 d = kly_v3_norm(kly_v3_sub(p, v->hc));
     float el = cm_acos(cm_clamp(d.y, -1.0f, 1.0f)) / KLY_PI, az = (cm_atan2(d.x, d.z) / KLY_PI + 1.0f) * 0.5f;
@@ -145,50 +113,20 @@ float hair_vol_bias_at(const HairVol *v, KlyVec3 p) {
 }
 
 
-/* The head mesh's offset from the body field by bearing: between the
- * mean and the largest at the head's vertices in each bin (fine bins:
- * the largest over wide ones lifted what grows by the brow, the ears' sides
- * and the nose off the mesh), empty bins from their neighbours. */
+/* The head mesh's offset from the body field by bearing. The field is the
+ * mesh's own surface (char_field.c), so the offset is nil everywhere. */
 void hair_vol_bias(HairVol *v, const CharBase *b) {
-    enum { E = 24, A = 48 };
-    static const float none = -1.0f;
-    float mx[E][A], sum[E][A];
-    uint32_t cnt[E][A];
-    for (int e = 0; e < E; ++e)
-        for (int a = 0; a < A; ++a) mx[e][a] = none, sum[e][a] = 0, cnt[e][a] = 0;
-    for (uint32_t f = 0; f < b->nf; ++f) {
-        if (b->ftag[f].part != G_HEAD || (b->ftag[f].flags & FL_ANALYTIC)) continue;
-        for (int k = 0; k < 4; ++k) {
-            KlyVec3 p = b->v0[b->quads[4 * f + k]];
-            int e, a;
-            bias_bin(v, p, &e, &a);
-            float d = body_sdf(v->bd, p, GB(G_HEAD));
-            mx[e][a] = fmaxf(mx[e][a], d), sum[e][a] += d, cnt[e][a]++;
-        }
-    }
-    for (int e = 0; e < E; ++e)
-        for (int a = 0; a < A; ++a) {
-            float val = none;
-            if (cnt[e][a]) val = 0.5f * (mx[e][a] + sum[e][a] / (float)cnt[e][a]);
-            else
-                for (int r = 1; r <= 2 && val == none; ++r)
-                    for (int de = -r; de <= r; ++de)
-                        for (int da = -r; da <= r; ++da) {
-                            int ee = e + de, aa = (a + da + A) % A;
-                            if (ee >= 0 && ee < E && cnt[ee][aa]) val = fmaxf(val, 0.5f * (mx[ee][aa] + sum[ee][aa] / (float)cnt[ee][aa]));
-                        }
-            v->bias[e][a] = cm_clamp(val, 0.0f, 0.02f);
-        }
+    KLY_UNUSED(b);
+    memset(v->bias, 0, sizeof v->bias);
     v->biased = true;
 }
 
 /* p moved onto the surface `h` over the head (and `cap` of the volume
  * when given; both over the head's mesh); its normal there. */
-static KlyVec3 onto(const CharBody *bd, const HairVol *v, KlyVec3 p, float h, bool cap, uint32_t mask, KlyVec3 *n) {
+static KlyVec3 onto(const CharField *fd, const HairVol *v, KlyVec3 p, float h, bool cap, uint32_t mask, KlyVec3 *n) {
     KlyVec3 g = kly_v3(0, 1, 0);
     for (int it = 0; it < 2; ++it) {
-        float d = body_sdf(bd, p, mask);
-        g = fgrad(bd, p, mask, d);
+        float d = field_sdf_grad(fd, p, mask, &g);
         float want = h + (cap ? hair_vol_cap(v, p) : 0.0f);
         if (v->biased) {
             int e, a;
@@ -217,15 +155,15 @@ typedef struct LockSpec {
 /* A lock grown from `root` along the growth field: its centre line and
  * the normals of the volume along it; the number of points made. */
 static int lock_path(const HairVol *v, KlyVec3 root, const LockSpec *ls, uint32_t mask, KlyVec3 *P, KlyVec3 *N) {
-    const CharBody *bd = v->bd;
+    const CharField *fd = v->fd;
     float step = ls->len / (float)(ls->pts - 1);
-    KlyVec3 n, p = onto(bd, v, root, ls->h0, true, mask, &n), dir = kly_v3(0, 0, 0);
+    KlyVec3 n, p = onto(fd, v, root, ls->h0, true, mask, &n), dir = kly_v3(0, 0, 0);
     bool fall = false;
     for (int i = 0; i < ls->pts; ++i) {
         float t = (float)i / (float)(ls->pts - 1);
         float h = cm_lerp(ls->h0, ls->h1, cm_smoothstep(0.0f, 0.35f, t)) + ls->tip_lift * t * t;
         if (!fall) {
-            KlyVec3 q = onto(bd, v, p, h + ls->tilt * step * (float)i * 0.5f, true, mask, &n);
+            KlyVec3 q = onto(fd, v, p, h + ls->tilt * step * (float)i * 0.5f, true, mask, &n);
             if (i == 0 || ls->tilt < 0.5f) p = q;
             KlyVec3 g = hair_vol_growth(v, p, n);
             if (ls->bend != 0) g = cm_rotate(g, n, ls->bend * t);
@@ -234,8 +172,9 @@ static int lock_path(const HairVol *v, KlyVec3 root, const LockSpec *ls, uint32_
         } else {
             /* hanging: down, kept off the head and neck */
             dir = kly_v3_norm(kly_v3_add(dir, kly_v3(0, -0.9f, 0)));
-            float d = body_sdf(bd, p, mask | GB(G_NECK));
-            if (d < h + 0.004f) p = kly_v3_add(p, kly_v3_scale(body_sdf_grad(bd, p, mask | GB(G_NECK)), h + 0.004f - d));
+            KlyVec3 g;
+            float d = field_sdf_grad(fd, p, mask | GB(G_NECK), &g);
+            if (d < h + 0.004f) p = kly_v3_add(p, kly_v3_scale(g, h + 0.004f - d));
             n = kly_v3_norm(kly_v3_sub(p, kly_v3(v->hc.x, p.y, v->hc.z - 0.01f)));
         }
         P[i] = p, N[i] = n;
@@ -265,7 +204,7 @@ static void root_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) 
     KLY_UNUSED(chunk);
     const RootJob *j = ctx;
     const HairVol *v = j->v;
-    const CharBody *bd = v->bd;
+    const CharRest *bd = v->bd;
     KlyVec3 o = kly_v3(v->hc.x, v->hc.y - 0.01f, v->hc.z - 0.01f);
     for (uint32_t i = begin; i < end; ++i) {
         j->ok[i] = 0;
@@ -273,7 +212,7 @@ static void root_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) 
         if (y < -0.45f) continue;
         float r = sqrtf(fmaxf(0.0f, 1.0f - y * y)), a = 2.39996323f * (float)i;
         KlyVec3 d = kly_v3(r * cm_cos(a), y, r * cm_sin(a)), p;
-        if (!hair_fast_ray(bd, o, d, GB(G_HEAD), 0.25f, &p)) continue;
+        if (!field_ray(v->fd, o, d, GB(G_HEAD), 0.25f, &p)) continue;
         if (p.y < hair_vol_hairline(v, p) + j->in) continue;
         /* nothing on the ears or the face */
         if (kly_v3_dist(p, bd->land[L_EAR_L]) < 0.03f || kly_v3_dist(p, bd->land[L_EAR_R]) < 0.03f) continue;
@@ -295,7 +234,7 @@ static uint32_t scalp_roots(const HairVol *v, uint32_t n_dirs, float in, KlyJobS
 /* ---- the scalp's own braids, knots, buns and puffs ---- */
 
 void hair_scalp_extras(const CharBase *b, const HairVol *v0, CharAttach *cap) {
-    const CharBody *bd = &b->body0;
+    const CharField *fd = b->field0;
     HairVol vb = *v0, *v = &vb;
     hair_vol_bias(v, b);
     KlyVec3 hc = v->hc;
@@ -308,7 +247,7 @@ void hair_scalp_extras(const CharBase *b, const HairVol *v0, CharAttach *cap) {
          * knots: each section twisted and coiled into a cone */
         for (int k = 0; k < v->ties; ++k) {
             bool bun = v->style == KLY_CHAR_HAIR_BUN;
-            KlyVec3 n = bun ? kly_v3_norm(kly_v3(0, 0.5f, -1)) : kly_v3_norm(body_sdf_grad(bd, v->tie[k], GB(G_HEAD)));
+            KlyVec3 n = bun ? kly_v3_norm(kly_v3(0, 0.5f, -1)) : field_grad(fd, v->tie[k], GB(G_HEAD));
             float R = bun ? 0.030f + 0.014f * v->volume : v->tie_r;
             KlyVec3 ax = cm_perp(n), ay = kly_v3_cross(n, ax);
             KlyVec3 base = kly_v3_add(v->tie[k], kly_v3_scale(n, bun ? 0.25f * R : 0.1f * R));
@@ -344,12 +283,12 @@ void hair_scalp_extras(const CharBase *b, const HairVol *v0, CharAttach *cap) {
                 KlyVec3 d = kly_v3(0, cm_sin(ph), cm_cos(ph)), p;
                 float fan = 1.0f + 0.25f * cm_saturate(-d.z);
                 KlyVec3 o = kly_v3(hc.x + x * fan, hc.y - 0.005f, hc.z - 0.01f);
-                if (!hair_fast_ray(bd, o, d, GB(G_HEAD), 0.25f, &p)) continue;
+                if (!field_ray(fd, o, d, GB(G_HEAD), 0.25f, &p)) continue;
                 if (p.y < hair_vol_hairline(v, p) - 0.002f) {
                     if (n) break;
                     continue;
                 }
-                KlyVec3 nn = kly_v3_norm(body_sdf_grad(bd, p, GB(G_HEAD)));
+                KlyVec3 nn = field_grad(fd, p, GB(G_HEAD));
                 pts[n] = kly_v3_add(p, kly_v3_scale(nn, 0.0012f + hair_vol_cap(v, p) + 0.6f * r));
                 /* tapering in at the front, full along the row */
                 rad[n] = r * (0.55f + 0.45f * cm_smoothstep(0.0f, 3.0f, (float)n));
@@ -389,7 +328,7 @@ void hair_strand_dirs(const CharBase *b, const KlyCharHair *h, const CharAttach 
     KlyVec(KlyVec3) *out = out_vec;
     kly_vec_resize(out, a->p.len);
     HairVol v;
-    if (h) hair_vol_init(&v, &b->body0, h);
+    if (h) hair_vol_init(&v, &b->rest0, b->field0, h);
     const float *r = CHAR_UV_STRANDS;
     for (uint32_t i = 0; i < a->p.len; ++i) {
         KlyVec2 uv = a->uv.data[i];
@@ -399,7 +338,7 @@ void hair_strand_dirs(const CharBase *b, const KlyCharHair *h, const CharAttach 
             out->data[i] = kly_v3(0, 0, 0);
             continue;
         }
-        KlyVec3 n = kly_v3_norm(body_sdf_grad(&b->body0, p, GB(G_HEAD) | GB(G_NECK)));
+        KlyVec3 n = field_grad(b->field0, p, GB(G_HEAD) | GB(G_NECK));
         out->data[i] = h ? hair_vol_growth(&v, p, n) : kly_v3_norm(kly_v3(0, -1.0f, 0.2f));
     }
 }
@@ -483,11 +422,10 @@ static float mesh_offset(const KlyVec3 *fv, uint32_t n_fv, KlyVec3 p, KlyVec3 n,
 
 /* p onto the face at height h over its mesh (the field plus the face
  * mesh's own offset there); its normal. */
-static KlyVec3 face_onto(const CharBody *bd, const KlyVec3 *fv, uint32_t nfv, KlyVec3 p, float h, KlyVec3 *n) {
+static KlyVec3 face_onto(const CharField *fd, const KlyVec3 *fv, uint32_t nfv, KlyVec3 p, float h, KlyVec3 *n) {
     uint32_t mask = GB(G_HEAD) | GB(G_NECK);
     for (int it = 0; it < 3; ++it) {
-        float d = body_sdf(bd, p, mask);
-        *n = kly_v3_norm(body_sdf_grad(bd, p, mask));
+        float d = field_sdf_grad(fd, p, mask, n);
         KlyVec3 s = kly_v3_sub(p, kly_v3_scale(*n, d));
         float off = mesh_offset(fv, nfv, s, *n, 0.0f);
         p = kly_v3_add(s, kly_v3_scale(*n, off + h));
@@ -498,7 +436,7 @@ static KlyVec3 face_onto(const CharBody *bd, const KlyVec3 *fv, uint32_t nfv, Kl
 /* A sculpted lock through control points C (nc) resampled to n rings,
  * lying h over the face, its half width w0 .. w1 and thickness ht,
  * tapering to a point over its last share `taper`. */
-static void face_lock(const CharBody *bd, const KlyVec3 *fv, uint32_t nfv, const KlyVec3 *C, int nc, int n, float w0, float w1, float ht,
+static void face_lock(const CharField *fd, const KlyVec3 *fv, uint32_t nfv, const KlyVec3 *C, int nc, int n, float w0, float w1, float ht,
                       float taper, float hface, float proj, uint32_t seed, SculptLock *L) {
     memset(L, 0, sizeof *L);
     L->n = n;
@@ -526,11 +464,10 @@ static void face_lock(const CharBody *bd, const KlyVec3 *fv, uint32_t nfv, const
             /* (a clump's tip comes down onto the skin past the shell's edge) */
             float hh = hface >= 0 ? cm_lerp(hface, L->ht[i] + 0.0006f, proj > 1.5f ? cm_smoothstep(0.45f, 1.0f, t) : 0.0f)
                                   : L->ht[i] + 0.0006f;
-            L->P[i] = face_onto(bd, fv, nfv, q, hh, &n_);
+            L->P[i] = face_onto(fd, fv, nfv, q, hh, &n_);
         } else {
             /* free: kept off the body */
-            float d = body_sdf(bd, q, mask), want = L->ht[i] + 0.0008f;
-            n_ = kly_v3_norm(body_sdf_grad(bd, q, mask));
+            float d = field_sdf_grad(fd, q, mask, &n_), want = L->ht[i] + 0.0008f;
             if (d < want) q = kly_v3_add(q, kly_v3_scale(n_, want - d));
             L->P[i] = q;
         }
@@ -553,7 +490,8 @@ bool attach_facial_locks(const CharBase *b, int facial, CharAttach *out) {
     out->material = MAT_HAIR_LOCKS;
     out->min_gap = 0.0f;
     if (facial == KLY_CHAR_FACIAL_NONE || facial == KLY_CHAR_FACIAL_STUBBLE) return false;
-    const CharBody *bd = &b->body0;
+    const CharRest *bd = &b->rest0;
+    const CharField *fd = b->field0;
     KlyVec3 m = bd->land[L_MOUTH];
     float mw = bd->land[L_MOUTH_L].x - m.x;
     KlyVec(KlyVec3) fv = { 0 };
@@ -582,9 +520,9 @@ bool attach_facial_locks(const CharBase *b, int facial, CharAttach *out) {
             float mt = (bm ? 0.0017f : 0.0026f) * sz;
             /* lying on the mass (its height where the moustache starts) */
             KlyVec3 n_;
-            KlyVec3 on = face_onto(bd, fv.data, fv.len, C[1], 0.0f, &n_);
+            KlyVec3 on = face_onto(fd, fv.data, fv.len, C[1], 0.0f, &n_);
             float sh = fmaxf(beard_mass_height(bm, on), 0.002f) + 0.4f * mt;
-            face_lock(bd, fv.data, fv.len, C, 4, 12, 0.0095f * sz, 0.0055f * sz, mt, 0.45f, sh, 1.0f, 0x5ac1u + (uint32_t)s, &L);
+            face_lock(fd, fv.data, fv.len, C, 4, 12, 0.0095f * sz, 0.0055f * sz, mt, 0.45f, sh, 1.0f, 0x5ac1u + (uint32_t)s, &L);
             kly_vec_push(&locks, L);
         }
     }
@@ -595,7 +533,7 @@ bool attach_facial_locks(const CharBase *b, int facial, CharAttach *out) {
     for (uint32_t k = 0; k < locks.len; ++k)
         for (int i = 0; i < locks.data[k].n; ++i) {
             KlyVec3 n_;
-            kly_vec_push(&ring_root, face_onto(bd, fv.data, fv.len, locks.data[k].P[i], 0.0f, &n_));
+            kly_vec_push(&ring_root, face_onto(fd, fv.data, fv.len, locks.data[k].P[i], 0.0f, &n_));
         }
     kly_vec_free(&fv);
     uint32_t rr = 0;

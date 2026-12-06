@@ -54,7 +54,7 @@ static float line(float d, float w, float tx) {
 /* ---- clothes ---- */
 
 typedef struct ClothCtx {
-    const CharBody *bd;
+    const CharRest *bd;
     const CharTexel *g;
     uint32_t gsize, stride, size;
     int n;
@@ -135,7 +135,7 @@ static void paint_fabric(const ClothCtx *cx, int gi, const ClothAt *at, float tx
         float tw = cm_sin((at->along + at->around) * pw);
         h += 0.00005f * fine * tw;
         float wear = 0;
-        const CharBody *bd = cx->bd;
+        const CharRest *bd = cx->bd;
         for (int s = 0; s < 2; ++s) {
             int lo = s ? J_LEG_OFFSET : 0;
             KlyVec3 kn = kly_v3_add(bd->joint[J_LEG_L + lo], kly_v3(0, 0.0f, 0.05f));
@@ -254,7 +254,7 @@ static void paint_fabric(const ClothCtx *cx, int gi, const ClothAt *at, float tx
 
 static bool cloth_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *o) {
     const ClothCtx *cx = ctxp;
-    const CharBody *bd = cx->bd;
+    const CharRest *bd = cx->bd;
     float u = ((float)x + 0.5f) / (float)cx->size, v = ((float)y + 0.5f) / (float)cx->size;
     float tx = 1.0f / (float)cx->size * 1.2f; /* about a texel's size on the body (metres per atlas unit ~1.2) */
     /* flares: their strips */
@@ -366,7 +366,7 @@ void cloth_texture(const CharBase *b, const CharTexel *g, uint32_t gsize, uint32
                    KlyJobSystem *jobs, CharMaps *out) {
     ClothCtx cx;
     memset(&cx, 0, sizeof cx);
-    cx.bd = &b->body0, cx.g = g, cx.gsize = gsize, cx.size = size, cx.stride = gsize / size;
+    cx.bd = &b->rest0, cx.g = g, cx.gsize = gsize, cx.size = size, cx.stride = gsize / size;
     cx.seed = (uint32_t)(c->seed ^ (c->seed >> 32)) * 2246822519u + 0x5eedu;
     /* outermost first: the reverse of the bake's ranks (layers, then kinds) */
     for (int layer = 2; layer >= 0; --layer)
@@ -391,7 +391,7 @@ void cloth_texture(const CharBase *b, const CharTexel *g, uint32_t gsize, uint32
 /* ---- hair ---- */
 
 typedef struct HairCtx2 {
-    const CharBody *bd;
+    const CharRest *bd;
     const CharTexel *g;
     uint32_t gsize, stride, size;
     int style, facial;
@@ -535,7 +535,7 @@ static float partings(const HairCtx2 *hc, KlyVec3 p) {
 
 static bool hair_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *o) {
     const HairCtx2 *hc = ctxp;
-    const CharBody *bd = hc->bd;
+    const CharRest *bd = hc->bd;
     float u = ((float)x + 0.5f) / (float)hc->size, v = ((float)y + 0.5f) / (float)hc->size;
     const float *r = CHAR_UV_STRANDS;
     o->a = 1.0f;
@@ -638,8 +638,8 @@ void hair_colorize(uint8_t *px, size_t texels, KlyVec3 hair_srgb) {
 
 void hair_atlas_texture(const CharBase *b, const CharTexel *g, uint32_t gsize, uint32_t size, const KlyCharacter *c,
                         KlyJobSystem *jobs, CharMaps *out) {
-    HairCtx2 hc = { &b->body0, g, gsize, gsize / size, size, c->hair.style, c->hair.facial, 0x4a1du, { 0 } };
-    hair_vol_init(&hc.vol, &b->body0, &c->hair);
+    HairCtx2 hc = { &b->rest0, g, gsize, gsize / size, size, c->hair.style, c->hair.facial, 0x4a1du, { 0 } };
+    hair_vol_init(&hc.vol, &b->rest0, b->field0, &c->hair);
     CharPainter p = { .w = size, .h = size, .fn = hair_paint, .ctx = &hc, .background = kly_v3(0.8f, 0.8f, 0.8f),
                       .rough_default = 0.5f, .g = g, .gsize = gsize, .stride = hc.stride, .rough_max = 1.0f, .dilate = 3,
                       .alpha = true };

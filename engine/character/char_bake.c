@@ -4020,7 +4020,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     if (bk->flocks_ok) {
         CharPart *fp = kly_vec_push_zero(&bk->parts);
         attach_eval(&bk->flocks, &ps, fp);
-        beard_hang_skin(&b->body0, bk->flocks.p.data, fp);
+        beard_hang_skin(&b->rest0, bk->flocks.p.data, fp);
         bk->follow_part[FOLLOW_FACIAL_LOCKS] = (int32_t)(bk->parts.len - 1);
     }
     /* garments, inner layers first; the cover layer where anatomy isn't baked */

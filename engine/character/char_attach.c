@@ -1034,7 +1034,7 @@ static void shell(const CharBase *b, CharAttach *a, VertField field, OffsetFn of
                 float crease = 1.0f;
                 for (int step = 0; step < 6; ++step) {
                     float t = 1.0f - 0.2f * (float)step;
-                    float d = body_sdf(&b->body0, kly_v3_add(p, kly_v3_scale(n[v], h * t)), 0xffffffffu);
+                    float d = field_sdf(b->field0, kly_v3_add(p, kly_v3_scale(n[v], h * t)), 0xffffffffu);
                     crease = t;
                     if (d >= 0.6f * h * t) break;
                 }
@@ -1048,9 +1048,11 @@ static void shell(const CharBase *b, CharAttach *a, VertField field, OffsetFn of
                 bd.kind = hem ? 1u : 0u; /* hem vertices bind to the nearest triangle */
                 /* off.y: clearance factor; off.z: another body region is
                  * near enough to reach this vertex (checked at bake time) */
-                float others = body_sdf(&b->body0, kly_v3_add(p, kly_v3_scale(n[v], h)),
-                                        0xffffffffu & ~part_family(b->ftag[f].part));
-                bd.a = v, bd.off = kly_v3(h, crease, others < 0.035f ? 1.0f : 0.0f);
+                /* (the other regions' faces: open pieces of the skin, so
+                 * how far from them, whichever side) */
+                float others = field_sdf(b->field0, kly_v3_add(p, kly_v3_scale(n[v], h)),
+                                         0xffffffffu & ~part_family(b->ftag[f].part));
+                bd.a = v, bd.off = kly_v3(h, crease, fabsf(others) < 0.035f ? 1.0f : 0.0f);
                 kly_vec_push(&a->bind, bd);
             }
             id[k] = remap[v];
@@ -1112,7 +1114,7 @@ bool attach_hair(const CharBase *b, const KlyCharHair *h, CharAttach *out) {
     out->min_gap = hair_sculpted(h->style) ? 0.0002f : 0.0015f;
     if (h->style == KLY_CHAR_HAIR_BALD || h->style == KLY_CHAR_HAIR_BUZZ) return false;
     HairVol vol;
-    hair_vol_init(&vol, &b->body0, h);
+    hair_vol_init(&vol, &b->rest0, b->field0, h);
     shell(b, out, scalp_field, scalp_off, &vol);
     /* long hair, locs, braids and ponytails: the strand rig (char_hair.c)
      * on top of the cap; the scalp's own braids, knots, buns and puffs on
@@ -1125,13 +1127,13 @@ bool attach_hair(const CharBase *b, const KlyCharHair *h, CharAttach *out) {
 /* ---- facial hair ---- */
 
 typedef struct FacialCtx {
-    const CharBody *bd;
+    const CharRest *bd;
     int kind;
 } FacialCtx;
 
 static float box3(float a, float b, float c, float d) { return fminf(fminf(a, b), fminf(c, d)); }
 
-float char_beard_region(const CharBody *bd, KlyVec3 c, int kind, bool neck) {
+float char_beard_region(const CharRest *bd, KlyVec3 c, int kind, bool neck) {
     KlyVec3 m = bd->land[L_MOUTH], tip = bd->land[L_NOSE_TIP], ear = bd->land[L_EAR_L];
     float hw = bd->land[L_MOUTH_L].x;
     float ax = fabsf(c.x);
@@ -1159,7 +1161,7 @@ float char_beard_region(const CharBody *bd, KlyVec3 c, int kind, bool neck) {
     return fminf(limit - c.y, c.z - (ear.z + 0.006f));
 }
 
-float char_beard_field(const CharBody *bd, KlyVec3 c, int kind, bool neck) {
+float char_beard_field(const CharRest *bd, KlyVec3 c, int kind, bool neck) {
     float f = char_beard_region(bd, c, kind, neck);
     if (neck) return f;
     /* not on the lips: an ellipse just round them (the sculpted mass
@@ -1198,7 +1200,7 @@ bool attach_facial_hair(const CharBase *b, int facial, CharAttach *out) {
     out->material = MAT_HAIR;
     out->min_gap = 0.0002f; /* (close under the mass, as the hair cap) */
     if (facial == KLY_CHAR_FACIAL_NONE || facial == KLY_CHAR_FACIAL_STUBBLE) return false;
-    FacialCtx ctx = { &b->body0, facial };
+    FacialCtx ctx = { &b->rest0, facial };
     shell(b, out, facial_field, facial_off, &ctx);
     attach_bind(b, out, GB(G_HEAD) | GB(G_NECK));
     return out->p.len > 0;
@@ -1207,7 +1209,7 @@ bool attach_facial_hair(const CharBase *b, int facial, CharAttach *out) {
 /* ---- garments ---- */
 
 typedef struct GarmentCtx {
-    const CharBody *bd;
+    const CharRest *bd;
     KlyCharGarmentKind kind;
     float off;
 } GarmentCtx;
@@ -1217,7 +1219,7 @@ static float garment_field(const CharBase *b, uint32_t f, KlyVec3 c, const void 
     return char_garment_field(g->bd, g->kind, b->ftag[f].part, c);
 }
 
-float char_garment_field(const CharBody *bd, KlyCharGarmentKind kind, int part, KlyVec3 c) {
+float char_garment_field(const CharRest *bd, KlyCharGarmentKind kind, int part, KlyVec3 c) {
     float hips = bd->joint[J_HIPS].y, waist = bd->joint[J_SPINE].y, chest = bd->joint[J_SPINE2].y, neck = bd->joint[J_NECK].y;
     float pub = bd->land[L_PUBIS].y, upleg = bd->joint[J_UPLEG_L].y, knee = bd->joint[J_LEG_L].y, ankle = bd->joint[J_FOOT_L].y;
     bool torso = part == G_TORSO, arm = part == G_ARM_L || part == G_ARM_R;
@@ -1271,14 +1273,20 @@ static float garment_off(const CharBase *b, uint32_t v, KlyVec3 p, int depth, co
 }
 
 /* Silhouette distance from an axis point along a direction (from outside in). */
-static float outer_extent(const CharBody *bd, KlyVec3 c, KlyVec3 d, uint32_t mask) {
-    for (float t = 0.40f; t > 0.0f; t -= 0.002f)
-        if (body_sdf(bd, kly_v3_add(c, kly_v3_scale(d, t)), mask) <= 0.0f) return t;
+static float outer_extent(const CharField *fd, KlyVec3 c, KlyVec3 d, uint32_t mask) {
+    /* in 2 mm steps from 40 cm; the field's distance is exact, so the
+     * steps it says are outside are skipped */
+    for (int i = 0; i < 200;) {
+        float t = 0.40f - 0.002f * (float)i;
+        float s = field_sdf(fd, kly_v3_add(c, kly_v3_scale(d, t)), mask);
+        if (s <= 0.0f) return t;
+        i += KLY_MAX(1, (int)(s / 0.002f));
+    }
     return 0.05f;
 }
 
 /* A flared skirt surface from y0 down to y1. */
-static void flare(const CharBody *bd, CharAttach *a, int which, float y0, float y1, float gap, float flare_amount) {
+static void flare(const CharField *fd, CharAttach *a, int which, float y0, float y1, float gap, float flare_amount) {
     enum { SEG = 32, RINGS = 9 };
     uint32_t mask = GB(G_TORSO) | GB(G_LEG_L) | GB(G_LEG_R) | GB(G_ARM_L) | GB(G_ARM_R) | GB(G_HAND_L) | GB(G_HAND_R);
     uint32_t base = a->p.len;
@@ -1290,7 +1298,7 @@ static void flare(const CharBody *bd, CharAttach *a, int which, float y0, float 
             float a2 = 2.0f * KLY_PI * (float)s / (float)SEG;
             KlyVec3 d = kly_v3(cm_sin(a2), 0, cm_cos(a2));
             /* hands hang beside the hips: ignore them below the hips */
-            float e = outer_extent(bd, kly_v3(0, y, -0.012f), d, r == 0 ? mask : (mask & ~(GB(G_ARM_L) | GB(G_ARM_R) | GB(G_HAND_L) | GB(G_HAND_R))));
+            float e = outer_extent(fd, kly_v3(0, y, -0.012f), d, r == 0 ? mask : (mask & ~(GB(G_ARM_L) | GB(G_ARM_R) | GB(G_HAND_L) | GB(G_HAND_R))));
             if (e > 0.30f) e = rmax[s];
             /* a skirt never narrows below its widest point */
             rmax[s] = fmaxf(rmax[s], e);
@@ -1326,13 +1334,13 @@ bool attach_garment(const CharBase *b, KlyCharGarmentKind kind, uint32_t rank, C
     float off = 0.0035f + 0.0035f * (float)rank + (kind == KLY_CHAR_GARMENT_COAT ? 0.008f : 0.0f) +
                 (kind == KLY_CHAR_GARMENT_SHOES ? 0.003f : 0.0f);
     out->min_gap = off * 0.6f;
-    GarmentCtx ctx = { &b->body0, kind, off };
+    GarmentCtx ctx = { &b->rest0, kind, off };
     shell(b, out, garment_field, garment_off, &ctx);
-    const CharBody *bd = &b->body0;
+    const CharRest *bd = &b->rest0;
     if (kind == KLY_CHAR_GARMENT_SKIRT)
-        flare(bd, out, 0, bd->joint[J_HIPS].y - 0.03f, bd->joint[J_LEG_L].y + 0.07f, off, 0.07f);
+        flare(b->field0, out, 0, bd->joint[J_HIPS].y - 0.03f, bd->joint[J_LEG_L].y + 0.07f, off, 0.07f);
     if (kind == KLY_CHAR_GARMENT_COAT)
-        flare(bd, out, 1, bd->joint[J_HIPS].y - 0.04f, bd->joint[J_UPLEG_L].y - 0.24f, off, 0.04f);
+        flare(b->field0, out, 1, bd->joint[J_HIPS].y - 0.04f, bd->joint[J_UPLEG_L].y - 0.24f, off, 0.04f);
     attach_bind(b, out, GB(G_TORSO) | GB(G_LEG_L) | GB(G_LEG_R) | GB(G_ARM_L) | GB(G_ARM_R) | GB(G_FOOT_L) | GB(G_FOOT_R));
     return out->p.len > 0;
 }

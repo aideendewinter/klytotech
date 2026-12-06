@@ -61,7 +61,8 @@ struct BeardMass {
     float *Ro;              /* its outer surface's (past its edge: under the skin) */
     float yb[BW], rtip[BW]; /* per column: the bottom's height and its reach there */
     float slope;            /* the underside's rise back to the throat (metres up per metre in) */
-    const CharBody *bd;
+    const CharRest *bd;
+    const CharField *fd;
 };
 
 #define BLIFT 0.0011f /* the mass's least height over the skin */
@@ -235,7 +236,7 @@ static float beard_eval(const void *ctx, KlyVec3 p) {
         f = fmaxf(f, under) + h * h * k * 0.25f;
     }
     if (p.y < g->bd->joint[J_NECK].y + 0.01f) {
-        float c = 0.002f - body_sdf(g->bd, p, GB(G_TORSO) | GB(G_CHEST));
+        float c = 0.002f - field_sdf(g->fd, p, GB(G_TORSO) | GB(G_CHEST));
         f = fmaxf(f, c);
     }
     return f;
@@ -244,7 +245,7 @@ static float beard_eval(const void *ctx, KlyVec3 p) {
 struct BeardMass *beard_mass_build(const CharBase *b, int kind, CharPart *out, Vec3Vec *roots) {
     BSpec sp;
     if (!beard_spec(kind, &sp)) return NULL;
-    const CharBody *bd = &b->body0;
+    const CharRest *bd = &b->rest0;
     KlyVec3 m = bd->land[L_MOUTH], chin = bd->land[L_CHIN], ear = bd->land[L_EAR_L];
     struct BeardMass *g = kly_calloc(1, sizeof *g);
     g->ax = 0.0f, g->az = ear.z - 0.004f;
@@ -392,7 +393,7 @@ struct BeardMass *beard_mass_build(const CharBase *b, int kind, CharPart *out, V
      * below by the underside, which rises from the bottom's reach back
      * to the throat, and kept clear of the chest */
     g->Ro = Ro;
-    g->bd = bd;
+    g->bd = bd, g->fd = b->field0;
     g->slope = sp.under;
     HairField f;
     hf_init(&f);
