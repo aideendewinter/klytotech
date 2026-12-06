@@ -277,13 +277,13 @@
         0.116347454, /* Hips */
         0.0910822228, /* Spine */
         0.113168716, /* Spine1 */
-        0.126399636, /* Spine2 */
+        0.126305982, /* Spine2 */
         0.0487617813, /* Neck */
         0.080171302, /* Head */
         0.033829242, /* Jaw */
         0, /* LeftEye */
         0, /* RightEye */
-        0.0588629581, /* LeftShoulder */
+        0.0585167408, /* LeftShoulder */
         0.036048919, /* LeftArm */
         0, /* LeftForeArm */
         0.0237587094, /* LeftHand */
@@ -302,7 +302,7 @@
         0.00808707997, /* LeftHandPinky1 */
         0.00639124168, /* LeftHandPinky2 */
         0.00451594917, /* LeftHandPinky3 */
-        0.0588629581, /* RightShoulder */
+        0.0585167408, /* RightShoulder */
         0.036048919, /* RightArm */
         0, /* RightForeArm */
         0.0237587094, /* RightHand */
@@ -329,9 +329,9 @@
         0.0448861606, /* RightLeg */
         0.0356066041, /* RightFoot */
         0.0223867577, /* RightToeBase */
-        0.0474598743, /* LeftArmTwist */
+        0.0477997214, /* LeftArmTwist */
         0.0314078294, /* LeftForeArmTwist */
-        0.0474598743, /* RightArmTwist */
+        0.0477997214, /* RightArmTwist */
         0.0314078294, /* RightForeArmTwist */
         0.0845582187, /* LeftUpLegTwist */
         0.0845582187, /* RightUpLegTwist */
@@ -343,13 +343,13 @@
         0.120370932, /* Hips */
         0.117574871, /* Spine */
         0.144218609, /* Spine1 */
-        0.15275912, /* Spine2 */
+        0.152706623, /* Spine2 */
         0.0595961772, /* Neck */
         0.0883545652, /* Head */
         0.0371112153, /* Jaw */
         0, /* LeftEye */
         0, /* RightEye */
-        0.0651733279, /* LeftShoulder */
+        0.064769879, /* LeftShoulder */
         0.0442918651, /* LeftArm */
         0, /* LeftForeArm */
         0.028701948, /* LeftHand */
@@ -368,7 +368,7 @@
         0.00942263473, /* LeftHandPinky1 */
         0.0077169789, /* LeftHandPinky2 */
         0.00562307145, /* LeftHandPinky3 */
-        0.0651733279, /* RightShoulder */
+        0.064769879, /* RightShoulder */
         0.0442918651, /* RightArm */
         0, /* RightForeArm */
         0.028701948, /* RightHand */
@@ -395,9 +395,9 @@
         0.0515948497, /* RightLeg */
         0.0420863219, /* RightFoot */
         0.023974888, /* RightToeBase */
-        0.0575878993, /* LeftArmTwist */
+        0.0581610985, /* LeftArmTwist */
         0.0344717316, /* LeftForeArmTwist */
-        0.0575878993, /* RightArmTwist */
+        0.0581610985, /* RightArmTwist */
         0.0344717316, /* RightForeArmTwist */
         0.0875986814, /* LeftUpLegTwist */
         0.0875986814, /* RightUpLegTwist */
