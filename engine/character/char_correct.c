@@ -18,7 +18,7 @@
  * function of the pose.
  *
  * Hair. Each guide strand (KlyCharStrand) is a chain of its bones' heads
- * and the last tail, simulated in world space (so it lags the entity's own
+ * and the last tail (a part's chain, a tail, is one too), simulated in world space (so it lags the entity's own
  * motion) with gravity, damping and a pull back to its styled shape (the
  * rigid pose riding the head), against the hair capsules moved by their
  * bones; the bones are then turned onto the simulated points.
@@ -45,20 +45,22 @@
 #include <math.h>
 
 #define SEC_MAX_STRANDS 32
+/* bones of one strand: a hair guide's, or a part's chain (a tail) */
+#define SEC_BONES (HAIR_BONES > CHAR_PART_CHAIN_BONES ? HAIR_BONES : CHAR_PART_CHAIN_BONES)
 #define SEC_MAX_COLLIDERS 16
 #define SEC_MAX_BAKE_COLLIDERS 32
 
 typedef struct SecStrand {
     uint32_t first, count; /* bones */
     float radius, stiffness;
-    float len[HAIR_BONES];
+    float len[SEC_BONES];
     /* the styled shape: bone heads and the last tip (q[count]), and the
      * bones' tails, bake space; the bake's and blended with live shapes */
-    KlyVec3 q0[HAIR_BONES + 1], t0[HAIR_BONES], q[HAIR_BONES + 1], t[HAIR_BONES];
+    KlyVec3 q0[SEC_BONES + 1], t0[SEC_BONES], q[SEC_BONES + 1], t[SEC_BONES];
     /* the styled shape the strand is pulled to: q pushed out of the
      * blended hair colliders (q itself at the bake's weights) */
-    KlyVec3 qp[HAIR_BONES + 1];
-    KlyVec3 p[HAIR_BONES + 1], prev[HAIR_BONES + 1];
+    KlyVec3 qp[SEC_BONES + 1];
+    KlyVec3 p[SEC_BONES + 1], prev[SEC_BONES + 1];
 } SecStrand;
 
 /* A live shape morph that moves the strand rig or the colliders. */
@@ -180,7 +182,7 @@ static void blend(KlyCharSecondary *s) {
         SecStrand *st = &s->strands[i];
         memcpy(st->qp, st->q, sizeof st->qp);
         if (!any || !ncc) continue;
-        KlyVec3 prev[HAIR_BONES + 1];
+        KlyVec3 prev[SEC_BONES + 1];
         KlyChainParams prm = { .radius = st->radius, .iterations = 6 };
         kly_chain_reset(st->qp, prev, st->len, st->count + 1, st->q, &prm, cc, ncc);
     }
@@ -203,7 +205,7 @@ KlyCharSecondary *kly_char_secondary_create(const KlyCharBake *b, KlyCharRest re
     uint32_t npts = 0;
     for (uint32_t i = 0; i < b->strand_count && s->strand_count < SEC_MAX_STRANDS; ++i) {
         const KlyCharStrand *st = &b->strands[i];
-        if (st->joint_count < 1 || st->joint_count > HAIR_BONES || st->first_joint + st->joint_count > b->joint_count) continue;
+        if (st->joint_count < 1 || st->joint_count > SEC_BONES || st->first_joint + st->joint_count > b->joint_count) continue;
         SecStrand *ss = &s->strands[s->strand_count++];
         ss->first = st->first_joint, ss->count = st->joint_count, ss->radius = st->radius, ss->stiffness = st->stiffness;
         for (uint32_t k = 0; k < st->joint_count; ++k) {
@@ -398,7 +400,7 @@ bool kly_char_secondary_load(KlyCharSecondary *s, KlyBinReader *r) {
     for (uint64_t i = 0; i < n; ++i) {
         tmp[i].first = (uint32_t)kly_bin_read_varu(r);
         tmp[i].count = (uint32_t)kly_bin_read_varu(r);
-        if (r->failed || tmp[i].count < 1 || tmp[i].count > HAIR_BONES) return false;
+        if (r->failed || tmp[i].count < 1 || tmp[i].count > SEC_BONES) return false;
         for (uint32_t k = 0; k <= tmp[i].count; ++k) {
             float v[6];
             for (int c = 0; c < 6; ++c) v[c] = kly_bin_read_f32(r);
@@ -918,9 +920,9 @@ static uint32_t secondary_step(KlyCharSecondary *s, KlyCharContacts *contacts, K
         /* the styled shape riding the head: each bone's skinning matrix on
          * its rest head (the last bone's on the tip), the rest blended with
          * the live shapes like the mesh */
-        KlyMat4 skin[HAIR_BONES], orig[HAIR_BONES];
-        KlyVec3 tgt[HAIR_BONES + 1];
-        float len[HAIR_BONES];
+        KlyMat4 skin[SEC_BONES], orig[SEC_BONES];
+        KlyVec3 tgt[SEC_BONES + 1];
+        float len[SEC_BONES];
         for (uint32_t k = 0; k < st->count; ++k) {
             uint32_t j = st->first + k;
             orig[k] = models[j];

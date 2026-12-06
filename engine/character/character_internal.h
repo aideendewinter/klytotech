@@ -453,6 +453,7 @@ enum { EXPR_JAW_FORWARD = 14, EXPR_JAW_LEFT = 15, EXPR_JAW_RIGHT = 16, EXPR_JAW_
 
 /* The most wear items one bake draws (the first by layer, then as listed). */
 #define CHAR_WEAR_MAX 16
+#define CHAR_PART_MAX 8 /* parts one bake draws */
 
 /* Material slots; the bake emits the used ones in this order. */
 enum {
@@ -461,7 +462,8 @@ enum {
     MAT_GARMENT = MAT_PROSTHETIC + KLY_CHAR_LIMB_COUNT, /* + garment kind */
     MAT_LASHES = MAT_GARMENT + KLY_CHAR_GARMENT_COUNT,  /* the system eyelashes (an alpha card) */
     MAT_WEAR,                                           /* + the wear item's place in the bake's order */
-    MAT_COUNT = MAT_WEAR + CHAR_WEAR_MAX
+    MAT_PART = MAT_WEAR + CHAR_WEAR_MAX,                /* + the part's place: parts with a material of their own */
+    MAT_COUNT = MAT_PART + CHAR_PART_MAX
 };
 
 typedef struct CharSkinW {
@@ -560,7 +562,6 @@ bool char_wear_read_head(const void *data, size_t size, KlyCharWearDesc *w, size
  * itself, which the bake draws in its place, so the seam is the body's
  * own edges) or bound to a body triangle (BIND_TRIANGLE: u, v and an
  * offset in the triangle's frame, template metres). */
-#define CHAR_PART_MAX 8           /* parts one bake draws */
 #define CHAR_PART_BONES_MAX 16    /* bones of one part */
 #define CHAR_PART_JOVR_MAX 16     /* joint overrides of one part */
 #define CHAR_PART_CHAIN_BONES 8   /* bones of one verlet chain */
@@ -653,6 +654,10 @@ typedef struct CharPart {
     U32Vec tri_lod[2];
     /* BIND_MHCLO bindings' offset scale (zero: unscaled) */
     CharBindScale mscale;
+    /* Seam aliases (empty: none): per vertex the body render vertex the
+     * bake draws in its place (UINT32_MAX: its own), so a part's seam is
+     * the body's own edge. */
+    KlyVec(uint32_t) alias;
 } CharPart;
 
 typedef KlyVec(CharPart) CharPartVec;
