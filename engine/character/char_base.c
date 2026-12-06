@@ -29,6 +29,10 @@ static void base_clear(CharBase *b) {
     kly_free(b->corner_r);
     kly_free(b->f_chart);
     for (int i = 0; i < CUT_COUNT; ++i) kly_vec_free(&b->loops[i]);
+    for (int i = 0; i < RING_COUNT; ++i) {
+        kly_vec_free(&b->rings[i].loop);
+        kly_vec_free(&b->rings[i].far);
+    }
     kly_free(b->targets);
     kly_vec_free(&b->t_idx);
     kly_vec_free(&b->t_d);

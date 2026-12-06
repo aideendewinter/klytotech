@@ -15,7 +15,7 @@
 #include <string.h>
 
 /* Bump on any change to the importer's output. */
-#define MH_IMPORTER_VERSION 1u
+#define MH_IMPORTER_VERSION 2u
 /* The arms' rest: 45 degrees below horizontal (radians). */
 #define ARM_REST_ANGLE 0.785398163f
 
@@ -839,6 +839,8 @@ static bool run(Ctx *c, const MhBuildDesc *d, MhBuild *out) {
         b->mirror = kly_alloc(sizeof(uint32_t) * c->nv);
         for (uint32_t i = 0; i < c->nv; ++i) b->mirror[i] = (uint32_t)c->map[c->omirror[c->new_to_orig[i]]];
         ok = build_skeleton(c) && build_mesh(c, G);
+        ok = ok && mh_rings_build(b, c->map, c->no, &c->hash, c->err, c->errn);
+        ok = ok && mh_face_tags(b, c->map, c->no, &c->hash, c->err, c->errn);
     }
     if (ok) {
         uint32_t *mir = kly_alloc(sizeof(uint32_t) * c->nvh);

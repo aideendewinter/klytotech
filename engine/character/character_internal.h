@@ -285,6 +285,30 @@ typedef enum CutLoop {
     CUT_COUNT
 } CutLoop;
 
+/* Rings (KCB2's RING chunk): closed edge loops of body vertices round a
+ * limb, the neck, the waist, the scalp, an ear or the sacrum, each with
+ * the faces of its far side (the smaller side it splits the body into).
+ * The loop runs so that the far side's faces hold its edges in their own
+ * counter-clockwise order; a right ring is its left one's mirror (vertex
+ * by vertex, in reverse), a mid-plane ring its own. The first CUT_COUNT
+ * are the limb cuts, in CutLoop order; the rest are the part seams. */
+enum {
+    RING_NECK = CUT_COUNT, RING_SHOULDER_L, RING_SHOULDER_R, RING_WRIST_L, RING_WRIST_R, RING_WAIST, RING_HIP_L,
+    RING_HIP_R, RING_KNEE_L, RING_KNEE_R, RING_ANKLE_L, RING_ANKLE_R, RING_HEAD_TOP, RING_EAR_L, RING_EAR_R,
+    RING_SACRUM, RING_COUNT
+};
+#define CHAR_RING_NAME_MAX 24
+/* "cut_arm_l_root" .. "sacrum", indexed by ring. */
+extern const char *const char_ring_names[RING_COUNT];
+/* The ring's index by name (-1 if none). */
+int char_ring_find(const char *name);
+/* The mirrored ring (itself on the mid-plane). */
+int char_ring_mirror(int r);
+typedef struct CharRing {
+    U32Vec loop; /* body vertices, in order */
+    U32Vec far;  /* faces, ascending */
+} CharRing;
+
 typedef struct CageOut {
     PolyMesh mesh;
     U32Vec loops[CUT_COUNT];
@@ -416,6 +440,9 @@ typedef struct CharBase {
     uint64_t source_hash;
     uint32_t chart_count;
     ChartRect *chart_rect;
+    /* the RING chunk (empty loops if the file has none); loading it also
+     * sets loops and cut_band from the cut rings */
+    CharRing rings[RING_COUNT];
 } CharBase;
 
 /* ---- KCB2 base files (char_base2.c; docs/character-formats.md) ---------- */
