@@ -198,6 +198,7 @@ struct KlyCharBaker {
     bool mn_all;
     /* output storage */
     KlyVec(KlyVec3) o_pos, o_nrm;
+    KlyVec(KlyVec3) o_cor;     /* centres of rotation (char_centers.c) */
     KlyVec(KlyVec4) o_tan;
     KlyVec(KlyVec2) o_uv;
     KlyVec(KlyVec4) o_vcol;  /* vertex colours (the hair shader's data) */
@@ -676,6 +677,7 @@ void kly_char_baker_destroy(KlyCharBaker *bk) {
     kly_vec_free(&bk->morph_target);
     kly_vec_free(&bk->o_pos);
     kly_vec_free(&bk->o_nrm);
+    kly_vec_free(&bk->o_cor);
     kly_vec_free(&bk->o_tan);
     kly_vec_free(&bk->o_uv);
     kly_vec_free(&bk->o_vcol);
@@ -901,7 +903,8 @@ static void cap_part(const CharBase *b, const KlyVec3 *pw, const KlyVec3 *dw, co
     if (far_v->len && kly_v3_dot(ax, kly_v3_sub(kly_v3_scale(far, 1.0f / (float)far_v->len), c)) < 0) ax = kly_v3_neg(ax);
     p->material = MAT_SKIN;
     p->kind = PART_RIGID;
-    const ChartRect *cr = &char_chart_rects[CH_CAPS];
+    ChartRect caps = char_caps_rect(b);
+    const ChartRect *cr = &caps;
     KlyVec2 uvc = kly_v2(0.5f * (cr->u0 + cr->u1), 0.5f * (cr->v0 + cr->v1));
     uint32_t base_i = p->p.len;
     static const float ring_s[3] = { 1.0f, 0.78f, 0.42f }, ring_h[3] = { 0.0f, 0.32f, 0.55f };
@@ -1135,6 +1138,7 @@ typedef struct MorphScratch {
     KlyVec3 *fcross;   /* per face: displaced normal (area weighted) */
     /* welded vertex -> output vertices of bound parts that read it */
     uint32_t *bind_start, *bind_list;
+    const CharTarget *st; /* the target support_begin set (its helpers in dw / in_s, not in sup) */
     uint64_t bind_key; /* the bind index's hash (MorphCache.plan_key) */
     KlyVec(uint32_t) touched;   /* output vertices of bound parts visited for a target */
     uint8_t *bmark;
@@ -2461,14 +2465,29 @@ static void support_begin(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *
         ms->in_s[v] = 1;
         kly_vec_push(&ms->sup, v);
     }
+    /* the helpers' deltas too, for parts bound to them (not in sup: the
+     * body's support) */
+    ms->st = t;
+    for (uint32_t i = t->nb; i < t->count; ++i) {
+        uint32_t v = b->t_idx.data[t->first + i];
+        ms->dw[v] = kly_v3_scale(b->t_d.data[t->first + i], S);
+        ms->in_s[v] = 1;
+    }
 }
 
 /* The welded scratch cleared for the next target. */
-static void support_end(MorphScratch *ms) {
+static void support_end(KlyCharBaker *bk, MorphScratch *ms) {
     for (uint32_t i = 0; i < ms->sup.len; ++i) {
         ms->in_s[ms->sup.data[i]] = 0;
         ms->dw[ms->sup.data[i]] = kly_v3(0, 0, 0);
     }
+    if (ms->st)
+        for (uint32_t i = ms->st->nb; i < ms->st->count; ++i) {
+            uint32_t v = bk->b->t_idx.data[ms->st->first + i];
+            ms->in_s[v] = 0;
+            ms->dw[v] = kly_v3(0, 0, 0);
+        }
+    ms->st = NULL;
     for (uint32_t i = 0; i < ms->ring.len; ++i) ms->in_r[ms->ring.data[i]] = 0;
     for (uint32_t i = 0; i < ms->faces.len; ++i) ms->fmark[ms->faces.data[i]] = 0;
 }
@@ -2662,7 +2681,7 @@ static void plan_morph(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t, 
     m.count = k;
     m.indices = (const uint32_t *)(uintptr_t)first; /* fixed up once the arrays stop growing */
     kly_vec_push(ms->om, m);
-    support_end(ms);
+    support_end(bk, ms);
 }
 
 /* A live shape's parts placed from the body (rigid_gen_*): placed again
@@ -2891,7 +2910,7 @@ static void build_morph(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t,
         face_keep(bk, ms, part_first);
     }
     morph_finish(bk, ms, t, expr, part_first, out_nv, kind, weight);
-    support_end(ms);
+    support_end(bk, ms);
 }
 
 /* A morph's crease corrections (a live shape's), the jaw's parts and its
@@ -3402,9 +3421,9 @@ static void build_morphs(KlyCharBaker *bk, MorphScratch *ms, const MorphTask *ta
         if (!c) continue;
         MorphChunk *mc = &bk->mchunk[c - 1];
         if (!mc->dw) {
-            mc->dw = kly_calloc(b->nv ? b->nv : 1, sizeof(KlyVec3));
+            mc->dw = kly_calloc(b->nv + b->nh + 1, sizeof(KlyVec3)); /* (helpers too) */
             mc->dn = kly_calloc(b->nv ? b->nv : 1, sizeof(KlyVec3));
-            mc->in_s = kly_calloc(b->nv ? b->nv : 1, 1);
+            mc->in_s = kly_calloc(b->nv + b->nh + 1, 1);
             mc->in_r = kly_calloc(b->nv ? b->nv : 1, 1);
             mc->fmark = kly_calloc(b->nf ? b->nf : 1, 1);
             mc->fcross = kly_alloc(sizeof(KlyVec3) * (b->nf ? b->nf : 1));
@@ -3492,9 +3511,9 @@ static uint64_t hash_rig_deltas(uint64_t h, const KlyCharMorph *m, uint32_t join
 static void ms_begin(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *part_first, uint32_t out_nv) {
     const CharBase *b = bk->b;
     if (!bk->s_dw) {
-        bk->s_dw = kly_calloc(b->nv ? b->nv : 1, sizeof(KlyVec3));
+        bk->s_dw = kly_calloc(b->nv + b->nh + 1, sizeof(KlyVec3)); /* (helpers too) */
         bk->s_dn = kly_calloc(b->nv ? b->nv : 1, sizeof(KlyVec3));
-        bk->s_in_s = kly_calloc(b->nv ? b->nv : 1, 1);
+        bk->s_in_s = kly_calloc(b->nv + b->nh + 1, 1);
         bk->s_in_r = kly_calloc(b->nv ? b->nv : 1, 1);
         bk->s_fmark = kly_calloc(b->nf ? b->nf : 1, 1);
         bk->s_fcross = kly_alloc(sizeof(KlyVec3) * (b->nf ? b->nf : 1));
@@ -3519,9 +3538,9 @@ static void ms_begin(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *part_fi
     for (uint32_t v = 0; v < out_nv; ++v) ms->part_of[v] = UINT32_MAX;
     for (uint32_t pi = 0; pi < bk->parts.len; ++pi)
         for (uint32_t i = 0; i < bk->parts.data[pi].p.len; ++i) ms->part_of[part_first[pi] + i] = pi;
-    build_bind_index(bk, ms, part_first, b->nv);
-    ms->bind_key = kly_hash_combine(array_hash(ms->bind_start, sizeof(uint32_t) * (b->nv + 1)),
-                                    array_hash(ms->bind_list, sizeof(uint32_t) * ms->bind_start[b->nv]));
+    build_bind_index(bk, ms, part_first, b->nv + b->nh); /* (parts may bind to helpers) */
+    ms->bind_key = kly_hash_combine(array_hash(ms->bind_start, sizeof(uint32_t) * (b->nv + b->nh + 1)),
+                                    array_hash(ms->bind_list, sizeof(uint32_t) * ms->bind_start[b->nv + b->nh]));
 }
 
 static void ms_end(MorphScratch *ms) {
@@ -4245,9 +4264,9 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     kly_vec_clear(&bk->o_mnrm);
     MorphScratch ms = { 0 };
     if (!bk->s_dw) {
-        bk->s_dw = kly_calloc(b->nv ? b->nv : 1, sizeof(KlyVec3));
+        bk->s_dw = kly_calloc(b->nv + b->nh + 1, sizeof(KlyVec3)); /* (helpers too) */
         bk->s_dn = kly_calloc(b->nv ? b->nv : 1, sizeof(KlyVec3));
-        bk->s_in_s = kly_calloc(b->nv ? b->nv : 1, 1);
+        bk->s_in_s = kly_calloc(b->nv + b->nh + 1, 1);
         bk->s_in_r = kly_calloc(b->nv ? b->nv : 1, 1);
         bk->s_fmark = kly_calloc(b->nf ? b->nf : 1, 1);
         bk->s_fcross = kly_alloc(sizeof(KlyVec3) * (b->nf ? b->nf : 1));
@@ -4455,6 +4474,8 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     o->chest_form = chest;
     o->bounds = kly_aabb_empty();
     for (uint32_t v = 0; v < out_nv; ++v) kly_aabb_expand(&o->bounds, bk->o_pos.data[v]);
+    kly_vec_resize(&bk->o_cor, out_nv);
+    o->centers = char_bake_centers(b, bk->ju, bk->scale, bk->o_pos.data, out_nv, bk->o_cor.data) ? bk->o_cor.data : NULL;
 
     /* 11. what changed */
     /* the big arrays' hashes are independent of each other (combined below in

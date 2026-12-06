@@ -331,7 +331,23 @@ typedef struct CharBase {
     uint32_t ntt;               /* targets it holds */
     uint32_t *vt_start, *vt_t;
     KlyVec3 *vt_d;
+    /* KCB2 COR chunk: the rest centre of rotation of each body and helper
+     * vertex (nv + nh; a vertex on one joint has its own position); NULL
+     * without it. Presentation only (skinning). */
+    KlyVec3 *c0;
 } CharBase;
+
+/* Centres of rotation of a bake's vertices (char_centers.c): body render
+ * vertex r (r < b->nr) gets S * (c0 + sum_k w_k (ju_j - j0_j)) over its
+ * welded vertex's base influences (exact for a limb that only moved
+ * rigidly: c0 moves with its joints), every later vertex (parts, hair,
+ * clothes) its own position. ju: the bake's summed joints, unscaled; S:
+ * its scale; pos: the out_nv bake positions. False (out untouched) when
+ * the base has no centres. */
+bool char_bake_centers(const CharBase *b, const KlyVec3 *ju, float S, const KlyVec3 *pos, uint32_t out_nv, KlyVec3 *out);
+/* The caps' UV rectangle (the strip limb caps and similar parts sample
+ * skin from): the base's chart, else a fixed strip. */
+ChartRect char_caps_rect(const CharBase *b);
 
 /* ---- the stand-ins' table (char_proxy.c) ---------------------------------
  * Per gender corner (0 female, 1 male) of the young adult of average

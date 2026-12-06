@@ -694,8 +694,10 @@ static KlySkinInstance *make_instance(KlyRuntime *rt, RtAnim *a, KlySkinGpu *g, 
     KlySceneTextureRefs mrefs = { 0 };
     mesh_kmats(rt, a, (*smi).mesh, (*smi).material, kmats, mc);
     resolve_kmats(rt, kmats, mats, mc, params, &mrefs);
-    KlySkinInstance *inst = kly_skin_instance_create(g, mesh, mats, mc,
-        (*smi).dual_quaternion ? KLY_SKINNING_DUAL_QUATERNION : KLY_SKINNING_LINEAR);
+    /* a mesh with centres of rotation (characters) skins with them */
+    KlySkinningMode mode = kly_anim_mesh_centers(mesh) ? KLY_SKINNING_CENTER_OF_ROTATION
+                           : (*smi).dual_quaternion ? KLY_SKINNING_DUAL_QUATERNION : KLY_SKINNING_LINEAR;
+    KlySkinInstance *inst = kly_skin_instance_create(g, mesh, mats, mc, mode);
     KlyRenderZone *iz = inst ? kly_skin_instance_zone(inst) : NULL;
     for (uint32_t k = 0; k < mc; ++k) {
         if (iz) kly_renderer_zone_adopt_material_params(iz, k, params[k]);
