@@ -70,7 +70,8 @@ void kly_chain_step(KlyVec3 *p, KlyVec3 *prev, const float *length, uint32_t cou
         KlyVec3 v = kly_v3_scale(kly_v3_sub(p[i], prev[i]), 1.0f - damping);
         prev[i] = p[i];
         KlyVec3 x = kly_v3_add(kly_v3_add(p[i], v), gravity);
-        if (target && stiff > 0) x = kly_v3_add(x, kly_v3_scale(kly_v3_sub(target[i], x), stiff));
+        float k = stiff * (params && params->stiffness_along ? params->stiffness_along[i] : 1.0f);
+        if (target && k > 0) x = kly_v3_add(x, kly_v3_scale(kly_v3_sub(target[i], x), k));
         p[i] = x;
     }
     solve(p, length, count, params, colliders, collider_count);
