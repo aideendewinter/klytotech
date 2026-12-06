@@ -1,6 +1,6 @@
 /* Parts for klyto-charbase (docs/character-formats.md, "Parts"): a part's
  * source, assets/character/parts/<id>/part.kpart (KDL) and the glTF binary
- * it names, compiled against the base into a KCP1 file. Blender writes the
+ * it names, compiled against the base into a KCP2 file. Blender writes the
  * sources (tools/blender/parts) from the guide below; the build only reads
  * them.
  *
@@ -9,14 +9,17 @@
  * With _BODY (or the glb's points mesh "fit", POSITION and _BODY: body
  * vertices where the source had them, for an addon) the part is first
  * moved and uniformly scaled onto the base by the least-squares fit of
- * those vertices to theirs, so a base moved or
- * scaled as a whole needs no new source; a fit off by more than
- * PC_FIT_MAX anywhere is a changed ring, and fails. Every other vertex, and the ends
- * of the bones and joint overrides, binds to the nearest body triangle
- * (BIND_TRIANGLE: the offset along its normal, first edge and their cross,
- * as the bake evaluates it). The morph targets' deltas turn into the same
- * frames. Without UVs in the glb, a bound vertex takes the body's UV at
- * its nearest point, so the skin texture runs on across the seam.
+ * those vertices to theirs, so a base moved or scaled as a whole needs no
+ * new source; a fit off by more than PC_FIT_MAX anywhere is a changed
+ * ring, and fails. Every other vertex, and the ends of the bones and
+ * joint overrides, binds to the nearest anchor or body triangle
+ * (BIND_TRIANGLE: the offset along its normal, first edge and their
+ * cross, as the bake evaluates it); with blend, a vertex farther over the
+ * part from its seam binds toward the blend triangle as well, the two
+ * mixed (a KCP2 blended binding), and wholly to it beyond. The morph
+ * targets' deltas turn into the same frames. Without UVs in the glb, a
+ * bound vertex takes the body's UV at its nearest point, so the skin
+ * texture runs on across the seam.
  *
  * Deterministic: numbers come from the glb's binary chunk and the KDL's
  * few literals, the search keeps the first nearest triangle in face order,
@@ -283,6 +286,14 @@ static CharBind bind_nearest(const BindTo *to, KlyVec3 p, KlyVec2 *uv) {
     return bd;
 }
 
+/* p bound to the triangle of body vertices t at its closest point. */
+static CharBind bind_on(const CharBase *b, const uint32_t t[3], KlyVec3 p) {
+    CharBind bd = { .kind = BIND_TRIANGLE, .a = t[0], .b = t[1], .c = t[2] };
+    KlyVec3 c = tri_closest(p, b->v0[t[0]], b->v0[t[1]], b->v0[t[2]], &bd.u, &bd.v);
+    bd.off = to_frame(b->v0, &bd, kly_v3_sub(p, c));
+    return bd;
+}
+
 /* The UV of body vertex v in the first face round it the part keeps. */
 static KlyVec2 alias_uv(const CharBase *b, const uint8_t *removed, uint32_t v) {
     KlyVec2 uv = { 0, 0 };
@@ -343,7 +354,44 @@ typedef struct Src {
     bool bind_kept; /* bind only to the faces the part keeps */
     bool follow;    /* vertices on the removed faces' vertices follow them */
     uint32_t anchor[3 * PC_ANCHORS], nanchor;
+    bool blend;     /* a blend triangle: */
+    uint32_t blend_tri[3];
+    float blend_from, blend_to; /* distances over the part from its seam: the triangle's weight 0 to 1 */
 } Src;
+
+/* Each part vertex's distance from the seam (body_of set) along the
+ * triangles' edges (Dijkstra, the first lowest vertex on a tie;
+ * unreached: 1e30). */
+static float *seam_distance(const CharPartFile *f, const uint32_t *body_of, const float *pos) {
+    uint32_t nv = f->nv;
+    float *d = kly_alloc(sizeof(float) * nv);
+    uint8_t *done = kly_calloc(nv, 1);
+    uint32_t *start = kly_calloc(nv + 1, sizeof(uint32_t)), *adj = kly_alloc(sizeof(uint32_t) * 6 * f->ntri);
+    for (uint32_t i = 0; i < 3 * f->ntri; ++i) start[f->tri[i] + 1] += 2;
+    for (uint32_t v = 0; v < nv; ++v) start[v + 1] += start[v];
+    uint32_t *fill = kly_calloc(nv, sizeof(uint32_t));
+    for (uint32_t t = 0; t < f->ntri; ++t)
+        for (int k = 0; k < 3; ++k) {
+            uint32_t a = f->tri[3 * t + k], b = f->tri[3 * t + (k + 1) % 3];
+            adj[start[a] + fill[a]++] = b;
+            adj[start[b] + fill[b]++] = a;
+        }
+    for (uint32_t v = 0; v < nv; ++v) d[v] = body_of[v] != UINT32_MAX ? 0.0f : 1e30f;
+    for (;;) {
+        uint32_t u = UINT32_MAX;
+        for (uint32_t v = 0; v < nv; ++v)
+            if (!done[v] && d[v] < 1e30f && (u == UINT32_MAX || d[v] < d[u])) u = v;
+        if (u == UINT32_MAX) break;
+        done[u] = 1;
+        for (uint32_t k = start[u]; k < start[u + 1]; ++k) {
+            uint32_t w = adj[k];
+            float l = d[u] + kly_v3_dist(kly_v3(pos[3 * u], pos[3 * u + 1], pos[3 * u + 2]), kly_v3(pos[3 * w], pos[3 * w + 1], pos[3 * w + 2]));
+            if (l < d[w]) d[w] = l;
+        }
+    }
+    kly_free(done), kly_free(start), kly_free(adj), kly_free(fill);
+    return d;
+}
 
 static bool read_kpart(const char *path, const char *dir_id, uint32_t nv, Src *s, PcErr *e) {
     KlyKdlDoc doc;
@@ -408,6 +456,18 @@ static bool read_kpart(const char *path, const char *dir_id, uint32_t nv, Src *s
                 else s->anchor[3 * s->nanchor + k] = (uint32_t)v;
             }
             if (!why) s->nanchor++;
+        } else if (!strcmp(n->name, "blend")) {
+            if (n->arg_count != 3 || s->blend || !kly_kdl_get_prop(n, "from") || !kly_kdl_get_prop(n, "to"))
+                why = "blend: three body vertices, from and to";
+            for (uint32_t k = 0; k < 3 && !why; ++k) {
+                int64_t v = kly_kdl_as_int(kly_kdl_get_arg(n, k), -1);
+                if (v < 0 || v >= (int64_t)nv) why = "blend: three body vertices, from and to";
+                else s->blend_tri[k] = (uint32_t)v;
+            }
+            s->blend_from = (float)kly_kdl_as_float(kly_kdl_get_prop(n, "from"), 0);
+            s->blend_to = (float)kly_kdl_as_float(kly_kdl_get_prop(n, "to"), 0);
+            if (!why && !(s->blend_from >= 0 && s->blend_to > s->blend_from + 1e-4f)) why = "blend: 0 <= from < to";
+            if (!why) s->blend = true;
         } else if (!strcmp(n->name, "joints")) {
             for (uint32_t i = 0; i < n->arg_count && !why; ++i) {
                 const char *j = kdl_str_arg(n, i);
@@ -447,6 +507,8 @@ static bool read_kpart(const char *path, const char *dir_id, uint32_t nv, Src *s
     }
     kly_kdl_free(&doc);
     if (ok && (!have_part || !s->mesh[0])) ok = fail(e, "%s: %s", path, "a part node and a mesh node are needed");
+    if (ok && s->blend && (s->nanchor || d->kind != KLY_CHAR_PART_REPLACE))
+        ok = fail(e, "%s: %s", path, "blend is for a replace part without anchors (near the seam it binds to the body's faces)");
     if (ok && d->kind == KLY_CHAR_PART_REPLACE && !d->ring_count) ok = fail(e, "%s: %s", path, "a replace part names its rings");
     return ok;
 }
@@ -600,6 +662,7 @@ static bool compile_part(const CharBase *b, const Body *body, const char *dir, c
         }
     /* _BODY: the part fitted onto the base (moved and uniformly scaled)
      * by its vertices that name a body vertex, and the "fit" points */
+    double fit_scale = 1.0; /* (the fit's scale: blend's distances are the source's) */
     if (ok && (bix || nfit)) {
         uint32_t m = 0;
         for (uint32_t v = 0; bix && v < nv; ++v) m += bix[v] >= 1;
@@ -625,6 +688,7 @@ static bool compile_part(const CharBase *b, const Body *body, const char *dir, c
             for (int k = 0; k < 3; ++k) sqp += dq[k] * dp[k], sqq += dq[k] * dq[k];
         }
         double sc = ok && sqq > 0 ? sqp / sqq : 0;
+        fit_scale = sc;
         if (ok && !(sc > 0.5 && sc < 2.0)) ok = fail(e, "%s: %s", dir_id, "_BODY: the part doesn't fit the base (regenerate it with tools/blender/parts)");
         float worst = 0;
         for (uint32_t i = 0; ok && i < m; ++i) {
@@ -649,11 +713,21 @@ static bool compile_part(const CharBase *b, const Body *body, const char *dir, c
         kly_free(fq);
         kly_free(fb);
     }
-    BindTo to = { body, s.bind_kept ? removed : NULL, s.anchor, s.nanchor };
+    /* (with blend, near the seam a vertex binds to the nearest of the faces
+     * the part removes, the region it rises from, or with bind "kept" of
+     * those it keeps, the body round it) */
+    uint8_t *kept = kly_alloc(b->nf);
+    for (uint32_t k = 0; k < b->nf; ++k) kept[k] = !removed[k];
+    BindTo to = { body, s.bind_kept ? removed : s.blend ? kept : NULL, s.anchor, s.nanchor };
     for (uint32_t k = 0; ok && k < s.nanchor; ++k) {
         const uint32_t *t = &s.anchor[3 * k];
         KlyVec3 cr = kly_v3_cross(kly_v3_sub(b->v0[t[1]], b->v0[t[0]]), kly_v3_sub(b->v0[t[2]], b->v0[t[0]]));
         if (!(kly_v3_len(cr) > 1e-6f)) ok = fail(e, "%s: %s", dir_id, "an anchor triangle is degenerate");
+    }
+    if (ok && s.blend) {
+        const uint32_t *t = s.blend_tri;
+        KlyVec3 cr = kly_v3_cross(kly_v3_sub(b->v0[t[1]], b->v0[t[0]]), kly_v3_sub(b->v0[t[2]], b->v0[t[0]]));
+        if (!(kly_v3_len(cr) > 1e-6f)) ok = fail(e, "%s: %s", dir_id, "the blend triangle is degenerate");
     }
     if (ok) {
         f->nv = nv;
@@ -729,6 +803,29 @@ static bool compile_part(const CharBase *b, const Body *body, const char *dir, c
         for (uint32_t i = 0; i < nidx; ++i) f->tri[i] = (uint32_t)idx[i];
         ok = check_closed(b, f, removed, body_of, e);
     }
+    /* blend: by the distance over the part from its seam, from the body's
+     * nearest face toward the blend triangle (smoothstep from from to to),
+     * wholly on it beyond */
+    if (ok && s.blend) {
+        float *dist = seam_distance(f, body_of, pos);
+        uint32_t blended = 0;
+        for (uint32_t v = 0; v < nv; ++v) {
+            if (body_of[v] != UINT32_MAX || follow_of[v] != UINT32_MAX || dist[v] / fit_scale <= s.blend_from) continue;
+            float t = (float)(dist[v] / fit_scale - s.blend_from) / (s.blend_to - s.blend_from);
+            KlyVec3 q = kly_v3(pos[3 * v], pos[3 * v + 1], pos[3 * v + 2]);
+            if (t >= 1.0f) {
+                f->bind[v] = bind_on(b, s.blend_tri, q);
+                continue;
+            }
+            if (!f->blend) f->bind2 = kly_calloc(nv, sizeof(CharBind)), f->blend = kly_calloc(nv, sizeof(float));
+            f->bind2[v] = bind_on(b, s.blend_tri, q);
+            f->blend[v] = t * t * (3.0f - 2.0f * t);
+            if (!(f->blend[v] > 0 && f->blend[v] < 1)) f->blend[v] = 0;
+            else blended++;
+        }
+        kly_free(dist);
+        if (!blended) ok = fail(e, "%s: %s", dir_id, "blend is set but no vertex is between its from and to");
+    }
     /* the skin: the joints list names JOINTS_0's indices */
     if (ok && jn) {
         int32_t jmap[KLY_ARRAY_COUNT(s.joints)];
@@ -769,15 +866,14 @@ static bool compile_part(const CharBase *b, const Body *body, const char *dir, c
                 f->skin[v].j[k] = b->sj[follow_of[v]][k], f->skin[v].w[k] = b->sw[follow_of[v]][k];
         }
     }
-    /* bones and joint overrides: their ends bound */
-    for (uint32_t i = 0; ok && i < f->nbone; ++i) {
-        f->bone[i].head = bind_nearest(&to, kly_v3(pts[6 * i], pts[6 * i + 1], pts[6 * i + 2]), NULL);
-        f->bone[i].tail = bind_nearest(&to, kly_v3(pts[6 * i + 3], pts[6 * i + 4], pts[6 * i + 5]), NULL);
-    }
-    for (uint32_t i = 0; ok && i < f->njovr; ++i) {
-        const float *q = &pts[6 * (f->nbone + i)];
-        f->jovr[i].head = bind_nearest(&to, kly_v3(q[0], q[1], q[2]), NULL);
-        f->jovr[i].tail = bind_nearest(&to, kly_v3(q[3], q[4], q[5]), NULL);
+    /* bones and joint overrides: their ends bound (with blend, to the
+     * blend triangle) */
+    for (uint32_t i = 0; ok && i < 2 * (f->nbone + f->njovr); ++i) {
+        KlyVec3 q = kly_v3(pts[3 * i], pts[3 * i + 1], pts[3 * i + 2]);
+        CharBind bd = s.blend ? bind_on(b, s.blend_tri, q) : bind_nearest(&to, q, NULL);
+        CharBind *dst = i < 2 * f->nbone ? (i & 1 ? &f->bone[i / 2].tail : &f->bone[i / 2].head)
+                                         : (i & 1 ? &f->jovr[i / 2 - f->nbone].tail : &f->jovr[i / 2 - f->nbone].head);
+        *dst = bd;
     }
     /* targets, in the parameters' order: the moved vertices' deltas in
      * their frames */
@@ -793,8 +889,8 @@ static bool compile_part(const CharBase *b, const Body *body, const char *dir, c
                 for (uint32_t v = 0; v < nv; ++v) {
                     KlyVec3 d = kly_v3(tg[t][3 * v], tg[t][3 * v + 1], tg[t][3 * v + 2]);
                     if (d.x == 0 && d.y == 0 && d.z == 0) continue;
-                    if (f->bind[v].kind != BIND_TRIANGLE) {
-                        ok = fail(e, "%s: parameter %s moves a seam vertex", dir_id, s.pnames[pi]);
+                    if (f->bind[v].kind != BIND_TRIANGLE || (f->blend && f->blend[v] > 0)) {
+                        ok = fail(e, "%s: parameter %s moves a seam or blended vertex", dir_id, s.pnames[pi]);
                         break;
                     }
                     o->idx[o->n] = v;
@@ -813,12 +909,13 @@ static bool compile_part(const CharBase *b, const Body *body, const char *dir, c
     kly_free(pos), kly_free(bix), kly_free(fpos), kly_free(fbix), kly_free(uv), kly_free(jn), kly_free(wt), kly_free(idx), kly_free(pts);
     for (uint32_t t = 0; t < KLY_CHAR_PART_PARAMS; ++t) kly_free(tg[t]);
     kly_free(removed);
+    kly_free(kept);
     kly_free(body_of);
     kly_free(follow_of);
     if (have_glb) mh_json_free(&g.js);
     kly_free(gd);
     kly_sb_free(&p);
-    kly_free(f->bind), kly_free(f->uv), kly_free(f->tri), kly_free(f->skin), kly_free(f->bone), kly_free(f->jovr);
+    kly_free(f->bind), kly_free(f->bind2), kly_free(f->blend), kly_free(f->uv), kly_free(f->tri), kly_free(f->skin), kly_free(f->bone), kly_free(f->jovr);
     for (uint32_t t = 0; t < f->ntgt; ++t) kly_free(f->tgt[t].idx), kly_free(f->tgt[t].d);
     kly_free(f->tgt);
     return ok;

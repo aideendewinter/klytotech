@@ -333,7 +333,7 @@ extern const uint32_t mh_joint_def_count;
 /* ---- parts (part_compile.c) ---- */
 
 /* The part in dir (assets/character/parts/<id>: part.kpart and the glb it
- * names) compiled against base b: its KCP1 bytes appended to out. */
+ * names) compiled against base b: its KCP2 bytes appended to out. */
 bool part_compile(const CharBase *b, const char *dir, KlyStrBuf *out, char *err, size_t errn);
 /* Every part directory under src, in name order, compiled into
  * out_dir/<id>.kpb: how many, or -1 (err set). A missing src has none. */

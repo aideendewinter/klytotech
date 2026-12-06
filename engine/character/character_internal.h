@@ -556,12 +556,13 @@ void char_wear_skin(const CharBase *b, const CharBind *bd, CharSkinW *out);
  * core hash, META fields); *body: the offset just past the META chunk. */
 bool char_wear_read_head(const void *data, size_t size, KlyCharWearDesc *w, size_t *body, const char **why);
 
-/* Compiled parts (parts/<id>.kpb, "KCP1", char_partfile.c;
+/* Compiled parts (parts/<id>.kpb, "KCP2", char_partfile.c;
  * docs/character-formats.md): a part's whole file, for the bake. Each
  * vertex is a seam alias (BIND_VERTEX, offset zero: the body vertex
  * itself, which the bake draws in its place, so the seam is the body's
  * own edges) or bound to a body triangle (BIND_TRIANGLE: u, v and an
- * offset in the triangle's frame, template metres). */
+ * offset in the triangle's frame, template metres), or to two, blended
+ * (bind2 and its weight). */
 #define CHAR_PART_BONES_MAX 16    /* bones of one part */
 #define CHAR_PART_JOVR_MAX 16     /* joint overrides of one part */
 #define CHAR_PART_CHAIN_BONES 8   /* bones of one verlet chain */
@@ -590,6 +591,8 @@ typedef struct CharPartFile {
     KlyCharPartDesc desc;  /* desc.path NULL */
     uint32_t nv, ntri, nbone, njovr, ntgt;
     CharBind *bind;        /* nv */
+    CharBind *bind2;       /* nv, NULL: none; with blend, a second binding */
+    float *blend;          /* nv, NULL: none; bind2's weight (0: bind alone) */
     KlyVec2 *uv;           /* nv */
     uint32_t *tri;         /* 3 * ntri, counter-clockwise from outside */
     CharSkinW *skin;       /* nv (NULL: from the bindings); joints from J_COUNT: the part's bones */
@@ -597,7 +600,7 @@ typedef struct CharPartFile {
     CharPartJovr *jovr;
     CharPartTarget *tgt;
 } CharPartFile;
-/* A whole KCP1 file, validated against the base: body vertex indices
+/* A whole KCP2 file, validated against the base: body vertex indices
  * below nv, finite numbers, chunks in order, bones' parents earlier, a
  * chain's bones one after another, each the next one's parent. core_hash:
  * the core base it must be built for (0: any). NULL (*why set) if invalid. */
@@ -608,7 +611,7 @@ void char_part_free(CharPartFile *p);
 /* The file's bytes (header and META by kly_char_part_write_head, then
  * VERT, TRIS, SKIN when skin is set, BONE, JOVR, TGTS), appended to out. */
 void char_part_write(const CharPartFile *p, KlyStrBuf *out);
-/* The header and META of a whole KCP1 file (char_library.c); *body: the
+/* The header and META of a whole KCP2 file (char_library.c); *body: the
  * offset just past the META chunk. */
 bool char_part_read_head(const void *data, size_t size, KlyCharPartDesc *p, size_t *body, const char **why);
 
@@ -637,6 +640,10 @@ typedef struct CharPart {
     KlyVec(CharSkinW) skin;
     KlyVec(uint32_t) tri;
     KlyVec(CharBind) bind; /* PART_BOUND: one per vertex */
+    /* Blended bindings (empty: none): per vertex a second binding and its
+     * weight (0: bind alone); the vertex is at the mix of the two. */
+    KlyVec(CharBind) bind2;
+    KlyVec(float) blend;
     KlyVec(uint8_t) pushed; /* PART_BOUND: the push-out moved this vertex */
     /* Shells split at the atlas's UV seams: each vertex's first copy (its
      * own index when it is the first), whose normal they share. Empty:

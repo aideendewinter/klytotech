@@ -1402,6 +1402,20 @@ static uint32_t bind_reads(const CharBind *bd, const CharBindScale *sc, uint32_t
     return n;
 }
 
+/* What part vertex i's binding reads (a blended one: both bindings'; at
+ * most 9). */
+static uint32_t part_bind_reads(const CharPart *p, uint32_t i, uint32_t out[9]) {
+    uint32_t n = bind_reads(&p->bind.data[i], &p->mscale, out);
+    if (i >= p->blend.len || !(p->blend.data[i] > 0)) return n;
+    uint32_t vs[9], m = bind_reads(&p->bind2.data[i], &p->mscale, vs);
+    for (uint32_t k = 0; k < m && n < 9; ++k) {
+        bool seen = false;
+        for (uint32_t q = 0; q < n && !seen; ++q) seen = out[q] == vs[k];
+        if (!seen) out[n++] = vs[k];
+    }
+    return n;
+}
+
 /* Builds the welded -> bound part vertex index (each part vertex listed
  * under every welded vertex its binding reads). */
 static void build_bind_index(const KlyCharBaker *bk, MorphScratch *ms, const uint32_t *part_first, uint32_t nv) {
@@ -1412,8 +1426,7 @@ static void build_bind_index(const KlyCharBaker *bk, MorphScratch *ms, const uin
             const CharPart *p = &bk->parts.data[pi];
             if (p->kind != PART_BOUND && p->kind != PART_STRAND) continue;
             for (uint32_t i = 0; i < p->bind.len; ++i) {
-                const CharBind *bd = &p->bind.data[i];
-                uint32_t vs[9], n = bind_reads(bd, &p->mscale, vs);
+                uint32_t vs[9], n = part_bind_reads(p, i, vs);
                 for (uint32_t k = 0; k < n; ++k) {
                     if (!pass) ms->bind_start[vs[k] + 1]++;
                     else ms->bind_list[ms->bind_start[vs[k]] + fill[vs[k]]++] = part_first[pi] + i;
@@ -1569,6 +1582,14 @@ static KlyVec3 bound_delta(const KlyCharBaker *bk, const MorphScratch *ms, const
     }
 #undef DW_
     return kly_v3_add(d, kly_v3_scale(kly_v3_sub(off1, off0), S));
+}
+
+/* Part vertex i's bound_delta (a blended binding: the mix of its two). */
+static KlyVec3 part_bound_delta(const KlyCharBaker *bk, const MorphScratch *ms, const CharPart *p, uint32_t i, bool frame) {
+    KlyVec3 d = bound_delta(bk, ms, &p->bind.data[i], &p->mscale, frame);
+    if (i >= p->blend.len || !(p->blend.data[i] > 0)) return d;
+    KlyVec3 d2 = bound_delta(bk, ms, &p->bind2.data[i], &p->mscale, frame);
+    return kly_v3_lerp(d, d2, p->blend.data[i]);
 }
 
 /* Pose correctives of the legs pressed together (kly/char_anim.h: the
@@ -2278,7 +2299,7 @@ static void bend_emit(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *part_f
         ms->bmark[o] = 0;
         if (o - bk->strand_v0 < bk->strand_vn) continue;
         const CharPart *bp = &bk->parts.data[ms->part_of[o]];
-        KlyVec3 d = bound_delta(bk, ms, &bp->bind.data[o - part_first[ms->part_of[o]]], &bp->mscale, false);
+        KlyVec3 d = part_bound_delta(bk, ms, bp, o - part_first[ms->part_of[o]], false);
         if (d.x == 0 && d.y == 0 && d.z == 0) continue;
         if (!ms->rm[o]) kly_vec_push(&ms->marked, o);
         ms->rm[o] = 1;
@@ -3222,7 +3243,7 @@ static void plan_morph(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t, 
             if (small && !ms->in_s[v] && kly_v3_len2(dn) < 9e-6f) continue;
         } else {
             const CharPart *bp = &bk->parts.data[ms->part_of[o]];
-            d = bound_delta(bk, ms, &bp->bind.data[o - part_first[ms->part_of[o]]], &bp->mscale, bp->kind == PART_BOUND);
+            d = part_bound_delta(bk, ms, bp, o - part_first[ms->part_of[o]], bp->kind == PART_BOUND);
             if (d.x == 0 && d.y == 0 && d.z == 0) continue;
         }
         ms->oidx->data[first + k] = o;
@@ -3364,8 +3385,7 @@ static void face_keep(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *part_f
     for (uint32_t i = 0; i < ms->touched.len; ++i) {
         uint32_t o = ms->touched.data[i], pi = ms->part_of[o];
         mc->f_bo.data[i] = o, mc->f_bpos.data[i] = bk->o_pos.data[o];
-        const CharBind *bd = &bk->parts.data[pi].bind.data[o - part_first[pi]];
-        uint32_t vs[9], nr = bind_reads(bd, &bk->parts.data[pi].mscale, vs);
+        uint32_t vs[9], nr = part_bind_reads(&bk->parts.data[pi], o - part_first[pi], vs);
         for (uint32_t k = 0; k < nr; ++k) kly_vec_push(&mc->f_reads, vs[k]);
     }
     mc->f_gen = bk->fk_gen;
@@ -3478,7 +3498,7 @@ static void build_morph(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t,
         if (strands && o - bk->strand_v0 < bk->strand_vn) continue;
         const CharPart *bp = &bk->parts.data[ms->part_of[o]];
         const CharBind *bd = &bp->bind.data[o - part_first[ms->part_of[o]]];
-        KlyVec3 d = bound_delta(bk, ms, bd, &bp->mscale, bp->kind == PART_BOUND);
+        KlyVec3 d = part_bound_delta(bk, ms, bp, o - part_first[ms->part_of[o]], bp->kind == PART_BOUND);
         if (kind == KLY_CHAR_MORPH_SHAPE && (d.x != 0 || d.y != 0 || d.z != 0)) d = live_push(bk, ms, ms->part_of[o], bd, o, d);
         if (d.x != 0 || d.y != 0 || d.z != 0) {
             if (!ms->rm[o]) kly_vec_push(&ms->marked, o);
@@ -4300,6 +4320,14 @@ static void part_instances(KlyCharBaker *bk) {
             kly_vec_resize(&p->bind, f->nv);
             kly_vec_resize(&p->alias, f->nv);
             for (uint32_t v = 0; v < f->nv; ++v) p->bind.data[v] = part_side_bind(b, &f->bind[v], side);
+            if (f->blend) {
+                kly_vec_resize(&p->bind2, f->nv);
+                kly_vec_resize(&p->blend, f->nv);
+                for (uint32_t v = 0; v < f->nv; ++v) {
+                    p->bind2.data[v] = part_side_bind(b, &f->bind2[v], side);
+                    p->blend.data[v] = f->blend[v];
+                }
+            }
             /* parameters not live: in the offsets */
             for (uint32_t t = 0; !bk->part_live && t < f->ntgt; ++t) {
                 const CharPartTarget *tg = &f->tgt[t];
@@ -4312,6 +4340,8 @@ static void part_instances(KlyCharBaker *bk) {
             for (uint32_t v = 0; v < f->nv; ++v) {
                 const CharBind *bd = &p->bind.data[v];
                 p->p.data[v] = part_bind_eval(bk->pw, bd, S);
+                if (f->blend && f->blend[v] > 0)
+                    p->p.data[v] = kly_v3_lerp(p->p.data[v], part_bind_eval(bk->pw, &p->bind2.data[v], S), f->blend[v]);
                 p->uv.data[v] = f->uv[v];
                 p->alias.data[v] = bd->kind == BIND_VERTEX ? part_alias_render(b, bk->face_removed, bd->a) : UINT32_MAX;
                 CharSkinW *sw = &p->skin.data[v];
@@ -4542,8 +4572,7 @@ static void morph_cache_keep(KlyCharBaker *bk, MorphScratch *ms, const CharTarge
     for (uint32_t i = 0; i < n; ++i) {
         uint32_t o = mc->c_idx.data[i], pi = ms->part_of[o];
         if (pi == UINT32_MAX) continue;
-        const CharBind *bd = &bk->parts.data[pi].bind.data[o - part_first[pi]];
-        uint32_t vs[9], nr = bind_reads(bd, &bk->parts.data[pi].mscale, vs);
+        uint32_t vs[9], nr = part_bind_reads(&bk->parts.data[pi], o - part_first[pi], vs);
         for (uint32_t k = 0; k < nr; ++k) kly_vec_push(&mc->c_reads, vs[k]);
     }
     mc->c_scale = f32_bits(bk->scale);

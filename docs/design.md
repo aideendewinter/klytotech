@@ -869,7 +869,7 @@ from the vertices' pseudonormals; a group mask selects an open piece of
 the body, closed across its border. It is built once per base, never per
 bake.
 
-*Parts* (`char_partfile.c`, `parts/<id>.kpb`, KCP1) are compiled from a
+*Parts* (`char_partfile.c`, `parts/<id>.kpb`, KCP2) are compiled from a
 `.kpart` source and its glb. A replace part removes the faces past its
 rings and draws its seam on the body's own ring vertices, so it is
 watertight; an addon sits on the surface. Every other vertex, and the

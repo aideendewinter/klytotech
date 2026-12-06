@@ -429,7 +429,7 @@ uint32_t kly_char_sanitize(KlyCharacter *c, const KlyCharGates *g);
 
 /* ---- the parts and wear library ----
  *
- * What parts (parts/<id>.kpb, "KCP1") and wear items (wear/<id>.kwear,
+ * What parts (parts/<id>.kpb, "KCP2") and wear items (wear/<id>.kwear,
  * "KCW1") are installed, read from each file's header and META chunk only
  * (docs/character-formats.md). A library scans one or more directories,
  * usually the project's cooked .klyto/cooked/character first and the
