@@ -83,6 +83,21 @@ class Guide:
             s.update(self.quads[f])
         return sorted(s)
 
+    def body_of(self, rings, positions, far=False):
+        """Per position the body vertex it is (index + 1, as the glb's
+        _BODY attribute), or 0: a vertex of the rings' loops (with far, of
+        their far faces too: a part that follows them) exactly there (as
+        float32). The compiler matches the
+        seam and the followed vertices by these, so a base moved or scaled
+        as a whole needs no new source."""
+        def key(p):
+            return struct.pack("<3f", p[0], p[1], p[2])
+        at = {}
+        for ring in rings:
+            for i in list(self.rings[ring]["loop"]) + (self.far_vertices(ring) if far else []):
+                at.setdefault(key(self.v[i]), i)
+        return [at[key(p)] + 1 if key(p) in at else 0 for p in positions]
+
     def normals(self):
         """Vertex normals: the quads' (area-weighted) normals summed."""
         if self._normals is None:
@@ -281,11 +296,15 @@ def _pad4(b, fill=b"\0"):
     return b + fill * ((4 - len(b) % 4) % 4)
 
 
-def write_glb(path, positions, tris, uvs=None, joints=None, weights=None, targets=None, target_names=None, points=None):
+def write_glb(path, positions, tris, uvs=None, joints=None, weights=None, targets=None, target_names=None, points=None,
+              body=None, fit=None):
     """A glTF 2.0 binary with the mesh "part" (triangles: POSITION,
-    TEXCOORD_0, JOINTS_0, WEIGHTS_0, and the morph targets named in
-    extras.targetNames) and, with points, the mesh "bones" (a points
-    primitive). Deterministic: same input, same bytes."""
+    TEXCOORD_0, JOINTS_0, WEIGHTS_0, _BODY (Guide.body_of), and the morph targets named in
+    extras.targetNames), with points, the mesh "bones" (a points
+    primitive), and with fit (body vertex indices), the mesh "fit": those
+    vertices' guide positions and _BODY, which the compiler fits the part
+    by when no part vertex is a body vertex (an addon). Deterministic: same
+    input, same bytes."""
     blob = bytearray()
     views, accessors = [], []
 
@@ -312,6 +331,8 @@ def write_glb(path, positions, tris, uvs=None, joints=None, weights=None, target
     if joints:
         attrs["JOINTS_0"] = add(b"".join(struct.pack("<4H", *j) for j in joints), 4, 5123, len(joints), "VEC4")
         attrs["WEIGHTS_0"] = add(b"".join(struct.pack("<4f", *w) for w in weights), 4, 5126, len(weights), "VEC4")
+    if body:
+        attrs["_BODY"] = add(b"".join(struct.pack("<I", k) for k in body), 1, 5125, len(body), "SCALAR")
     idx = add(b"".join(struct.pack("<3I", *t) for t in tris), 1, 5125, 3 * len(tris), "SCALAR")
     prim = {"attributes": attrs, "indices": idx, "mode": 4}
     mesh = {"name": "part", "primitives": [prim]}
@@ -321,7 +342,12 @@ def write_glb(path, positions, tris, uvs=None, joints=None, weights=None, target
     meshes, nodes = [mesh], [{"mesh": 0, "name": "part"}]
     if points:
         meshes.append({"name": "bones", "primitives": [{"attributes": {"POSITION": vec3(points)}, "mode": 0}]})
-        nodes.append({"mesh": 1, "name": "bones"})
+        nodes.append({"mesh": len(meshes) - 1, "name": "bones"})
+    if fit:
+        fa = {"POSITION": vec3([p for _, p in fit]),
+              "_BODY": add(b"".join(struct.pack("<I", i + 1) for i, _ in fit), 1, 5125, len(fit), "SCALAR")}
+        meshes.append({"name": "fit", "primitives": [{"attributes": fa, "mode": 0}]})
+        nodes.append({"mesh": len(meshes) - 1, "name": "fit"})
     doc = {
         "asset": {"version": "2.0", "generator": "Klytotech tools/blender/parts", "copyright": "CC0 1.0"},
         "scene": 0,

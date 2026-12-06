@@ -775,7 +775,7 @@ A part with settings and bones of its own adds, for example,
 | `mesh FILE` | The glb beside `part.kpart`. |
 | `anchor A B C` | Optional, up to 16: three body vertices whose triangle the part binds to, so it moves as one piece and keeps its shape on every body (horns on the skull). Without anchors each vertex binds to the body's nearest face. |
 | `bind "kept"` | Optional: bind only to faces the part keeps (the default, `"any"`, includes the faces a replace part removes). |
-| `follow #true` | Optional: a vertex exactly on a vertex of the faces a replace part removes stays on that vertex on every body (a part that starts with a copy of the body's own surface past the ring, so the seam shows no step). |
+| `follow #true` | Optional: a vertex on a vertex of the faces a replace part removes (exactly, or named by `_BODY`) stays on that vertex on every body (a part that starts with a copy of the body's own surface past the ring, so the seam shows no step). |
 | `ring NAME` | A replace part's rings (at most 8): `neck`, `shoulder_l`, `wrist_l`, `waist`, `hip_l`, `knee_l`, `ankle_l`, `head_top`, `ear_l`, `sacrum` and the right side's `_r`. |
 | `conflict ID` | A part or wear id it can't be worn with (at most 16). |
 | `param NAME min= max= default=` | A setting the Character panel shows as a slider (at most 4). |
@@ -791,9 +791,19 @@ at the setting's value 1). With bones or overrides it also holds a mesh
 named `bones`: a points primitive with each bone's head and tail, then
 each override's, in the `.kpart`'s order.
 
-A replace part's open edge must lie exactly on its rings, so the seam is
-the body's own edge, and the rest of the part must be closed. Without
-`TEXCOORD_0` the part takes the skin's texture where it lies.
+The optional `_BODY` attribute (an unsigned integer per vertex) names the
+body vertex a vertex is: its index plus one, or 0 for none. An addon,
+whose vertices are none of the body's, can instead hold a mesh named
+`fit`: a points primitive with body vertices' positions and their
+`_BODY`. The compiler moves and uniformly scales the part to fit those
+vertices onto the base's, so a base that is only moved or scaled as a
+whole needs no new source. If a vertex still misses by more than 0.5 mm,
+the base's shape has changed there, and the part must be regenerated.
+
+A replace part's open edge must lie on its rings (exactly, or named by
+`_BODY`), so the seam is the body's own edge, and the rest of the part
+must be closed. Without `TEXCOORD_0` the part takes the skin's texture
+where it lies.
 
 ## .kfx {#kfx}
 

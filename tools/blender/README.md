@@ -125,8 +125,10 @@ under the project or the working directory (or up to three levels above).
 `assets/character/parts/<id>/part.kpart` and `<id>.glb` (the source
 format: docs/character-formats.md, "Parts"). The geometry is made
 procedurally with bmesh from the base's ring loops and joints, never
-sculpted, so after a change to the base they are regenerated rather than
-edited:
+sculpted, so after a change to the base's shape they are regenerated
+rather than edited (a base only moved or scaled as a whole needs nothing:
+each glb names the body vertices it was built on, `_BODY`, and the
+compiler fits the part to them):
 
     klyto-charbase --base share/klytotech/character --emit-part-guide guide.json
     blender -b --factory-startup --python-exit-code 1 \

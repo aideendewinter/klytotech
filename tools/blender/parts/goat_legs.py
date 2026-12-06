@@ -211,7 +211,8 @@ def build(g, out_dir, script="goat_legs"):
     tris = B.triangles()
     pos = B.pos
     B.free()
-    P.write_glb(out_dir + "/goat_legs.glb", pos, tris, joints=joints, weights=weights, points=points)
+    P.write_glb(out_dir + "/goat_legs.glb", pos, tris, joints=joints, weights=weights, points=points,
+                body=g.body_of([ring], pos, far=True))
     P.write_kpart(out_dir + "/part.kpart", {
         "script": script, "id": "goat_legs", "label": "Goat legs", "kind": "replace", "mirror": True,
         "mesh": "goat_legs.glb", "follow": True, "anchors": [anchor], "rings": [ring],

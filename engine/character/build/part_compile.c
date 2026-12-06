@@ -4,8 +4,14 @@
  * sources (tools/blender/parts) from the guide below; the build only reads
  * them.
  *
- * A vertex exactly on a vertex of one of a replace part's ring loops
- * becomes that body vertex's seam alias. Every other vertex, and the ends
+ * A vertex the glb's _BODY attribute gives a ring loop's body vertex (or,
+ * without _BODY, one exactly on it) becomes that body vertex's seam alias.
+ * With _BODY (or the glb's points mesh "fit", POSITION and _BODY: body
+ * vertices where the source had them, for an addon) the part is first
+ * moved and uniformly scaled onto the base by the least-squares fit of
+ * those vertices to theirs, so a base moved or
+ * scaled as a whole needs no new source; a fit off by more than
+ * PC_FIT_MAX anywhere is a changed ring, and fails. Every other vertex, and the ends
  * of the bones and joint overrides, binds to the nearest body triangle
  * (BIND_TRIANGLE: the offset along its normal, first edge and their cross,
  * as the bake evaluates it). The morph targets' deltas turn into the same
@@ -26,6 +32,7 @@
 
 #define PC_ANCHORS 16
 #define PC_SEAM_SNAP 0.0005f /* a stale source's seam vertex: aliased with a warning within this */
+#define PC_FIT_MAX 0.0005f   /* _BODY: the most a fitted vertex may miss its body vertex by */
 
 typedef struct PcErr {
     char *s;
@@ -523,10 +530,10 @@ static bool compile_part(const CharBase *b, const Body *body, const char *dir, c
         have_glb = gd && glb_open(&g, gd, gn);
         if (!have_glb) ok = fail(e, "%s: %s", kly_sb_cstr(&p), "not a glTF binary");
     }
-    float *pos = NULL, *uv = NULL, *jn = NULL, *wt = NULL, *idx = NULL, *pts = NULL;
+    float *pos = NULL, *uv = NULL, *jn = NULL, *wt = NULL, *idx = NULL, *pts = NULL, *bix = NULL, *fpos = NULL, *fbix = NULL;
     float *tg[KLY_CHAR_PART_PARAMS] = { 0 };
     int tg_param[KLY_CHAR_PART_PARAMS];
-    uint32_t nv = 0, nidx = 0, npts = 0, ntg = 0;
+    uint32_t nv = 0, nidx = 0, npts = 0, ntg = 0, nfit = 0;
     uint8_t *removed = kly_calloc(b->nf, 1);
     uint32_t *body_of = NULL, *follow_of = NULL;
     if (ok) {
@@ -540,6 +547,10 @@ static bool compile_part(const CharBase *b, const Body *body, const char *dir, c
         if (ok && (!idx || nidx % 3 || !nidx)) ok = fail(e, "%s: %s", dir_id, "the mesh needs indexed triangles");
         if (ok && js_u32(mh_json_get(at, "TEXCOORD_0"), &ai) && (!(uv = glb_accessor(&g, ai, 2, &c2)) || c2 != nv))
             ok = fail(e, "%s: %s", dir_id, "bad TEXCOORD_0");
+        if (ok && js_u32(mh_json_get(at, "_BODY"), &ai) && (!(bix = glb_accessor(&g, ai, 1, &c2)) || c2 != nv))
+            ok = fail(e, "%s: %s", dir_id, "bad _BODY");
+        for (uint32_t v = 0; ok && bix && v < nv; ++v)
+            if (!(bix[v] >= 0 && bix[v] <= (float)b->nv)) ok = fail(e, "%s: %s", dir_id, "a _BODY index is out of range");
         if (ok && js_u32(mh_json_get(at, "JOINTS_0"), &ai)) {
             if (!(jn = glb_accessor(&g, ai, 4, &c2)) || c2 != nv || !js_u32(mh_json_get(at, "WEIGHTS_0"), &ai) ||
                 !(wt = glb_accessor(&g, ai, 4, &c2)) || c2 != nv)
@@ -564,6 +575,15 @@ static bool compile_part(const CharBase *b, const Body *body, const char *dir, c
         uint32_t want_pts = 2 * (f->nbone + f->njovr);
         if (ok && bprim && js_u32(mh_json_get(mh_json_get(bprim, "attributes"), "POSITION"), &ai)) pts = glb_accessor(&g, ai, 3, &npts);
         if (ok && npts != want_pts) ok = fail(e, "%s: %s", dir_id, "the \"bones\" points must be each bone's and override's head and tail");
+        /* the "fit" points: body vertices (_BODY) where the source had them */
+        const MhJson *fprim = glb_prim(&g, "fit", NULL), *fat = mh_json_get(fprim, "attributes");
+        if (ok && fprim &&
+            (!js_u32(mh_json_get(fat, "POSITION"), &ai) || !(fpos = glb_accessor(&g, ai, 3, &nfit)) || !js_u32(mh_json_get(fat, "_BODY"), &ai) ||
+             !(fbix = glb_accessor(&g, ai, 1, &c2)) || c2 != nfit))
+            ok = fail(e, "%s: %s", dir_id, "the \"fit\" points need POSITION and _BODY");
+        for (uint32_t i = 0; ok && i < nfit; ++i)
+            if (!(fbix[i] >= 1 && fbix[i] <= (float)b->nv) || !(fpos[3 * i] == fpos[3 * i] && fpos[3 * i + 1] == fpos[3 * i + 1] && fpos[3 * i + 2] == fpos[3 * i + 2]))
+                ok = fail(e, "%s: %s", dir_id, "a fit point's _BODY is out of range");
     }
     if (ok) {
         for (uint32_t i = 0; i < 3 * nv; ++i)
@@ -578,6 +598,57 @@ static bool compile_part(const CharBase *b, const Body *body, const char *dir, c
             if (!rg->loop.len) ok = fail(e, "%s: ring %s isn't in the base", dir_id, f->desc.rings[r]);
             for (uint32_t k = 0; k < rg->far.len; ++k) removed[rg->far.data[k]] = 1;
         }
+    /* _BODY: the part fitted onto the base (moved and uniformly scaled)
+     * by its vertices that name a body vertex, and the "fit" points */
+    if (ok && (bix || nfit)) {
+        uint32_t m = 0;
+        for (uint32_t v = 0; bix && v < nv; ++v) m += bix[v] >= 1;
+        float *fq = kly_alloc(sizeof(float) * 3 * (m + nfit + 1));
+        uint32_t *fb = kly_alloc(sizeof(uint32_t) * (m + nfit + 1));
+        m = 0;
+        for (uint32_t v = 0; bix && v < nv; ++v)
+            if (bix[v] >= 1) memcpy(&fq[3 * m], &pos[3 * v], 3 * sizeof(float)), fb[m++] = (uint32_t)bix[v] - 1;
+        for (uint32_t i = 0; i < nfit; ++i)
+            if (fbix[i] >= 1) memcpy(&fq[3 * m], &fpos[3 * i], 3 * sizeof(float)), fb[m++] = (uint32_t)fbix[i] - 1;
+        double qm[3] = { 0 }, pm[3] = { 0 }, sqp = 0, sqq = 0;
+        for (uint32_t i = 0; i < m; ++i) {
+            KlyVec3 w = b->v0[fb[i]];
+            qm[0] += fq[3 * i], qm[1] += fq[3 * i + 1], qm[2] += fq[3 * i + 2];
+            pm[0] += w.x, pm[1] += w.y, pm[2] += w.z;
+        }
+        if (m < 3) ok = fail(e, "%s: %s", dir_id, "_BODY names fewer than three body vertices");
+        for (int k = 0; ok && k < 3; ++k) qm[k] /= m, pm[k] /= m;
+        for (uint32_t i = 0; ok && i < m; ++i) {
+            KlyVec3 w = b->v0[fb[i]];
+            double dq[3] = { fq[3 * i] - qm[0], fq[3 * i + 1] - qm[1], fq[3 * i + 2] - qm[2] };
+            double dp[3] = { w.x - pm[0], w.y - pm[1], w.z - pm[2] };
+            for (int k = 0; k < 3; ++k) sqp += dq[k] * dp[k], sqq += dq[k] * dq[k];
+        }
+        double sc = ok && sqq > 0 ? sqp / sqq : 0;
+        if (ok && !(sc > 0.5 && sc < 2.0)) ok = fail(e, "%s: %s", dir_id, "_BODY: the part doesn't fit the base (regenerate it with tools/blender/parts)");
+        float worst = 0;
+        for (uint32_t i = 0; ok && i < m; ++i) {
+            KlyVec3 q = kly_v3((float)(pm[0] + sc * (fq[3 * i] - qm[0])), (float)(pm[1] + sc * (fq[3 * i + 1] - qm[1])),
+                               (float)(pm[2] + sc * (fq[3 * i + 2] - qm[2])));
+            worst = fmaxf(worst, kly_v3_dist(q, b->v0[fb[i]]));
+        }
+        for (uint32_t i = 0; ok && i < 3 * nv; ++i) pos[i] = (float)(pm[i % 3] + sc * (pos[i] - qm[i % 3]));
+        /* (a _BODY vertex lands on its body vertex exactly: within the fit's
+         * tolerance it is that vertex) */
+        for (uint32_t v = 0; ok && bix && v < nv; ++v)
+            if (bix[v] >= 1) memcpy(&pos[3 * v], &b->v0[(uint32_t)bix[v] - 1], 3 * sizeof(float));
+        for (uint32_t i = 0; ok && i < 3 * npts; ++i) pts[i] = (float)(pm[i % 3] + sc * (pts[i] - qm[i % 3]));
+        for (uint32_t t = 0; ok && t < ntg; ++t)
+            for (uint32_t i = 0; i < 3 * nv; ++i) tg[t][i] = (float)(sc * tg[t][i]);
+        if (ok && worst > PC_FIT_MAX) {
+            char line[96];
+            snprintf(line, sizeof line, "%.2f mm", (double)worst * 1e3);
+            ok = fail(e, "%s: it is off the base by %s after the fit: the base's shape changed there (regenerate it with tools/blender/parts)",
+                      dir_id, line);
+        }
+        kly_free(fq);
+        kly_free(fb);
+    }
     BindTo to = { body, s.bind_kept ? removed : NULL, s.anchor, s.nanchor };
     for (uint32_t k = 0; ok && k < s.nanchor; ++k) {
         const uint32_t *t = &s.anchor[3 * k];
@@ -596,8 +667,16 @@ static bool compile_part(const CharBase *b, const Body *body, const char *dir, c
             KlyVec3 q = kly_v3(pos[3 * v], pos[3 * v + 1], pos[3 * v + 2]);
             body_of[v] = follow_of[v] = UINT32_MAX;
             float near = PC_SEAM_SNAP;
-            uint32_t near_v = UINT32_MAX;
-            for (uint32_t r = 0; f->desc.kind == KLY_CHAR_PART_REPLACE && r < f->desc.ring_count && body_of[v] == UINT32_MAX; ++r) {
+            uint32_t near_v = UINT32_MAX, named = bix && bix[v] >= 1 ? (uint32_t)bix[v] - 1 : UINT32_MAX;
+            /* _BODY: by index (a ring loop's vertex, else a followed one) */
+            for (uint32_t r = 0; named != UINT32_MAX && f->desc.kind == KLY_CHAR_PART_REPLACE && r < f->desc.ring_count; ++r) {
+                const CharRing *rg = &b->rings[char_ring_find(f->desc.rings[r])];
+                for (uint32_t k = 0; k < rg->loop.len && body_of[v] == UINT32_MAX; ++k)
+                    if (rg->loop.data[k] == named) body_of[v] = named;
+            }
+            if (named != UINT32_MAX && body_of[v] == UINT32_MAX && !(s.follow && follow_vertex(b, removed, b->v0[named]) == named))
+                ok = fail(e, "%s: %s", dir_id, "a _BODY vertex is neither on a ring's loop nor followed on a removed face");
+            for (uint32_t r = 0; !bix && f->desc.kind == KLY_CHAR_PART_REPLACE && r < f->desc.ring_count && body_of[v] == UINT32_MAX; ++r) {
                 const CharRing *rg = &b->rings[char_ring_find(f->desc.rings[r])];
                 for (uint32_t k = 0; k < rg->loop.len; ++k) {
                     KlyVec3 w = b->v0[rg->loop.data[k]];
@@ -618,7 +697,7 @@ static bool compile_part(const CharBase *b, const Body *body, const char *dir, c
                 f->bind[v] = (CharBind){ .kind = BIND_VERTEX, .a = body_of[v] };
                 f->uv[v] = alias_uv(b, removed, body_of[v]);
                 seams++;
-            } else if (s.follow && (fv = follow_vertex(b, removed, q)) != UINT32_MAX) {
+            } else if (s.follow && (fv = named != UINT32_MAX ? named : bix ? UINT32_MAX : follow_vertex(b, removed, q)) != UINT32_MAX) {
                 /* on a vertex of the removed faces: bound to a removed face
                  * round it at that corner, offset zero, so it is the body's
                  * own surface there on every body */
@@ -731,7 +810,7 @@ static bool compile_part(const CharBase *b, const Body *body, const char *dir, c
         if (!back) ok = fail(e, "%s: the compiled file doesn't load: %s", dir_id, why ? why : "?");
         char_part_free(back);
     }
-    kly_free(pos), kly_free(uv), kly_free(jn), kly_free(wt), kly_free(idx), kly_free(pts);
+    kly_free(pos), kly_free(bix), kly_free(fpos), kly_free(fbix), kly_free(uv), kly_free(jn), kly_free(wt), kly_free(idx), kly_free(pts);
     for (uint32_t t = 0; t < KLY_CHAR_PART_PARAMS; ++t) kly_free(tg[t]);
     kly_free(removed);
     kly_free(body_of);
