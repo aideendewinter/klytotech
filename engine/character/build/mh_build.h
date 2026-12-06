@@ -169,6 +169,35 @@ bool mh_uv_repack(CharBase *b, char *err, size_t errn);
 /* The rest centres of rotation (b->c0, body and helper vertices) from the
  * body's triangles and the skin (kly_anim_compute_centers). */
 void mh_cor_build(CharBase *b);
+/* ---- stages in their own files (one call each from the build) ---- */
+
+/* What a stage sees of the build in progress. */
+typedef struct MhStage {
+    CharBase *b;             /* the base so far: mesh, skeleton, landmarks, skin, core targets */
+    const MhObj *obj;        /* base.obj */
+    const int32_t *map;      /* original vertex -> KCB2 index (-1: joint cube) */
+    uint32_t no;             /* original vertices */
+    double *acc;             /* the target being summed: original numbering, xyz (cleared by the stage) */
+    /* Adds acc as a core target (re-posed; joint, landmark and eye deltas
+     * from their vertex sets) and returns it. */
+    CharTarget *(*emit)(void *ctx, const char *name, int kind);
+    void *ctx;
+    uint64_t *hash;          /* the source hash: every file read is folded in */
+    char *err;
+    size_t errn;
+} MhStage;
+
+/* The face units package (mh_face_units.c): its 52 targets as TK_EXPRESSION
+ * targets named as char_expression_names, with the jaw's fit. dir: the
+ * package root or its targets/faceunits folder. */
+bool mh_face_units(const MhStage *s, const char *dir);
+/* The system assets package (mh_system.c): eyes, teeth, tongue and
+ * eyelashes as b's system meshes. dir: the package root or its assets
+ * folder. */
+bool mh_system(const MhStage *s, const char *dir);
+/* The jaw's motion fitted to the lower teeth's helper vertices (KCB2
+ * numbering, in set) under target t, into its jaw_rot and jaw_t. */
+void mh_jaw_fit(const CharBase *b, const U32Vec *set, CharTarget *t);
 
 /* The joint table (mh_joints.inc): the joints taken from cube means. */
 typedef struct MhJointDef {
