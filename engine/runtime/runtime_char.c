@@ -1000,6 +1000,10 @@ void rt_char_asset_cooked(KlyRuntime *rt, uint64_t guid) {
 
 const KlyCharBase *kly_runtime_char_base(KlyRuntime *rt) { return rt->char_bakes ? load_base(rt, rt->char_bakes) : NULL; }
 
+const KlyCharLibrary *kly_runtime_char_library(KlyRuntime *rt) {
+    return kly_runtime_char_base(rt) ? char_library(rt->char_bakes) : NULL;
+}
+
 bool kly_runtime_char_gates(const KlyRuntime *rt, KlyCharGates *out) {
     gates_of(rt, out);
     return true;

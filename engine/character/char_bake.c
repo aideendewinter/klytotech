@@ -146,6 +146,12 @@ struct KlyCharBaker {
     float eu;
     float ground_prev; /* the last update's */
     float ground; /* (unscaled) lift that keeps the feet on the floor: in ju and lu, added to pu when scaled */
+    /* posture: the spine, neck and head turned about +X at their joints
+     * (rest pose, skeletal: in ju and lu, applied to pu when scaled) */
+    float posture, posture_prev;
+    bool posture_on;
+    KlyVec3 ppiv[5];
+    KlyQuat prot[5];
     KlyVec3 *pw, *nw; /* pw: nv + nh, nw: nv */
     KlyVec3 *fx; /* per face: its normal on pw (area weighted, from the diagonals: nw's sums) */
     KlyVec3 jw[J_COUNT], lw[L_COUNT];
@@ -357,6 +363,7 @@ struct KlyCharBaker {
     /* the parts' joint overrides: which standard joints moved, their tails */
     bool jovr_on[J_COUNT];
     KlyVec3 jovr_tail[J_COUNT];
+    KlyVec3 jovr_delta[J_COUNT]; /* the head's move from the body's joint */
 };
 
 /* A wear item read from the library: its file (NULL: it didn't load),
@@ -929,6 +936,76 @@ static void sum_vertex(KlyCharBaker *bk, uint32_t v) {
     bk->pu[v] = p;
 }
 
+/* ---- posture ----
+ * A slouch (posture below 0) bends the chest forward at Spine1, Spine2 and
+ * the neck and lifts the head back by three quarters of that (an upright
+ * posture the other way): rotations about +X at the joints of the
+ * unbent skeleton. A bone's level is how many of those turn it: 1 Spine1,
+ * 2 Spine2 with the shoulders and arms, 3 the neck, 4 the head and what
+ * hangs on it; the hips and legs stay. A vertex follows its bones by its
+ * skin weights (blended points), a joint its parent's level, a landmark
+ * its bone's. */
+static int posture_level(int bone) {
+    if (bone == J_SPINE1) return 1;
+    if (bone == J_SPINE2 || (bone >= J_SHOULDER_L && bone < J_UPLEG_L) || (bone >= J_ARM_TWIST_L && bone <= J_FOREARM_TWIST_R) ||
+        bone == J_ELBOW_TWIST_L || bone == J_ELBOW_TWIST_R)
+        return 2;
+    if (bone == J_NECK) return 3;
+    if (bone == J_HEAD || bone == J_JAW || bone == J_EYE_L || bone == J_EYE_R) return 4;
+    return 0;
+}
+
+static const int8_t posture_land_bone[L_COUNT] = {
+    [L_HEAD_TOP] = J_HEAD,     [L_HEAD_CENTER] = J_HEAD, [L_HEAD_BACK] = J_HEAD,  [L_CHIN] = J_HEAD,       [L_MOUTH] = J_HEAD,
+    [L_MOUTH_L] = J_HEAD,      [L_MOUTH_R] = J_HEAD,     [L_NOSE_TIP] = J_HEAD,   [L_NOSE_BRIDGE] = J_HEAD, [L_EAR_L] = J_HEAD,
+    [L_EAR_R] = J_HEAD,        [L_BROW] = J_HEAD,        [L_PUBIS] = J_HIPS,      [L_NIPPLE_L] = J_SPINE2,  [L_NIPPLE_R] = J_SPINE2,
+    [L_HEEL_L] = J_FOOT_L,     [L_HEEL_R] = J_FOOT_R,    [L_TOETIP_L] = J_TOE_L,  [L_TOETIP_R] = J_TOE_R,   [L_FINGERTIP_L] = J_MIDDLE3_L,
+    [L_FINGERTIP_R] = J_MIDDLE3_R, [L_JAW_L] = J_HEAD,   [L_JAW_R] = J_HEAD,
+};
+
+static KlyVec3 posture_point(const KlyCharBaker *bk, int level, KlyVec3 p) {
+    for (int l = level; l >= 1; --l) p = kly_v3_add(kly_quat_rotate(bk->prot[l], kly_v3_sub(p, bk->ppiv[l])), bk->ppiv[l]);
+    return p;
+}
+
+static KlyVec3 posture_dir(const KlyCharBaker *bk, int level, KlyVec3 d) {
+    for (int l = level; l >= 1; --l) d = kly_quat_rotate(bk->prot[l], d);
+    return d;
+}
+
+/* Vertex v's point (or direction) p by its skin weights. */
+static KlyVec3 posture_vertex(const KlyCharBaker *bk, uint32_t v, KlyVec3 p, bool dir) {
+    const CharBase *b = bk->b;
+    KlyVec3 o = kly_v3(0, 0, 0);
+    float wsum = 0;
+    for (int k = 0; k < 4; ++k) {
+        float w = b->sw[v][k];
+        if (w == 0.0f) continue;
+        int lv = posture_level(b->sj[v][k]);
+        o = kly_v3_add(o, kly_v3_scale(dir ? posture_dir(bk, lv, p) : posture_point(bk, lv, p), w));
+        wsum += w;
+    }
+    return wsum > 0 ? kly_v3_scale(o, 1.0f / wsum) : p;
+}
+
+/* The turns from the grounded skeleton (ju), then ju and lu turned. */
+static void posture_apply(KlyCharBaker *bk) {
+    float slouch = -bk->posture;
+    bk->posture_on = slouch != 0.0f;
+    if (!bk->posture_on) return;
+    float th[5] = { 0, 0.035f * slouch, 0.045f * slouch, 0.06f * slouch, 0 };
+    th[4] = -0.75f * (th[1] + th[2] + th[3]);
+    static const int pv[5] = { J_ROOT, J_SPINE1, J_SPINE2, J_NECK, J_HEAD };
+    for (int l = 0; l < 5; ++l) {
+        bk->ppiv[l] = bk->ju[pv[l]];
+        bk->prot[l] = l ? cm_quat_axis_angle(kly_v3(1, 0, 0), th[l]) : kly_quat_identity();
+    }
+    KlyVec3 J[J_COUNT];
+    for (int j = 0; j < J_COUNT; ++j) J[j] = posture_point(bk, char_joint_parent[j] >= 0 ? posture_level(char_joint_parent[j]) : 0, bk->ju[j]);
+    memcpy(bk->ju, J, sizeof J);
+    for (int l = 0; l < L_COUNT; ++l) bk->lu[l] = posture_point(bk, posture_level(posture_land_bone[l]), bk->lu[l]);
+}
+
 static void update_rest(KlyCharBaker *bk, bool full) {
     const CharBase *b = bk->b;
     uint32_t nvh = b->nv + b->nh;
@@ -967,11 +1044,31 @@ static void update_rest(KlyCharBaker *bk, bool full) {
     bk->ground = base_low - low;
     for (int j = 0; j < J_COUNT; ++j) bk->ju[j].y += bk->ground;
     for (int l = 0; l < L_COUNT; ++l) bk->lu[l].y += bk->ground;
+    posture_apply(bk);
 }
 
-/* A summed (unscaled) body position at the bake's scale, grounded. */
-static inline KlyVec3 scaled_rest(const KlyCharBaker *bk, KlyVec3 pu) {
-    return kly_v3_scale(kly_v3(pu.x, pu.y + bk->ground, pu.z), bk->scale);
+/* The body vertex v's summed (unscaled) position at the bake's scale,
+ * grounded and in its posture. */
+static inline KlyVec3 scaled_rest(const KlyCharBaker *bk, uint32_t v, KlyVec3 pu) {
+    KlyVec3 p = kly_v3(pu.x, pu.y + bk->ground, pu.z);
+    if (bk->posture_on) p = posture_vertex(bk, v, p, false);
+    return kly_v3_scale(p, bk->scale);
+}
+
+static inline KlyVec3 posture_on_dir(const KlyCharBaker *bk, int level, KlyVec3 d) {
+    return bk->posture_on ? posture_dir(bk, level, d) : d;
+}
+
+/* A target's landmark delta at the bake's scale (turned with its bone). */
+static inline KlyVec3 land_delta(const KlyCharBaker *bk, int l, KlyVec3 d) {
+    return kly_v3_scale(posture_on_dir(bk, posture_level(posture_land_bone[l]), d), bk->scale);
+}
+
+/* A target's delta at body vertex v at the bake's scale (turned with v's
+ * posture). */
+static inline KlyVec3 rest_delta(const KlyCharBaker *bk, uint32_t v, KlyVec3 d) {
+    if (bk->posture_on) d = posture_vertex(bk, v, d, true);
+    return kly_v3_scale(d, bk->scale);
 }
 
 /* ---- limb differences ---- */
@@ -1563,6 +1660,7 @@ static KlyVec3 bend_place(const KlyCharBaker *bk, uint32_t v, KlyVec3 p, KlyVec3
     KlyVec3 c = b->c0[v];
     for (int k = 0; k < 4; ++k)
         if (b->sw[v][k] > 0.0f) c = kly_v3_add(c, kly_v3_scale(kly_v3_sub(bk->ju[b->sj[v][k]], b->j0[b->sj[v][k]]), b->sw[v][k]));
+    if (bk->posture_on) c = posture_vertex(bk, v, c, false);
     c = kly_v3_scale(c, bk->scale);
     KlyVec3 cl = kly_v3_add(c, kly_v3_scale(kly_v3_sub(kly_v3_add(pj, kly_quat_rotate(q, kly_v3_sub(c, pj))), c), W));
     return kly_v3_add(cl, kly_quat_rotate(qv, kly_v3_sub(p, c)));
@@ -2217,7 +2315,7 @@ static void live_push_prepare(KlyCharBaker *bk) {
         }
     }
     for (uint32_t v = 0; v < b->nv; ++v) {
-        pw[v] = scaled_rest(bk, pu[v]);
+        pw[v] = scaled_rest(bk, v, pu[v]);
     }
     char_vertex_normals(b->nv, pw, b->nf, b->quads, nw);
     CharPose ps = { b, pw, nw, bk->jw, bk->lw, bk->eu * S, S };
@@ -2262,7 +2360,7 @@ static void live_push_listed(KlyCharBaker *bk, const float *w, const uint32_t *g
     KlyVec3 *pu = kly_alloc(sizeof(KlyVec3) * b->nv), *pw = kly_alloc(sizeof(KlyVec3) * b->nv), *nw = kly_alloc(sizeof(KlyVec3) * b->nv);
     live_body(bk, w, pu);
     for (uint32_t v = 0; v < b->nv; ++v) {
-        pw[v] = scaled_rest(bk, pu[v]);
+        pw[v] = scaled_rest(bk, v, pu[v]);
     }
     char_vertex_normals(b->nv, pw, b->nf, b->quads, nw);
     CharPose ps = { b, pw, nw, bk->jw, bk->lw, bk->eu * S, S };
@@ -2732,13 +2830,13 @@ static void live_rig_target(KlyCharBaker *bk, LiveRigScratch *x, uint32_t t, Liv
     uint32_t parts = 0; /* the body parts the target moves */
     for (uint32_t i = 0; i < tg->nb; ++i) {
         uint32_t v = b->t_idx.data[tg->first + i];
-        KlyVec3 d = kly_v3_scale(b->t_d.data[tg->first + i], S), p = kly_v3_add(bk->pw[v], d);
+        KlyVec3 d = rest_delta(bk, v, b->t_d.data[tg->first + i]), p = kly_v3_add(bk->pw[v], d);
         x->pos[v] = p;
         head = head || bk->vpart[v] == G_HEAD;
         if (bk->vpart[v] < G_COUNT) parts |= GB(bk->vpart[v]);
     }
     KlyVec3 land[L_COUNT];
-    for (int l = 0; l < L_COUNT; ++l) land[l] = kly_v3_add(bk->lw[l], kly_v3_scale(tg->dl[l], S));
+    for (int l = 0; l < L_COUNT; ++l) land[l] = kly_v3_add(bk->lw[l], land_delta(bk, l, tg->dl[l]));
     /* the head's collider also reads landmarks */
     static const int head_lm[3] = { L_HEAD_CENTER, L_EAR_L, L_BROW };
     for (int k = 0; k < 3; ++k)
@@ -2938,11 +3036,10 @@ static void crease_rest(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *part
 /* A target's welded deltas (dense, scaled) over its support. */
 static void support_begin(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t, KlyCharMorphKind kind) {
     const CharBase *b = bk->b;
-    float S = bk->scale;
     kly_vec_clear(&ms->sup);
     for (uint32_t i = 0; i < t->nb; ++i) {
         uint32_t v = b->t_idx.data[t->first + i];
-        ms->dw[v] = kly_v3_scale(b->t_d.data[t->first + i], S);
+        ms->dw[v] = rest_delta(bk, v, b->t_d.data[t->first + i]);
         ms->in_s[v] = 1;
         kly_vec_push(&ms->sup, v);
     }
@@ -2951,7 +3048,7 @@ static void support_begin(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *
     ms->st = t;
     for (uint32_t i = t->nb; i < t->count; ++i) {
         uint32_t v = b->t_idx.data[t->first + i];
-        ms->dw[v] = kly_v3_scale(b->t_d.data[t->first + i], S);
+        ms->dw[v] = rest_delta(bk, v, b->t_d.data[t->first + i]);
         ms->in_s[v] = 1;
     }
 }
@@ -3017,11 +3114,11 @@ static void plan_morph(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t, 
         kly_vec_resize(ms->oidx, first + n);
         kly_vec_resize(ms->opos, first + n);
         kly_vec_resize(ms->onrm, first + n);
-        float S = bk->scale;
         for (uint32_t i = 0; i < n; ++i) {
             uint32_t src = mc->splan_src.data[i];
             ms->oidx->data[first + i] = mc->splan_o.data[i];
-            ms->opos->data[first + i] = src != UINT32_MAX ? kly_v3_scale(b->t_d.data[t->first + src], S) : kly_v3(0, 0, 0);
+            ms->opos->data[first + i] =
+                src != UINT32_MAX ? rest_delta(bk, b->t_idx.data[t->first + src], b->t_d.data[t->first + src]) : kly_v3(0, 0, 0);
             ms->onrm->data[first + i] = mc->splan_dn.data[i];
         }
         KlyCharMorph m = { 0 };
@@ -3189,8 +3286,9 @@ static void live_rigid(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t, 
         if (!rigid_gen_reads(g, t, ms->in_s, b)) continue;
         if (!have_land) {
             /* the landmarks and joints it moves (the eyes sit on theirs) */
-            for (int l = 0; l < L_COUNT; ++l) land[l] = kly_v3_add(bk->lw[l], kly_v3_scale(t->dl[l], S));
-            for (int j = 0; j < J_COUNT; ++j) joint[j] = kly_v3_add(bk->jw[j], kly_v3_scale(t->dj[j], S));
+            for (int l = 0; l < L_COUNT; ++l) land[l] = kly_v3_add(bk->lw[l], land_delta(bk, l, t->dl[l]));
+            for (int j = 0; j < J_COUNT; ++j)
+                joint[j] = kly_v3_add(bk->jw[j], kly_v3_scale(posture_on_dir(bk, posture_level(j), t->dj[j]), S));
             have_land = true;
         }
         CharPose ps = { b, bk->pw, bk->nw, joint, land, (bk->eu + t->deye) * S, S };
@@ -3435,7 +3533,7 @@ static void morph_finish(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t
                 KlyVec3 q = p->p.data[i], d = kly_v3(0, 0, 0), dn = kly_v3(0, 0, 0);
                 if (fit) {
                     KlyVec3 r = kly_v3_add(kly_v3_add(piv, cm_rotate(kly_v3_sub(q, piv), kly_v3(1, 0, 0), t->jaw_rot)),
-                                           kly_v3_scale(t->jaw_t, S));
+                                           kly_v3_scale(bk->posture_on ? posture_dir(bk, 4, t->jaw_t) : t->jaw_t, S));
                     d = kly_v3_sub(r, q);
                     dn = kly_v3_sub(cm_rotate(p->n.data[i], kly_v3(1, 0, 0), t->jaw_rot), p->n.data[i]);
                 } else if (expr == EXPR_JAW_OPEN) {
@@ -4059,6 +4157,23 @@ static void part_joint_overrides(KlyCharBaker *bk) {
                 bk->jovr_on[j] = true;
             }
     }
+    for (int j = 0; j < J_COUNT; ++j)
+        bk->jovr_delta[j] = bk->jovr_on[j] ? kly_v3_sub(bk->jw[j], kly_v3_scale(bk->ju[j], bk->scale)) : kly_v3(0, 0, 0);
+}
+
+/* Centres of rotation with the joint overrides: a body vertex's centre
+ * moves by its joints' overrides, weighted by its skin (as the centres
+ * follow the joints macros move). */
+static void part_override_centers(KlyCharBaker *bk, KlyVec3 *cor) {
+    bool any = false;
+    for (int j = 0; j < J_COUNT; ++j) any = any || bk->jovr_on[j];
+    if (!any || !cor) return;
+    for (uint32_t r = 0; r < bk->b->nr; ++r) {
+        const CharSkinW *sw = &bk->o_skin.data[r];
+        for (int k = 0; k < 4; ++k)
+            if (sw->j[k] < J_COUNT && bk->jovr_on[sw->j[k]] && sw->w[k] > 0)
+                cor[r] = kly_v3_add(cor[r], kly_v3_scale(bk->jovr_delta[sw->j[k]], sw->w[k]));
+    }
 }
 
 /* Replace parts remove their rings' far faces. */
@@ -4143,7 +4258,7 @@ static void part_instances(KlyCharBaker *bk) {
                 uint32_t n = 1;
                 while (ch != CHAR_PART_NO_CHAIN && i + n < pi->nbone && f->bone[i + n].chain == ch) n++;
                 if (ch != CHAR_PART_NO_CHAIN && bk->nstrand < BAKE_STRAND_MAX)
-                    bk->o_strand[bk->nstrand++] = (KlyCharStrand){ pi->joint0 + i, n, 0.02f * S, 0.08f };
+                    bk->o_strand[bk->nstrand++] = (KlyCharStrand){ pi->joint0 + i, n, 0.02f * S, 0.08f, true };
                 else if (ch != CHAR_PART_NO_CHAIN)
                     kly_log_warn("character part %s: more than %u strands; a chain of it stays rigid", f->desc.id, BAKE_STRAND_MAX);
                 i += n;
@@ -4264,6 +4379,50 @@ static void part_param_morphs(KlyCharBaker *bk, MorphScratch *ms, const uint32_t
             kly_vec_push(ms->otarget, PART_TARGET_TAG | s << 4 | tg->param);
         }
     }
+}
+
+/* The seams' normals: each body vertex a part's seam alias draws gets
+ * the normal of the triangles drawn round it (the body's kept faces and
+ * the part's, area weighted, summed in index order), on every render
+ * vertex of it, so body and part shade as one surface across the seam. */
+static void part_seam_normals(KlyCharBaker *bk, uint32_t nidx) {
+    const CharBase *b = bk->b;
+    bool any = false;
+    for (uint32_t ii = 0; ii < bk->pinst_n && !any; ++ii) {
+        const PartInst *pi = &bk->pinst[ii];
+        const CharPart *p = pi->part >= 0 ? &bk->parts.data[pi->part] : NULL;
+        for (uint32_t v = 0; p && v < p->alias.len && !any; ++v) any = p->alias.data[v] != UINT32_MAX;
+    }
+    if (!any) return;
+    uint8_t *seam = kly_calloc(b->nv, 1);
+    KlyVec3 *acc = kly_calloc(b->nv, sizeof(KlyVec3));
+    for (uint32_t ii = 0; ii < bk->pinst_n; ++ii) {
+        const PartInst *pi = &bk->pinst[ii];
+        if (pi->part < 0) continue;
+        const CharPart *p = &bk->parts.data[pi->part];
+        for (uint32_t v = 0; v < p->alias.len; ++v)
+            if (p->alias.data[v] != UINT32_MAX) seam[b->r_geo[p->alias.data[v]]] = 1;
+    }
+    const uint32_t *ix = bk->o_idx.data;
+    const KlyVec3 *pos = bk->o_pos.data;
+    for (uint32_t t = 0; t + 3 <= nidx; t += 3) {
+        bool touch = false;
+        for (int k = 0; k < 3 && !touch; ++k) touch = ix[t + k] < b->nr && seam[b->r_geo[ix[t + k]]];
+        if (!touch) continue;
+        KlyVec3 a = pos[ix[t]], c1 = pos[ix[t + 1]], c2 = pos[ix[t + 2]];
+        KlyVec3 n = kly_v3_cross(kly_v3_sub(c1, a), kly_v3_sub(c2, a));
+        for (int k = 0; k < 3; ++k)
+            if (ix[t + k] < b->nr && seam[b->r_geo[ix[t + k]]]) {
+                uint32_t g = b->r_geo[ix[t + k]];
+                acc[g] = kly_v3_add(acc[g], n);
+            }
+    }
+    for (uint32_t r = 0; r < b->nr; ++r) {
+        uint32_t g = b->r_geo[r];
+        if (seam[g] && kly_v3_len2(acc[g]) > 0) bk->o_nrm.data[r] = kly_v3_norm(acc[g]);
+    }
+    kly_free(seam);
+    kly_free(acc);
 }
 
 /* A part parameter morph's weight for description c (its part by id). */
@@ -4937,16 +5096,19 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     bk->out.crease_rest = NULL;
     memcpy(bk->live_prev, bk->live, bk->ntt);
     /* 2. rest positions */
+    bk->posture = c.shape.posture;
     update_rest(bk, !bk->baked);
     /* 3. scale */
     float scale_prev = bk->scale;
     float stature = char_young_height(b, mv[MACRO_GENDER]);
     bk->scale = c.shape.height / (stature > 0.5f ? stature : 1.72f);
     /* (a new ground lift moves everything as a new scale does) */
-    bk->scale_same = bk->baked && f32_bits(bk->scale) == f32_bits(scale_prev) && f32_bits(bk->ground) == f32_bits(bk->ground_prev);
+    bk->scale_same = bk->baked && f32_bits(bk->scale) == f32_bits(scale_prev) && f32_bits(bk->ground) == f32_bits(bk->ground_prev) &&
+                     f32_bits(bk->posture) == f32_bits(bk->posture_prev);
     bk->ground_prev = bk->ground;
+    bk->posture_prev = bk->posture;
     float S = bk->scale;
-    for (uint32_t v = 0; v < b->nv + b->nh; ++v) bk->pw[v] = scaled_rest(bk, bk->pu[v]);
+    for (uint32_t v = 0; v < b->nv + b->nh; ++v) bk->pw[v] = scaled_rest(bk, v, bk->pu[v]);
     for (int j = 0; j < J_COUNT; ++j) bk->jw[j] = kly_v3_scale(bk->ju[j], S);
     for (int l = 0; l < L_COUNT; ++l) bk->lw[l] = kly_v3_scale(bk->lu[l], S);
     part_joint_overrides(bk);
@@ -5240,6 +5402,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         for (uint32_t k = 0; p->alias.len && k < p->tri.len; ++k)
             if (p->alias.data[p->tri.data[k]] != UINT32_MAX) t[k] = p->alias.data[p->tri.data[k]];
     }
+    part_seam_normals(bk, total_idx);
     kly_vec_clear(&bk->o_sub);
     uint32_t slot_to_mat[MAT_COUNT];
     uint32_t nmat = 0;
@@ -5323,7 +5486,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
                 break;
             }
         if (kly_v3_len2(oj->tail) == 0)
-            oj->tail = kly_v3_scale(kly_v3_sub(bk->b->jt0[j], bk->b->j0[j]), bk->scale);
+            oj->tail = kly_v3_scale(posture_on_dir(bk, posture_level(j), kly_v3_sub(bk->b->jt0[j], bk->b->j0[j])), bk->scale);
         if (bk->jovr_on[j]) oj->tail = bk->jovr_tail[j];
     }
 
@@ -5568,6 +5731,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     for (uint32_t v = 0; v < out_nv; ++v) kly_aabb_expand(&o->bounds, bk->o_pos.data[v]);
     kly_vec_resize(&bk->o_cor, out_nv);
     o->centers = char_bake_centers(b, bk->ju, bk->scale, bk->o_pos.data, out_nv, bk->o_cor.data) ? bk->o_cor.data : NULL;
+    part_override_centers(bk, (KlyVec3 *)o->centers);
 
     /* 11. what changed */
     /* the big arrays' hashes are independent of each other (combined below in

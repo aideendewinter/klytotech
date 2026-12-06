@@ -9,7 +9,8 @@
  * .mhmat names (diffuseTexture, normalmapTexture, transparencymapTexture).
  * The label, author and licence come from the package's manifest.json; the
  * licences text lists every item with them and the copyright lines of its
- * .mhclo header. */
+ * .mhclo header, after the base's sources and the system meshes it
+ * carries (eyes, teeth, tongue, eyelashes). */
 #include "mh_build.h"
 #include "kly/fs.h"
 
@@ -114,13 +115,40 @@ static void folder_of(const char *rel, char *out, size_t cap) {
     snprintf(out, cap, "%.*s", (int)(slash - s), s);
 }
 
+/* An item's lines in the licences text: its label, kind, id, author,
+ * licence and source, and the copyright lines of its .mhclo header. */
+static void licence_entry(MhWearOut *o, const char *root, const char *label, const char *kind, const char *id, const char *author,
+                          const char *licence, const char *rel) {
+    kly_sb_appendf(&o->licences, "%s (%s): %s\n  author: %s\n  licence: %s\n  source: assets/%s.mhclo\n", label, kind, id, author,
+                   licence, rel);
+    KlyStrBuf path = { 0 };
+    char file[200];
+    snprintf(file, sizeof file, "%s.mhclo", rel);
+    kly_path_join(&path, root, file);
+    size_t cn = 0;
+    char *clo = kly_fs_read(kly_sb_cstr(&path), &cn);
+    for (const char *p = clo, *end = clo ? clo + cn : NULL; p && p < end;) {
+        const char *ln = memchr(p, '\n', (size_t)(end - p));
+        if (!ln) ln = end;
+        const char *q = p;
+        p = ln < end ? ln + 1 : end;
+        while (q < ln && (*q == '#' || *q == ' ')) q++;
+        size_t len = (size_t)(ln - q);
+        while (len && q[len - 1] == '\r') len--;
+        if (len > 10 && !memcmp(q, "Copyright", 9)) kly_sb_appendf(&o->licences, "  %.*s\n", (int)len, q);
+    }
+    kly_sb_appendf(&o->licences, "\n");
+    kly_free(clo);
+    kly_sb_free(&path);
+}
+
 static bool convert_item(const MhBuild *mb, uint64_t core_hash, const char *root, const MhJson *man, const char *id, int kind,
                          const char *rel, MhWearOut *o, char *err, size_t errn) {
     const CharBase *b = mb->base;
     MhAsset a = { 0 };
     CharSysMesh m = { 0 };
     CharWear w = { 0 };
-    char *mat = NULL, *clo = NULL;
+    char *mat = NULL;
     KlyStrBuf dir = { 0 }, path = { 0 }, bytes = { 0 };
     uint8_t *del = NULL;
     U32Vec hide = { 0 };
@@ -187,28 +215,8 @@ static bool convert_item(const MhBuild *mb, uint64_t core_hash, const char *root
     char name[96];
     snprintf(name, sizeof name, "%s.kwear", id);
     add_file(o, name, bytes.data, bytes.len);
-    /* the licences text */
-    kly_sb_appendf(&o->licences, "%s (%s): %s\n  author: %s\n  licence: %s\n  source: assets/%s.mhclo\n", d->label, g_kinds[kind],
-                   id, d->author, d->licence, rel);
-    kly_sb_clear(&path);
-    char file[200];
-    snprintf(file, sizeof file, "%s.mhclo", rel);
-    kly_path_join(&path, root, file);
-    size_t cn = 0;
-    clo = kly_fs_read(kly_sb_cstr(&path), &cn);
-    for (const char *p = clo, *end = clo ? clo + cn : NULL; p && p < end;) {
-        const char *ln = memchr(p, '\n', (size_t)(end - p));
-        if (!ln) ln = end;
-        const char *q = p;
-        p = ln < end ? ln + 1 : end;
-        while (q < ln && (*q == '#' || *q == ' ')) q++;
-        size_t len = (size_t)(ln - q);
-        while (len && q[len - 1] == '\r') len--;
-        if (len > 10 && !memcmp(q, "Copyright", 9)) kly_sb_appendf(&o->licences, "  %.*s\n", (int)len, q);
-    }
-    kly_sb_appendf(&o->licences, "\n");
+    licence_entry(o, root, d->label, g_kinds[kind], id, d->author, d->licence, rel);
     kly_free(mat);
-    kly_free(clo);
     kly_free(del);
     kly_vec_free(&hide);
     kly_sb_free(&dir);
@@ -221,7 +229,6 @@ static bool convert_item(const MhBuild *mb, uint64_t core_hash, const char *root
     return true;
 fail:
     kly_free(mat);
-    kly_free(clo);
     kly_free(del);
     kly_vec_free(&hide);
     kly_sb_free(&dir);
@@ -254,8 +261,27 @@ bool mh_wear_convert(const MhBuild *mb, uint64_t core_hash, const char *system_d
         if (!have_man) FAIL("%s: invalid JSON", kly_sb_cstr(&mpath));
     }
     kly_sb_appendf(&out->licences,
-                   "MakeHuman assets converted into Klytotech's character wear (share/klytotech/character/wear).\n"
-                   "Source: the MakeHuman system assets package. Each item, its author and licence:\n\n");
+                   "MakeHuman assets in Klytotech's character files (share/klytotech/character).\n\n"
+                   "The base body (humanoid.kcbase, humanoid_anatomy.kcbase, humanoid_young.kcbase) is built from the\n"
+                   "MakeHuman 1.x base mesh, targets, skeleton and skin weights (The MakeHuman team,\n"
+                   "https://github.com/makehumancommunity/makehuman, assets CC0 1.0) and the face units of the\n"
+                   "MakeHuman extra targets (faceunits01, The MakeHuman community,\n"
+                   "https://github.com/makehumancommunity/extra-targets, CC0 1.0).\n\n"
+                   "From the MakeHuman system assets package (CC0 1.0): the meshes the base carries (eyes, teeth,\n"
+                   "tongue, eyelashes) and the wear converted into share/klytotech/character/wear. Each item, its\n"
+                   "author and licence:\n\n");
+    /* the system meshes in the base (mh_system.c) */
+    static const char *const sys[][3] = { { "eyes", "high-poly", "eyes/high-poly/high-poly" },
+                                          { "teeth", "teeth_base", "teeth/teeth_base/teeth_base" },
+                                          { "tongue", "tongue01", "tongue/tongue01/tongue01" },
+                                          { "eyelashes", "eyelashes01", "eyelashes/eyelashes01/eyelashes01" } };
+    for (size_t i = 0; i < sizeof sys / sizeof sys[0]; ++i) {
+        const MhJson *e = have_man ? manifest_entry(&man, sys[i][1]) : NULL;
+        char kind[48];
+        snprintf(kind, sizeof kind, "%s, in the base", sys[i][0]);
+        licence_entry(out, kly_sb_cstr(&root), json_str(e, "name", sys[i][1]), kind, sys[i][1], json_str(e, "author", "MakeHuman"),
+                      json_str(e, "license", "CC0"), sys[i][2]);
+    }
     uint32_t lineno = 0;
     for (const char *p = list, *end = list + list_len; p < end;) {
         const char *e = memchr(p, '\n', (size_t)(end - p));

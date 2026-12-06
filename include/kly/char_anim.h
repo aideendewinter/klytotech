@@ -192,7 +192,7 @@ void kly_char_bake_morph_weights(const KlyCharBake *b, float *out);
  * transform. Bakes without strands or leg colliders skip those parts. */
 typedef struct KlyCharSecondary KlyCharSecondary;
 typedef struct KlyCharSecondaryDesc {
-    bool no_hair, no_legs;
+    bool no_hair, no_legs; /* (no_hair leaves the parts' chains, a tail, simulated) */
     bool no_shoulders; /* no shoulder girdle motion (the clip's clavicles as keyed) */
     float gravity;   /* m/s^2, 0 = 9.81 */
     float damping;   /* 0..1 per step, 0 = 0.12 */

@@ -503,6 +503,52 @@ void pose_clips(KlyRuntime *rt) {
     }
 }
 
+/* Puts the part or wear item `id` on a character (parts first). */
+static bool put_on(KlyCharacter *ch, const KlyCharLibrary *lib, const char *id) {
+    if (kly_char_library_find_part(lib, id)) return kly_char_add_part(ch, lib, id);
+    if (kly_char_library_find_wear(lib, id)) return kly_char_add_wear(ch, lib, id);
+    return false;
+}
+
+/* The installed parts and wear on the lineup (none installed: nothing
+ * changes): the library's first part on person 1 and its first clothing
+ * item on person 4. KLY_SHOT_ITEMS="person:id,id;person:...": those ids
+ * instead (parts or wear, for reviewing them across bodies). */
+static void lineup_items(KlyRuntime *rt, const KlyEntity *people_e, int n) {
+    const KlyCharLibrary *lib = kly_runtime_char_library(rt);
+    if (!lib) return;
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    const char *items = getenv("KLY_SHOT_ITEMS");
+    if (items && *items) {
+        while (*items) {
+            int who = -1, used = 0;
+            if (sscanf(items, " %d:%n", &who, &used) != 1 || !used) break;
+            items += used;
+            char id[KLY_CHAR_WEAR_ID_MAX];
+            while (sscanf(items, " %47[A-Za-z0-9_.-]%n", id, &used) == 1) {
+                KlyCharacter *ch = who >= 0 && who < n ? kly_get_mut(ecs, people_e[who], KlyCharacter) : NULL;
+                if (ch && !put_on(ch, lib, id)) fprintf(stderr, "klyto-screenshots: no part or wear '%s'\n", id);
+                items += used;
+                if (*items == ',') items++;
+            }
+            while (*items && *items != ';') items++;
+            while (*items == ';' || *items == ' ') items++;
+        }
+        return;
+    }
+    if (kly_char_library_part_count(lib) && n > 1) {
+        KlyCharacter *ch = kly_get_mut(ecs, people_e[1], KlyCharacter);
+        if (ch) kly_char_add_part(ch, lib, kly_char_library_part(lib, 0)->id);
+    }
+    for (uint32_t w = 0; w < kly_char_library_wear_count(lib) && n > 4; ++w) {
+        const KlyCharWearDesc *d = kly_char_library_wear(lib, w);
+        if (d->kind != KLY_CHAR_WEAR_CLOTHING) continue;
+        KlyCharacter *ch = kly_get_mut(ecs, people_e[4], KlyCharacter);
+        if (ch) kly_char_add_wear(ch, lib, d->id);
+        break;
+    }
+}
+
 /* The lineup in the Meadow. */
 static void shot_characters(Ctx *c) {
     KlyRuntime *rt = runtime(c);
@@ -510,11 +556,12 @@ static void shot_characters(Ctx *c) {
     start(rt, "Outdoors", kly_v3(32, 0.2f, 34));
     pose_clips(rt);
     const char *pose = getenv("KLY_SHOT_POSE");
+    KlyEntity people_e[PEOPLE];
     for (int i = 0; i < PEOPLE; ++i) {
         float x = 32.0f + ((float)i - (PEOPLE - 1) * 0.5f) * 0.95f;
         uint64_t clip = i == 3 ? kly_char_pose_clip_id(KLY_CHAR_POSE_WAVE) : STAND_CLIP_ID;
         if (pose) clip = strcmp(pose, "wave") == 0 ? kly_char_pose_clip_id(KLY_CHAR_POSE_WAVE) : REVIEW_CLIP_ID;
-        character(rt, i, kly_v3(x, 0.0f, 30.0f), KLY_PI + 0.08f * ((float)i - 3.0f), clip, 0.13f * (float)i);
+        people_e[i] = character(rt, i, kly_v3(x, 0.0f, 30.0f), KLY_PI + 0.08f * ((float)i - 3.0f), clip, 0.13f * (float)i);
     }
     /* The character base is generated in the background the first time
      * (seconds); until it is in, characters bake as stand-ins. Waiting for
@@ -527,6 +574,7 @@ static void shot_characters(Ctx *c) {
         if (st.base_loaded && !st.base_loading) break;
         kly_thread_sleep_ms(10);
     }
+    lineup_items(rt, people_e, PEOPLE);
     KlyEntity cam = look(rt, "Outdoors", kly_iv3(0, 0, 0), "shot_cam", kly_v3(32.0f, 1.6f, 35.6f), kly_v3(32.0f, 1.0f, 30.0f), 42.0f);
     capture(c, rt, "characters", 1280, 720, 40);
     /* KLY_SHOT_VIEWS="name:ex,ey,ez,ax,ay,az,fov;...": more pictures of the
