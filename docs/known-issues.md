@@ -51,12 +51,6 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   binding names, so hair bound to the face and neck follows them: a bob's
   ends move with the jaw when the mouth opens. Worn hair has no strand
   rig, so it doesn't swing.
-- Worn clothes and the creator's garments (`garment_uncover` in
-  `char_bake.c`): a procedural garment (and the underwear cover) loses its
-  triangles over the body faces worn clothes hide, and isn't drawn when
-  they hide all of them; what is left (a sleeve past a worn short-sleeved
-  top, say) is not pushed out of the worn item, which MakeHuman fits to
-  the body alone, so near the item's edge the two can cross.
 - Stand-ins (`char_proxy.c`) are a capsule per bone on the young adult's
   skeleton at the body's presentation and height (`char_proxy_rest.inc`,
   regenerated with `klyto-charbase --emit-proxy-table`); they don't follow

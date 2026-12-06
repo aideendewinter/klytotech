@@ -650,7 +650,7 @@ typedef struct CharPart {
      * weight (0: bind alone); the vertex is at the mix of the two. */
     KlyVec(CharBind) bind2;
     KlyVec(float) blend;
-    KlyVec(uint8_t) pushed; /* PART_BOUND: the push-out moved this vertex */
+    KlyVec(uint8_t) pushed; /* PART_BOUND: 1 the push-out moved this vertex, 2 the push under worn clothes did */
     /* Shells split at the atlas's UV seams: each vertex's first copy (its
      * own index when it is the first), whose normal they share. Empty:
      * no copies. */
@@ -765,6 +765,18 @@ void attach_push_out(CharPartVec *parts, const CharPose *ps, const uint8_t *face
  * parts unchanged): what attach_push_out gives them. */
 void attach_push_listed(const CharPartVec *parts, const CharPose *ps, const uint8_t *face_removed, const uint32_t *part,
                         const uint32_t *index, uint32_t n, KlyVec3 *out, KlyJobSystem *jobs);
+/* Points p pushed under a surface drawn over them (wp, triangles wtri:
+ * worn clothes over a garment) to gap below it, in place: a point whose
+ * nearest triangle within reach faces the way it does (dir, either
+ * winding) and that lies over that triangle (not past its edge) moves to
+ * gap under it when it is outside or closer than that. Each point's result
+ * is its own (the same alone or with others); moved, when given, marks the
+ * points that moved. */
+void attach_push_under(const KlyVec3 *wp, const uint32_t *wtri, uint32_t nwtri, KlyVec3 *p, const KlyVec3 *dir, uint32_t n, float gap,
+                       float reach, uint8_t *moved);
+/* The direction a bound point faces: its vertex's normal, or its
+ * triangle's corners' summed (whatever the triangle's winding). */
+KlyVec3 attach_bind_dir(const CharPose *ps, const CharBind *bd);
 
 /* The push-out against a body displaced by a morph target (live shape
  * correctives): welded deltas dw where in_s, normal deltas dn where in_r,

@@ -917,6 +917,52 @@ void attach_push_listed(const CharPartVec *parts, const CharPose *ps, const uint
     kly_free(gap0);
 }
 
+void attach_push_under(const KlyVec3 *wp, const uint32_t *wtri, uint32_t nwtri, KlyVec3 *p, const KlyVec3 *dir, uint32_t n, float gap,
+                       float reach, uint8_t *moved) {
+    if (moved) memset(moved, 0, n);
+    if (!n || !nwtri || !(gap > 0)) return;
+    KlyAabb bb = kly_aabb_empty();
+    for (uint32_t i = 0; i < 3 * nwtri; ++i) kly_aabb_expand(&bb, wp[wtri[i]]);
+    /* (each triangle a quad with its last corner twice: the grid's second
+     * triangle of it is degenerate and never nearer than the first) */
+    TriGrid g;
+    grid_init(&g, wp, bb, PUSH_GRID_CELL);
+    for (uint32_t t = 0; t < nwtri; ++t) grid_add(&g, wtri[3 * t], wtri[3 * t + 1], wtri[3 * t + 2], wtri[3 * t + 2]);
+    grid_finish(&g);
+    for (uint32_t i = 0; i < n; ++i) {
+        KlyVec3 x = p[i];
+        for (int it = 0; it < 4; ++it) {
+            uint32_t t = 0;
+            KlyVec3 q;
+            float u, v;
+            if (!grid_nearest_q(&g, g.stamp, g.tri.len / 6, &g.query, x, it ? gap + 1e-4f : reach, true, &t, &q, &u, &v)) break;
+            const uint32_t *ti = &g.tri.data[3 * (t & ~1u)];
+            KlyVec3 fn = kly_v3_cross(kly_v3_sub(wp[ti[1]], wp[ti[0]]), kly_v3_sub(wp[ti[2]], wp[ti[0]]));
+            float fl = kly_v3_len(fn);
+            if (!(fl > 1e-12f)) break;
+            fn = kly_v3_scale(fn, 1.0f / fl);
+            float facing = kly_v3_dot(fn, dir[i]);
+            if (facing < 0) fn = kly_v3_scale(fn, -1.0f), facing = -facing;
+            if (facing < 0.5f) break;
+            KlyVec3 d = kly_v3_sub(x, q);
+            float s = kly_v3_dot(d, fn), dl = kly_v3_len(d);
+            if (dl > 1e-7f && fabsf(s) < 0.9f * dl) break; /* past the surface's edge */
+            if (s <= -gap + 1e-6f) break;
+            x = kly_v3_sub(q, kly_v3_scale(fn, gap));
+        }
+        if (moved) moved[i] = memcmp(&x, &p[i], sizeof x) != 0;
+        p[i] = x;
+    }
+    grid_free(&g);
+}
+
+KlyVec3 attach_bind_dir(const CharPose *ps, const CharBind *bd) {
+    uint32_t nv = ps->base->nv;
+    if (bd->kind == BIND_TRIANGLE && bd->a < nv && bd->b < nv && bd->c < nv)
+        return kly_v3_norm(kly_v3_add(kly_v3_add(ps->n[bd->a], ps->n[bd->b]), ps->n[bd->c]));
+    return bd->a < nv ? ps->n[bd->a] : kly_v3(0, 0, 0);
+}
+
 /* ---- shells from template faces ---- */
 
 /* Primitive groups of the limb or region a face belongs to. */

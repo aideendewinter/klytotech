@@ -113,7 +113,7 @@ Shorts, Trousers, Skirt, Shoes and Coat. Tick one and a colour for it
 appears (**Trousers colour**) with its fabric beside it (**Trousers
 fabric**: Knit, Weave, Denim, Leather or Linen). Garments fit any body.
 Under worn clothes from **Wear**, the parts of a garment the worn item
-covers aren't drawn.
+covers aren't drawn, and the rest stays under the item's edge.
 
 ### Try Randomize
 Click **Randomize**. Body, face, skin, hair and clothing are redrawn, each
