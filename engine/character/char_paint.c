@@ -117,13 +117,22 @@ static uint32_t build_mips(const PaintLuts *l, KlyCharBytes *px, uint32_t w, uin
 
 /* ---- textures read from files ---- */
 
+static bool png_ok(const void *png, size_t len, int *iw, int *ih, int *comp) {
+    static const uint8_t sig[8] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
+    return png && len >= 8 && len <= INT32_MAX && memcmp(png, sig, 8) == 0 && stbi_info_from_memory(png, (int)len, iw, ih, comp) &&
+           *iw > 0 && *ih > 0 && *iw <= 8192 && *ih <= 8192;
+}
+
 bool char_png_maps(const void *png, size_t len, uint32_t max_side, bool flip, CharPngKind kind, KlyCharBytes *px, uint32_t *w,
                    uint32_t *h, uint32_t *mips) {
-    static const uint8_t sig[8] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
+    return char_png_maps_opacity(png, len, NULL, 0, max_side, flip, kind, px, w, h, mips);
+}
+
+bool char_png_maps_opacity(const void *png, size_t len, const void *opacity, size_t opacity_len, uint32_t max_side, bool flip,
+                           CharPngKind kind, KlyCharBytes *px, uint32_t *w, uint32_t *h, uint32_t *mips) {
     kly_vec_clear(px);
-    if (!png || len < 8 || len > INT32_MAX || memcmp(png, sig, 8) != 0 || max_side == 0) return false;
     int iw = 0, ih = 0, comp = 0;
-    if (!stbi_info_from_memory(png, (int)len, &iw, &ih, &comp) || iw <= 0 || ih <= 0 || iw > 8192 || ih > 8192) return false;
+    if (max_side == 0 || !png_ok(png, len, &iw, &ih, &comp)) return false;
     uint8_t *img = stbi_load_from_memory(png, (int)len, &iw, &ih, &comp, 4);
     if (!img) return false;
     uint32_t cw = (uint32_t)iw, ch = (uint32_t)ih;
@@ -131,6 +140,27 @@ bool char_png_maps(const void *png, size_t len, uint32_t max_side, bool flip, Ch
     kly_vec_resize(px, (uint32_t)(row * ch));
     for (uint32_t y = 0; y < ch; ++y) memcpy(px->data + row * y, img + row * (flip ? ch - 1 - y : y), row);
     stbi_image_free(img);
+    /* the opacity map: its alpha (a file with one) or its grey value,
+     * sampled at the nearest texel when its size differs, times the
+     * colour's own alpha (in the file's row order, flipped the same) */
+    int ow = 0, oh = 0, oc = 0;
+    if (opacity && png_ok(opacity, opacity_len, &ow, &oh, &oc)) {
+        bool has_alpha = oc == 2 || oc == 4;
+        uint8_t *op = stbi_load_from_memory(opacity, (int)opacity_len, &ow, &oh, &oc, 4);
+        if (op) {
+            for (uint32_t y = 0; y < ch; ++y) {
+                uint32_t sy = (uint32_t)(((uint64_t)(flip ? ch - 1 - y : y) * (uint32_t)oh) / ch);
+                for (uint32_t x = 0; x < cw; ++x) {
+                    uint32_t sx = (uint32_t)(((uint64_t)x * (uint32_t)ow) / cw);
+                    const uint8_t *o = &op[((size_t)sy * (uint32_t)ow + sx) * 4];
+                    uint32_t a = has_alpha ? o[3] : o[0];
+                    uint8_t *d = &px->data[row * y + (size_t)x * 4 + 3];
+                    *d = (uint8_t)((*d * a + 127u) / 255u);
+                }
+            }
+            stbi_image_free(op);
+        }
+    }
     PaintLuts *l = kly_alloc(sizeof *l);
     luts_init(l);
     uint32_t levels = build_mips(l, px, cw, ch, kind == CHAR_PNG_COVERAGE ? MIP_SRGB_COVERAGE : kind == CHAR_PNG_NORMAL ? MIP_NORMAL : MIP_SRGB);

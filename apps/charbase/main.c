@@ -2,8 +2,9 @@
  * MakeHuman assets.
  *
  *   klyto-charbase <out-dir> --mh DIR --faceunits DIR --system DIR
- *                  [--wear-list FILE --licences DIR] [--emit-proxy-table FILE]
+ *                  [--wear-list FILE --licences DIR] [--parts DIR] [--emit-proxy-table FILE]
  *   klyto-charbase --base DIR --emit-proxy-table FILE
+ *   klyto-charbase --base DIR --emit-part-guide FILE
  *
  * Writes <out-dir>/humanoid.kcbase (KCB2: mesh, UVs, skeleton, skin and
  * the core targets), humanoid_anatomy.kcbase (KCA2: the anatomy targets,
@@ -18,6 +19,11 @@
  * and writes their authors and licences to
  * <licences-dir>/makehuman-assets.txt.
  *
+ * With --parts, it compiles each part source directory there
+ * (assets/character/parts/<id>: part.kpart and its glb) against the base
+ * into <out-dir>/parts/<id>.kpb. --emit-part-guide writes what the Blender
+ * scripts that make those sources read (tools/blender/parts).
+ *
  * --emit-proxy-table writes the stand-ins' rest table
  * (engine/character/char_proxy_rest.inc, committed) from the base just
  * compiled, or from the base files in --base DIR. */
@@ -31,8 +37,9 @@
 #include <string.h>
 
 static int usage(void) {
-    fprintf(stderr, "usage: klyto-charbase <out-dir> --mh DIR --faceunits DIR --system DIR [--wear-list FILE --licences DIR] [--emit-proxy-table FILE]\n"
-                    "       klyto-charbase --base DIR --emit-proxy-table FILE\n");
+    fprintf(stderr, "usage: klyto-charbase <out-dir> --mh DIR --faceunits DIR --system DIR [--wear-list FILE --licences DIR] [--parts DIR] [--emit-proxy-table FILE]\n"
+                    "       klyto-charbase --base DIR --emit-proxy-table FILE\n"
+                    "       klyto-charbase --base DIR --emit-part-guide FILE\n");
     return 2;
 }
 
@@ -80,7 +87,19 @@ static bool build_wear(const MhBuild *mb, uint64_t core_hash, const char *system
     return ok;
 }
 
-static bool build_mh(const MhBuildDesc *d, const char *out, const char *wear_list, const char *licences) {
+/* The part sources under src compiled into out/parts. */
+static bool build_parts(const CharBase *b, const char *src, const char *out) {
+    KlyStrBuf dir = { 0 };
+    kly_path_join(&dir, out, "parts");
+    char err[512];
+    int32_t n = part_compile_dir(b, src, kly_sb_cstr(&dir), err, sizeof err);
+    if (n < 0) fprintf(stderr, "klyto-charbase: parts: %s\n", err);
+    else printf("klyto-charbase: parts: %d -> %s\n", n, kly_sb_cstr(&dir));
+    kly_sb_free(&dir);
+    return n >= 0;
+}
+
+static bool build_mh(const MhBuildDesc *d, const char *out, const char *wear_list, const char *licences, const char *parts) {
     KlyCharBytes core = { 0 }, anat = { 0 }, young = { 0 };
     char err[512];
     MhBuild mb;
@@ -113,6 +132,7 @@ static bool build_mh(const MhBuildDesc *d, const char *out, const char *wear_lis
             ok = false;
         }
         if (ok && wear_list && d->system) ok = build_wear(&mb, b->hash, d->system, wear_list, out, licences);
+        if (ok && parts) ok = build_parts(b, parts, out);
         if (b) kly_char_base_free((KlyCharBase *)b);
     }
     if (built) mh_build_free(&mb);
@@ -142,8 +162,25 @@ static bool emit_proxy_table(const char *base_dir, const char *file) {
     return ok;
 }
 
+static bool emit_part_guide(const char *base_dir, const char *file) {
+    KlyStrBuf p = { 0 };
+    kly_path_join(&p, base_dir, kly_char_base_file_names[0]);
+    CharBase *b = (CharBase *)kly_char_base_read(kly_sb_cstr(&p));
+    if (!b) fprintf(stderr, "klyto-charbase: cannot read %s\n", kly_sb_cstr(&p));
+    kly_sb_free(&p);
+    if (!b) return false;
+    KlyStrBuf text = { 0 };
+    part_guide_write(b, &text);
+    bool ok = kly_fs_write(file, text.data, text.len);
+    if (!ok) fprintf(stderr, "klyto-charbase: cannot write %s\n", file);
+    else printf("klyto-charbase: part guide -> %s\n", file);
+    kly_sb_free(&text);
+    kly_char_base_free((KlyCharBase *)b);
+    return ok;
+}
+
 int main(int argc, char **argv) {
-    const char *out = NULL, *base = NULL, *proxy = NULL;
+    const char *out = NULL, *base = NULL, *proxy = NULL, *parts = NULL, *guide = NULL;
     MhBuildDesc mh = { 0 };
     const char *wear_list = NULL, *licences = NULL;
     for (int i = 1; i < argc; ++i) {
@@ -154,12 +191,14 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--licences") == 0 && i + 1 < argc) licences = argv[++i];
         else if (strcmp(argv[i], "--base") == 0 && i + 1 < argc) base = argv[++i];
         else if (strcmp(argv[i], "--emit-proxy-table") == 0 && i + 1 < argc) proxy = argv[++i];
+        else if (strcmp(argv[i], "--parts") == 0 && i + 1 < argc) parts = argv[++i];
+        else if (strcmp(argv[i], "--emit-part-guide") == 0 && i + 1 < argc) guide = argv[++i];
         else if (!out && argv[i][0] != '-') out = argv[i];
         else return usage();
     }
     if (base) {
-        if (out || mh.mh || !proxy) return usage();
-        return emit_proxy_table(base, proxy) ? 0 : 1;
+        if (out || mh.mh || (!proxy && !guide)) return usage();
+        return (!proxy || emit_proxy_table(base, proxy)) && (!guide || emit_part_guide(base, guide)) ? 0 : 1;
     }
     if (!out || !mh.mh) return usage();
     if (!kly_fs_mkdirs(out)) {
@@ -170,7 +209,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "klyto-charbase: cannot create %s\n", licences);
         return 1;
     }
-    if (!build_mh(&mh, out, wear_list, licences)) return 1;
+    if (!build_mh(&mh, out, wear_list, licences, parts)) return 1;
     if (proxy && !emit_proxy_table(out, proxy)) return 1;
     return 0;
 }

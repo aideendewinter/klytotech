@@ -1,5 +1,5 @@
 /* The parts and wear library (kly/character.h): what parts/<id>.kpb
- * ("KCP1") and wear/<id>.kwear ("KCW1") files are installed, read from
+ * ("KCP2") and wear/<id>.kwear ("KCW1") files are installed, read from
  * each file's header and META chunk only (docs/character-formats.md), and
  * the description helpers that use it (adding a part or wear item resolves
  * conflicts the way kly_char_sanitize_with_library does).
@@ -18,7 +18,7 @@
 #include <stdlib.h>
 
 #define FOURCC_(a, b, c, d) ((uint32_t)(a) | ((uint32_t)(b) << 8) | ((uint32_t)(c) << 16) | ((uint32_t)(d) << 24))
-#define PART_MAGIC FOURCC_('K', 'C', 'P', '1')
+#define PART_MAGIC FOURCC_('K', 'C', 'P', '2')
 #define WEAR_MAGIC FOURCC_('K', 'C', 'W', '1')
 #define TAG_META FOURCC_('M', 'E', 'T', 'A')
 #define HEAD_FIRST_READ 4096u

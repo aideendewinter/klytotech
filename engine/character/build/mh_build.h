@@ -330,4 +330,17 @@ enum { MH_TAIL_JOINT, MH_TAIL_CUBES, MH_TAIL_VERTEX, MH_TAIL_EYE };
 extern const MhJointDef mh_joint_defs[];
 extern const uint32_t mh_joint_def_count;
 
+/* ---- parts (part_compile.c) ---- */
+
+/* The part in dir (assets/character/parts/<id>: part.kpart and the glb it
+ * names) compiled against base b: its KCP2 bytes appended to out. */
+bool part_compile(const CharBase *b, const char *dir, KlyStrBuf *out, char *err, size_t errn);
+/* Every part directory under src, in name order, compiled into
+ * out_dir/<id>.kpb: how many, or -1 (err set). A missing src has none. */
+int32_t part_compile_dir(const CharBase *b, const char *src, const char *out_dir, char *err, size_t errn);
+/* What tools/blender/parts builds the parts from, as JSON: the template's
+ * vertices and quads (metres, +Y up, +Z front), mirror vertices, rings
+ * and rest joints. */
+void part_guide_write(const CharBase *b, KlyStrBuf *out);
+
 #endif

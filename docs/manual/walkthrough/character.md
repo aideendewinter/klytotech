@@ -34,18 +34,44 @@ The panel has a section per group. Set:
 
 | Group | Control | Value |
 | --- | --- | --- |
-| Body | Height | 1.70 |
+| Body | Presentation | 0.25 |
+| Body | Height | 1.65 |
 | Body | Muscle | 0.40 |
 | Proportions | Shoulder width | 0.10 |
+| Proportions | Hip width | -0.30 |
+| Proportions | Leg length | 0.20 |
+| Proportions | Arm length | 0.15 |
+| Proportions | Neck length | 0.35 |
+| Proportions | Neck thickness | -0.20 |
+| Fat distribution | Hips and seat | -0.20 |
+| Fat distribution | Thighs | -0.30 |
+| Fat distribution | Face fullness | 0.30 |
+| Face | Face width | 0.25 |
+| Face | Mid-face projection | -0.30 |
+| Face | Face breadth | 0.40 |
+| Eyes | Eye size | 0.80 |
+| Eyes | Eye spacing | 0.30 |
+| Eyes | Resting gaze | 0.15 |
+| Nose | Nose width | 0.50 |
 | Nose | Nose bridge | 0.20 |
+| Mouth | Mouth width | -0.20 |
+| Mouth | Upper lip | -0.30 |
+| Mouth | Lower lip | -0.20 |
+| Jaw and chin | Chin length | 0.20 |
+| Jaw and chin | Chin width | 0.30 |
 | Skin | Skin tone | 0.62 |
 | Skin | Undertone | Warm |
 | Skin features | Freckles | 0.25 |
 | Hair | Hair style | Curly |
-| Hair | Length | 0.35 |
+| Hair | Length | 0.30 |
+| Hair | Volume | 0.35 |
+| Hair | Fringe | 0.00 |
 | Hair | Hair darkness | 0.85 |
 | Hair | Hair warmth | 0.30 |
+| Hair | Eyebrows | 0.30 |
 | Eyes | Iris colour | 0.36, 0.24, 0.12 (a warm brown) |
+
+A negative value moves a slider towards its left end.
 
 ## Clothes
 

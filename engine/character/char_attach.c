@@ -27,6 +27,7 @@ void attach_free(CharAttach *a) {
     kly_vec_free(&a->dir);
     kly_vec_free(&a->tri_lod[0]);
     kly_vec_free(&a->tri_lod[1]);
+    kly_vec_free(&a->tri_face);
     memset(a, 0, sizeof *a);
 }
 
@@ -670,16 +671,6 @@ static void push_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) 
 }
 
 #define PUSH_CHUNKS CHAR_PUSH_CHUNKS
-typedef struct FullGridJob {
-    TriGrid *g;
-    const CharBase *b;
-    const KlyVec3 *p;
-    const uint8_t *removed;
-} FullGridJob;
-static void full_grid_job(void *arg) {
-    FullGridJob *f = arg;
-    grid_build(f->g, f->b, f->p, 0xffffffffu, f->removed, PUSH_GRID_CELL);
-}
 static void push_run(PushJob *j, KlyJobSystem *jobs) {
     if (!j->count) return;
     j->chunks = (j->count + 63) / 64;
@@ -796,18 +787,9 @@ void attach_push_out(CharPartVec *parts, const CharPose *ps, const uint8_t *face
         }
     }
     PushJob job = { b, ps, &pg, parts, todo_part, todo_index, gap0, res, defer, ntodo, 1, stamp, stamp_n, query };
-    /* with workers, the full grid is built meanwhile in case a query leaves
-     * the partial one (they don't read it until it is done) */
-    FullGridJob fj = { &pg.full, b, ps->p, face_removed };
-    KlyJobCounter fc = { 0 };
-    bool building = jobs && pg.have_part;
-    if (building) kly_job_submit(jobs, full_grid_job, &fj, KLY_JOB_HIGH, &fc);
     push_run(&job, jobs);
-    if (building) {
-        kly_job_wait(jobs, &fc);
-        pg.have_full = true;
-    }
-    /* the vertices whose queries left the partial grid: again, on the full one */
+    /* the vertices whose queries left the partial grid: again, on the full
+     * one (built only then) */
     uint32_t ndef = 0;
     for (uint32_t k = 0; k < ntodo; ++k) ndef += defer[k];
     if (ndef) {
@@ -933,6 +915,52 @@ void attach_push_listed(const CharPartVec *parts, const CharPose *ps, const uint
     kly_free(stamp);
     kly_free(defer);
     kly_free(gap0);
+}
+
+void attach_push_under(const KlyVec3 *wp, const uint32_t *wtri, uint32_t nwtri, KlyVec3 *p, const KlyVec3 *dir, uint32_t n, float gap,
+                       float reach, uint8_t *moved) {
+    if (moved) memset(moved, 0, n);
+    if (!n || !nwtri || !(gap > 0)) return;
+    KlyAabb bb = kly_aabb_empty();
+    for (uint32_t i = 0; i < 3 * nwtri; ++i) kly_aabb_expand(&bb, wp[wtri[i]]);
+    /* (each triangle a quad with its last corner twice: the grid's second
+     * triangle of it is degenerate and never nearer than the first) */
+    TriGrid g;
+    grid_init(&g, wp, bb, PUSH_GRID_CELL);
+    for (uint32_t t = 0; t < nwtri; ++t) grid_add(&g, wtri[3 * t], wtri[3 * t + 1], wtri[3 * t + 2], wtri[3 * t + 2]);
+    grid_finish(&g);
+    for (uint32_t i = 0; i < n; ++i) {
+        KlyVec3 x = p[i];
+        for (int it = 0; it < 4; ++it) {
+            uint32_t t = 0;
+            KlyVec3 q;
+            float u, v;
+            if (!grid_nearest_q(&g, g.stamp, g.tri.len / 6, &g.query, x, it ? gap + 1e-4f : reach, true, &t, &q, &u, &v)) break;
+            const uint32_t *ti = &g.tri.data[3 * (t & ~1u)];
+            KlyVec3 fn = kly_v3_cross(kly_v3_sub(wp[ti[1]], wp[ti[0]]), kly_v3_sub(wp[ti[2]], wp[ti[0]]));
+            float fl = kly_v3_len(fn);
+            if (!(fl > 1e-12f)) break;
+            fn = kly_v3_scale(fn, 1.0f / fl);
+            float facing = kly_v3_dot(fn, dir[i]);
+            if (facing < 0) fn = kly_v3_scale(fn, -1.0f), facing = -facing;
+            if (facing < 0.5f) break;
+            KlyVec3 d = kly_v3_sub(x, q);
+            float s = kly_v3_dot(d, fn), dl = kly_v3_len(d);
+            if (dl > 1e-7f && fabsf(s) < 0.9f * dl) break; /* past the surface's edge */
+            if (s <= -gap + 1e-6f) break;
+            x = kly_v3_sub(q, kly_v3_scale(fn, gap));
+        }
+        if (moved) moved[i] = memcmp(&x, &p[i], sizeof x) != 0;
+        p[i] = x;
+    }
+    grid_free(&g);
+}
+
+KlyVec3 attach_bind_dir(const CharPose *ps, const CharBind *bd) {
+    uint32_t nv = ps->base->nv;
+    if (bd->kind == BIND_TRIANGLE && bd->a < nv && bd->b < nv && bd->c < nv)
+        return kly_v3_norm(kly_v3_add(kly_v3_add(ps->n[bd->a], ps->n[bd->b]), ps->n[bd->c]));
+    return bd->a < nv ? ps->n[bd->a] : kly_v3(0, 0, 0);
 }
 
 /* ---- shells from template faces ---- */
@@ -1110,6 +1138,8 @@ static void shell(const CharBase *b, CharAttach *a, VertField field, OffsetFn of
         kly_vec_push(&a->tri, id[0]);
         kly_vec_push(&a->tri, id[2]);
         kly_vec_push(&a->tri, id[3]);
+        kly_vec_push(&a->tri_face, f);
+        kly_vec_push(&a->tri_face, f);
     }
     kly_free(remap);
     kly_free(rremap);
@@ -1373,6 +1403,8 @@ static void flare(const CharField *fd, CharAttach *a, int which, float y0, float
             kly_vec_push(&a->tri, p0);
             kly_vec_push(&a->tri, p3);
             kly_vec_push(&a->tri, p1);
+            kly_vec_push(&a->tri_face, UINT32_MAX);
+            kly_vec_push(&a->tri_face, UINT32_MAX);
         }
 }
 

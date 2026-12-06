@@ -570,12 +570,13 @@ void char_wear_skin(const CharBase *b, const CharBind *bd, CharSkinW *out);
  * core hash, META fields); *body: the offset just past the META chunk. */
 bool char_wear_read_head(const void *data, size_t size, KlyCharWearDesc *w, size_t *body, const char **why);
 
-/* Compiled parts (parts/<id>.kpb, "KCP1", char_partfile.c;
+/* Compiled parts (parts/<id>.kpb, "KCP2", char_partfile.c;
  * docs/character-formats.md): a part's whole file, for the bake. Each
  * vertex is a seam alias (BIND_VERTEX, offset zero: the body vertex
  * itself, which the bake draws in its place, so the seam is the body's
  * own edges) or bound to a body triangle (BIND_TRIANGLE: u, v and an
- * offset in the triangle's frame, template metres). */
+ * offset in the triangle's frame, template metres), or to two, blended
+ * (bind2 and its weight). */
 #define CHAR_PART_BONES_MAX 16    /* bones of one part */
 #define CHAR_PART_JOVR_MAX 16     /* joint overrides of one part */
 #define CHAR_PART_CHAIN_BONES 8   /* bones of one verlet chain */
@@ -604,6 +605,8 @@ typedef struct CharPartFile {
     KlyCharPartDesc desc;  /* desc.path NULL */
     uint32_t nv, ntri, nbone, njovr, ntgt;
     CharBind *bind;        /* nv */
+    CharBind *bind2;       /* nv, NULL: none; with blend, a second binding */
+    float *blend;          /* nv, NULL: none; bind2's weight (0: bind alone) */
     KlyVec2 *uv;           /* nv */
     uint32_t *tri;         /* 3 * ntri, counter-clockwise from outside */
     CharSkinW *skin;       /* nv (NULL: from the bindings); joints from J_COUNT: the part's bones */
@@ -611,7 +614,7 @@ typedef struct CharPartFile {
     CharPartJovr *jovr;
     CharPartTarget *tgt;
 } CharPartFile;
-/* A whole KCP1 file, validated against the base: body vertex indices
+/* A whole KCP2 file, validated against the base: body vertex indices
  * below nv, finite numbers, chunks in order, bones' parents earlier, a
  * chain's bones one after another, each the next one's parent. core_hash:
  * the core base it must be built for (0: any). NULL (*why set) if invalid. */
@@ -622,7 +625,7 @@ void char_part_free(CharPartFile *p);
 /* The file's bytes (header and META by kly_char_part_write_head, then
  * VERT, TRIS, SKIN when skin is set, BONE, JOVR, TGTS), appended to out. */
 void char_part_write(const CharPartFile *p, KlyStrBuf *out);
-/* The header and META of a whole KCP1 file (char_library.c); *body: the
+/* The header and META of a whole KCP2 file (char_library.c); *body: the
  * offset just past the META chunk. */
 bool char_part_read_head(const void *data, size_t size, KlyCharPartDesc *p, size_t *body, const char **why);
 
@@ -637,6 +640,12 @@ typedef enum CharPngKind { CHAR_PNG_COLOR, CHAR_PNG_COVERAGE, CHAR_PNG_NORMAL } 
  * doesn't decode. */
 bool char_png_maps(const void *png, size_t len, uint32_t max_side, bool flip, CharPngKind kind, KlyCharBytes *px, uint32_t *w,
                    uint32_t *h, uint32_t *mips);
+/* The same with an opacity map (a PNG, or NULL): its alpha, or its grey
+ * value when it has none, multiplies the colour's alpha before the mips
+ * are made (sampled at the nearest texel when the sizes differ). An
+ * opacity map that doesn't decode is ignored. */
+bool char_png_maps_opacity(const void *png, size_t len, const void *opacity, size_t opacity_len, uint32_t max_side, bool flip,
+                           CharPngKind kind, KlyCharBytes *px, uint32_t *w, uint32_t *h, uint32_t *mips);
 
 /* PART_STRAND: skinned to the hair rig; follows morphs by its guide's root
  * binding (bind), never pushed out of the body. */
@@ -651,7 +660,11 @@ typedef struct CharPart {
     KlyVec(CharSkinW) skin;
     KlyVec(uint32_t) tri;
     KlyVec(CharBind) bind; /* PART_BOUND: one per vertex */
-    KlyVec(uint8_t) pushed; /* PART_BOUND: the push-out moved this vertex */
+    /* Blended bindings (empty: none): per vertex a second binding and its
+     * weight (0: bind alone); the vertex is at the mix of the two. */
+    KlyVec(CharBind) bind2;
+    KlyVec(float) blend;
+    KlyVec(uint8_t) pushed; /* PART_BOUND: 1 the push-out moved this vertex, 2 the push under worn clothes did */
     /* Shells split at the atlas's UV seams: each vertex's first copy (its
      * own index when it is the first), whose normal they share. Empty:
      * no copies. */
@@ -714,6 +727,10 @@ typedef struct CharAttach {
     KlyVec(KlyVec4) col;   /* CharPart.col (empty or one per vertex) */
     KlyVec(KlyVec3) dir;   /* CharPart.dir (empty or one per vertex) */
     U32Vec tri_lod[2]; /* CharPart.tri_lod */
+    /* per triangle of tri: the body face it covers (a shell's copy of the
+     * skin), or UINT32_MAX (a flare, a lock): garments drop the triangles
+     * over faces worn clothes hide (char_bake.c) */
+    U32Vec tri_face;
 } CharAttach;
 
 void attach_free(CharAttach *a);
@@ -762,6 +779,18 @@ void attach_push_out(CharPartVec *parts, const CharPose *ps, const uint8_t *face
  * parts unchanged): what attach_push_out gives them. */
 void attach_push_listed(const CharPartVec *parts, const CharPose *ps, const uint8_t *face_removed, const uint32_t *part,
                         const uint32_t *index, uint32_t n, KlyVec3 *out, KlyJobSystem *jobs);
+/* Points p pushed under a surface drawn over them (wp, triangles wtri:
+ * worn clothes over a garment) to gap below it, in place: a point whose
+ * nearest triangle within reach faces the way it does (dir, either
+ * winding) and that lies over that triangle (not past its edge) moves to
+ * gap under it when it is outside or closer than that. Each point's result
+ * is its own (the same alone or with others); moved, when given, marks the
+ * points that moved. */
+void attach_push_under(const KlyVec3 *wp, const uint32_t *wtri, uint32_t nwtri, KlyVec3 *p, const KlyVec3 *dir, uint32_t n, float gap,
+                       float reach, uint8_t *moved);
+/* The direction a bound point faces: its vertex's normal, or its
+ * triangle's corners' summed (whatever the triangle's winding). */
+KlyVec3 attach_bind_dir(const CharPose *ps, const CharBind *bd);
 
 /* The push-out against a body displaced by a morph target (live shape
  * correctives): welded deltas dw where in_s, normal deltas dn where in_r,

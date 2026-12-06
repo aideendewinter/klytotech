@@ -11,7 +11,9 @@
 #include "kly_test.h"
 #include "character/character_internal.h"
 #include "character/build/mh_build.h"
+#include "char_base.h"
 #include "char_parts_stub.h"
+#include "character_gallery.h"
 #include "fuzz_mutate.h"
 #include "kly/char_anim.h"
 #include "kly/fs.h"
@@ -23,6 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stb_image_write.h>
 
 /* stb_image_write (third_party/impl/stb_impl.c): zlib stream, kly_alloc'd. */
 unsigned char *stbi_zlib_compress(unsigned char *data, int data_len, int *out_len, int quality);
@@ -2192,6 +2195,150 @@ KLY_TEST_SLOW(charbase_mh_wear_bake) {
     KLY_EXPECT(most > 0.005f && worst < 0.001f);
     kly_free(moved);
     kly_free(plain);
+    /* the creator's garments under the suit: a T-shirt and the underwear
+     * cover lose their triangles over the body faces the suit hides (those
+     * over the rest stay), a garment the suit covers whole isn't drawn;
+     * the same again on a second bake (deterministic) */
+    {
+        c.live_morphs = false;
+        KlyCharGarment tee = { KLY_CHAR_GARMENT_TSHIRT, kly_v3(0.2f, 0.4f, 0.6f), KLY_CHAR_FABRIC_DEFAULT };
+        kly_vec_push(&c.garments, tee);
+        KlyCharBakeOptions uo = opt;
+        uo.gates.cover = KLY_CHAR_COVER_UNDERWEAR;
+        uint8_t *worn = kly_calloc(core->nf, 1);
+        for (uint32_t i = 0; i < suit->nhide; ++i) worn[suit->hide[i]] = 1;
+        for (uint32_t i = 0; i < hair->nhide; ++i) worn[hair->hide[i]] = 1;
+        static const struct { KlyCharGarmentKind kind; const char *mat; } gs[] = { { KLY_CHAR_GARMENT_TSHIRT, "garment.tshirt" },
+                                                                                    { KLY_CHAR_GARMENT_BRIEFS, "garment.briefs" } };
+        uint32_t want[2], all[2];
+        for (int g = 0; g < 2; ++g) {
+            CharAttach a;
+            KLY_REQUIRE(attach_garment(core, gs[g].kind, 0, &a));
+            KLY_REQUIRE(a.tri_face.len * 3 == a.tri.len);
+            uint32_t kept = 0, own = 0;
+            for (uint32_t t = 0; t < a.tri_face.len; ++t) {
+                uint32_t f = a.tri_face.data[t];
+                own += f != UINT32_MAX && !worn[f];
+                kept += f == UINT32_MAX || !worn[f];
+            }
+            all[g] = a.tri_face.len;
+            want[g] = own ? 3 * kept : 0;
+            attach_free(&a);
+        }
+        kly_free(worn);
+        KlyVec3 *first_run = NULL;
+        uint32_t first_nv = 0;
+        for (int run = 0; run < 2; ++run) {
+            kly_char_baker_update(bk, &c, &uo);
+            o = kly_char_baker_result(bk);
+            for (int g = 0; g < 2; ++g) {
+                uint32_t got = submesh_indices(o, gs[g].mat);
+                if (!run) kly_log_info("wear bake: %s under the suit draws %u of its %u triangles", gs[g].mat, got / 3, all[g]);
+                KLY_EXPECT_EQ_U64(got, want[g]);
+            }
+            if (!run) {
+                first_nv = o->vertex_count;
+                first_run = kly_alloc(sizeof(KlyVec3) * first_nv);
+                memcpy(first_run, o->positions, sizeof(KlyVec3) * first_nv);
+            } else {
+                KLY_EXPECT(o->vertex_count == first_nv && !memcmp(first_run, o->positions, sizeof(KlyVec3) * first_nv));
+            }
+        }
+        KLY_EXPECT(want[0] < 3 * all[0]);
+        /* what is left of the T-shirt goes under the suit: no vertex of it
+         * over a suit triangle facing the way it does (within 2 cm, not past
+         * the suit's edge) is outside that triangle */
+        const KlySubmesh *ts = find_submesh(o, "garment.tshirt"), *su = find_submesh(o, "wear.female_sportsuit01");
+        KLY_REQUIRE(ts && su);
+        uint8_t *seen = kly_calloc(o->vertex_count, 1);
+        uint32_t outside = 0, under = 0, checked = 0;
+        for (uint32_t i = 0; i < ts->index_count; ++i) {
+            uint32_t v = o->indices[ts->first_index + i];
+            if (seen[v]) continue;
+            seen[v] = 1;
+            checked++;
+            KlyVec3 p = o->positions[v], gn = o->normals[v];
+            float best = 0.02f * 0.02f;
+            KlyVec3 q = p, fn = { 0 };
+            for (uint32_t t = 0; t + 2 < su->index_count; t += 3) {
+                const uint32_t *ti = &o->indices[su->first_index + t];
+                KlyVec3 a = o->positions[ti[0]], bb = o->positions[ti[1]], cc = o->positions[ti[2]];
+                float u, vv;
+                KlyVec3 cq = test_part_tri_closest(p, a, bb, cc, &u, &vv);
+                float d2 = kly_v3_len2(kly_v3_sub(p, cq));
+                if (d2 >= best) continue;
+                best = d2, q = cq, fn = kly_v3_norm(kly_v3_cross(kly_v3_sub(bb, a), kly_v3_sub(cc, a)));
+                /* (outward: the suit's own vertex normals) */
+                KlyVec3 sn = kly_v3_add(kly_v3_add(o->normals[ti[0]], o->normals[ti[1]]), o->normals[ti[2]]);
+                if (kly_v3_dot(fn, sn) < 0) fn = kly_v3_scale(fn, -1.0f);
+            }
+            if (kly_v3_len2(fn) == 0) continue;
+            /* (the T-shirt's normal either way: it folds where it goes under) */
+            float facing = fabsf(kly_v3_dot(fn, gn));
+            KlyVec3 d = kly_v3_sub(p, q);
+            float side = kly_v3_dot(d, fn), dl = kly_v3_len(d);
+            if (facing < 0.7f || (dl > 1e-6f && fabsf(side) < 0.95f * dl)) continue;
+            if (side > 0) outside++;
+            else under++;
+        }
+        kly_free(seen);
+        kly_log_info("wear bake: of the T-shirt's %u vertices left, %u are under the suit, %u outside it", checked, under, outside);
+        KLY_EXPECT(under > 0);
+        KLY_EXPECT_EQ_U64(outside, 0);
+        /* with live shapes the same: at the bake's weights and after a
+         * weight edit (pushed again there), within 0.5 mm of a re-bake */
+        uint32_t ts_first = ts->first_index, ts_count = ts->index_count;
+        c.live_morphs = true;
+        kly_char_baker_update(bk, &c, &uo);
+        o = kly_char_baker_result(bk);
+        KLY_REQUIRE(o->vertex_count == first_nv);
+        ts = find_submesh(o, "garment.tshirt");
+        KLY_REQUIRE(ts && ts->first_index == ts_first && ts->index_count == ts_count);
+        KlyVec3 *live = kly_alloc(sizeof(KlyVec3) * first_nv);
+        for (int step = 0; step < 2; ++step) {
+            if (step) {
+                c.shape.chest_width = 0.5f;
+                c.shape.fat_hips = 0.4f;
+                uint32_t dirty = kly_char_baker_update(bk, &c, &uo);
+                KLY_EXPECT_EQ_INT(dirty & ~(uint32_t)KLY_CHAR_DIRTY_CREASES, KLY_CHAR_DIRTY_MORPH_WEIGHTS);
+                o = kly_char_baker_result(bk);
+            }
+            kly_char_bake_apply_morphs(o, NULL, live);
+            /* the re-bake at these weights */
+            KlyCharBaker *rb = kly_char_baker_create(base);
+            kly_char_baker_set_library(rb, lib);
+            c.live_morphs = false;
+            kly_char_baker_update(rb, &c, &uo);
+            c.live_morphs = true;
+            const KlyCharBake *r = kly_char_baker_result(rb);
+            float far = 0;
+            if (r->vertex_count != first_nv) far = 1e9f;
+            for (uint32_t i = 0; far < 1e9f && i < ts_count; ++i) {
+                uint32_t v = o->indices[ts_first + i];
+                far = fmaxf(far, kly_v3_dist(live[v], r->positions[v]));
+            }
+            kly_log_info("wear bake: the T-shirt under the suit with live shapes (%s) is within %.3f mm of a re-bake",
+                         step ? "after a weight edit" : "at the bake's weights", far * 1e3f);
+            KLY_EXPECT(far < 0.0005f);
+            kly_char_baker_destroy(rb);
+        }
+        kly_free(live);
+        kly_free(first_run);
+        c.shape.chest_width = 0.8f;
+        c.shape.fat_hips = 0.7f;
+        c.live_morphs = false;
+        /* without the suit, the whole T-shirt */
+        int32_t si = kly_char_find_wear(&c, "female_sportsuit01");
+        KLY_REQUIRE(si >= 0);
+        KlyCharWear keep = c.wear.data[si];
+        c.wear.data[si] = c.wear.data[c.wear.len - 1];
+        c.wear.len--;
+        kly_char_baker_update(bk, &c, &uo);
+        o = kly_char_baker_result(bk);
+        KLY_EXPECT(submesh_indices(o, "garment.tshirt") > want[0]);
+        kly_vec_push(&c.wear, keep);
+        c.garments.len = 0;
+    }
     /* a part that can't be worn with the hair drops it (put on the
      * description as loaded data would be: the bake resolves it) */
     KlyCharPart horns = { .color = KLY_CHAR_PART_COLOR_DEFAULT };
@@ -2208,6 +2355,238 @@ KLY_TEST_SLOW(charbase_mh_wear_bake) {
     char_wear_free(hair);
     mh_wear_out_free(&w);
     kly_char_base_free((KlyCharBase *)core);
+}
+
+/* ---- wear opacity maps ---- */
+
+static void op_png_cb(void *ctx, void *data, int size) {
+    KlyStrBuf *sb = ctx;
+    kly_sb_append(sb, (KlyStr){ (const char *)data, (size_t)size });
+}
+
+/* px (w x h, comp channels, the file's row order) as <dir>/wear/<name> */
+static bool op_png(const char *dir, const char *name, const uint8_t *px, uint32_t w, uint32_t h, int comp) {
+    KlyStrBuf png = { 0 };
+    char path[800];
+    bool ok = stbi_write_png_to_func(op_png_cb, &png, (int)w, (int)h, comp, px, (int)w * comp) != 0;
+    snprintf(path, sizeof path, "%s/wear/%s", dir, name);
+    ok = ok && kly_fs_write(path, png.data, png.len);
+    kly_sb_free(&png);
+    return ok;
+}
+
+/* A stub wear item over the top of the head (test_cap's patch) with a
+ * diffuse and an opacity map, as <dir>/wear/<id>.kwear. */
+static bool op_item(const CharBase *b, const char *dir, const char *id, KlyCharWearKind kind, const char *diffuse, const char *opacity) {
+    uint32_t top = 0, face = 0;
+    for (uint32_t v = 1; v < b->nv; ++v)
+        if (b->v0[v].y > b->v0[top].y) top = v;
+    for (uint32_t f = 0; f < b->nf; ++f)
+        for (int k = 0; k < 4; ++k)
+            if (b->quads[4 * f + k] == top) face = f;
+    CharWear w = { 0 };
+    snprintf(w.desc.id, sizeof w.desc.id, "%s", id);
+    snprintf(w.desc.label, sizeof w.desc.label, "%s", id);
+    snprintf(w.desc.diffuse, sizeof w.desc.diffuse, "%s", diffuse);
+    snprintf(w.desc.opacity, sizeof w.desc.opacity, "%s", opacity);
+    w.desc.kind = kind;
+    w.desc.layer = 1;
+    w.desc.core_hash = b->hash;
+    CharBind cb[4];
+    KlyVec2 uv[4] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+    uint32_t weld[4] = { 0, 1, 2, 3 }, tri[6] = { 0, 1, 2, 0, 2, 3 };
+    for (int k = 0; k < 4; ++k) {
+        uint32_t v = b->quads[4 * face + k];
+        cb[k] = (CharBind){ .kind = BIND_MHCLO, .a = v, .b = v, .c = v, .u = 1, .off = { 0, 0.004f, 0 } };
+    }
+    w.nv = 4, w.ntri = 2;
+    w.bind = cb, w.uv = uv, w.weld = weld, w.tri = tri;
+    KlyStrBuf bytes = { 0 };
+    char_wear_write(&w, &bytes);
+    char path[800];
+    snprintf(path, sizeof path, "%s/wear/%s.kwear", dir, id);
+    bool ok = kly_fs_write(path, bytes.data, bytes.len);
+    kly_sb_free(&bytes);
+    return ok;
+}
+
+/* The texel's level-0 RGBA: the diffuse (dc channels; no alpha = 255)
+ * times the opacity (oc channels: its alpha, else its grey), both in the
+ * files' row order, sampled at the nearest opacity texel, the rows
+ * flipped (the bake's v up). */
+static void op_expect(const uint8_t *dif, uint32_t w, uint32_t h, int dc, const uint8_t *op, uint32_t ow, uint32_t oh, int oc,
+                      uint8_t *out) {
+    for (uint32_t y = 0; y < h; ++y)
+        for (uint32_t x = 0; x < w; ++x) {
+            uint32_t fy = h - 1 - y;
+            const uint8_t *s = &dif[((size_t)fy * w + x) * (size_t)dc];
+            uint8_t *d = &out[((size_t)y * w + x) * 4];
+            for (int c = 0; c < 3; ++c) d[c] = s[dc >= 3 ? c : 0];
+            uint32_t da = dc == 2 || dc == 4 ? s[dc - 1] : 255;
+            const uint8_t *o = &op[((size_t)(fy * oh / h) * ow + x * ow / w) * (size_t)oc];
+            uint32_t oa = oc == 2 || oc == 4 ? o[oc - 1] : o[0];
+            d[3] = (uint8_t)((da * oa + 127) / 255);
+        }
+}
+
+/* Alpha of each box-filtered mip below level 0 (a quarter of the four
+ * texels' sum, in that order), appended after it in out. */
+static uint32_t op_expect_mips(uint8_t *out, uint32_t w, uint32_t h) {
+    uint32_t levels = 1;
+    size_t off = 0;
+    while (w > 1 || h > 1) {
+        uint32_t nw = w > 1 ? w / 2 : 1, nh = h > 1 ? h / 2 : 1;
+        size_t at = off + (size_t)w * h * 4;
+        for (uint32_t y = 0; y < nh; ++y)
+            for (uint32_t x = 0; x < nw; ++x) {
+                float s = 0;
+                for (int k = 0; k < 4; ++k) {
+                    uint32_t sx = KLY_MIN(2 * x + (uint32_t)(k & 1), w - 1), sy = KLY_MIN(2 * y + (uint32_t)(k >> 1), h - 1);
+                    s += (float)out[off + ((size_t)sy * w + sx) * 4 + 3] / 255.0f;
+                }
+                s *= 0.25f;
+                out[at + ((size_t)y * nw + x) * 4 + 3] = (uint8_t)(fminf(fmaxf(s, 0), 1) * 255.0f + 0.5f);
+            }
+        off = at, w = nw, h = nh;
+        levels++;
+    }
+    return levels;
+}
+
+/* The baked texture of wear.<id> against the expected level 0 (all four
+ * channels) and the alpha of every mip; texels that differ. */
+static uint32_t op_check(const KlyCharBake *o, const char *id, const uint8_t *want0, uint32_t w, uint32_t h) {
+    char name[96];
+    snprintf(name, sizeof name, "wear.%s", id);
+    int32_t m = kly_char_bake_find_material(o, name);
+    if (m < 0 || o->materials[m].texture < 0) return UINT32_MAX;
+    const KlyCharTexture *t = &o->textures[o->materials[m].texture];
+    size_t total = 0;
+    for (uint32_t lw = w, lh = h;; lw = lw > 1 ? lw / 2 : 1, lh = lh > 1 ? lh / 2 : 1) {
+        total += (size_t)lw * lh * 4;
+        if (lw == 1 && lh == 1) break;
+    }
+    uint8_t *want = kly_calloc(total, 1);
+    memcpy(want, want0, (size_t)w * h * 4);
+    uint32_t levels = op_expect_mips(want, w, h);
+    uint32_t bad = 0;
+    if (t->width != w || t->height != h || t->mip_count != levels || t->size != total) bad = UINT32_MAX;
+    for (size_t i = 0; bad != UINT32_MAX && i < total; ++i) {
+        bool alpha = (i & 3) == 3;
+        if ((alpha || i < (size_t)w * h * 4) && t->pixels[i] != want[i]) bad++;
+    }
+    kly_free(want);
+    return bad;
+}
+
+/* Wear opacity maps (generated items in a stub library): the diffuse's
+ * alpha times the opacity map's alpha (a map with one) or grey, sampled at
+ * the nearest texel when the sizes differ, checked texel for texel with
+ * every mip's alpha; a clothing item is alpha-tested when a texel is
+ * under the 0.5 cut-off (128 isn't, 127 is), hair an alpha card. */
+KLY_TEST(charbase_wear_opacity) {
+    const KlyCharBase *base = test_char_base();
+    const CharBase *b = (const CharBase *)base;
+    char dir[600], sub[700];
+    snprintf(dir, sizeof dir, "%s/wear_opacity", kly_test_tmpdir());
+    snprintf(sub, sizeof sub, "%s/wear", dir);
+    KLY_REQUIRE(kly_fs_mkdirs(sub));
+    enum { N = 8 };
+    /* checker: an RGBA diffuse with an alpha ramp, an RGBA checker whose
+     * own alpha (not its colour) is the opacity */
+    uint8_t dif4[N * N * 4], chk[N * N * 4], dif3[N * N * 3], grey[N * N], solid[N * N], cut[N * N];
+    for (uint32_t y = 0; y < N; ++y)
+        for (uint32_t x = 0; x < N; ++x) {
+            uint32_t i = y * N + x;
+            dif4[4 * i] = (uint8_t)(30 * x), dif4[4 * i + 1] = (uint8_t)(30 * y), dif4[4 * i + 2] = 90, dif4[4 * i + 3] = (uint8_t)(255 - 9 * i);
+            bool on = (x + y) & 1;
+            chk[4 * i] = on ? 0 : 255, chk[4 * i + 1] = 17, chk[4 * i + 2] = 200, chk[4 * i + 3] = on ? 240 : 40;
+            dif3[3 * i] = (uint8_t)(20 + 25 * x), dif3[3 * i + 1] = 128, dif3[3 * i + 2] = (uint8_t)(200 - 20 * y);
+            grey[i] = (uint8_t)(i * 4);
+            solid[i] = 128;
+            cut[i] = i == 37 ? 127 : 128;
+        }
+    /* sized: a 16 x 8 diffuse with its own alpha, a 4 x 4 grey and alpha
+     * opacity (its alpha read) */
+    uint8_t big[16 * N * 4], small[4 * 4 * 2];
+    for (uint32_t i = 0; i < 16 * N; ++i) big[4 * i] = (uint8_t)i, big[4 * i + 1] = (uint8_t)(255 - i), big[4 * i + 2] = 60, big[4 * i + 3] = (uint8_t)(i & 1 ? 255 : 200);
+    for (uint32_t i = 0; i < 16; ++i) small[2 * i] = (uint8_t)(i & 1 ? 0 : 255), small[2 * i + 1] = (uint8_t)(16 * i + 10);
+    KLY_REQUIRE(op_png(dir, "op_dif4.png", dif4, N, N, 4) && op_png(dir, "op_chk.png", chk, N, N, 4) &&
+                op_png(dir, "op_dif3.png", dif3, N, N, 3) && op_png(dir, "op_grey.png", grey, N, N, 1) &&
+                op_png(dir, "op_solid.png", solid, N, N, 1) && op_png(dir, "op_cut.png", cut, N, N, 1) &&
+                op_png(dir, "op_big.png", big, 16, N, 4) && op_png(dir, "op_small.png", small, 4, 4, 2));
+    static const struct { const char *id; KlyCharWearKind kind; const char *dif, *op; } items[] = {
+        { "test_op_checker", KLY_CHAR_WEAR_CLOTHING, "op_dif4.png", "op_chk.png" },
+        { "test_op_grey", KLY_CHAR_WEAR_CLOTHING, "op_dif3.png", "op_grey.png" },
+        { "test_op_sized", KLY_CHAR_WEAR_CLOTHING, "op_big.png", "op_small.png" },
+        { "test_op_solid", KLY_CHAR_WEAR_CLOTHING, "op_dif3.png", "op_solid.png" },
+        { "test_op_cut", KLY_CHAR_WEAR_CLOTHING, "op_dif3.png", "op_cut.png" },
+        { "test_op_hair", KLY_CHAR_WEAR_HAIR, "op_dif3.png", "op_solid.png" },
+    };
+    enum { NI = sizeof items / sizeof items[0] };
+    for (int i = 0; i < NI; ++i) KLY_REQUIRE(op_item(b, dir, items[i].id, items[i].kind, items[i].dif, items[i].op));
+    KlyCharLibrary *lib = kly_char_library_create();
+    kly_char_library_scan(lib, dir, b->hash);
+    KlyCharacter c;
+    kly_char_init(&c);
+    for (int i = 0; i < NI; ++i) KLY_REQUIRE(kly_char_add_wear(&c, lib, items[i].id));
+    KlyCharBakeOptions opt = { .gates = kly_char_gates_default(), .texture_size = 256 };
+    KlyCharBaker *bk = kly_char_baker_create(base);
+    kly_char_baker_set_library(bk, lib);
+    kly_char_baker_update(bk, &c, &opt);
+    const KlyCharBake *o = kly_char_baker_result(bk);
+    KLY_REQUIRE(o);
+
+    uint8_t want[16 * N * 4];
+    op_expect(dif4, N, N, 4, chk, N, N, 4, want);
+    KLY_EXPECT_EQ_U64(op_check(o, "test_op_checker", want, N, N), 0);
+    op_expect(dif3, N, N, 3, grey, N, N, 1, want);
+    KLY_EXPECT_EQ_U64(op_check(o, "test_op_grey", want, N, N), 0);
+    op_expect(big, 16, N, 4, small, 4, 4, 2, want);
+    KLY_EXPECT_EQ_U64(op_check(o, "test_op_sized", want, 16, N), 0);
+    op_expect(dif3, N, N, 3, solid, N, N, 1, want);
+    KLY_EXPECT_EQ_U64(op_check(o, "test_op_solid", want, N, N), 0);
+    op_expect(dif3, N, N, 3, cut, N, N, 1, want);
+    KLY_EXPECT_EQ_U64(op_check(o, "test_op_cut", want, N, N), 0);
+    /* (the expectation's own spot checks: the checker's alpha, not its
+     * grey; the small map's texel (1, 3) of the file over (4..7, 6..7)) */
+    op_expect(dif4, N, N, 4, chk, N, N, 4, want);
+    KLY_EXPECT_EQ_U64(want[((7 * N) + 1) * 4 + 3], (uint32_t)((255 - 9 * 1) * 240 + 127) / 255);
+    op_expect(big, 16, N, 4, small, 4, 4, 2, want);
+    KLY_EXPECT_EQ_U64(want[((1 * 16) + 5) * 4 + 3], (uint32_t)(255 * (16 * 13 + 10) + 127) / 255);
+
+    /* alpha test against the cut-off: a texel at 127 turns it on, 128s
+     * leave the item opaque; hair is an alpha card either way */
+    static const struct { const char *id; bool mask; } masks[] = {
+        { "test_op_checker", true }, { "test_op_grey", true }, { "test_op_sized", true }, { "test_op_solid", false }, { "test_op_cut", true },
+    };
+    for (size_t i = 0; i < sizeof masks / sizeof masks[0]; ++i) {
+        char name[96];
+        snprintf(name, sizeof name, "wear.%s", masks[i].id);
+        int32_t m = kly_char_bake_find_material(o, name);
+        KLY_REQUIRE(m >= 0);
+        bool mask = (o->materials[m].desc.flags & KLY_RENDER_MATERIAL_ALPHA_MASK) != 0;
+        if (mask != masks[i].mask) kly_test_fail(__FILE__, __LINE__, "%s: alpha test %d, expected %d", name, mask, masks[i].mask);
+        KLY_EXPECT(!(o->materials[m].desc.flags & KLY_RENDER_MATERIAL_HAIR));
+    }
+    int32_t hm = kly_char_bake_find_material(o, "wear.test_op_hair");
+    KLY_REQUIRE(hm >= 0 && o->materials[hm].texture >= 0);
+    uint32_t hf = o->materials[hm].desc.flags;
+    KLY_EXPECT((hf & KLY_RENDER_MATERIAL_HAIR) && (hf & KLY_RENDER_MATERIAL_ALPHA_MASK));
+    const KlyCharTexture *ht = &o->textures[o->materials[hm].texture];
+    op_expect(dif3, N, N, 3, solid, N, N, 1, want);
+    uint32_t hbad = ht->width == N && ht->height == N ? 0 : 1;
+    for (uint32_t i = 0; !hbad && i < N * N * 4; ++i) hbad += ht->pixels[i] != want[i];
+    KLY_EXPECT_EQ_U64(hbad, 0);
+    /* without textures, no alpha test */
+    opt.no_textures = true;
+    kly_char_baker_update(bk, &c, &opt);
+    o = kly_char_baker_result(bk);
+    int32_t cm = kly_char_bake_find_material(o, "wear.test_op_cut");
+    KLY_EXPECT(cm >= 0 && !(o->materials[cm].desc.flags & KLY_RENDER_MATERIAL_ALPHA_MASK));
+    kly_char_fini(&c);
+    kly_char_baker_destroy(bk);
+    kly_char_library_close(lib);
 }
 
 /* ---- parts in the bake ---- */
@@ -2572,6 +2951,267 @@ KLY_TEST_SLOW(charbase_mh_parts) {
     kly_free(ear.bind), kly_free(ear.uv), kly_free(ear.skin), kly_free(ear.tri), kly_free(ear.bone);
     kly_free(ear.tgt[0].idx), kly_free(ear.tgt[0].d), kly_free(ear.tgt);
     kly_free(horn.bind), kly_free(horn.uv), kly_free(horn.skin), kly_free(horn.tri), kly_free(horn.bone);
+    kly_char_base_free((KlyCharBase *)core);
+}
+
+/* ---- the proof parts (assets/character/parts, tools/blender/parts) ---- */
+
+static void repo_path(const char *rel, char *out, size_t cap) {
+    KlyStr tests = kly_path_dirname(kly_str(__FILE__));
+    KlyStr repo = kly_path_dirname(tests);
+    snprintf(out, cap, "%.*s%s%s", (int)repo.len, repo.ptr, repo.len ? "/" : "", rel);
+}
+
+static int joint_named(const KlyCharBake *o, const char *name) {
+    for (uint32_t j = 0; j < o->joint_count; ++j)
+        if (!strcmp(o->joints_desc[j].name, name)) return (int)j;
+    return -1;
+}
+
+/* The committed part sources compiled against the base
+ * (part_compile.c, as klyto-charbase does): each compiles the same twice
+ * and loads, with its seam on its rings and the rest bound. In the bake,
+ * on every gallery body and a young one, all four together leave no open
+ * edge the body without them doesn't have (a limb cut on a part's far side takes
+ * that side away); each parameter is a live morph that lands where a
+ * re-bake puts the part; the tail's eight bones are one swinging chain;
+ * the goat legs move the foot and toe joints on both sides and can't be
+ * worn with shoes; the horns draw in their own material. (The previews:
+ * tools/blender/parts.) */
+/* A part vertex where its binding (blended: the mix) puts it on body
+ * positions p, offsets unscaled (the bake's arithmetic at scale 1). */
+static KlyVec3 bind_at(const CharBind *bd, const KlyVec3 *p) {
+    if (bd->kind != BIND_TRIANGLE) return p[bd->a];
+    KlyVec3 pa = p[bd->a], pb = p[bd->b], pc = p[bd->c];
+    KlyVec3 q = kly_v3_add(kly_v3_add(kly_v3_scale(pa, 1.0f - bd->u - bd->v), kly_v3_scale(pb, bd->u)), kly_v3_scale(pc, bd->v));
+    KlyVec3 n = kly_v3_norm(kly_v3_cross(kly_v3_sub(pb, pa), kly_v3_sub(pc, pa)));
+    KlyVec3 t1 = kly_v3_norm(kly_v3_sub(pb, pa)), t2 = kly_v3_cross(n, t1);
+    return kly_v3_add(q, kly_v3_add(kly_v3_add(kly_v3_scale(n, bd->off.x), kly_v3_scale(t1, bd->off.y)), kly_v3_scale(t2, bd->off.z)));
+}
+
+static KlyVec3 part_bind_at(const CharPartFile *f, uint32_t v, const KlyVec3 *p) {
+    KlyVec3 a = bind_at(&f->bind[v], p);
+    return f->blend && f->blend[v] > 0 ? kly_v3_lerp(a, bind_at(&f->bind2[v], p), f->blend[v]) : a;
+}
+
+KLY_TEST_SLOW(charbase_mh_part_sources) {
+    NEED_MH(s);
+    char src[600], dir[700], sub[800], path[900], err[512];
+    repo_path("assets/character/parts", src, sizeof src);
+    if (!kly_fs_is_dir(src)) {
+        kly_log_info("test_charbase: no %s: case not checked", src);
+        return;
+    }
+    CharBase *core = char_base2_load(s->core.data, s->core.len);
+    KLY_REQUIRE(core && char_base2_load_extra(core, s->young.data, s->young.len));
+    static const char *const ids[4] = { "ears_pointed", "horns", "tail", "goat_legs" };
+    uint32_t part_nv[4] = { 0 };
+    KlyStrBuf kept[4] = { 0 };
+    snprintf(dir, sizeof dir, "%s/part_sources", kly_test_tmpdir());
+    snprintf(sub, sizeof sub, "%s/parts", dir);
+    KLY_REQUIRE(kly_fs_mkdirs(sub));
+    for (int i = 0; i < 4; ++i) {
+        char pd[700];
+        snprintf(pd, sizeof pd, "%s/%s", src, ids[i]);
+        KlyStrBuf a = { 0 }, b = { 0 };
+        bool ok = part_compile(core, pd, &a, err, sizeof err);
+        if (!ok) kly_log_info("part %s: %s", ids[i], err);
+        KLY_REQUIRE(ok && part_compile(core, pd, &b, err, sizeof err));
+        KLY_EXPECT(a.len == b.len && memcmp(a.data, b.data, a.len) == 0);
+        CharPartFile *f = char_part_load(a.data, a.len, core->hash, core->nv, NULL);
+        KLY_REQUIRE(f);
+        uint32_t seam = 0, bound = 0;
+        for (uint32_t v = 0; v < f->nv; ++v) seam += f->bind[v].kind == BIND_VERTEX, bound += f->bind[v].kind == BIND_TRIANGLE;
+        uint32_t loop = 0;
+        for (uint32_t r = 0; r < f->desc.ring_count; ++r) loop += core->rings[char_ring_find(f->desc.rings[r])].loop.len;
+        kly_log_info("part %s: %u vertices (%u on the seam), %u triangles, %u bones, %u overrides, %u targets, %zu bytes", ids[i],
+                     f->nv, seam, f->ntri, f->nbone, f->njovr, f->ntgt, (size_t)a.len);
+        KLY_EXPECT_EQ_U64(seam, f->desc.kind == KLY_CHAR_PART_REPLACE ? loop : 0);
+        KLY_EXPECT(bound > 0 && seam + bound == f->nv);
+        if (!strcmp(ids[i], "goat_legs")) {
+            /* the copied shin loops (follow): on a body vertex, offset zero,
+             * three loops of the knee ring's length */
+            uint32_t on = 0;
+            for (uint32_t v = 0; v < f->nv; ++v) {
+                const CharBind *bd = &f->bind[v];
+                on += bd->kind == BIND_TRIANGLE && bd->u == 0 && bd->v == 0 && bd->off.x == 0 && bd->off.y == 0 && bd->off.z == 0;
+            }
+            KLY_EXPECT_EQ_U64(on, 3 * loop);
+        }
+        if (!strcmp(ids[i], "goat_legs") || !strcmp(ids[i], "tail")) {
+            /* blended bindings (KCP2): near the seam on the body's faces,
+             * toward one triangle farther out, the weight in (0, 1) */
+            uint32_t mixed = 0;
+            for (uint32_t v = 0; f->blend && v < f->nv; ++v) {
+                if (!(f->blend[v] > 0)) continue;
+                KLY_EXPECT(f->blend[v] < 1 && f->bind[v].kind == BIND_TRIANGLE && f->bind2[v].kind == BIND_TRIANGLE);
+                mixed++;
+            }
+            kly_log_info("part %s: %u blended vertices", ids[i], mixed);
+            KLY_EXPECT(mixed >= 2 * loop);
+        }
+        part_nv[i] = f->nv;
+        char_part_free(f);
+        snprintf(path, sizeof path, "%s/%s.kpb", sub, ids[i]);
+        KLY_REQUIRE(kly_fs_write(path, a.data, a.len));
+        kept[i] = a;
+        kly_sb_free(&b);
+    }
+    KlyCharLibrary *lib = kly_char_library_create();
+    kly_char_library_scan(lib, dir, core->hash);
+    KLY_REQUIRE(kly_char_library_part_count(lib) == 4);
+    KLY_EXPECT(kly_char_library_conflict(lib, "goat_legs", "shoes02") && kly_char_library_conflict(lib, "goat_legs", "shoes03"));
+    const KlyCharPartDesc *ears = kly_char_library_find_part(lib, "ears_pointed");
+    KLY_EXPECT(ears && ears->mirror && ears->param_count == 1 && !strcmp(ears->params[0].name, "point"));
+
+    KlyCharGates gates = kly_char_gates_default();
+    gates.young_ages = true;
+    KlyCharBakeOptions opt = { .gates = gates, .no_textures = true };
+    KlyCharBaker *bk = kly_char_baker_create((const KlyCharBase *)core);
+    kly_char_baker_set_library(bk, lib);
+
+    /* watertight on every body */
+    for (int g = 0; g <= GALLERY_COUNT; ++g) {
+        KlyCharacter c;
+        if (g < GALLERY_COUNT) gallery_character(g, &c);
+        else {
+            kly_char_init(&c);
+            c.shape.age = 6.0f;
+        }
+        kly_char_baker_update(bk, &c, &opt);
+        uint32_t open0 = open_edges(core, kly_char_baker_result(bk));
+        for (int i = 0; i < 4; ++i) KLY_REQUIRE(kly_char_add_part(&c, lib, ids[i]));
+        kly_char_baker_update(bk, &c, &opt);
+        const KlyCharBake *o = kly_char_baker_result(bk);
+        uint32_t open1 = open_edges(core, o);
+        kly_log_info("parts: body %d: %u open edges without the parts, %u with", g, open0, open1);
+        KLY_EXPECT_EQ_U64(open1, open0);
+        KLY_EXPECT(kly_char_bake_find_material(o, "part.horns") >= 0);
+        KLY_EXPECT(joint_named(o, "Tail8") >= 0);
+        /* a leg cut (gallery 2's left) takes that goat leg away, not the other */
+        if (c.limbs[KLY_CHAR_LEG_LEFT].cut != KLY_CHAR_LIMB_FULL) {
+            uint32_t nv1 = o->vertex_count;
+            kly_vec_resize(&c.parts, 0);
+            kly_char_baker_update(bk, &c, &opt);
+            uint32_t nv0 = kly_char_baker_result(bk)->vertex_count;
+            KLY_REQUIRE(kly_char_add_part(&c, lib, "goat_legs"));
+            kly_char_baker_update(bk, &c, &opt);
+            KLY_EXPECT_EQ_U64(kly_char_baker_result(bk)->vertex_count, nv0 + part_nv[3]);
+            KLY_EXPECT(nv1 > nv0);
+        }
+        kly_char_fini(&c);
+    }
+
+    /* the parameters live, each against a re-bake at its value */
+    KlyCharacter c;
+    kly_char_init(&c);
+    for (int i = 0; i < 4; ++i) KLY_REQUIRE(kly_char_add_part(&c, lib, ids[i]));
+    static const struct {
+        const char *id;
+        int param;
+        float value;
+    } live[3] = { { "ears_pointed", 0, 0.9f }, { "horns", 0, 0.85f }, { "horns", 1, -0.6f } };
+    for (int k = 0; k < 3; ++k) {
+        KlyCharPart *cp = &c.parts.data[kly_char_find_part(&c, live[k].id)];
+        float keep = cp->params[live[k].param];
+        cp->params[live[k].param] = live[k].value;
+        c.live_morphs = false;
+        kly_char_baker_update(bk, &c, &opt);
+        const KlyCharBake *o = kly_char_baker_result(bk);
+        uint32_t nv = o->vertex_count;
+        KlyVec3 *plain = kly_alloc(sizeof(KlyVec3) * nv), *moved = kly_alloc(sizeof(KlyVec3) * nv);
+        memcpy(plain, o->positions, sizeof(KlyVec3) * nv);
+        c.live_morphs = true;
+        kly_char_baker_update(bk, &c, &opt);
+        o = kly_char_baker_result(bk);
+        KLY_REQUIRE(o->vertex_count == nv);
+        char name[96];
+        const KlyCharPartDesc *d = kly_char_library_find_part(lib, live[k].id);
+        snprintf(name, sizeof name, "part.%s.%s", live[k].id, d->params[live[k].param].name);
+        int32_t m = kly_char_bake_find_morph(o, name);
+        KLY_REQUIRE(m >= 0);
+        KLY_EXPECT(o->morphs[m].weight == live[k].value);
+        kly_char_bake_apply_morphs(o, NULL, moved);
+        float worst = 0, most = 0;
+        for (uint32_t v = 0; v < nv; ++v) {
+            worst = fmaxf(worst, kly_v3_dist(moved[v], plain[v]));
+            most = fmaxf(most, kly_v3_dist(moved[v], o->positions[v]));
+        }
+        kly_log_info("parts: %s moves the part up to %.1f mm, %.4f mm from the re-bake", name, most * 1e3f, worst * 1e3f);
+        KLY_EXPECT(most > 0.005f && worst < 0.0005f);
+        kly_free(plain);
+        kly_free(moved);
+        cp->params[live[k].param] = keep;
+    }
+    c.live_morphs = false;
+
+    /* the tail's chain and the goat legs' joints */
+    KlyCharacter bare;
+    kly_char_init(&bare);
+    kly_char_baker_update(bk, &bare, &opt);
+    const KlyCharBake *o = kly_char_baker_result(bk);
+    uint32_t strands0 = o->strand_count;
+    KlyVec3 foot0[2] = { o->joints_desc[J_FOOT_L].position, o->joints_desc[J_FOOT_R].position };
+    KlyVec3 toe0 = o->joints_desc[J_TOE_L].position;
+    kly_char_baker_update(bk, &c, &opt);
+    o = kly_char_baker_result(bk);
+    KLY_REQUIRE(o->strand_count == strands0 + 1);
+    const KlyCharStrand *st = &o->strands[strands0];
+    int t1 = joint_named(o, "Tail1");
+    KLY_EXPECT(t1 >= 0 && st->first_joint == (uint32_t)t1 && st->joint_count == 8 && o->joints_desc[t1].parent == J_HIPS);
+    KLY_EXPECT(joint_named(o, "Tail8") == t1 + 7);
+    /* the hock: higher and further back than the ankle; the right side the mirror image */
+    KlyVec3 f1 = o->joints_desc[J_FOOT_L].position, fr = o->joints_desc[J_FOOT_R].position;
+    kly_log_info("parts: the left foot joint moves from (%.3f %.3f %.3f) to (%.3f %.3f %.3f)", foot0[0].x, foot0[0].y, foot0[0].z, f1.x,
+                 f1.y, f1.z);
+    KLY_EXPECT(f1.y > foot0[0].y + 0.05f && f1.z < foot0[0].z - 0.03f);
+    KLY_EXPECT(fabsf(fr.x + f1.x) < 1e-4f && fabsf(fr.y - f1.y) < 1e-4f && fabsf(fr.z - f1.z) < 1e-4f && fr.y > foot0[1].y + 0.05f);
+    KLY_EXPECT(kly_v3_dist(o->joints_desc[J_TOE_L].position, toe0) > 0.01f);
+    KLY_EXPECT(!strcmp(o->joints_desc[J_FOOT_L].name, "LeftFoot"));
+    kly_char_fini(&bare);
+    kly_char_fini(&c);
+    kly_char_baker_destroy(bk);
+    kly_char_library_close(lib);
+    /* the base moved up 6.5 mm and scaled by 1.01 as a whole: the sources
+     * still compile (fitted by _BODY and the fit points), their vertices
+     * where the bindings put them moved and scaled the same way */
+    KlyVec3 *v_old = kly_alloc(sizeof(KlyVec3) * core->nv);
+    memcpy(v_old, core->v0, sizeof(KlyVec3) * core->nv);
+    for (uint32_t v = 0; v < core->nv; ++v)
+        core->v0[v] = kly_v3_add(kly_v3_scale(core->v0[v], 1.01f), kly_v3(0, 0.0065f, 0));
+    for (int i = 0; i < 4; ++i) {
+        char pd[700];
+        snprintf(pd, sizeof pd, "%s/%s", src, ids[i]);
+        KlyStrBuf a = { 0 };
+        bool ok = part_compile(core, pd, &a, err, sizeof err);
+        if (!ok) kly_log_info("part %s on the moved base: %s", ids[i], err);
+        KLY_REQUIRE(ok);
+        CharPartFile *f = char_part_load(a.data, a.len, core->hash, core->nv, NULL);
+        CharPartFile *g = char_part_load(kept[i].data, kept[i].len, core->hash, core->nv, NULL);
+        KLY_REQUIRE(f && g && f->nv == g->nv);
+        uint32_t differ = 0;
+        float off = 0;
+        for (uint32_t v = 0; v < f->nv; ++v) {
+            differ += f->bind[v].kind != g->bind[v].kind || (f->blend && f->blend[v] > 0) != (g->blend && g->blend[v] > 0);
+            KlyVec3 want = kly_v3_add(kly_v3_scale(part_bind_at(g, v, v_old), 1.01f), kly_v3(0, 0.0065f, 0));
+            off = fmaxf(off, kly_v3_dist(part_bind_at(f, v, core->v0), want));
+        }
+        kly_log_info("part %s on the moved base: %u bindings of another kind, vertices within %.4f mm", ids[i], differ, (double)off * 1e3);
+        KLY_EXPECT_EQ_U64(differ, 0);
+        KLY_EXPECT(off < 2e-5f);
+        char_part_free(f);
+        char_part_free(g);
+        kly_sb_free(&a);
+    }
+    /* a ring's shape changed (one sacrum vertex 1 mm out): the tail fails */
+    core->v0[core->rings[char_ring_find("sacrum")].loop.data[0]].z -= 0.001f;
+    KlyStrBuf a = { 0 };
+    char tp[700];
+    snprintf(tp, sizeof tp, "%s/tail", src);
+    KLY_EXPECT(!part_compile(core, tp, &a, err, sizeof err) && strstr(err, "regenerate") != NULL);
+    kly_sb_free(&a);
+    for (int i = 0; i < 4; ++i) kly_sb_free(&kept[i]);
+    kly_free(v_old);
     kly_char_base_free((KlyCharBase *)core);
 }
 
