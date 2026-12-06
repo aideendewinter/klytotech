@@ -838,10 +838,26 @@ static uint32_t shoulder_rhythm(const KlyCharSecondary *s, KlyMat4 *models, uint
     return changed;
 }
 
-/* Each bend corrective's weight: the turn of its bone against the one
- * above about the joint's hinge (the bone's rest direction turned by the
- * pose, in the plane across the hinge), placed among its direction's
- * samples (char_bend_weight). */
+/* Each bend corrective's weight: the swing of its bone against the one
+ * above (the bone's rest direction turned by the pose; its twist about
+ * itself left out), by its angle, signed by the side of the corrective's
+ * plane it turns to, placed among its direction's samples
+ * (char_bend_weight), and scaled by the square of the cosine between the
+ * swing's axis and the corrective's hinge: whole for a bend in its plane,
+ * none for one across it (the arm raised forward drives no side raise),
+ * a share for a bend between two planes (the hinges of the arm's
+ * directions are at right angles: a diagonal raise is shared between the
+ * side's and the front's correctives, their shares adding up to one).
+ * Continuous: the axis is only undefined with no swing (no weight) or the
+ * bone turned right round. */
+float char_bend_swing_weight(const CharBend *bd, KlyVec3 h, KlyVec3 d0, KlyVec3 d1) {
+    KlyVec3 x = kly_v3_cross(d0, d1);
+    float l2 = kly_v3_dot(x, x);
+    if (!(l2 > 1e-12f)) return kly_v3_dot(d0, d1) > 0 ? char_bend_weight(bd, 0.0f) : 0.0f;
+    float l = sqrtf(l2), ch = kly_v3_dot(x, h) / l;
+    float ang = cm_atan2(l, kly_v3_dot(d0, d1));
+    return char_bend_weight(bd, ch < 0 ? -ang : ang) * ch * ch;
+}
 float char_axilla_weight(float e) {
     /* none at the rest pose's 45 degrees, full from 105 (the arm out to
      * the side at 90 has most of it) */
@@ -868,9 +884,13 @@ static void bend_weights(KlyCharSecondary *s, const KlyMat4 *models) {
         }
         KlyQuat rel = kly_quat_mul(kly_quat_conj(skin_rot(s, models, bd.frame)), skin_rot(s, models, bd.root));
         KlyVec3 h = s->bend_h[c], d0 = s->bend_d[c], d1 = kly_quat_rotate(rel, d0);
-        d1 = kly_v3_sub(d1, kly_v3_scale(h, kly_v3_dot(h, d1)));
-        float ang = cm_atan2(kly_v3_dot(kly_v3_cross(d0, d1), h), kly_v3_dot(d0, d1));
-        s->bend[c] = char_bend_weight(&bd, ang);
+        if (bd.kind != CB_TUBE) {
+            /* (the clavicle: its rise, the rhythm's, in the plane) */
+            d1 = kly_v3_sub(d1, kly_v3_scale(h, kly_v3_dot(h, d1)));
+            s->bend[c] = char_bend_weight(&bd, cm_atan2(kly_v3_dot(kly_v3_cross(d0, d1), h), kly_v3_dot(d0, d1)));
+            continue;
+        }
+        s->bend[c] = char_bend_swing_weight(&bd, h, d0, d1);
     }
 }
 

@@ -59,16 +59,16 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   takes out the volume the shoulder rhythm adds to first order only.
 - The forward raise's correctives are fitted in the bake's own model of
   the pose (the arm turned about the joint), without the shoulder
-  rhythm's clavicle turn, the armpit's corrective or the side raise's
-  weights that the secondary motion adds, so what it scores is near the
+  rhythm's clavicle turn or the armpit's corrective that the secondary
+  motion adds, so what it scores is near the
   drawn pose's sections, not them (the upper arm's quarter section in
   the drawn pose at 90 degrees: 0.97 to 1.05 of rest on the eight test
   bodies, from 0.79 to 0.99 before). The anterior armpit fold it leaves is a sharp crease
   in the skin, not a muscle's rounded edge; and the body loses up to 0.9%
-  of its volume there. In that pose the side raise's correctives also
-  get weight (0.68 of the 45 degree one on that body): their bend is
-  measured in a plane the forward raise hardly turns in, so its small
-  remainder sets it.
+  of its volume there.
+- A bend corrective's weight is undefined with its bone turned right
+  round (its rest direction reversed: the arm through the head), where
+  the swing's axis is; the weight jumps there.
 - Worn hair (`mhclo_part`, `char_wear_skin`): every vertex of a wear item
   takes the skin weights of the three body vertices its MakeHuman
   binding names, so hair bound to the face and neck follows them: a bob's

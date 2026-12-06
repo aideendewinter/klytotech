@@ -103,6 +103,9 @@ typedef struct CharBend {
 #define CHAR_BEND_COUNT (2 * CHAR_BEND_SIDE)
 /* A corrective's weight at bend `ang` of its direction. */
 float char_bend_weight(const CharBend *bd, float ang);
+/* A corrective's weight for its bone's rest direction d0 swung to d1
+ * (unit; its frame's), with hinge h (char_correct.c). */
+float char_bend_swing_weight(const CharBend *bd, KlyVec3 h, KlyVec3 d0, KlyVec3 d1);
 void char_bend(uint32_t i, CharBend *out);
 /* The clavicle's rise (radians) for an arm at elevation e (radians from
  * hanging, in its spine's frame): the secondary motion's shoulder rhythm. */
