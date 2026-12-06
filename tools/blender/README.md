@@ -135,13 +135,16 @@ edited:
 (From WSL, pass Blender's paths through `wslpath -w`.) One script per part
 beside `build_parts.py`, the shared code in `partlib.py`:
 
-- `ears_pointed.py`: replaces the left ear's ring, mirrored; `point` draws
-  the rim up into a point (old `.kchar` files' `ear_point` becomes it).
+- `ears_pointed.py`: replaces the left ear's ring, mirrored; at rest it is
+  the base's own ear (copied from the guide), and `point` draws the rim up
+  into a point (old `.kchar` files' `ear_point` becomes it).
 - `horns.py`: an addon on the crown, mirrored, in its own colour; `length`
   and `curl`.
 - `tail.py`: replaces the sacrum's ring; bones `Tail1` to `Tail8`, one
   verlet chain from `Hips`.
-- `goat_legs.py`: replaces the legs below the knees, mirrored; moves the
+- `goat_legs.py`: replaces the legs below the knees, mirrored; starts with
+  copies of the shin's first edge loops (`follow`, so the knee shows no
+  step), then calf, hock, cannon, fetlock and a cloven hoof; moves the
   foot and toe joints to the hock and fetlock; can't be worn with shoes.
 
 `zig build charbase` compiles the committed sources and never runs

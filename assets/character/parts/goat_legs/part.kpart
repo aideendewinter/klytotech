@@ -3,7 +3,8 @@
 kpart 1
 part "goat_legs" label="Goat legs" kind="replace" mirror=#true
 mesh "goat_legs.glb"
-anchor 11242 11240 12972
+follow #true
+anchor 11297 11304 11310
 ring "knee_l"
 conflict "shoes02"
 conflict "shoes03"
