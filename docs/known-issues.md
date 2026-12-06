@@ -61,7 +61,7 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   binding's own faces first, a finer grid or the quads' corners copied
   next to their bounding spheres don't speed the push up (measured).
   These figures predate the bend correctives' growth from 12 morphs to
-  36 (three angles a joint, and the arm back, the thigh out, the hip's
+  40 (three or four angles a joint, and the arm back, the thigh out, the hip's
   torso side and the clavicle) and the template's from 27,904 triangles
   to the modelled toes' and nostrils' (about a sixth more), which add to
   the expressions and correctives stage and to every per-vertex stage
@@ -210,12 +210,28 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   The levels of detail cut the mass and locks to about a third and an
   eighth (short hair: 4.9k / 1.4k / 0.6k) without a vertex more.
 - Twist and bends (`char_correct.c`, `joint_bend_morphs` in `char_bake.c`):
-  the elbow's, knee's, hip's and the arm's side raise's correctives are
-  made at 45, 90 and 135 degrees (the arm forward at 45 and 90, the arm
-  back and the thigh out at 45) and blended by hat weights, so a bend is
-  exact at those angles and interpolated linearly between them (sections
-  within about 12% of rest at the samples, 14% between them); past the
-  last sample it holds (the arm forward's fades out overhead).
+  the elbow's and knee's correctives are made at 45, 90, 112.5 and 135
+  degrees, each fitted to the body at bake time (arc length, crease depth,
+  strength and sideways spread chosen for the sections at the sample and
+  halfway from the one before); the hip's and the arm's side raise's at
+  45, 90 and 135 (the arm forward at 45 and 90, the arm back and the
+  thigh out at 45), not fitted. All are blended by hat weights, so a bend
+  is exact at those angles and interpolated linearly between them; past
+  the last sample it holds (the arm forward's fades out overhead). Up to
+  112.5 degrees the elbow's and knee's sections stay within 10% of rest
+  either side of the joint and within 0.87 to 1.22 across it (the plane
+  bisecting the bones) on the test's four bodies. Past it the limb's
+  halves are in contact: the flesh stops where they meet and spreads
+  sideways (up to 2.5 times) instead of passing through, but not all the
+  pressed volume comes back. At 124 and 135 degrees the worst measured is
+  the calf under the thigh at 135 (0.84 of its rest section on the
+  default and the heavy body, 0.89 muscular), the forearm and upper arm
+  of the muscular body at 135 (0.80 / 0.89) and the default's (0.86 /
+  0.89), and across the bend 0.80 to 1.43 (the most at 124, halfway
+  between two fitted samples). Real flesh compresses there too; a
+  contact solve with volume moved along the limb would close the rest.
+  The fit costs about a second of a debug build's bake (a few hundred
+  section measurements).
   The armpit's folds are cords at the pectoral's and the latissimus'
   edges on the hollow, not simulated muscle. The clavicle's corrective
   takes out the volume the shoulder rhythm adds to first order only
