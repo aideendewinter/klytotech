@@ -1327,6 +1327,62 @@ static void compute_tangents(KlyCharBaker *bk) {
 
 static void tangents_job(void *arg) { compute_tangents(arg); }
 
+/* The output vertices of the geometry stage: item i < blocks is the body's
+ * render vertices [i GEO_BLOCK, (i + 1) GEO_BLOCK), the rest one part each. */
+#define GEO_BLOCK 4096
+typedef struct GeoJob {
+    KlyCharBaker *bk;
+    const uint32_t *part_first;
+    uint32_t blocks;
+} GeoJob;
+static void geo_skin(KlyCharBaker *bk, uint32_t o, uint32_t n) {
+    for (uint32_t v = o; v < o + n; ++v)
+        for (int k = 0; k < 4; ++k) {
+            bk->o_j[v][k] = bk->o_skin.data[v].j[k];
+            bk->o_w[v][k] = bk->o_skin.data[v].w[k];
+        }
+}
+static void geo_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    GeoJob *g = ctx;
+    KlyCharBaker *bk = g->bk;
+    const CharBase *b = bk->b;
+    KLY_UNUSED(chunk);
+    for (uint32_t it = begin; it < end; ++it) {
+        if (it < g->blocks) {
+            uint32_t r0 = it * GEO_BLOCK, r1 = r0 + GEO_BLOCK < b->nr ? r0 + GEO_BLOCK : b->nr;
+            for (uint32_t r = r0; r < r1; ++r) {
+                uint32_t v = b->r_geo[r];
+                CharSkinW *s = &bk->o_skin.data[r];
+                for (int k = 0; k < 4; ++k) s->j[k] = b->sj[v][k], s->w[k] = b->sw[v][k];
+                bk->o_pos.data[r] = bk->pw[v];
+                bk->o_nrm.data[r] = bk->nw[v];
+                bk->o_uv.data[r] = b->r_uv[r];
+                bk->o_vcol.data[r] = kly_v4(1, 1, 1, 1);
+                bk->o_dir.data[r] = kly_v3(0, 0, 0);
+            }
+            geo_skin(bk, r0, r1 - r0);
+            continue;
+        }
+        uint32_t i = it - g->blocks;
+        const CharPart *p = &bk->parts.data[i];
+        uint32_t o = g->part_first[i], n = p->p.len;
+        memcpy(&bk->o_pos.data[o], p->p.data, sizeof(KlyVec3) * n);
+        memcpy(&bk->o_nrm.data[o], p->n.data, sizeof(KlyVec3) * n);
+        memcpy(&bk->o_uv.data[o], p->uv.data, sizeof(KlyVec2) * n);
+        memcpy(&bk->o_skin.data[o], p->skin.data, sizeof(CharSkinW) * n);
+        /* hair without data of its own: open, neutral, covered */
+        bool hairm = p->material == MAT_HAIR || p->material == MAT_HAIR_CARDS || p->material == MAT_HAIR_LOCKS || p->material == MAT_HAIR_TIPS ||
+                     p->material == MAT_LASHES ||
+                     (p->material >= MAT_WEAR && p->material < MAT_PART && bk->wcache.data[bk->wear_of[p->material - MAT_WEAR]].w->desc.kind != KLY_CHAR_WEAR_CLOTHING);
+        KlyVec4 dc = hairm ? kly_v4(1, 0.5f, 0.5f, 1) : kly_v4(1, 1, 1, 1);
+        for (uint32_t k = 0; k < n; ++k) {
+            bk->o_vcol.data[o + k] = p->col.len == n ? p->col.data[k] : dc;
+            bk->o_dir.data[o + k] = p->dir.len == n ? p->dir.data[k] : kly_v3(0, 0, 0);
+        }
+        geo_skin(bk, o, n);
+    }
+}
+
 static uint64_t hash_bytes(uint64_t h, const void *p, size_t n) { return kly_hash_combine(h, kly_hash_bytes(p, n, 0)); }
 
 /* What changed between bakes (KlyCharBake's dirty bits) is found by
@@ -5484,32 +5540,16 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     kly_vec_resize(&bk->o_vcol, out_nv);
     kly_vec_resize(&bk->o_dir, out_nv);
     kly_vec_resize(&bk->o_skin, out_nv);
-    for (uint32_t r = 0; r < b->nr; ++r) {
-        uint32_t v = b->r_geo[r];
-        CharSkinW *s = &bk->o_skin.data[r];
-        for (int k = 0; k < 4; ++k) s->j[k] = b->sj[v][k], s->w[k] = b->sw[v][k];
-        bk->o_pos.data[r] = bk->pw[v];
-        bk->o_nrm.data[r] = bk->nw[v];
-        bk->o_uv.data[r] = b->r_uv[r];
-        bk->o_vcol.data[r] = kly_v4(1, 1, 1, 1);
-        bk->o_dir.data[r] = kly_v3(0, 0, 0);
+    if (bk->o_jcap < out_nv) {
+        bk->o_jcap = out_nv + out_nv / 4;
+        bk->o_j = kly_realloc(bk->o_j, sizeof(*bk->o_j) * bk->o_jcap);
+        bk->o_w = kly_realloc(bk->o_w, sizeof(*bk->o_w) * bk->o_jcap);
     }
-    for (uint32_t i = 0; i < bk->parts.len; ++i) {
-        const CharPart *p = &bk->parts.data[i];
-        uint32_t o = part_first[i], n = p->p.len;
-        memcpy(&bk->o_pos.data[o], p->p.data, sizeof(KlyVec3) * n);
-        memcpy(&bk->o_nrm.data[o], p->n.data, sizeof(KlyVec3) * n);
-        memcpy(&bk->o_uv.data[o], p->uv.data, sizeof(KlyVec2) * n);
-        memcpy(&bk->o_skin.data[o], p->skin.data, sizeof(CharSkinW) * n);
-        /* hair without data of its own: open, neutral, covered */
-        bool hairm = p->material == MAT_HAIR || p->material == MAT_HAIR_CARDS || p->material == MAT_HAIR_LOCKS || p->material == MAT_HAIR_TIPS ||
-                     p->material == MAT_LASHES ||
-                     (p->material >= MAT_WEAR && p->material < MAT_PART && bk->wcache.data[bk->wear_of[p->material - MAT_WEAR]].w->desc.kind != KLY_CHAR_WEAR_CLOTHING);
-        KlyVec4 dc = hairm ? kly_v4(1, 0.5f, 0.5f, 1) : kly_v4(1, 1, 1, 1);
-        for (uint32_t k = 0; k < n; ++k) {
-            bk->o_vcol.data[o + k] = p->col.len == n ? p->col.data[k] : dc;
-            bk->o_dir.data[o + k] = p->dir.len == n ? p->dir.data[k] : kly_v3(0, 0, 0);
-        }
+    /* the body's render vertices in fixed blocks, then each part (on the
+     * workers: each item writes its own vertices only) */
+    {
+        GeoJob gj = { bk, part_first, (b->nr + GEO_BLOCK - 1) / GEO_BLOCK };
+        kly_job_parallel_for(bk->jobs, gj.blocks + bk->parts.len, 1, geo_chunk, &gj);
     }
     uint32_t total_idx = 0, slot_first[MAT_COUNT];
     for (int m = 0; m < MAT_COUNT; ++m) slot_first[m] = total_idx, total_idx += mat_n[m];
@@ -5574,16 +5614,6 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     KlyJobCounter tanc = { 0 };
     if (bk->jobs) kly_job_submit(bk->jobs, tangents_job, bk, KLY_JOB_HIGH, &tanc);
     else compute_tangents(bk);
-    if (bk->o_jcap < out_nv) {
-        bk->o_jcap = out_nv + out_nv / 4;
-        bk->o_j = kly_realloc(bk->o_j, sizeof(*bk->o_j) * bk->o_jcap);
-        bk->o_w = kly_realloc(bk->o_w, sizeof(*bk->o_w) * bk->o_jcap);
-    }
-    for (uint32_t v = 0; v < out_nv; ++v)
-        for (int k = 0; k < 4; ++k) {
-            bk->o_j[v][k] = bk->o_skin.data[v].j[k];
-            bk->o_w[v][k] = bk->o_skin.data[v].w[k];
-        }
 
     /* 7. skeleton: rest pose with identity orientations (the hair rig after
      * the standard joints) */
