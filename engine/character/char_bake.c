@@ -1976,6 +1976,105 @@ static void bend_emit(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *part_f
     kly_vec_push(ms->otarget, UINT32_MAX);
 }
 
+/* ---- garments under worn clothes ----
+ *
+ * What is left of a garment under worn clothes (garment_uncover) is pushed
+ * under every worn clothing item drawn over its region (one hiding a body
+ * face the garment covers), to the garment's clearance below it
+ * (attach_push_under): MakeHuman fits the item to the body alone, so near
+ * its edge the garment would cross it (a T-shirt's sleeve end under a
+ * suit stays under it). After the push out of the body, in the bake and in
+ * its re-bake at the live weights (live_push_prepare, live_push_listed),
+ * so the live shapes land where a re-bake puts the garment. */
+
+/* The worn clothes over garment g, placed on body positions pw (nv + nh):
+ * their vertices into wp, their triangles into wt. False when none is. */
+static bool wear_over(const KlyCharBaker *bk, int g, const KlyVec3 *pw, Vec3Vec *wp, U32Vec *wt) {
+    const CharBase *b = bk->b;
+    const CharAttach *a = &bk->garment[g];
+    kly_vec_clear(wp);
+    kly_vec_clear(wt);
+    if (!bk->wear_n || a->tri_face.len * 3 != a->tri.len) return false;
+    uint8_t *mine = NULL;
+    for (uint32_t k = 0; k < bk->wear_n; ++k) {
+        const CharWear *w = bk->wcache.data[bk->wear_of[k]].w;
+        if (w->desc.kind != KLY_CHAR_WEAR_CLOTHING || !w->nhide || !w->ntri) continue;
+        if (!mine) {
+            mine = kly_calloc(b->nf ? b->nf : 1, 1);
+            for (uint32_t t = 0; t < a->tri_face.len; ++t)
+                if (a->tri_face.data[t] != UINT32_MAX) mine[a->tri_face.data[t]] = 1;
+        }
+        bool over = false;
+        for (uint32_t i = 0; i < w->nhide && !over; ++i) over = mine[w->hide[i]] != 0;
+        if (!over) continue;
+        uint32_t first = wp->len;
+        for (uint32_t v = 0; v < w->nv; ++v) kly_vec_push(wp, attach_mhclo_eval(&w->bind[v], &w->scale, pw));
+        for (uint32_t i = 0; i < 3 * w->ntri; ++i) kly_vec_push(wt, first + w->tri[i]);
+    }
+    kly_free(mine);
+    return wt->len > 0;
+}
+
+/* Garment g's points p (n of them, bound by bind) pushed under the worn
+ * clothes over it on pose ps (positions nv + nh), in place; moved marks
+ * those that moved. False when no worn item is over it. */
+static bool garment_under_wear(const KlyCharBaker *bk, int g, const CharPose *ps, const CharBind *bind, KlyVec3 *p, uint32_t n,
+                               uint8_t *moved) {
+    Vec3Vec wp = { 0 };
+    U32Vec wt = { 0 };
+    bool any = wear_over(bk, g, ps->p, &wp, &wt);
+    if (any) {
+        KlyVec3 *dir = kly_alloc(sizeof(KlyVec3) * (n ? n : 1));
+        for (uint32_t i = 0; i < n; ++i) dir[i] = attach_bind_dir(ps, &bind[i]);
+        float S = ps->scale;
+        attach_push_under(wp.data, wt.data, wt.len / 3, p, dir, n, bk->garment[g].min_gap * S, 0.02f * S, moved);
+        kly_free(dir);
+    }
+    kly_vec_free(&wp);
+    kly_vec_free(&wt);
+    return any;
+}
+
+/* Every garment in parts (part_of: per garment, its part; -1 none) pushed
+ * under the worn clothes over it; the vertices that move are marked
+ * (pushed, 2: the weight edits push them again, crease_repush; the morph
+ * stage's creases are the body's alone). */
+static void garments_under_wear(const KlyCharBaker *bk, CharPartVec *parts, const int32_t *part_of, const CharPose *ps) {
+    if (!bk->wear_n) return;
+    for (int g = 0; g < KLY_CHAR_GARMENT_COUNT; ++g) {
+        if (part_of[g] < 0) continue;
+        CharPart *part = &parts->data[part_of[g]];
+        uint32_t n = part->p.len;
+        if (part->bind.len != n) continue;
+        uint8_t *moved = kly_alloc(n ? n : 1);
+        if (garment_under_wear(bk, g, ps, part->bind.data, part->p.data, n, moved)) {
+            bool any = false;
+            for (uint32_t i = 0; i < n; ++i) {
+                if (!moved[i]) continue;
+                any = true;
+                if (part->pushed.len == n) part->pushed.data[i] |= 2;
+            }
+            if (any) part_normals(part);
+        }
+        kly_free(moved);
+    }
+}
+
+/* The body at the live weights (unscaled, nv + nh: the helpers too): the
+ * rest body plus every live target at its weight. */
+static void live_body(const KlyCharBaker *bk, const float *w, KlyVec3 *pu) {
+    const CharBase *b = bk->b;
+    memcpy(pu, bk->pu, sizeof(KlyVec3) * (b->nv + b->nh));
+    for (uint32_t t = 0; t < bk->ntt; ++t) {
+        if (!bk->live[t] || w[t] == 0.0f) continue;
+        const CharTarget *tg = &b->targets[t];
+        for (uint32_t i = 0; i < tg->count; ++i) {
+            uint32_t v = b->t_idx.data[tg->first + i];
+            pu[v] = kly_v3_add(pu[v], kly_v3_scale(b->t_d.data[tg->first + i], w[t]));
+        }
+    }
+}
+
 /* The corrective's re-bake: the garments, the hair cap and facial hair
  * evaluated and pushed out on the body at the live weights (bk->lp_*; it
  * reads nothing the morph stage writes, so it runs on a job meanwhile). */
@@ -1992,17 +2091,11 @@ static void live_push_prepare(KlyCharBaker *bk) {
     bk->lp_valid = true;
     if (!bk->lp_any) return;
     float S = bk->scale;
-    KlyVec3 *pu = kly_alloc(sizeof(KlyVec3) * b->nv), *pw = kly_alloc(sizeof(KlyVec3) * b->nv), *nw = kly_alloc(sizeof(KlyVec3) * b->nv);
-    memcpy(pu, bk->pu, sizeof(KlyVec3) * b->nv);
-    for (uint32_t t = 0; t < bk->ntt; ++t) {
-        if (!bk->live[t] || bk->wl[t] == 0.0f) continue;
-        const CharTarget *tg = &b->targets[t];
-        for (uint32_t i = 0; i < tg->nb; ++i) {
-            uint32_t v = b->t_idx.data[tg->first + i];
-            pu[v] = kly_v3_add(pu[v], kly_v3_scale(b->t_d.data[tg->first + i], bk->wl[t]));
-        }
-    }
-    for (uint32_t v = 0; v < b->nv; ++v) {
+    /* (the helpers too: the worn clothes the garments go under are bound to them) */
+    uint32_t nvh = b->nv + b->nh;
+    KlyVec3 *pu = kly_alloc(sizeof(KlyVec3) * nvh), *pw = kly_alloc(sizeof(KlyVec3) * nvh), *nw = kly_alloc(sizeof(KlyVec3) * b->nv);
+    live_body(bk, bk->wl, pu);
+    for (uint32_t v = 0; v < nvh; ++v) {
         pw[v] = scaled_rest(bk, v, pu[v]);
     }
     char_vertex_normals(b->nv, pw, b->nf, b->quads, nw);
@@ -2014,27 +2107,13 @@ static void live_push_prepare(KlyCharBaker *bk) {
         attach_eval(follow_attach(bk, a), &ps, kly_vec_push_zero(&bk->lp_parts));
     }
     attach_push_out(&bk->lp_parts, &ps, bk->face_removed, &bk->lp_push, bk->jobs);
+    garments_under_wear(bk, &bk->lp_parts, bk->lp_of, &ps);
     kly_free(pu);
     kly_free(pw);
     kly_free(nw);
 }
 
 static void live_push_job(void *arg) { live_push_prepare(arg); }
-
-/* The body at the live weights (unscaled): the rest body plus every live
- * target at its weight. */
-static void live_body(const KlyCharBaker *bk, const float *w, KlyVec3 *pu) {
-    const CharBase *b = bk->b;
-    memcpy(pu, bk->pu, sizeof(KlyVec3) * b->nv);
-    for (uint32_t t = 0; t < bk->ntt; ++t) {
-        if (!bk->live[t] || w[t] == 0.0f) continue;
-        const CharTarget *tg = &b->targets[t];
-        for (uint32_t i = 0; i < tg->nb; ++i) {
-            uint32_t v = b->t_idx.data[tg->first + i];
-            pu[v] = kly_v3_add(pu[v], kly_v3_scale(b->t_d.data[tg->first + i], w[t]));
-        }
-    }
-}
 
 /* The listed garment vertices (garment kind, index in it) evaluated and
  * pushed out on the body at live weights w (the rest body plus every
@@ -2045,9 +2124,10 @@ static void live_push_listed(KlyCharBaker *bk, const float *w, const uint32_t *g
                              KlyVec3 *out, KlyJobSystem *jobs) {
     const CharBase *b = bk->b;
     float S = bk->scale;
-    KlyVec3 *pu = kly_alloc(sizeof(KlyVec3) * b->nv), *pw = kly_alloc(sizeof(KlyVec3) * b->nv), *nw = kly_alloc(sizeof(KlyVec3) * b->nv);
+    uint32_t nvh = b->nv + b->nh;
+    KlyVec3 *pu = kly_alloc(sizeof(KlyVec3) * nvh), *pw = kly_alloc(sizeof(KlyVec3) * nvh), *nw = kly_alloc(sizeof(KlyVec3) * b->nv);
     live_body(bk, w, pu);
-    for (uint32_t v = 0; v < b->nv; ++v) {
+    for (uint32_t v = 0; v < nvh; ++v) {
         pw[v] = scaled_rest(bk, v, pu[v]);
     }
     char_vertex_normals(b->nv, pw, b->nf, b->quads, nw);
@@ -2074,6 +2154,20 @@ static void live_push_listed(KlyCharBaker *bk, const float *w, const uint32_t *g
         kly_vec_push(&cp->bind, follow_attach(bk, (int)g)->bind.data[index[k]]);
     }
     attach_push_listed(&parts, &ps, bk->face_removed, cpart, cidx, n, out, jobs);
+    /* and under the worn clothes over their garment (each vertex's alone) */
+    KlyVec3 *up = kly_alloc(sizeof(KlyVec3) * (n ? n : 1));
+    CharBind *ub = kly_alloc(sizeof(CharBind) * (n ? n : 1));
+    uint32_t *uk = kly_alloc(sizeof(uint32_t) * (n ? n : 1));
+    for (int g = 0; bk->wear_n && g < KLY_CHAR_GARMENT_COUNT; ++g) {
+        uint32_t m = 0;
+        for (uint32_t k = 0; k < n; ++k)
+            if (garment[k] == (uint32_t)g) up[m] = out[k], ub[m] = follow_attach(bk, g)->bind.data[index[k]], uk[m++] = k;
+        if (m && garment_under_wear(bk, g, &ps, ub, up, m, NULL))
+            for (uint32_t i = 0; i < m; ++i) out[uk[i]] = up[i];
+    }
+    kly_free(up);
+    kly_free(ub);
+    kly_free(uk);
     kly_free(cpart);
     kly_free(cidx);
     for (uint32_t i = 0; i < parts.len; ++i) part_free(&parts.data[i]);
@@ -2207,8 +2301,9 @@ static void repush_build(KlyCharBaker *bk) {
     for (uint32_t o = 0; o < out_nv; ++o) slot[o] = -1;
     /* candidates: garment vertices in creases (as crease_list finds them),
      * the whole hair cap and facial hair (shells whose push follows the
-     * ears, the brow and the skin under them; cheap where it doesn't act)
-     * and those the garment corrective moves */
+     * ears, the brow and the skin under them; cheap where it doesn't act),
+     * those pushed under worn clothes and those the garment corrective
+     * moves */
     uint8_t *mark = kly_calloc(out_nv ? out_nv : 1, 1);
     for (int g = 0; g < FOLLOW_COUNT; ++g) {
         int32_t pi = bk->follow_part[g];
@@ -4495,7 +4590,7 @@ static void crease_list(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *part
             float gap = p->min_gap * bk->scale * (bd->kind == 0 && bd->off.y > 0 ? bd->off.y : 1.0f);
             bool reads = hair && (bd->kind != 0 || bd->off.x * bk->scale < 2.0f * gap ||
                                   !attach_ring_clear(bk->b, &ps, bd->a, bk->o_pos.data[part_first[pi] + i], 2.0f * gap));
-            if (reads || (bd->kind == 0 && bd->off.z != 0) || (i < p->pushed.len && p->pushed.data[i]))
+            if (reads || (bd->kind == 0 && bd->off.z != 0) || (i < p->pushed.len && (p->pushed.data[i] & 1)))
                 kly_vec_push(&ms->creases, part_first[pi] + i);
         }
     }
@@ -5063,6 +5158,8 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     /* bound parts stay outside the body (on every worker: the stages after
      * it wait for it first) */
     attach_push_out(&bk->parts, &ps, bk->face_removed, &bk->push, bk->jobs);
+    /* what is left of the garments under the worn clothes over them */
+    garments_under_wear(bk, &bk->parts, bk->garment_part, &ps);
     if (any_live) {
         if (!bk->face_t || bk->face_n != bk->ntt) face_init(bk);
         face_key(bk);
