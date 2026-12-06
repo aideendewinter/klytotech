@@ -1597,7 +1597,6 @@ static void run_hair_posed(const KlyCharBake *b, const KlySkeleton *s, const Bon
     uint32_t nb = kly_skeleton_bone_count(s);
     KlyMat4 *rest = kly_alloc(sizeof(KlyMat4) * nb), *mm = kly_alloc(sizeof(KlyMat4) * nb);
     posed_models(s, turns, nturns, rest);
-    const KlyMat4 *pose = rest;
     KlyCharSecondary *sec = kly_char_secondary_create(b, KLY_CHAR_REST_IDENTITY, &(KlyCharSecondaryDesc){ .no_legs = true });
     const KlyCharStrand *st = &b->strands[b->strand_count / 2];
     uint32_t tip = st->first_joint + st->joint_count - 1;
@@ -1618,7 +1617,9 @@ static void run_hair_posed(const KlyCharBake *b, const KlySkeleton *s, const Bon
             float got = kly_v3_dist(kly_mat4_mul_point(mm[j], kly_v3(0, 0, 0)), kly_mat4_mul_point(mm[j - 1], kly_v3(0, 0, 0)));
             *stretch = fmaxf(*stretch, fabsf(got - want) / want);
         }
-        /* inside the hair colliders (model space: the rest pose turned) */
+        /* inside the hair colliders (model space: where the step leaves
+         * their bones, the shoulder rhythm raising a raised arm's girdle:
+         * the arm the hair rests on is the arm drawn) */
         for (uint32_t ss = 0; ss < b->strand_count; ++ss)
             for (uint32_t k = 1; k < b->strands[ss].joint_count; ++k) {
                 uint32_t j = b->strands[ss].first_joint + k;
@@ -1626,7 +1627,7 @@ static void run_hair_posed(const KlyCharBake *b, const KlySkeleton *s, const Bon
                 for (uint32_t ci = 0; ci < b->collider_count; ++ci) {
                     const KlyCharCollider *cc = &b->colliders[ci];
                     if (cc->kind != KLY_CHAR_COLLIDER_HAIR && cc->kind != KLY_CHAR_COLLIDER_ARM) continue;
-                    KlyMat4 bind = kly_mat4_mul(pose[cc->joint], b->joints_desc[cc->joint].inverse_bind);
+                    KlyMat4 bind = kly_mat4_mul(mm[cc->joint], b->joints_desc[cc->joint].inverse_bind);
                     KlyChainCollider kc = { kly_mat4_mul_point(bind, cc->a), kly_mat4_mul_point(bind, cc->b), cc->ra, cc->rb };
                     *inside = fmaxf(*inside, -kly_chain_collider_distance(&kc, p, NULL));
                 }
