@@ -14,6 +14,7 @@
 #include "kly/job.h"
 
 #include <math.h>
+#include <stb_image.h>
 
 /* sRGB encode/decode tables (per painter: no shared state, so bakes can
  * run on any thread) */
@@ -112,6 +113,41 @@ static uint32_t build_mips(const PaintLuts *l, KlyCharBytes *px, uint32_t w, uin
     }
     kly_free(alpha);
     return levels;
+}
+
+/* ---- textures read from files ---- */
+
+bool char_png_maps(const void *png, size_t len, uint32_t max_side, bool flip, CharPngKind kind, KlyCharBytes *px, uint32_t *w,
+                   uint32_t *h, uint32_t *mips) {
+    static const uint8_t sig[8] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
+    kly_vec_clear(px);
+    if (!png || len < 8 || len > INT32_MAX || memcmp(png, sig, 8) != 0 || max_side == 0) return false;
+    int iw = 0, ih = 0, comp = 0;
+    if (!stbi_info_from_memory(png, (int)len, &iw, &ih, &comp) || iw <= 0 || ih <= 0 || iw > 8192 || ih > 8192) return false;
+    uint8_t *img = stbi_load_from_memory(png, (int)len, &iw, &ih, &comp, 4);
+    if (!img) return false;
+    uint32_t cw = (uint32_t)iw, ch = (uint32_t)ih;
+    size_t row = (size_t)cw * 4;
+    kly_vec_resize(px, (uint32_t)(row * ch));
+    for (uint32_t y = 0; y < ch; ++y) memcpy(px->data + row * y, img + row * (flip ? ch - 1 - y : y), row);
+    stbi_image_free(img);
+    PaintLuts *l = kly_alloc(sizeof *l);
+    luts_init(l);
+    uint32_t levels = build_mips(l, px, cw, ch, kind == CHAR_PNG_COVERAGE ? MIP_SRGB_COVERAGE : kind == CHAR_PNG_NORMAL ? MIP_NORMAL : MIP_SRGB);
+    kly_free(l);
+    /* the first level that fits */
+    size_t skip = 0;
+    while ((cw > max_side || ch > max_side) && levels > 1) {
+        skip += (size_t)cw * ch * 4;
+        cw = cw > 1 ? cw / 2 : 1, ch = ch > 1 ? ch / 2 : 1;
+        levels--;
+    }
+    if (skip) {
+        memmove(px->data, px->data + skip, px->len - skip);
+        kly_vec_resize(px, (uint32_t)(px->len - skip));
+    }
+    *w = cw, *h = ch, *mips = levels;
+    return true;
 }
 
 /* ---- the painter ---- */

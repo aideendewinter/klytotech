@@ -19,11 +19,11 @@
 #define TAG(a, b, c, d) ((uint32_t)(a) | (uint32_t)(b) << 8 | (uint32_t)(c) << 16 | (uint32_t)(d) << 24)
 
 /* Chunks in file order. */
-enum { C_TOPO, C_UV, C_SKEL, C_SKIN, C_COR, C_RING, C_TGTS, C_FIELD, C_SYSM, C_COUNT };
+enum { C_TOPO, C_UV, C_SKEL, C_SKIN, C_COR, C_RING, C_TGTS, C_FIELD, C_SYSM, C_STEX, C_COUNT };
 static const uint32_t g_tags[C_COUNT] = {
     TAG('T', 'O', 'P', 'O'), TAG('U', 'V', ' ', ' '), TAG('S', 'K', 'E', 'L'), TAG('S', 'K', 'I', 'N'),
     TAG('C', 'O', 'R', ' '), TAG('R', 'I', 'N', 'G'), TAG('T', 'G', 'T', 'S'), TAG('F', 'I', 'L', 'D'),
-    TAG('S', 'Y', 'S', 'M'),
+    TAG('S', 'Y', 'S', 'M'), TAG('S', 'T', 'E', 'X'),
 };
 
 #define MAX_VERTS 4000000u
@@ -195,6 +195,7 @@ void char_sys_free(CharBase *b) {
         kly_free(m->uv);
         kly_free(m->tri);
         kly_free(m->rest);
+        kly_free(m->png);
     }
     kly_free(b->sys);
     b->sys = NULL;
@@ -207,6 +208,26 @@ void char_sys_rest(CharBase *b) {
         m->rest = m->nv ? kly_alloc(sizeof(KlyVec3) * m->nv) : NULL;
         for (uint32_t v = 0; v < m->nv; ++v) m->rest[v] = attach_mhclo_eval(&m->bind[v], &m->scale, b->v0);
     }
+}
+
+#define STEX_MAX_BYTES (8u << 20)
+
+/* The system meshes' textures: u32 n, then per mesh u8 id and the PNG's
+ * u32 length and bytes. */
+static void put_stex(KlyBinWriter *w, const CharBase *b) {
+    uint32_t n = 0;
+    for (int i = 0; b->sys && i < SYS_COUNT; ++i) n += b->sys[i].nv > 0 && b->sys[i].png_len > 0;
+    if (!n) return;
+    uint32_t at = chunk_begin(w, C_STEX);
+    kly_bin_u32(w, n);
+    for (int i = 0; i < SYS_COUNT; ++i) {
+        const CharSysMesh *m = &b->sys[i];
+        if (!m->nv || !m->png_len) continue;
+        kly_bin_u8(w, (uint8_t)i);
+        kly_bin_u32(w, m->png_len);
+        kly_bin_bytes(w, m->png, m->png_len);
+    }
+    chunk_end(w, at);
 }
 
 static void put_sysm(KlyBinWriter *w, const CharBase *b) {
@@ -303,6 +324,7 @@ static bool write_core(const CharBase *b, KlyBinWriter *w) {
     }
     if (!put_targets(w, b, 0, b->nt)) return false;
     put_sysm(w, b);
+    put_stex(w, b);
     return true;
 }
 
@@ -655,6 +677,27 @@ static bool read_sysm(CharBase *b, Span s) {
     return true;
 }
 
+static bool read_stex(CharBase *b, Span s) {
+    static const uint8_t sig[8] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
+    KlyBinReader r = kly_bin_reader(s.p, s.size);
+    uint32_t n = kly_bin_read_u32(&r);
+    if (r.failed || n == 0 || n > SYS_COUNT || !b->sys) return false;
+    int last = -1;
+    for (uint32_t i = 0; i < n; ++i) {
+        int id = kly_bin_read_u8(&r);
+        uint32_t len = kly_bin_read_u32(&r);
+        if (r.failed || id <= last || id >= SYS_COUNT || !b->sys[id].nv || len < 8 || len > STEX_MAX_BYTES) return false;
+        last = id;
+        const uint8_t *p = kly_bin_read_bytes(&r, len);
+        if (r.failed || !p || memcmp(p, sig, 8) != 0) return false;
+        CharSysMesh *m = &b->sys[id];
+        m->png = kly_alloc(len);
+        memcpy(m->png, p, len);
+        m->png_len = len;
+    }
+    return !r.failed && kly_bin_remaining(&r) == 0;
+}
+
 /* Derived data of a loaded KCB2 base. */
 static void finish(CharBase *b, const void *data, size_t size) {
     b->vf_start = kly_calloc(b->nv + 1, sizeof(uint32_t));
@@ -693,6 +736,7 @@ CharBase *char_base2_load(const void *data, size_t size) {
     ok = ok && read_topo(b, c[C_TOPO]) && read_uv(b, c[C_UV]) && read_skel(b, c[C_SKEL]) && read_skin(b, c[C_SKIN]);
     ok = ok && (!c[C_COR].present || read_cor(b, c[C_COR]));
     ok = ok && (!c[C_SYSM].present || read_sysm(b, c[C_SYSM]));
+    ok = ok && (!c[C_STEX].present || read_stex(b, c[C_STEX]));
     /* RING and FIELD: read from M2 on; skipped until then */
     ok = ok && read_targets(b, c[C_TGTS], CORE_KINDS, 0, &added);
     if (!ok) {

@@ -39,6 +39,7 @@ Chunk tags are four bytes, padded with spaces: `TOPO`, `UV␣␣`, `SKEL`, `SKIN
 | `TGTS` | `u32 target_count`; per target the CharTarget record below. |
 | `FIELD` | Head-and-neck signed distance grid: `f32×3 origin, f32 cell, u32 nx, ny, nz`, then `nx·ny·nz` `i16` distances in units of `cell / 256`. |
 | `SYSM` | System meshes (optional, after `FIELD`): `u32 mesh_count`; per mesh `u8 id` (`SYS_*`, ascending), `u8 part kind` (`PART_*`), `u8 material` (`MAT_*`), `u8 0`, `u16 joint` (`J_*`); per axis `u32 a, b, f32 d0` (the offset scale); `u32 nv`, per vertex `u32 a, b, c, f32 wa, wb, wc, f32×3 offset` (BIND_MHCLO, base vertices) and `f32 u, v`; `u32 ntri` and `3·ntri` vertex indices. |
+| `STEX` | System mesh textures (optional, after `SYSM`): `u32 count`; per texture `u8 id` (`SYS_*`, ascending, a mesh `SYSM` has), `u32 length` and the PNG file's bytes (under 8 MB). Today only the eyelashes' (their alpha draws the lashes). |
 
 **CharTarget record:**
 - `u8` name length and the name;
@@ -60,7 +61,7 @@ Chunk tags are four bytes, padded with spaces: `TOPO`, `UV␣␣`, `SKEL`, `SKIN
 - The motion is a least-squares fit to the lower teeth's helper, which moves rigidly with the jaw. The chin's skin slides over the bone, and a fit to it would misplace the teeth by up to a centimetre.
 - The bake moves the lower teeth and the tongue with this motion.
 
-**System meshes:** `SYSM` holds MakeHuman's system assets (`art_makehuman_system`): the eyes (`eyes/high-poly`), the teeth (`teeth/teeth_base`), the tongue (`tongue/tongue01`) and the eyelashes (`eyelashes/eyelashes01`). Eyebrows stay painted on the skin.
+**System meshes:** `SYSM` holds MakeHuman's system assets (`art_makehuman_system`): the eyes (`eyes/high-poly`), the teeth (`teeth/teeth_base`), the tongue (`tongue/tongue01`) and the eyelashes (`eyelashes/eyelashes01`). Eyebrows stay painted on the skin. `STEX` keeps the eyelashes' texture (`eyelashes01.png`), so the bake draws them as alpha cards without reading other files.
 
 - **Bindings:** each vertex is a BIND_MHCLO binding read from the asset's `.mhclo`. Its position is `wa·a + wb·b + wc·c + offset`, and each offset component is scaled by the distance along its axis between that axis' two reference vertices, over `d0`. The loader evaluates the bindings on the default body for the rest positions, so they are exact at rest.
 - **Splitting:** the eyes split by the eyeball helper they bind to (`SYS_EYE_L`, `SYS_EYE_R`), and the teeth by their helper (`SYS_TEETH_UPPER`, `SYS_TEETH_LOWER`).
@@ -122,3 +123,11 @@ The chunks follow in the order below. `VERT`, `SCAL` and `TRIS` are required; un
 - **Textures:** the textures the asset's `.mhmat` names (`diffuseTexture`, `normalmapTexture`, `transparencymapTexture`) are copied beside the item as `<id>_diffuse.png`, `<id>_normal.png` and `<id>_opacity.png`. Ambient occlusion maps are not copied.
 - **Credits:** the label, author and licence come from the package's `manifest.json`. `share/klytotech/licenses/makehuman-assets.txt` lists every converted item with its author, licence, source path and the copyright lines of its `.mhclo` header.
 - **Size:** the whole set, textures included, stays within 30 MB (checked by `test_charbase`).
+
+**In the bake:** a baker given a library (`kly_char_baker_set_library`) reads each worn item's file and textures when first worn.
+- **Placement:** the item's vertices are placed by their bindings on the body and its helpers, and follow the shape morphs the same way.
+- **Skinning:** each vertex takes the weights of the vertices it is bound to, blended by the binding's weights.
+- **The body under it:** the `HIDE` faces are not drawn.
+- **Materials:** every item has a material of its own, `wear.<id>`, drawn by layer (inner first, then in the order listed), with its texture multiplied by its tint. Hair, eyebrows and eyelashes are alpha cards (the texture's alpha draws the strands); clothes are alpha-tested only where their texture is see-through.
+- **What it replaces:** worn hair replaces the hair style, worn eyebrows the painted brows, and worn eyelashes the system eyelashes.
+- **Limits:** at most 16 items. Opacity maps are not read (the base colour's alpha is). A part that conflicts with an item drops the item.

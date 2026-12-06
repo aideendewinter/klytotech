@@ -454,8 +454,25 @@ bool mh_system(const MhStage *s, const char *dir) {
     mh_asset_free(&a);
     if (!mh_asset_read(kly_sb_cstr(&root), PATH_LASHES, s->map, s->no, b->v0, s->hash, &a, s->err, s->errn)) goto fail;
     if (!mh_asset_mesh(b, &a, kgroup, -1, -1, &b->sys[SYS_EYELASHES])) FAIL("system asset " PATH_LASHES ": no faces");
-    set_mesh(&b->sys[SYS_EYELASHES], PART_BOUND, MAT_HAIR_CARDS, J_HEAD);
+    set_mesh(&b->sys[SYS_EYELASHES], PART_BOUND, MAT_LASHES, J_HEAD);
     mh_asset_free(&a);
+    {
+        /* the lashes' texture (their alpha is the lashes), kept in the base */
+        KlyStrBuf png = { 0 };
+        kly_path_join(&png, kly_sb_cstr(&root), PATH_LASHES ".png");
+        size_t n = 0;
+        char *d = read_hashed(s->hash, kly_sb_cstr(&png), &n);
+        bool ok = d && n > 8 && n < (8u << 20) && !memcmp(d, "\x89PNG\r\n\x1a\n", 8);
+        if (ok) {
+            b->sys[SYS_EYELASHES].png = (uint8_t *)d;
+            b->sys[SYS_EYELASHES].png_len = (uint32_t)n;
+        } else {
+            kly_free(d);
+            if (s->err) snprintf(s->err, s->errn, "system asset %s: missing or not a PNG", kly_sb_cstr(&png));
+        }
+        kly_sb_free(&png);
+        if (!ok) goto fail;
+    }
     char_sys_rest(b);
     kly_sb_free(&root);
     kly_free(kgroup);

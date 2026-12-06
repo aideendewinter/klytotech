@@ -424,12 +424,17 @@ enum { EXPR_JAW_FORWARD = 14, EXPR_JAW_LEFT = 15, EXPR_JAW_RIGHT = 16, EXPR_JAW_
 
 /* ---- bake parts --------------------------------------------------------------- */
 
+/* The most wear items one bake draws (the first by layer, then as listed). */
+#define CHAR_WEAR_MAX 16
+
 /* Material slots; the bake emits the used ones in this order. */
 enum {
     MAT_SKIN, MAT_INNER, MAT_EYES, MAT_TEETH, MAT_TONGUE, MAT_HAIR, MAT_HAIR_CARDS, MAT_HAIR_LOCKS, MAT_HAIR_TIPS, MAT_GLASSES_FRAME, MAT_GLASSES_LENS,
     MAT_HEARING, MAT_PROSTHETIC, /* + limb (4) */
     MAT_GARMENT = MAT_PROSTHETIC + KLY_CHAR_LIMB_COUNT, /* + garment kind */
-    MAT_COUNT = MAT_GARMENT + KLY_CHAR_GARMENT_COUNT
+    MAT_LASHES = MAT_GARMENT + KLY_CHAR_GARMENT_COUNT,  /* the system eyelashes (an alpha card) */
+    MAT_WEAR,                                           /* + the wear item's place in the bake's order */
+    MAT_COUNT = MAT_WEAR + CHAR_WEAR_MAX
 };
 
 typedef struct CharSkinW {
@@ -485,6 +490,8 @@ typedef struct CharSysMesh {
     KlyVec2 *uv;       /* nv */
     uint32_t *tri;     /* 3 * ntri */
     KlyVec3 *rest;     /* nv: the bindings on v0 (derived on load) */
+    uint8_t *png;      /* its diffuse texture (STEX chunk; NULL: none), PNG bytes */
+    uint32_t png_len;
 } CharSysMesh;
 /* Frees b's system meshes (char_base2.c). */
 void char_sys_free(CharBase *b);
@@ -519,6 +526,18 @@ void char_wear_skin(const CharBase *b, const CharBind *bd, CharSkinW *out);
 /* The header and META of a whole KCW1 file (char_library.c): into w (id,
  * core hash, META fields); *body: the offset just past the META chunk. */
 bool char_wear_read_head(const void *data, size_t size, KlyCharWearDesc *w, size_t *body, const char **why);
+
+/* How char_png_maps filters a texture's mips. */
+typedef enum CharPngKind { CHAR_PNG_COLOR, CHAR_PNG_COVERAGE, CHAR_PNG_NORMAL } CharPngKind;
+/* A PNG's pixels as RGBA8 (rows top first, flipped when flip: OBJ
+ * texture coordinates count v from the bottom) with its mips, from the
+ * first level no side of which exceeds max_side (char_paint.c's box
+ * filter: colour in linear light; coverage: alpha-tested, keeping the
+ * file's share of texels at or above 0.5; normals renormalised). False
+ * for bytes that aren't a PNG, a side over 8192 texels, or a file that
+ * doesn't decode. */
+bool char_png_maps(const void *png, size_t len, uint32_t max_side, bool flip, CharPngKind kind, KlyCharBytes *px, uint32_t *w,
+                   uint32_t *h, uint32_t *mips);
 
 /* PART_STRAND: skinned to the hair rig; follows morphs by its guide's root
  * binding (bind), never pushed out of the body. */
