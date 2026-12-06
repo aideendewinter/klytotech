@@ -1,34 +1,40 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Tail: replaces the patch over the sacrum (ring sacrum, about 4 cm
-across). The root leaves the ring along the back's own surface and rounds
-out of it (a cubic per column, from the seam's tangent to the tube's) into
-a fleshy tube about 3.5 cm across, which tapers over its first quarter
-and runs back and down in a long S, curling up at the tip. Eight bones,
-Tail1 to Tail8, hang from Hips as one verlet chain, so it swings; the skin
-blends along them. At the seam the root follows the body's own faces, and
-over FADE out it comes to move as one piece with the sacrum's region (a
-blend triangle round the ring), so it keeps its shape on every body
-without a ledge at the seam. No parameters."""
+"""Tail: replaces the patch over the sacrum (ring sacrum, about 5 cm
+across, on the flat skin just above the cleft, which it leaves alone).
+First a skirt over the patch's own surface takes the loop's corners in to
+a rounded footprint; from there the root rises out of the back (a cubic
+per column, leaving along the skin and meeting the tube along its own
+direction) into a fleshy tube about 3.5 cm across, which stands out from
+the back, tapers over its first quarter and runs back and down in a long
+S, curling up at the tip. Eight bones, Tail1 to Tail8, hang from Hips as
+one verlet chain, so it swings; the skin blends along them. Up to HOLD
+from the seam the part follows the body's own faces, and by FADE it
+comes to move as one piece with the sacrum's region (a blend triangle
+round the ring), so it keeps its shape on every body without a ledge at
+the seam. No parameters."""
 import math
 
-from mathutils import Vector
+from mathutils import Vector, geometry
 
 import partlib as P
 
 BONES = 8
 ROWS = 60
-LENGTH_PTS = [(0.0, 0.0), (-0.004, -0.03), (-0.05, -0.08), (-0.14, -0.15), (-0.28, -0.26), (-0.41, -0.41),
-              (-0.47, -0.58), (-0.43, -0.74), (-0.33, -0.82)]   # (dy, dz) from the ring's centre
+LENGTH_PTS = [(0.0, 0.0), (-0.004, -0.03), (-0.03, -0.07), (-0.10, -0.16), (-0.24, -0.28), (-0.38, -0.43),
+              (-0.46, -0.60), (-0.43, -0.76), (-0.33, -0.84)]   # (dy, dz) from the ring's centre
 # the section's half width and half height by distance along the tail (m),
 # from where the root has rounded out of the back: about 3.5 cm across,
 # tapering over the first quarter
-SECTION = [(0.035, 0.0135, 0.031), (0.06, 0.015, 0.027), (0.10, 0.016, 0.019), (0.22, 0.012, 0.012), (1.0, 0.007, 0.007)]
+SECTION = [(0.035, 0.019, 0.018), (0.06, 0.017, 0.017), (0.10, 0.016, 0.016), (0.22, 0.012, 0.012), (1.0, 0.007, 0.007)]
 ROOT = 0.035   # the root's rounding from the seam into the tube reaches this far out
-LIFT = math.radians(30.0)   # the root's surface at the seam: this far off the body's
-REACH = 0.6   # how far the root's rounding runs in along the body before it rises (of its span)
+LIFT = math.radians(5.0)   # the root's surface at the seam: this far off the body's
+REACH = 0.8   # how far the root's rounding runs in along the body before it rises (of its span)
 SHRINK = 1.0   # the root's section past its rounding: the loop's shape, this much smaller
-SOFTEN = 6     # ... its corners rounded first
-MORPH = 0.12   # ... becoming the section's ellipse by this far along
+SOFTEN = 12     # ... its corners rounded first
+MORPH = 0.05   # ... becoming the section's ellipse by this far along
+SKIRT = 3      # rows over the patch's own surface first, from the seam in to ...
+FOOT = 0.8     # ... an ellipse this much of the loop's size, where the root rises (no corners)
+HOLD = 0.015   # the skirt and the root's foot stay on the body's faces this far out, and
 FADE = 0.08    # the root follows the body's faces at the seam, the sacrum's triangle this far out
 
 
@@ -47,7 +53,7 @@ def build(g, out_dir, script="tail"):
     c = P.centroid(L)
     n = P.centroid([g.normals()[i] for i in loop]).normalized()   # out of the back
     ctrl = [c + Vector((0.0, dy, dz)) for dy, dz in LENGTH_PTS]
-    ctrl[1] = c + n * 0.02 + Vector((0.0, -0.022, 0.0))   # (leaving down the back, lifting off)
+    ctrl[1] = c + n * 0.035 + Vector((0.0, -0.01, 0.0))   # (standing out of the back, turning down)
     dense, total = P.catmull_rom(ctrl, 2001)
     # rows closer together at the root, where its shape changes most
     pick = [int(round(2000 * (k / ROWS) ** 1.5)) for k in range(ROWS + 1)]
@@ -93,21 +99,42 @@ def build(g, out_dir, script="tail"):
         own = path[k] + (nn * x + bb * y) * SHRINK
         return own.lerp(path[k] + (nn * cs + bb * sn) * r, P.smoothstep(0.0, MORPH, arc[k]))
 
-    # beyond ROOT the tube; up to it, per column a cubic from the seam to
-    # the tube's row there. It leaves the seam turned in over the removed
-    # patch, LIFT off the body's surface, so the root rounds into the
-    # back all round (no crease at its top edge), and meets the tube along
-    # its own direction.
+    # the root's footprint: an ellipse inside the loop (FOOT of its size,
+    # in the loop's plane, each column on its ray from the centre), on the
+    # patch's own surface; the SKIRT rows run there from the seam over that
+    # surface (so the loop's corners stay flat skin)
+    far = [g.quads[f] for f in g.rings[ring]["far"]]
+    # (split as the body draws them, along the first corner's diagonal)
+    tris = [(g.v[q[0]], g.v[q[1]], g.v[q[2]]) for q in far] + [(g.v[q[0]], g.v[q[2]], g.v[q[3]]) for q in far]
+
+    def on_patch(p):
+        for t in tris:
+            hit = geometry.intersect_ray_tri(t[0], t[1], t[2], -n, p + n * 0.05, False)
+            if hit is not None:
+                return hit
+        return p
+    ex = Vector((1.0, 0.0, 0.0))
+    ey = n.cross(ex).normalized()
+    hx = max(abs((p - c).dot(ex)) for p in mids)
+    hy = max(abs((p - c).dot(ey)) for p in mids)
+    foot = []
+    for p in mids:
+        x, y = (p - c).dot(ex), (p - c).dot(ey)
+        r = 1.0 / math.sqrt((x / (FOOT * hx)) ** 2 + (y / (FOOT * hy)) ** 2)
+        foot.append(on_patch(c + (ex * x + ey * y) * r))
+    skirt = [[on_patch(mids[j].lerp(foot[j], P.smoothstep(0.0, 1.0, (k + 1) / SKIRT))) for j in range(len(mids))]
+             for k in range(SKIRT)]
+
+    # beyond ROOT the tube; up to it, per column a cubic from the footprint to
+    # the tube's row there. It leaves the footprint turned in over the
+    # patch, LIFT off its surface, so the root rounds into the back all
+    # round (no crease at its edge), and meets the tube along its own
+    # direction.
     m = next(k for k in range(1, ROWS + 1) if arc[k] >= ROOT)
-    nv = g.normals()
-    nrm = []
-    for i in range(len(L)):
-        nrm.append(nv[loop[i]])
-        nrm.append((nv[loop[i]] + nv[loop[(i + 1) % len(L)]]).normalized())
     grid = [[tube(k, j) for j in range(len(mids))] for k in range(1, ROWS + 1)]
     for j in range(len(mids)):
-        a0, e0 = mids[j], grid[m - 1][j]
-        nj = nrm[j]
+        a0, e0 = foot[j], grid[m - 1][j]
+        nj = n
         inward = c - a0
         inward = (inward - nj * inward.dot(nj)).normalized()
         ta = (inward * math.cos(LIFT) + nj * math.sin(LIFT)) * ((e0 - a0).length * REACH)
@@ -118,7 +145,7 @@ def build(g, out_dir, script="tail"):
             grid[k - 1][j] = a0 * h00 + ta * h10 + e0 * h01 + te * h11
     B = P.Builder()
     rows = [B.row(L)]
-    for pts in grid:
+    for pts in skirt + grid:
         rows.append(B.row(pts))
         B.bridge(rows[-2], rows[-1])
     tip = B.row([path[-1] + fr[-1][0] * 0.004])[0]
@@ -138,7 +165,7 @@ def build(g, out_dir, script="tail"):
             joints.append((0, 0, 0, 0))
             weights.append((1.0, 0.0, 0.0, 0.0))  # (a seam alias: the body's skin)
             continue
-        k = ROWS if v == tip else 1 + (v - len(L)) // (2 * len(L))
+        k = ROWS if v == tip else max(1, 1 + (v - len(L)) // (2 * len(L)) - SKIRT)
         x = (arc[k] - s0) / seg              # in bones
         if x <= 0.0:
             w = P.smoothstep(-s0 / seg, 0.5, x)
@@ -171,7 +198,7 @@ def build(g, out_dir, script="tail"):
                 body=g.body_of([ring], B.pos))
     P.write_kpart(out_dir + "/part.kpart", {
         "script": script, "id": "tail", "label": "Tail", "kind": "replace", "mesh": "tail.glb",
-        "blend": anchor + (0.0, FADE), "bind": "kept", "rings": [ring], "joints": ["Hips"] + names,
+        "blend": anchor + (HOLD, FADE), "rings": [ring], "joints": ["Hips"] + names,
         "bones": [(names[i], "Hips" if i == 0 else names[i - 1], 0) for i in range(BONES)],
     })
     return len(B.pos), len(tris)

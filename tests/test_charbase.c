@@ -2133,6 +2133,8 @@ static const KlySubmesh *find_submesh(const KlyCharBake *o, const char *material
     return NULL;
 }
 
+static void repo_path(const char *rel, char *out, size_t cap);
+
 KLY_TEST_SLOW(charbase_mh_wear_bake) {
     NEED_MH(s);
     const char *sys = env_dir("KLY_TEST_MH_SYSTEM");
@@ -2417,6 +2419,85 @@ KLY_TEST_SLOW(charbase_mh_wear_bake) {
         KLY_EXPECT(submesh_indices(o, "garment.tshirt") > want[0]);
         kly_vec_push(&c.wear, keep);
         c.garments.len = 0;
+    }
+    /* goat legs under the suit: the suit loses every triangle whose
+     * vertices are all bound mostly to vertices of the faces the legs
+     * remove (below the knees), or to helper vertices nearest them, one
+     * past the knee ring, and keeps the rest */
+    {
+        char gsrc[600], pdir[700];
+        repo_path("assets/character/parts/goat_legs", gsrc, sizeof gsrc);
+        if (!kly_fs_is_dir(gsrc)) {
+            kly_log_info("test_charbase: no %s: goat legs under the suit not checked", gsrc);
+        } else {
+            KlyStrBuf gk = { 0 };
+            char perr[512];
+            bool gok = part_compile(core, gsrc, &gk, perr, sizeof perr);
+            if (!gok) kly_log_info("part goat_legs: %s", perr);
+            KLY_REQUIRE(gok);
+            snprintf(pdir, sizeof pdir, "%s/wear_goat", kly_test_tmpdir());
+            snprintf(path, sizeof path, "%s/parts", pdir);
+            KLY_REQUIRE(kly_fs_mkdirs(path));
+            snprintf(path, sizeof path, "%s/parts/goat_legs.kpb", pdir);
+            KLY_REQUIRE(kly_fs_write(path, gk.data, gk.len));
+            kly_sb_free(&gk);
+            KlyCharLibrary *glib = kly_char_library_create();
+            kly_char_library_scan(glib, dir, core->hash);
+            kly_char_library_scan(glib, pdir, core->hash);
+            KLY_REQUIRE(kly_char_library_find_part(glib, "goat_legs"));
+            kly_char_baker_set_library(bk, glib);
+            uint8_t *ggone = kly_calloc(core->nv, 1);
+            static const char *const knees[2] = { "knee_l", "knee_r" };
+            for (int k = 0; k < 2; ++k) {
+                int r = char_ring_find(knees[k]);
+                KLY_REQUIRE(r >= 0);
+                for (uint32_t i = 0; i < core->rings[r].far.len; ++i)
+                    for (int q = 0; q < 4; ++q) ggone[core->quads[4 * core->rings[r].far.data[i] + (uint32_t)q]] = 2;
+            }
+            /* (1: also on a kept face) */
+            for (int k = 0; k < 2; ++k) {
+                int r = char_ring_find(knees[k]);
+                for (uint32_t i = 0; i < core->rings[r].loop.len; ++i) ggone[core->rings[r].loop.data[i]] = 1;
+            }
+            /* (a helper vertex counts as the body vertex nearest it) */
+            uint32_t *hb = kly_alloc(sizeof(uint32_t) * (core->nh ? core->nh : 1));
+            for (uint32_t h = 0; h < core->nh; ++h) {
+                float best = 1e30f;
+                for (uint32_t v = 0; v < core->nv; ++v) {
+                    float d = kly_v3_len2(kly_v3_sub(core->v0[v], core->v0[core->nv + h]));
+                    if (d < best) best = d, hb[h] = v;
+                }
+            }
+            uint32_t suit_keep = 0;
+            for (uint32_t t = 0; t < suit->ntri; ++t) {
+                bool over = true, inside = false;
+                for (int k = 0; k < 3 && over; ++k) {
+                    const CharBind *bd = &suit->bind[suit->tri[3 * t + (uint32_t)k]];
+                    uint32_t v = bd->u >= bd->v && bd->u >= bd->w ? bd->a : bd->v >= bd->w ? bd->b : bd->c;
+                    if (v >= core->nv && v < core->nv + core->nh) v = hb[v - core->nv];
+                    over = v < core->nv && ggone[v];
+                    inside = inside || (over && ggone[v] == 2);
+                }
+                over = over && inside;
+                suit_keep += !over;
+            }
+            kly_free(ggone);
+            kly_free(hb);
+            KLY_REQUIRE(kly_char_find_wear(&c, "female_sportsuit01") >= 0);
+            KlyCharPart gp = { .color = KLY_CHAR_PART_COLOR_DEFAULT };
+            snprintf(gp.id, sizeof gp.id, "goat_legs");
+            kly_vec_push(&c.parts, gp);
+            kly_char_baker_update(bk, &c, &opt);
+            o = kly_char_baker_result(bk);
+            uint32_t got = submesh_indices(o, "wear.female_sportsuit01");
+            kly_log_info("wear bake: the suit over goat legs draws %u of its %u triangles", got / 3, suit->ntri);
+            KLY_EXPECT_EQ_U64(got, 3 * suit_keep);
+            KLY_EXPECT(suit_keep > 0 && suit_keep < suit->ntri);
+            c.parts.len--;
+            kly_char_baker_set_library(bk, lib);
+            kly_char_baker_update(bk, &c, &opt);
+            kly_char_library_close(glib);
+        }
     }
     /* a part that can't be worn with the hair drops it (put on the
      * description as loaded data would be: the bake resolves it) */
@@ -2877,7 +2958,7 @@ KLY_TEST_SLOW(charbase_mh_parts) {
     KLY_EXPECT_EQ_U64(open1, open0);
     /* one normal across the seam: each ring vertex's, on all its render
      * vertices, is the normal of the triangles drawn round it (the body's
-     * kept faces and the ear's) */
+     * kept faces and the ear's), each weighted by its angle there */
     {
         float off = 0;
         for (uint32_t i = 0; i < n; ++i) {
@@ -2887,11 +2968,16 @@ KLY_TEST_SLOW(charbase_mh_parts) {
                 const KlySubmesh *sm = &o->submeshes[sidx];
                 for (uint32_t t = 0; t + 3 <= sm->index_count; t += 3) {
                     const uint32_t *q = &o->indices[sm->first_index + t];
-                    bool on = false;
-                    for (int k = 0; k < 3; ++k) on = on || (q[k] < core->nr && core->r_geo[q[k]] == g);
-                    if (!on) continue;
+                    int on = -1;
+                    for (int k = 0; k < 3; ++k)
+                        if (q[k] < core->nr && core->r_geo[q[k]] == g) on = k;
+                    if (on < 0) continue;
                     KlyVec3 a = o->positions[q[0]];
-                    sum = kly_v3_add(sum, kly_v3_cross(kly_v3_sub(o->positions[q[1]], a), kly_v3_sub(o->positions[q[2]], a)));
+                    KlyVec3 tn = kly_v3_norm(kly_v3_cross(kly_v3_sub(o->positions[q[1]], a), kly_v3_sub(o->positions[q[2]], a)));
+                    KlyVec3 p0 = o->positions[q[on]], e1 = kly_v3_sub(o->positions[q[(on + 1) % 3]], p0),
+                            e2 = kly_v3_sub(o->positions[q[(on + 2) % 3]], p0);
+                    float ang = atan2f(kly_v3_len(kly_v3_cross(e1, e2)), kly_v3_dot(e1, e2));
+                    sum = kly_v3_add(sum, kly_v3_scale(tn, ang));
                 }
             }
             KlyVec3 want = kly_v3_norm(sum);
@@ -3247,6 +3333,55 @@ KLY_TEST_SLOW(charbase_mh_part_sources) {
     KLY_EXPECT(fabsf(fr.x + f1.x) < 1e-4f && fabsf(fr.y - f1.y) < 1e-4f && fabsf(fr.z - f1.z) < 1e-4f && fr.y > foot0[1].y + 0.05f);
     KLY_EXPECT(kly_v3_dist(o->joints_desc[J_TOE_L].position, toe0) > 0.01f);
     KLY_EXPECT(!strcmp(o->joints_desc[J_FOOT_L].name, "LeftFoot"));
+
+    /* goat legs with trousers and shoes: the shoes can't be worn with them
+     * (adding the part and the sanitizing drop them, and the bake doesn't
+     * draw them while the description lists them); the trousers lose every
+     * triangle over the faces the legs remove (below the knees) and keep
+     * the rest */
+    {
+        KLY_EXPECT(kly_char_library_conflict_garment(lib, "goat_legs", KLY_CHAR_GARMENT_SHOES));
+        KLY_EXPECT(!kly_char_library_conflict_garment(lib, "goat_legs", KLY_CHAR_GARMENT_PANTS));
+        KLY_EXPECT(!kly_char_library_conflict_garment(lib, "tail", KLY_CHAR_GARMENT_SHOES));
+        KlyCharacter gc;
+        kly_char_init(&gc);
+        kly_char_add_garment(&gc, KLY_CHAR_GARMENT_PANTS, kly_v3(0.2f, 0.3f, 0.5f));
+        kly_char_add_garment(&gc, KLY_CHAR_GARMENT_SHOES, kly_v3(0.1f, 0.1f, 0.1f));
+        kly_char_baker_update(bk, &gc, &opt);
+        o = kly_char_baker_result(bk);
+        uint32_t pants0 = submesh_indices(o, "garment.pants");
+        KLY_EXPECT(pants0 > 0 && submesh_indices(o, "garment.shoes") > 0);
+        KLY_REQUIRE(kly_char_add_part(&gc, lib, "goat_legs"));
+        KLY_EXPECT(gc.garments.len == 1 && gc.garments.data[0].kind == KLY_CHAR_GARMENT_PANTS);
+        kly_char_add_garment(&gc, KLY_CHAR_GARMENT_SHOES, kly_v3(0.1f, 0.1f, 0.1f));
+        uint8_t *gone = kly_calloc(core->nf, 1);
+        static const char *const knees[2] = { "knee_l", "knee_r" };
+        for (int k = 0; k < 2; ++k) {
+            int r = char_ring_find(knees[k]);
+            KLY_REQUIRE(r >= 0);
+            for (uint32_t i = 0; i < core->rings[r].far.len; ++i) gone[core->rings[r].far.data[i]] = 1;
+        }
+        CharAttach pa;
+        KLY_REQUIRE(attach_garment(core, KLY_CHAR_GARMENT_PANTS, 0, &pa));
+        KLY_REQUIRE(pa.tri_face.len * 3 == pa.tri.len);
+        uint32_t drawn = 0;
+        for (uint32_t t = 0; t < pa.tri_face.len; ++t) drawn += pa.tri_face.data[t] == UINT32_MAX || !gone[pa.tri_face.data[t]];
+        for (int run = 0; run < 2; ++run) {
+            kly_char_baker_update(bk, &gc, &opt);
+            o = kly_char_baker_result(bk);
+            uint32_t got = submesh_indices(o, "garment.pants");
+            if (!run) kly_log_info("parts: trousers over goat legs draw %u of their %u triangles", got / 3, pa.tri_face.len);
+            KLY_EXPECT_EQ_U64(got, 3 * drawn);
+            KLY_EXPECT_EQ_U64(submesh_indices(o, "garment.shoes"), 0);
+        }
+        KLY_EXPECT(drawn > 0 && 3 * drawn < pants0);
+        attach_free(&pa);
+        kly_free(gone);
+        KlyCharGates gg = kly_char_gates_default();
+        KLY_EXPECT(kly_char_sanitize_with_library(&gc, &gg, lib) > 0);
+        KLY_EXPECT(gc.garments.len == 1 && gc.garments.data[0].kind == KLY_CHAR_GARMENT_PANTS);
+        kly_char_fini(&gc);
+    }
     kly_char_fini(&bare);
     kly_char_fini(&c);
     kly_char_baker_destroy(bk);

@@ -548,6 +548,17 @@ uint32_t kly_char_sanitize_with_library(KlyCharacter *c, const KlyCharGates *g, 
     }
     fixes += sanitize_parts(c, lib);
     fixes += sanitize_wear(c, lib);
+    /* a garment of a kind a part can't be worn with: the part stays */
+    for (uint32_t i = 0; i < c->garments.len && lib;) {
+        bool drop = false;
+        for (uint32_t j = 0; j < c->parts.len && !drop; ++j)
+            drop = kly_char_library_conflict_garment(lib, c->parts.data[j].id, (KlyCharGarmentKind)c->garments.data[i].kind);
+        if (drop) {
+            kly_vec_remove_at(&c->garments, i);
+            fixes++;
+        } else
+            i++;
+    }
     if (was_young || !kly_char_is_adult(c)) {
         fixes += clear_anatomy(c);
         if (c->nudity) {
