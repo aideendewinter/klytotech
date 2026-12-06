@@ -934,7 +934,13 @@ elevation (8 degrees with the arm out to the side, 30 overhead) and turns
 forward with an arm reaching forward, less what the clip already raised
 it, the arm keeping the direction the pose gave it. The joints' bends drive pose
 correctives (elbow, knee, the shoulder raised to the side and forward, hip
-flexion; made by the bake by
+flexion; each weighted by its bone's swing from rest: the swing's angle,
+signed by the side of the corrective's plane, among its direction's
+samples, times the squared cosine between the swing's axis and its
+hinge, so a bend across a corrective's plane drives none of it and one
+between two planes shares out between them, adding up to one: the arm
+raised forward drives none of the side raise's, a diagonal raise about a
+third of it and two thirds of the forward raise's; made by the bake by
 bending the joint 45, 90 and 135 degrees (the elbow and the knee 112.5 too)
 with that skinning and moving the skin back to its rest distance from the
 limb's axis, bent round an arc at the joint, garments following; the
