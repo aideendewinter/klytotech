@@ -61,6 +61,18 @@ Chunk tags are four bytes, padded with spaces: `TOPO`, `UV␣␣`, `SKEL`, `SKIN
 - The motion is a least-squares fit to the lower teeth's helper, which moves rigidly with the jaw. The chin's skin slides over the bone, and a fit to it would misplace the teeth by up to a centimetre.
 - The bake moves the lower teeth and the tongue with this motion.
 
+**Expression correctives** (`mh_expr_pairs.c`): some face units already push one lip through the other on their own (the rolls, the lower shrug, a full funnel or pucker) or the upper lid through the lower one (a full blink), and sums of two do more. The importer sums each lip and lid shape, and each pair the face combines, as the mesh does, on a lattice of weights. These are the pairs `character_expressions_every_pair` tests: lip shapes with each other and with the cheeks and sneer; one eye's lid shapes with each other and with the brows, cheeks and sneer; `mouthClose` with `jawOpen`, and with each other lip shape over the jaw it closes. A guard then puts each sum right:
+- the lips meet halfway where a vertex is past the other lip's seam (seams as continuous edge envelopes);
+- `mouthClose` at the jaw's weight brings the lips together where the seam is wider than the other shape alone leaves it;
+- the left eye's upper lid stays above the lower one, and no lid vertex comes nearer the eyeball's centre than at rest.
+
+Where the guard moves something (more than 0.1 mm), the difference becomes a `TK_CORRECTIVE` node driven by the shape or the pair:
+- hats a half, a quarter or an eighth wide about the lattice point, the finer levels only where the coarser nodes' interpolation leaves work;
+- a lip's correction fades over two rings of its lip and the skin, a lid's over the skin;
+- right-side nodes are the left's mirrored.
+
+Names are `shape@0.500`, `a~c@ij` and `a^c@ij` (eighths). The bake gives the pair nodes the base's own normal deltas (`pair_small`). About 1100 nodes, about 2 MB of the core file.
+
 **System meshes:** `SYSM` holds MakeHuman's system assets (`art_makehuman_system`): the eyes (`eyes/high-poly`), the teeth (`teeth/teeth_base`), the tongue (`tongue/tongue01`) and the eyelashes (`eyelashes/eyelashes01`). Eyebrows stay painted on the skin. `STEX` keeps the eyelashes' texture (`eyelashes01.png`), so the bake draws them as alpha cards without reading other files.
 
 - **Bindings:** each vertex is a BIND_MHCLO binding read from the asset's `.mhclo`. Its position is `wa·a + wb·b + wc·c + offset`, and each offset component is scaled by the distance along its axis between that axis' two reference vertices, over `d0`. The loader evaluates the bindings on the default body for the rest positions, so they are exact at rest.

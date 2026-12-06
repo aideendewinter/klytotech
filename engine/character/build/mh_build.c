@@ -15,7 +15,7 @@
 #include <string.h>
 
 /* Bump on any change to the importer's output. */
-#define MH_IMPORTER_VERSION 5u
+#define MH_IMPORTER_VERSION 7u
 /* The arms' rest: 45 degrees below horizontal (radians). */
 #define ARM_REST_ANGLE 0.785398163f
 
@@ -871,6 +871,7 @@ static bool run(Ctx *c, const MhBuildDesc *d, MhBuild *out) {
     if (!slider_targets(c)) return false;
     MhStage st = { b, c->obj, c->map, c->no, c->acc, stage_emit, c, &c->hash, c->err, c->errn };
     if ((d->faceunits && !mh_face_units(&st, d->faceunits)) || (d->system && !mh_system(&st, d->system))) return false;
+    if (d->faceunits) mh_expr_correctives(b); /* (mh_expr_pairs.c) */
     b->has_anatomy = true;
     if (!breast_targets(c)) return false;
     b->has_young = true;
