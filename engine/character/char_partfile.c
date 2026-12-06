@@ -1,8 +1,9 @@
-/* Compiled part files (parts/<id>.kpb, "KCP1"; docs/character-formats.md):
+/* Compiled part files (parts/<id>.kpb, "KCP2"; docs/character-formats.md):
  * the whole part for the bake. The library (char_library.c) reads only the
  * header and META; this reads and validates the rest:
  *   VERT  u32 n; per vertex u8 type: 0 a seam alias (u32 body vertex),
- *         1 a binding; then f32 u, v
+ *         1 a binding, 2 two bindings and f32 the second's weight (the
+ *         vertex at their mix, the weight in (0, 1)); then f32 u, v
  *   TRIS  u32 count, then 3 * count part vertex indices
  *   SKIN  per vertex u16 joint[4], f32 weight[4] (optional)
  *   BONE  u32 n; per bone its name, i16 parent, head and tail bindings,
@@ -34,6 +35,8 @@ static const uint32_t g_ptags[P_COUNT] = { TAG_('V', 'E', 'R', 'T'), TAG_('T', '
 void char_part_free(CharPartFile *p) {
     if (!p) return;
     kly_free(p->bind);
+    kly_free(p->bind2);
+    kly_free(p->blend);
     kly_free(p->uv);
     kly_free(p->tri);
     kly_free(p->skin);
@@ -88,6 +91,11 @@ void char_part_write(const CharPartFile *p, KlyStrBuf *out) {
         if (bd->kind == BIND_VERTEX) {
             kly_bin_u8(&b, 0);
             kly_bin_u32(&b, bd->a);
+        } else if (p->blend && p->blend[i] > 0) {
+            kly_bin_u8(&b, 2);
+            put_bind(&b, bd);
+            put_bind(&b, &p->bind2[i]);
+            kly_bin_f32(&b, p->blend[i]);
         } else {
             kly_bin_u8(&b, 1);
             put_bind(&b, bd);
@@ -190,6 +198,11 @@ static bool read_vert(CharPartFile *p, KlyBinReader *r, uint32_t nv) {
             bd->kind = BIND_VERTEX;
             bd->a = kly_bin_read_u32(r);
             if (r->failed || bd->a >= nv) return false;
+        } else if (type == 2) {
+            if (!p->bind2) p->bind2 = kly_calloc(n, sizeof(CharBind)), p->blend = kly_calloc(n, sizeof(float));
+            if (!get_bind(r, bd, nv) || !get_bind(r, &p->bind2[i], nv)) return false;
+            p->blend[i] = kly_bin_read_f32(r);
+            if (r->failed || !(p->blend[i] > 0 && p->blend[i] < 1)) return false;
         } else if (type != 1 || !get_bind(r, bd, nv))
             return false;
         p->uv[i].x = kly_bin_read_f32(r);
@@ -316,6 +329,7 @@ static bool read_tgts(CharPartFile *p, KlyBinReader *r) {
             t->d[k].y = kly_bin_read_f32(r);
             t->d[k].z = kly_bin_read_f32(r);
             if (r->failed || t->idx[k] >= p->nv || (k && t->idx[k] <= t->idx[k - 1]) || p->bind[t->idx[k]].kind != BIND_TRIANGLE ||
+                (p->blend && p->blend[t->idx[k]] > 0) ||
                 !fin(t->d[k].x, PART_MAX_OFFSET) || !fin(t->d[k].y, PART_MAX_OFFSET) || !fin(t->d[k].z, PART_MAX_OFFSET))
                 return false;
         }

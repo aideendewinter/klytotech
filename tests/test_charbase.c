@@ -2653,6 +2653,22 @@ static int joint_named(const KlyCharBake *o, const char *name) {
  * the goat legs move the foot and toe joints on both sides and can't be
  * worn with shoes; the horns draw in their own material. (The previews:
  * tools/blender/parts.) */
+/* A part vertex where its binding (blended: the mix) puts it on body
+ * positions p, offsets unscaled (the bake's arithmetic at scale 1). */
+static KlyVec3 bind_at(const CharBind *bd, const KlyVec3 *p) {
+    if (bd->kind != BIND_TRIANGLE) return p[bd->a];
+    KlyVec3 pa = p[bd->a], pb = p[bd->b], pc = p[bd->c];
+    KlyVec3 q = kly_v3_add(kly_v3_add(kly_v3_scale(pa, 1.0f - bd->u - bd->v), kly_v3_scale(pb, bd->u)), kly_v3_scale(pc, bd->v));
+    KlyVec3 n = kly_v3_norm(kly_v3_cross(kly_v3_sub(pb, pa), kly_v3_sub(pc, pa)));
+    KlyVec3 t1 = kly_v3_norm(kly_v3_sub(pb, pa)), t2 = kly_v3_cross(n, t1);
+    return kly_v3_add(q, kly_v3_add(kly_v3_add(kly_v3_scale(n, bd->off.x), kly_v3_scale(t1, bd->off.y)), kly_v3_scale(t2, bd->off.z)));
+}
+
+static KlyVec3 part_bind_at(const CharPartFile *f, uint32_t v, const KlyVec3 *p) {
+    KlyVec3 a = bind_at(&f->bind[v], p);
+    return f->blend && f->blend[v] > 0 ? kly_v3_lerp(a, bind_at(&f->bind2[v], p), f->blend[v]) : a;
+}
+
 KLY_TEST_SLOW(charbase_mh_part_sources) {
     NEED_MH(s);
     char src[600], dir[700], sub[800], path[900], err[512];
@@ -2696,6 +2712,18 @@ KLY_TEST_SLOW(charbase_mh_part_sources) {
                 on += bd->kind == BIND_TRIANGLE && bd->u == 0 && bd->v == 0 && bd->off.x == 0 && bd->off.y == 0 && bd->off.z == 0;
             }
             KLY_EXPECT_EQ_U64(on, 3 * loop);
+        }
+        if (!strcmp(ids[i], "goat_legs") || !strcmp(ids[i], "tail")) {
+            /* blended bindings (KCP2): near the seam on the body's faces,
+             * toward one triangle farther out, the weight in (0, 1) */
+            uint32_t mixed = 0;
+            for (uint32_t v = 0; f->blend && v < f->nv; ++v) {
+                if (!(f->blend[v] > 0)) continue;
+                KLY_EXPECT(f->blend[v] < 1 && f->bind[v].kind == BIND_TRIANGLE && f->bind2[v].kind == BIND_TRIANGLE);
+                mixed++;
+            }
+            kly_log_info("part %s: %u blended vertices", ids[i], mixed);
+            KLY_EXPECT(mixed >= 2 * loop);
         }
         part_nv[i] = f->nv;
         char_part_free(f);
@@ -2820,8 +2848,10 @@ KLY_TEST_SLOW(charbase_mh_part_sources) {
     kly_char_baker_destroy(bk);
     kly_char_library_close(lib);
     /* the base moved up 6.5 mm and scaled by 1.01 as a whole: the sources
-     * still compile (fitted by _BODY and the fit points), to the same
-     * bindings, their offsets scaled */
+     * still compile (fitted by _BODY and the fit points), their vertices
+     * where the bindings put them moved and scaled the same way */
+    KlyVec3 *v_old = kly_alloc(sizeof(KlyVec3) * core->nv);
+    memcpy(v_old, core->v0, sizeof(KlyVec3) * core->nv);
     for (uint32_t v = 0; v < core->nv; ++v)
         core->v0[v] = kly_v3_add(kly_v3_scale(core->v0[v], 1.01f), kly_v3(0, 0.0065f, 0));
     for (int i = 0; i < 4; ++i) {
@@ -2837,14 +2867,13 @@ KLY_TEST_SLOW(charbase_mh_part_sources) {
         uint32_t differ = 0;
         float off = 0;
         for (uint32_t v = 0; v < f->nv; ++v) {
-            const CharBind *p = &f->bind[v], *q = &g->bind[v];
-            differ += p->kind != q->kind || p->a != q->a || (p->kind == BIND_TRIANGLE && (p->b != q->b || p->c != q->c ||
-                                                                                        fabsf(p->u - q->u) > 1e-3f || fabsf(p->v - q->v) > 1e-3f));
-            off = fmaxf(off, kly_v3_dist(p->off, kly_v3_scale(q->off, 1.01f)));
+            differ += f->bind[v].kind != g->bind[v].kind || (f->blend && f->blend[v] > 0) != (g->blend && g->blend[v] > 0);
+            KlyVec3 want = kly_v3_add(kly_v3_scale(part_bind_at(g, v, v_old), 1.01f), kly_v3(0, 0.0065f, 0));
+            off = fmaxf(off, kly_v3_dist(part_bind_at(f, v, core->v0), want));
         }
-        kly_log_info("part %s on the moved base: %u bindings differ, offsets within %.4f mm", ids[i], differ, (double)off * 1e3);
+        kly_log_info("part %s on the moved base: %u bindings of another kind, vertices within %.4f mm", ids[i], differ, (double)off * 1e3);
         KLY_EXPECT_EQ_U64(differ, 0);
-        KLY_EXPECT(off < 1e-5f);
+        KLY_EXPECT(off < 2e-5f);
         char_part_free(f);
         char_part_free(g);
         kly_sb_free(&a);
@@ -2857,6 +2886,7 @@ KLY_TEST_SLOW(charbase_mh_part_sources) {
     KLY_EXPECT(!part_compile(core, tp, &a, err, sizeof err) && strstr(err, "regenerate") != NULL);
     kly_sb_free(&a);
     for (int i = 0; i < 4; ++i) kly_sb_free(&kept[i]);
+    kly_free(v_old);
     kly_char_base_free((KlyCharBase *)core);
 }
 

@@ -8,9 +8,11 @@ fetlock, and a short pastern stands on a broad cloven hoof with about a
 foot's ground area. The foot and toe joints move to the hock and the
 fetlock (joint overrides: same names, so clips still play); the skin
 blends from the knee down the leg, foot and toe joints. Below the copied
-rows the leg moves as one piece with the last of them (an anchor triangle
-on that loop), so it carries on from them and keeps its shape on every
-body. Can't be worn with shoes."""
+rows the leg follows the body's shin at first (its nearest faces) and
+then, over FADE down the leg, more and more the ankle (a blend triangle
+round the ankle's loop), as one piece that keeps its shape on every body:
+it carries on from the copied rows without a kink, wherever the body's
+shin is fuller or slimmer. Can't be worn with shoes."""
 import math
 
 from mathutils import Vector
@@ -18,6 +20,8 @@ from mathutils import Vector
 import partlib as P
 
 COPIED = 3     # the body's own edge loops past the seam
+ANKLE_ROW = 12 # the ankle's loop: this many edge loops past the knee's
+FADE = 0.12    # from the copied rows to the ankle triangle, over this far down the leg
 ROWS = 44
 BLEND = 8      # rows from the last copied loop's shape to the leg's section
 TILT = 12      # rows over which the sections turn level
@@ -203,10 +207,14 @@ def build(g, out_dir, script="goat_legs"):
         joints.append((0, 1, 2, 3))
         weights.append((w_knee * (1.0 - w_foot), (1.0 - w_foot) * (1.0 - w_knee), w_foot * (1.0 - w_toe), w_foot * w_toe))
 
-    # one anchor: three vertices of the last copied loop, a third of the
-    # way round from each other: the leg moves as one piece with that loop
-    r3 = rows_b[-1]
-    anchor = (r3[0], r3[len(r3) // 3], r3[2 * len(r3) // 3])
+    # the blend: from the end of the copied rows (their distance from the
+    # seam down the shin) toward a triangle round the ankle's loop, three
+    # of its vertices a third of the way round from each other
+    d3 = sum(sum((g.v[a] - g.v[b]).length for a, b in zip(rows_b[k], rows_b[k - 1])) / len(rows_b[k])
+             for k in range(1, len(rows_b)))
+    ankle = g.rows_past(ring, ANKLE_ROW)[-1]
+    d3 = round(d3, 3)   # (to the millimetre)
+    blend = (ankle[0], ankle[len(ankle) // 3], ankle[2 * len(ankle) // 3], d3, round(d3 + FADE, 3))
 
     tris = B.triangles()
     pos = B.pos
@@ -215,7 +223,7 @@ def build(g, out_dir, script="goat_legs"):
                 body=g.body_of([ring], pos, far=True))
     P.write_kpart(out_dir + "/part.kpart", {
         "script": script, "id": "goat_legs", "label": "Goat legs", "kind": "replace", "mirror": True,
-        "mesh": "goat_legs.glb", "follow": True, "anchors": [anchor], "rings": [ring],
+        "mesh": "goat_legs.glb", "follow": True, "blend": blend, "rings": [ring],
         "conflicts": ["shoes02", "shoes03"], "joints": ["LeftUpLeg", "LeftLeg", "LeftFoot", "LeftToeBase"],
         "overrides": ["LeftFoot", "LeftToeBase"],
     })

@@ -142,11 +142,13 @@ beside `build_parts.py`, the shared code in `partlib.py`:
   into a point (old `.kchar` files' `ear_point` becomes it).
 - `horns.py`: an addon on the crown, mirrored, in its own colour; `length`
   and `curl`.
-- `tail.py`: replaces the sacrum's ring; bones `Tail1` to `Tail8`, one
-  verlet chain from `Hips`.
+- `tail.py`: replaces the sacrum's ring; the root rounds out of the back
+  and follows the body's surface there (`blend`), then moves with the
+  sacrum; bones `Tail1` to `Tail8`, one verlet chain from `Hips`.
 - `goat_legs.py`: replaces the legs below the knees, mirrored; starts with
   copies of the shin's first edge loops (`follow`, so the knee shows no
-  step), then calf, hock, cannon, fetlock and a cloven hoof; moves the
+  step), then calf, hock, cannon, fetlock and a cloven hoof, following
+  the shin at first and the ankle farther down (`blend`); moves the
   foot and toe joints to the hock and fetlock; can't be worn with shoes.
 
 `zig build charbase` compiles the committed sources and never runs

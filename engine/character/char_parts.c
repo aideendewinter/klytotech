@@ -14,6 +14,8 @@ void part_free(CharPart *p) {
     kly_vec_free(&p->skin);
     kly_vec_free(&p->tri);
     kly_vec_free(&p->bind);
+    kly_vec_free(&p->bind2);
+    kly_vec_free(&p->blend);
     kly_vec_free(&p->pushed);
     kly_vec_free(&p->weld);
     kly_vec_free(&p->col);
@@ -30,6 +32,8 @@ void part_clear(CharPart *p) {
     kly_vec_clear(&p->skin);
     kly_vec_clear(&p->tri);
     kly_vec_clear(&p->bind);
+    kly_vec_clear(&p->bind2);
+    kly_vec_clear(&p->blend);
     kly_vec_clear(&p->pushed);
     kly_vec_clear(&p->weld);
     kly_vec_clear(&p->col);

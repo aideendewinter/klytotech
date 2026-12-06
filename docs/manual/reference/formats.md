@@ -736,7 +736,7 @@ edited by hand.
 | `humanoid.kcbase` | `KCB2` | The base body: its mesh and UVs, the skeleton, skin weights and centres of rotation, the rings parts attach to, the body and face shape targets, the 52 expressions and their correctives, and the eyes, teeth, tongue and eyelashes. Built from the MakeHuman base mesh and assets (CC0). |
 | `humanoid_anatomy.kcbase` | `KCA2` | The anatomy targets (the chest form). Read only when a character needs them. |
 | `humanoid_young.kcbase` | `KCY2` | The targets for ages under 11. Read only when **Allow young ages** is on and a character is that young. |
-| `parts/<id>.kpb` | `KCP1` | A body part (pointed ears, horns, a tail), compiled from a `.kpart` source and its mesh. The **Parts** list in the Character panel is these files. |
+| `parts/<id>.kpb` | `KCP2` | A body part (pointed ears, horns, a tail), compiled from a `.kpart` source and its mesh. The **Parts** list in the Character panel is these files. |
 | `wear/<id>.kwear` | `KCW1` | A clothing or hair item converted from a MakeHuman asset, with its textures beside it (`<id>_diffuse.png`, `<id>_normal.png`). The **Wear** list is these files. |
 
 Each parts and wear file names the base it was made for and isn't
@@ -756,7 +756,7 @@ kpart 1
 part "goat_legs" label="Goat legs" kind="replace" mirror=#true
 mesh "goat_legs.glb"
 follow #true
-anchor 11297 11304 11310
+blend 12972 12969 12979 from=0.06 to=0.18
 ring "knee_l"
 conflict "shoes02"
 conflict "shoes03"
@@ -776,6 +776,7 @@ A part with settings and bones of its own adds, for example,
 | `anchor A B C` | Optional, up to 16: three body vertices whose triangle the part binds to, so it moves as one piece and keeps its shape on every body (horns on the skull). Without anchors each vertex binds to the body's nearest face. |
 | `bind "kept"` | Optional: bind only to faces the part keeps (the default, `"any"`, includes the faces a replace part removes). |
 | `follow #true` | Optional: a vertex on a vertex of the faces a replace part removes (exactly, or named by `_BODY`) stays on that vertex on every body (a part that starts with a copy of the body's own surface past the ring, so the seam shows no step). |
+| `blend A B C from= to=` | Optional, for a replace part without anchors: near its seam the part follows the body's own surface (the nearest of the faces it removes, or with `bind "kept"` of those it keeps), and from `from` to `to` metres out over the part it comes to move with the triangle of body vertices `A B C` as one piece. So the root of a tail or a leg has no ledge on any body, and the rest keeps its shape. |
 | `ring NAME` | A replace part's rings (at most 8): `neck`, `shoulder_l`, `wrist_l`, `waist`, `hip_l`, `knee_l`, `ankle_l`, `head_top`, `ear_l`, `sacrum` and the right side's `_r`. |
 | `conflict ID` | A part or wear id it can't be worn with (at most 16). |
 | `param NAME min= max= default=` | A setting the Character panel shows as a slider (at most 4). |

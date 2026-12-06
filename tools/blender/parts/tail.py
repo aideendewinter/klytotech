@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Tail: replaces the small patch over the sacrum (ring sacrum). The tube
-leaves the ring's narrow loop and swells within a centimetre into a
-fleshy root about 4.5 cm across (narrower at the top, where the loop is
-pointed), tapers over its first quarter, and runs back
-and down in a long S, curling up at the tip. Eight bones, Tail1 to
-Tail8, hang from Hips as one verlet chain, so it swings; the skin blends
-along them. It follows the sacrum's region as one piece (one anchor
-triangle round the ring). No parameters."""
+"""Tail: replaces the patch over the sacrum (ring sacrum, about 4 cm
+across). The root leaves the ring along the back's own surface and rounds
+out of it (a cubic per column, from the seam's tangent to the tube's) into
+a fleshy tube about 3.5 cm across, which tapers over its first quarter
+and runs back and down in a long S, curling up at the tip. Eight bones,
+Tail1 to Tail8, hang from Hips as one verlet chain, so it swings; the skin
+blends along them. At the seam the root follows the body's own faces, and
+over FADE out it comes to move as one piece with the sacrum's region (a
+blend triangle round the ring), so it keeps its shape on every body
+without a ledge at the seam. No parameters."""
 import math
 
 from mathutils import Vector
@@ -18,11 +20,16 @@ ROWS = 60
 LENGTH_PTS = [(0.0, 0.0), (-0.004, -0.03), (-0.05, -0.08), (-0.14, -0.15), (-0.28, -0.26), (-0.41, -0.41),
               (-0.47, -0.58), (-0.43, -0.74), (-0.33, -0.82)]   # (dy, dz) from the ring's centre
 # the section's half width and half height by distance along the tail (m),
-# after the loop's own: a fleshy root about 4.5 cm across within a
-# centimetre, tapering over the first quarter
-SECTION = [(0.010, 0.022, 0.039), (0.03, 0.023, 0.034), (0.06, 0.021, 0.026), (0.10, 0.018, 0.019), (0.22, 0.012, 0.012),
-           (1.0, 0.007, 0.007)]
-ROOT = 0.035   # the loop's slit shape is gone this far out
+# from where the root has rounded out of the back: about 3.5 cm across,
+# tapering over the first quarter
+SECTION = [(0.035, 0.0135, 0.031), (0.06, 0.015, 0.027), (0.10, 0.016, 0.019), (0.22, 0.012, 0.012), (1.0, 0.007, 0.007)]
+ROOT = 0.035   # the root's rounding from the seam into the tube reaches this far out
+LIFT = math.radians(30.0)   # the root's surface at the seam: this far off the body's
+REACH = 0.6   # how far the root's rounding runs in along the body before it rises (of its span)
+SHRINK = 1.0   # the root's section past its rounding: the loop's shape, this much smaller
+SOFTEN = 6     # ... its corners rounded first
+MORPH = 0.12   # ... becoming the section's ellipse by this far along
+FADE = 0.08    # the root follows the body's faces at the seam, the sacrum's triangle this far out
 
 
 def section(s, table):
@@ -66,24 +73,52 @@ def build(g, out_dir, script="tail"):
     local = [((p - c).dot(n0), (p - c).dot(b0), (p - c).dot(t0)) for p in mids]
     table = [(0.0, max(abs(x) for x, _, _ in local), max(abs(y) for _, y, _ in local))] + SECTION
 
-    B = P.Builder()
-    rows = [B.row(L)]
-    for k in range(1, ROWS + 1):
+    # the loop's shape in the frame, its corners rounded (smoothed round
+    # the loop, SOFTEN rounds)
+    soft = [(x, y) for x, y, _ in local]
+    for _ in range(SOFTEN):
+        nq = len(soft)
+        soft = [(0.5 * soft[i][0] + 0.25 * (soft[i - 1][0] + soft[(i + 1) % nq][0]),
+                 0.5 * soft[i][1] + 0.25 * (soft[i - 1][1] + soft[(i + 1) % nq][1])) for i in range(nq)]
+
+    def tube(k, j):
+        """Column j's point of the tube's section at row k: the loop's own
+        shape, a little smaller, becoming the section's ellipse by MORPH
+        along (so the root's flat top and narrow foot round off slowly)."""
         t, nn, bb = fr[k]
         a, h = section(arc[k], table)
-        blend = P.smoothstep(0.0, ROOT, arc[k])
-        pts = []
-        for j in range(len(phi)):
-            th = even[j]
-            cs, sn = math.cos(th), math.sin(th)
-            # (a teardrop at the root: narrow at the top, where the slit is
-            # pointed, so the root rises out of the back without a ledge)
-            aa = a * (1.0 - 0.55 * max(0.0, sn) ** 2 * (1.0 - P.smoothstep(0.02, 0.07, arc[k])))
-            r = 1.0 / math.sqrt((cs / aa) ** 2 + (sn / h) ** 2)
-            e = path[k] + (nn * cs + bb * sn) * r + t * (local[j][2] * (1.0 - blend))
-            x, y, z = local[j]
-            own = path[k] + nn * x + bb * y + t * z   # (the loop's own shape, carried)
-            pts.append(own.lerp(e, blend))
+        cs, sn = math.cos(even[j]), math.sin(even[j])
+        r = 1.0 / math.sqrt((cs / a) ** 2 + (sn / h) ** 2)
+        x, y = soft[j]
+        own = path[k] + (nn * x + bb * y) * SHRINK
+        return own.lerp(path[k] + (nn * cs + bb * sn) * r, P.smoothstep(0.0, MORPH, arc[k]))
+
+    # beyond ROOT the tube; up to it, per column a cubic from the seam to
+    # the tube's row there. It leaves the seam turned in over the removed
+    # patch, LIFT off the body's surface, so the root rounds into the
+    # back all round (no crease at its top edge), and meets the tube along
+    # its own direction.
+    m = next(k for k in range(1, ROWS + 1) if arc[k] >= ROOT)
+    nv = g.normals()
+    nrm = []
+    for i in range(len(L)):
+        nrm.append(nv[loop[i]])
+        nrm.append((nv[loop[i]] + nv[loop[(i + 1) % len(L)]]).normalized())
+    grid = [[tube(k, j) for j in range(len(mids))] for k in range(1, ROWS + 1)]
+    for j in range(len(mids)):
+        a0, e0 = mids[j], grid[m - 1][j]
+        nj = nrm[j]
+        inward = c - a0
+        inward = (inward - nj * inward.dot(nj)).normalized()
+        ta = (inward * math.cos(LIFT) + nj * math.sin(LIFT)) * ((e0 - a0).length * REACH)
+        te = (grid[m][j] - grid[m - 2][j]) * (arc[m] / (arc[m + 1] - arc[m - 1]))
+        for k in range(1, m):
+            u = arc[k] / arc[m]
+            h00, h10, h01, h11 = 2 * u ** 3 - 3 * u * u + 1, u ** 3 - 2 * u * u + u, -2 * u ** 3 + 3 * u * u, u ** 3 - u * u
+            grid[k - 1][j] = a0 * h00 + ta * h10 + e0 * h01 + te * h11
+    B = P.Builder()
+    rows = [B.row(L)]
+    for pts in grid:
         rows.append(B.row(pts))
         B.bridge(rows[-2], rows[-1])
     tip = B.row([path[-1] + fr[-1][0] * 0.004])[0]
@@ -123,7 +158,7 @@ def build(g, out_dir, script="tail"):
         else:
             joints.append((1 + i, 0, 0, 0))
             weights.append((1.0, 0.0, 0.0, 0.0))
-    # one anchor: the loop's top vertex and the two lowest, one each side
+    # the blend triangle: the loop's top vertex and the two lowest, one each side
     top = max(loop, key=lambda i: (g.v[i].y, i))
     left = min([i for i in loop if g.v[i].x > 1e-4], key=lambda i: (g.v[i].y, i))
     right = g.mirror[left]
@@ -136,7 +171,7 @@ def build(g, out_dir, script="tail"):
                 body=g.body_of([ring], B.pos))
     P.write_kpart(out_dir + "/part.kpart", {
         "script": script, "id": "tail", "label": "Tail", "kind": "replace", "mesh": "tail.glb",
-        "anchors": [anchor], "rings": [ring], "joints": ["Hips"] + names,
+        "blend": anchor + (0.0, FADE), "bind": "kept", "rings": [ring], "joints": ["Hips"] + names,
         "bones": [(names[i], "Hips" if i == 0 else names[i - 1], 0) for i in range(BONES)],
     })
     return len(B.pos), len(tris)
