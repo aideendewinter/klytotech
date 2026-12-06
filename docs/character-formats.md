@@ -20,13 +20,13 @@ and the parts under `assets/character/parts/`.
 - **Strings and lists in `META`:** a string is a `u8` length and that many bytes (no NUL); a list is a `u8` count and that many strings.
 - **Index runs:** vertex index lists are stored as runs, `u32 run_count` then `(u32 start, u32 length)` pairs, ascending and non-overlapping. Deltas follow in index order.
 
-## Core base: `humanoid.kcb2` ("KCB2")
+## Core base: `humanoid.kcbase` ("KCB2")
 
 Header: `u32 magic "KCB2"`, `u32 KLY_CHAR_BASE_VERSION`, `u64 source hash`. The source hash covers the pinned package hashes and the importer's tables.
 
 Vertex numbering: the `nv` render-visible body vertices come first, then the `nh` hidden helper vertices (tights, skirt, hair, eyes, teeth, tongue, eyelashes, genital). MakeHuman's `joint-*` cubes are dropped after their means are taken. Faces only reference body vertices. Helpers exist so bindings can follow them through every target.
 
-Chunk tags are four bytes, padded with spaces: `TOPO`, `UV␣␣`, `SKEL`, `SKIN`, `COR␣`, `RING`, `TGTS`, `FILD` (the `FIELD` chunk). `COR`, `RING` and `FIELD` are optional until the importer writes them (M2). klyto-charbase writes the three files next to the KCB1 base, which the engine still loads.
+Chunk tags are four bytes, padded with spaces: `TOPO`, `UV␣␣`, `SKEL`, `SKIN`, `COR␣`, `RING`, `TGTS`, `FILD` (the `FIELD` chunk). `COR`, `RING` and `FIELD` are optional: without `RING` the limb cuts are off (limbs stay whole). The engine reads only these files; it no longer generates a base.
 
 | Tag | Contents |
 | --- | --- |
@@ -46,10 +46,12 @@ Chunk tags are four bytes, padded with spaces: `TOPO`, `UV␣␣`, `SKEL`, `SKIN
 - `u8 macro[6]` (for macro kinds; otherwise `0xff` each);
 - `f32 deye`, `f32 jaw_rot`, `f32×3 jaw_t`;
 - `J_COUNT` joint deltas and `L_COUNT` landmark deltas (`f32×3` each);
-- for `TK_CORRECTIVE`: `u8 drv_n` and the drivers, as in KCB1;
+- for `TK_CORRECTIVE`: `u8 drv_n` and the drivers;
 - `i8 k`, the index runs, and the quantised deltas.
 
 **Target kinds:** `TK_MACRO` (universal macro corners), `TK_SHAPE` (pre-summed slider ends), `TK_EXPRESSION` (face units) and `TK_CORRECTIVE`.
+
+**How a bake weights the macro corners** (`char_macro_values`, `char_bake.c`): gender `= 0.5 + 0.5·presentation`; age 1, 11, 25, 90 years map to 0, 0.1875, 0.5, 1 (piecewise linear; below 11 only with the young file loaded and `young_ages` on); muscle 0, 0.3, 1 and body fat 0, 0.25, 1 map to 0, 0.5, 1; the breast's cup is `0.5 + 0.5·chest size` (0: the body's own) and its firmness `0.5 − 0.5·chest shape`. The bake then scales the body uniformly by `height / H_young(gender)`, the head-top height of the young adult of average build at that gender, so `height` is a young adult's stature and age and build change it as MakeHuman's corners do. Helper vertices are summed with every target but never rendered.
 
 **Expressions:** the 52 face units of `art_makehuman_faceunits`, one `TK_EXPRESSION` target each, named as the engine's expressions (`jawOpen`, `eyeBlinkLeft` and so on).
 - Their deltas cover the helpers they move (eyelashes, eyeballs, lower teeth, tongue), so bindings to those helpers follow.
@@ -69,11 +71,11 @@ Chunk tags are four bytes, padded with spaces: `TOPO`, `UV␣␣`, `SKEL`, `SKIN
   - The teeth and tongue are rigid about the mouth landmark, their arch as wide as the mouth. The upper teeth hang on `J_HEAD` (`PART_RIGID`); the lower teeth (`PART_JAW`) and the tongue (`PART_TONGUE`) hang on `J_JAW`.
   - The eyelashes (`PART_BOUND`, MAT_HAIR_CARDS) are stored but not baked yet.
 
-## Anatomy: `humanoid_anatomy.kcb2` ("KCA2")
+## Anatomy: `humanoid_anatomy.kcbase` ("KCA2")
 
-Header: `u32 magic "KCA2"`, `u32 version`, `u64 core hash`. The core hash is that of the KCB2 bytes it belongs to, and the reader refuses any other. Then a `TGTS` chunk with the anatomy targets: `TK_ANATOMY_MACRO` (the breast macro corners), `TK_ANATOMY_*`. It is read only when a bake needs them, as KCA1 is.
+Header: `u32 magic "KCA2"`, `u32 version`, `u64 core hash`. The core hash is that of the KCB2 bytes it belongs to, and the reader refuses any other. Then a `TGTS` chunk with the anatomy targets: `TK_ANATOMY_MACRO` (the breast macro corners), `TK_ANATOMY_*`. It is read only when a bake needs them (chest size above 0 with the chest form allowed, or nudity allowed).
 
-## Young ages: `humanoid_young.kcb2` ("KCY2")
+## Young ages: `humanoid_young.kcbase` ("KCY2")
 
 Same header as KCA2, then a `TGTS` chunk with the baby-age macro corners. It is read only when `young_ages` is on and a bake's age is under 11.
 
@@ -84,8 +86,6 @@ Compiled from `assets/character/parts/<id>/part.kpart` (KDL) and its glTF.
 Header: `u32 magic "KCP1"`, `u32 version` (`KLY_CHAR_BASE_VERSION`), `u64 core hash`, then the `u8` id length and the id (`a-z`, `0-9`, `_`, under `KLY_CHAR_PART_ID_MAX` bytes).
 
 The runtime's library (`char_library.c`) reads only the header and `META`; `kly_char_part_write_head` writes both.
-
-Chunk tags are four bytes, padded with spaces: `TOPO`, `UV␣␣`, `SKEL`, `SKIN`, `COR␣`, `RING`, `TGTS`, `FILD` (the `FIELD` chunk). `COR`, `RING` and `FIELD` are optional until the importer writes them (M2). klyto-charbase writes the three files next to the KCB1 base, which the engine still loads.
 
 | Tag | Contents |
 | --- | --- |

@@ -1,12 +1,18 @@
-/* Stand-in bakes (kly_char_proxy_*): the parametric body model's shape
- * primitives (round cones, ellipsoids, rounded boxes; character_internal.h)
- * tessellated coarsely, each skinned rigidly to its bone, on the same
- * skeleton a bake gets. Needs no base, so a runtime can show (and animate)
- * a character while the base is still being generated. */
+/* Stand-in bakes (kly_char_proxy_*): a capsule per bone, each skinned
+ * rigidly to it, on the skeleton a bake of this presentation and height
+ * gets, from a table of the base's rest joints and bone radii
+ * (char_proxy_rest.inc, written by `klyto-charbase --emit-proxy-table`
+ * from the base and checked against it by test_character). Needs no base,
+ * so a runtime can show (and animate) a character while the base loads. */
 #include "character_internal.h"
+#include "kly/fs.h"
 
 #include <math.h>
 #include <stdio.h>
+
+const CharProxyRest char_proxy_rest = {
+#include "char_proxy_rest.inc"
+};
 
 struct KlyCharProxy {
     KlyVec(KlyVec3) pos, nrm;
@@ -36,6 +42,84 @@ void kly_char_proxy_destroy(KlyCharProxy *p) {
     kly_free(p);
 }
 
+/* ---- the table ---- */
+
+void char_proxy_rest_compute(const CharBase *b, CharProxyRest *out) {
+    memset(out, 0, sizeof *out);
+    uint32_t nv = b->nv;
+    KlyVec3 *P = kly_alloc(sizeof(KlyVec3) * (nv ? nv : 1));
+    float *w = kly_calloc(b->ntt + 1, sizeof(float));
+    double *acc = kly_alloc(sizeof(double) * J_COUNT);
+    uint32_t *cnt = kly_alloc(sizeof(uint32_t) * J_COUNT);
+    for (int g = 0; g < 2; ++g) {
+        static const float at[MACRO_AXES] = { 0, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f };
+        float f[MACRO_AXES][4];
+        for (int a = 0; a < MACRO_AXES; ++a) char_macro_factors(a, a == MACRO_GENDER ? (float)g : at[a], f[a]);
+        for (uint32_t t = 0; t < b->ntt; ++t)
+            w[t] = b->targets[t].kind == TK_MACRO ? char_macro_weight(&b->targets[t], (const float(*)[4])f) : 0.0f;
+        /* the young adult's body and skeleton at this gender */
+        for (uint32_t v = 0; v < nv; ++v) {
+            KlyVec3 p = b->v0[v];
+            for (uint32_t i = b->vt_start[v]; i < b->vt_start[v + 1]; ++i)
+                if (w[b->vt_t[i]] != 0.0f) p = kly_v3_add(p, kly_v3_scale(b->vt_d[i], w[b->vt_t[i]]));
+            P[v] = p;
+        }
+        KlyVec3 J[J_COUNT];
+        memcpy(J, b->j0, sizeof J);
+        for (uint32_t t = 0; t < b->ntt; ++t)
+            if (w[t] != 0.0f)
+                for (int j = 0; j < J_COUNT; ++j) J[j] = kly_v3_add(J[j], kly_v3_scale(b->targets[t].dj[j], w[t]));
+        out->height[g] = char_young_height(b, (float)g);
+        for (int j = 0; j < J_COUNT; ++j) {
+            out->head[g][j] = J[j];
+            out->tail[g][j] = kly_v3_add(J[j], kly_v3_sub(b->jt0[j], b->j0[j]));
+            acc[j] = 0, cnt[j] = 0;
+        }
+        /* each bone's radius: the mean distance of the body vertices it
+         * leads (their largest weight) from its segment */
+        for (uint32_t v = 0; v < nv; ++v) {
+            int j = b->sj[v][0];
+            KlyVec3 a = out->head[g][j], ab = kly_v3_sub(out->tail[g][j], a);
+            float l2 = kly_v3_len2(ab);
+            float t = l2 > 1e-12f ? cm_saturate(kly_v3_dot(kly_v3_sub(P[v], a), ab) / l2) : 0.0f;
+            acc[j] += kly_v3_dist(P[v], kly_v3_add(a, kly_v3_scale(ab, t)));
+            cnt[j]++;
+        }
+        for (int j = 0; j < J_COUNT; ++j) out->radius[g][j] = cnt[j] ? (float)(acc[j] / cnt[j]) : 0.0f;
+    }
+    kly_free(P);
+    kly_free(w);
+    kly_free(acc);
+    kly_free(cnt);
+}
+
+void char_proxy_rest_emit(const CharProxyRest *r, KlyStrBuf *out) {
+    kly_sb_appendf(out, "/* The stand-ins' rest table (char_proxy.c): generated from the base by\n"
+                        " * `klyto-charbase --emit-proxy-table`; do not edit. Per gender corner\n"
+                        " * (female, male) of the young adult of average build: the head-top\n"
+                        " * height, then per joint (J_* order) its head, tail and capsule radius. */\n");
+    kly_sb_appendf(out, ".height = { %.9g, %.9g },\n", (double)r->height[0], (double)r->height[1]);
+    static const char *const field[3] = { "head", "tail", "radius" };
+    for (int f = 0; f < 3; ++f) {
+        kly_sb_appendf(out, ".%s = {\n", field[f]);
+        for (int g = 0; g < 2; ++g) {
+            kly_sb_appendf(out, "    {\n");
+            for (int j = 0; j < J_COUNT; ++j) {
+                if (f == 2) {
+                    kly_sb_appendf(out, "        %.9g, /* %s */\n", (double)r->radius[g][j], char_joint_names[j]);
+                    continue;
+                }
+                KlyVec3 v = f ? r->tail[g][j] : r->head[g][j];
+                kly_sb_appendf(out, "        { %.9g, %.9g, %.9g }, /* %s */\n", (double)v.x, (double)v.y, (double)v.z, char_joint_names[j]);
+            }
+            kly_sb_appendf(out, "    },\n");
+        }
+        kly_sb_appendf(out, "},\n");
+    }
+}
+
+/* ---- the mesh ---- */
+
 static void vert(KlyCharProxy *p, KlyVec3 x, KlyVec3 n) {
     kly_vec_push(&p->pos, x);
     kly_vec_push(&p->nrm, kly_v3_norm(n));
@@ -59,47 +143,25 @@ static void grid(KlyCharProxy *p, uint32_t first, uint32_t rings, uint32_t segs)
 #define SEGS 10u
 #define RINGS 8u
 
-static void prim_mesh(KlyCharProxy *p, const Prim *pr, float S) {
+/* A capsule from a to b of radius r: a hemisphere at each end, joined. */
+static void capsule(KlyCharProxy *p, KlyVec3 a, KlyVec3 b, float r) {
     uint32_t first = p->pos.len;
-    if (pr->kind == PRIM_CONE) {
-        KlyVec3 a = kly_v3_scale(pr->a, S), b = kly_v3_scale(pr->b, S);
-        KlyVec3 ax = kly_v3_sub(b, a);
-        if (kly_v3_len(ax) < 1e-6f) ax = kly_v3(0, 1, 0);
-        ax = kly_v3_norm(ax);
-        KlyVec3 u = cm_perp(ax), v = kly_v3_cross(u, ax);
-        /* a hemisphere at each end, joined */
-        for (uint32_t k = 0; k <= RINGS + 1; ++k) {
-            bool top = k > RINGS / 2;
-            float t = 3.14159265f * (float)(top ? k - 1 : k) / (float)RINGS;
-            KlyVec3 c = top ? b : a;
-            float r = (top ? pr->rb : pr->ra) * S;
-            for (uint32_t s = 0; s < SEGS; ++s) {
-                float ph = 6.2831853f * (float)s / (float)SEGS;
-                KlyVec3 rad = kly_v3_add(kly_v3_scale(u, cm_cos(ph)), kly_v3_scale(v, cm_sin(ph)));
-                KlyVec3 n = kly_v3_add(kly_v3_scale(ax, -cm_cos(t)), kly_v3_scale(rad, cm_sin(t)));
-                vert(p, kly_v3_add(c, kly_v3_scale(n, r)), n);
-            }
-        }
-        grid(p, first, RINGS + 2, SEGS);
-        return;
-    }
-    /* ellipsoids, and rounded boxes as their rounded ellipsoid */
-    KlyVec3 r = pr->r;
-    if (pr->kind == PRIM_BOX) r = kly_v3_add(kly_v3_scale(r, 1.12f), kly_v3(pr->ra, pr->ra, pr->ra));
-    KlyVec3 c = kly_v3_scale(pr->a, S);
-    for (uint32_t k = 0; k <= RINGS; ++k) {
-        float t = 3.14159265f * (float)k / (float)RINGS;
+    KlyVec3 ax = kly_v3_sub(b, a);
+    if (kly_v3_len(ax) < 1e-6f) ax = kly_v3(0, 1, 0);
+    ax = kly_v3_norm(ax);
+    KlyVec3 u = cm_perp(ax), v = kly_v3_cross(u, ax);
+    for (uint32_t k = 0; k <= RINGS + 1; ++k) {
+        bool top = k > RINGS / 2;
+        float t = 3.14159265f * (float)(top ? k - 1 : k) / (float)RINGS;
+        KlyVec3 c = top ? b : a;
         for (uint32_t s = 0; s < SEGS; ++s) {
             float ph = 6.2831853f * (float)s / (float)SEGS;
-            KlyVec3 d = kly_v3(cm_sin(t) * cm_cos(ph), -cm_cos(t), cm_sin(t) * cm_sin(ph));
-            KlyVec3 q = kly_v3_add(kly_v3_add(kly_v3_scale(pr->ax, d.x * r.x), kly_v3_scale(pr->ay, d.y * r.y)),
-                                   kly_v3_scale(pr->az, d.z * r.z));
-            KlyVec3 n = kly_v3_add(kly_v3_add(kly_v3_scale(pr->ax, d.x / fmaxf(r.x, 1e-4f)), kly_v3_scale(pr->ay, d.y / fmaxf(r.y, 1e-4f))),
-                                   kly_v3_scale(pr->az, d.z / fmaxf(r.z, 1e-4f)));
-            vert(p, kly_v3_add(c, kly_v3_scale(q, S)), n);
+            KlyVec3 rad = kly_v3_add(kly_v3_scale(u, cm_cos(ph)), kly_v3_scale(v, cm_sin(ph)));
+            KlyVec3 n = kly_v3_add(kly_v3_scale(ax, -cm_cos(t)), kly_v3_scale(rad, cm_sin(t)));
+            vert(p, kly_v3_add(c, kly_v3_scale(n, r)), n);
         }
     }
-    grid(p, first, RINGS + 1, SEGS);
+    grid(p, first, RINGS + 2, SEGS);
 }
 
 const KlyCharBake *kly_char_proxy_update(KlyCharProxy *p, const KlyCharacter *c_in, const KlyCharGates *g_in) {
@@ -109,29 +171,25 @@ const KlyCharBake *kly_char_proxy_update(KlyCharProxy *p, const KlyCharacter *c_
     kly_char_init(&c);
     kly_char_copy(&c, c_in);
     kly_char_sanitize(&c, &g);
-    float sp[SP_COUNT];
-    body_default_params(sp);
-    const float *shape = &c.shape.presentation;
-    for (int i = 0; i < SP_SHAPE_COUNT; ++i) sp[i] = shape[i];
-    if (kly_char_chest_allowed(&c, &g)) {
-        sp[SP_chest_size] = c.anatomy.chest_size;
-        sp[SP_chest_shape] = c.anatomy.chest_shape;
+    const CharProxyRest *rt = &char_proxy_rest;
+    float gv = cm_saturate(0.5f + 0.5f * c.shape.presentation);
+    float height = rt->height[0] + (rt->height[1] - rt->height[0]) * gv;
+    float S = c.shape.height / (height > 0.5f ? height : 1.72f);
+    KlyVec3 head[J_COUNT], tail[J_COUNT];
+    for (int j = 0; j < J_COUNT; ++j) {
+        head[j] = kly_v3_scale(kly_v3_lerp(rt->head[0][j], rt->head[1][j], gv), S);
+        tail[j] = kly_v3_scale(kly_v3_lerp(rt->tail[0][j], rt->tail[1][j], gv), S);
     }
-    CharBody *body = KLY_NEW(CharBody);
-    body_eval(sp, body);
-    float stature = body->land[L_HEAD_TOP].y;
-    float S = (c.shape.height * body_age_scale(c.shape.age)) / (stature > 0.5f ? stature : 1.72f);
     kly_vec_clear(&p->pos);
     kly_vec_clear(&p->nrm);
     kly_vec_clear(&p->idx);
     KlyVec(uint16_t) bone = { 0 };
-    for (uint32_t i = 0; i < body->prim_count; ++i) {
-        const Prim *pr = &body->prims[i];
-        if (pr->op != 0) continue;
+    for (int j = 0; j < J_COUNT; ++j) {
+        float r = (rt->radius[0][j] + (rt->radius[1][j] - rt->radius[0][j]) * gv) * S;
+        if (!(r > 1e-4f)) continue;
         uint32_t before = p->pos.len;
-        prim_mesh(p, pr, S);
-        uint16_t j = (uint16_t)(pr->bone >= 0 && pr->bone < J_COUNT ? pr->bone : J_HIPS);
-        for (uint32_t v = before; v < p->pos.len; ++v) kly_vec_push(&bone, j);
+        capsule(p, head[j], tail[j], r);
+        for (uint32_t v = before; v < p->pos.len; ++v) kly_vec_push(&bone, (uint16_t)j);
     }
     uint32_t nv = p->pos.len;
     kly_vec_resize(&p->uv, nv);
@@ -154,22 +212,14 @@ const KlyCharBake *kly_char_proxy_update(KlyCharProxy *p, const KlyCharacter *c_
     /* the skeleton, as a bake builds it (identity rests) */
     for (int j = 0; j < J_COUNT; ++j) {
         KlyCharJoint *oj = &p->joints[j];
-        KlyVec3 jw = kly_v3_scale(body->joint[j], S);
         oj->name = char_joint_names[j];
         oj->parent = char_joint_parent[j];
-        KlyVec3 par = oj->parent >= 0 ? kly_v3_scale(body->joint[oj->parent], S) : kly_v3(0, 0, 0);
-        oj->local = (KlyTransform){ kly_v3_sub(jw, par), kly_quat_identity(), kly_v3(1, 1, 1) };
-        oj->inverse_bind = kly_mat4_translate(kly_v3_neg(jw));
-        oj->position = jw;
-        oj->tail = kly_v3(0, 0, 0);
-        for (int ch = j + 1; ch < J_COUNT; ++ch)
-            if (char_joint_parent[ch] == j) {
-                oj->tail = kly_v3_sub(kly_v3_scale(body->joint[ch], S), jw);
-                break;
-            }
-        if (kly_v3_len2(oj->tail) == 0) oj->tail = kly_v3_scale(kly_v3_sub(body->tail[j], body->joint[j]), S);
+        KlyVec3 par = oj->parent >= 0 ? head[oj->parent] : kly_v3(0, 0, 0);
+        oj->local = (KlyTransform){ kly_v3_sub(head[j], par), kly_quat_identity(), kly_v3(1, 1, 1) };
+        oj->inverse_bind = kly_mat4_translate(kly_v3_neg(head[j]));
+        oj->position = head[j];
+        oj->tail = kly_v3_sub(tail[j], head[j]);
     }
-    kly_free(body);
     /* one flat skin-coloured material */
     KlyVec3 skin = char_srgb_to_linear3(kly_char_skin_srgb(c.skin.tone, (KlyCharUndertone)c.skin.undertone, c.skin.undertone_strength));
     p->mat = (KlyCharMaterial){ .name = "skin", .texture = -1, .normal_texture = -1, .orm_texture = -1 };

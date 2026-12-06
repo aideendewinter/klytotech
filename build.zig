@@ -417,7 +417,7 @@ fn shardCount(suite: []const u8) usize {
 const game_build_suites = "gamebuild,editor_build,tutorial";
 
 /// Test suites that read the build's generated character base (tests/char_base.h).
-const char_base_suites = "charbase,character_anim,character_render,editor_build,editor_char,editor_modules,gamebuild,runtime_char,runtime_example,runtime_physics,story,tutorial";
+const char_base_suites = "charbase,character,character_anim,character_render,editor_build,editor_char,editor_modules,gamebuild,runtime_char,runtime_example,runtime_physics,story,tutorial";
 
 /// The MakeHuman importer of klyto-charbase (engine/character/build/):
 /// tool-only, never in the runtime library, and always optimised.
@@ -433,6 +433,7 @@ const charbuild_files = [_][]const u8{
     "engine/character/build/mh_face_units.c",
     "engine/character/build/mh_system.c",
     "engine/character/build/mh_wear.c",
+    "engine/character/build/char_build.c",
 };
 
 fn addCharBuild(b: *std.Build, target: std.Build.ResolvedTarget, cflags: []const []const u8) *std.Build.Step.Compile {

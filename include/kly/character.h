@@ -1,18 +1,18 @@
 /* Klytotech — character creator core.
  *
- * Stylized humanoid characters built from one procedurally generated base:
- * a single shared topology and skeleton, continuous body and face
- * parameters stored as morph targets on that topology, modular anatomy,
+ * Stylized humanoid characters built from one base compiled from the
+ * MakeHuman assets: a single shared topology and skeleton, continuous body
+ * and face parameters stored as morph targets on that topology, modular anatomy,
  * skin, hair, accessories and clothing, baked to a skinned mesh with morph
  * targets and materials. Pure CPU, deterministic, any thread.
  *
- *   base     KlyCharBase: template mesh (quad-dominant, edge loops at the
- *            joints, UV atlas), standard skeleton, smooth skin weights and
- *            every parameter/expression morph target. Generated from
- *            parametric shapes (kly_char_base_generate) by the
- *            klyto-charbase tool at build time (`zig build charbase`), or at
- *            load when no generated file is present. Same seed and
- *            generator version give the same bytes on every platform.
+ *   base     KlyCharBase: template mesh (MakeHuman's quad body, UV atlas),
+ *            standard skeleton, skin weights and every parameter and
+ *            expression morph target. Compiled from the MakeHuman assets
+ *            by the klyto-charbase tool at build time (`zig build
+ *            charbase`; kly/char_build.h) and read from the base files
+ *            (kly_char_base_find). The same inputs and tool version give
+ *            the same bytes on every platform.
  *   desc     KlyCharacter: the reflected component and the content of a
  *            .kchar file. Parameters, never meshes: saves store this.
  *   bake     KlyCharBaker: description -> KlyCharBake (glTF-style skinned
@@ -65,7 +65,7 @@ KLY_EXTERN_C_BEGIN
 #define KLY_CHAR_MIN_AGE 6.0f   /* lowest age when KlyCharGates.young_ages is set */
 #define KLY_CHAR_MAX_AGE 90.0f
 #define KLY_CHAR_FILE_VERSION 2 /* 2: parts and wear */
-#define KLY_CHAR_BASE_VERSION 17 /* generator version: bump on any output change */
+#define KLY_CHAR_BASE_VERSION 18 /* base file version: bump on any output change */
 
 /* ---- parameters ------------------------------------------------------------
  * Continuous parameters, one float field each. The X-macro lists are the
@@ -657,19 +657,20 @@ KlyVec3 kly_char_srgb_to_lab(KlyVec3 srgb);
 
 typedef struct KlyCharBase KlyCharBase;
 
-typedef struct KlyCharBaseDesc {
-    uint64_t seed;      /* surface variation of the template; 0 = none */
-    float variation;    /* amplitude of that variation in millimetres (0 = none) */
-    bool anatomy;       /* also generate the anatomy targets */
-} KlyCharBaseDesc;
-
-/* Generates the base (deterministic: same desc, same bytes everywhere). */
-KlyCharBase *kly_char_base_generate(const KlyCharBaseDesc *desc);
 void kly_char_base_free(KlyCharBase *b);
-/* The core file and the separate anatomy file. */
+/* The base files' names in their directory: the core, anatomy and young
+ * ages files (humanoid.kcbase, humanoid_anatomy.kcbase,
+ * humanoid_young.kcbase). */
+extern const char *const kly_char_base_file_names[3];
+/* The directory holding the base files: the project's cooked files
+ * (<project_root>/.klyto/cooked/character), else $KLY_CHAR_BASE_DIR, else
+ * install_dir (the install's share/klytotech/character); false if none
+ * has the core file. Any argument may be NULL. */
+bool kly_char_base_find(const char *project_root, const char *install_dir, char *dir, size_t cap);
+/* The three files' bytes (anatomy and young empty when not loaded). */
 typedef KlyVec(uint8_t) KlyCharBytes;
-bool kly_char_base_save(const KlyCharBase *b, KlyCharBytes *core, KlyCharBytes *anatomy);
-bool kly_char_base_write(const KlyCharBase *b, const char *core_path, const char *anatomy_path);
+bool kly_char_base_save(const KlyCharBase *b, KlyCharBytes *core, KlyCharBytes *anatomy, KlyCharBytes *young);
+bool kly_char_base_write(const KlyCharBase *b, const char *core_path, const char *anatomy_path, const char *young_path);
 /* Loads a core file (validated; corrupt input fails cleanly). */
 KlyCharBase *kly_char_base_load(const void *data, size_t size);
 KlyCharBase *kly_char_base_read(const char *path);
@@ -677,16 +678,22 @@ KlyCharBase *kly_char_base_read(const char *path);
  * them only when nudity or chest form is allowed. */
 bool kly_char_base_load_anatomy(KlyCharBase *b, const void *data, size_t size);
 bool kly_char_base_has_anatomy(const KlyCharBase *b);
+/* Adds the young ages' targets (validated against the core). Bakes ask
+ * for them only for ages below 11 (KlyCharGates.young_ages). */
+bool kly_char_base_load_young(KlyCharBase *b, const void *data, size_t size);
+bool kly_char_base_has_young(const KlyCharBase *b);
 uint64_t kly_char_base_hash(const KlyCharBase *b);
 
 typedef struct KlyCharBaseInfo {
-    uint32_t vertex_count;    /* welded */
-    uint32_t face_count;      /* quads and triangles of the template */
+    uint32_t vertex_count;    /* welded body vertices */
+    uint32_t helper_count;    /* hidden helper vertices (eyes, teeth, ...: summed, not rendered) */
+    uint32_t face_count;      /* quads of the template */
     uint32_t triangle_count;
     uint32_t joint_count;
     uint32_t target_count;    /* morph targets in the core */
     uint32_t anatomy_target_count;
-    uint64_t seed;
+    uint32_t young_target_count;
+    uint64_t source_hash;     /* of the inputs the tool compiled it from */
     uint32_t version;
 } KlyCharBaseInfo;
 void kly_char_base_info(const KlyCharBase *b, KlyCharBaseInfo *out);
@@ -947,12 +954,12 @@ void kly_char_bake_apply_morphs(const KlyCharBake *b, const float *weights, KlyV
 float kly_char_bake_morph_weight(const KlyCharBake *b, const float *weights, uint32_t i);
 
 /* ---- stand-ins ----
- * A proxy bake for when no base is available yet (a runtime generating it
- * in the background): the parametric body model's primitives, coarsely
- * tessellated and each skinned rigidly to its bone, on the standard
- * skeleton with this character's proportions, one flat skin material, no
- * morphs or textures. Needs no base; well under a millisecond. The result
- * stays valid until the next update or destroy. */
+ * A proxy bake for when no base is available yet (a runtime loading it in
+ * the background): a capsule per bone, each skinned rigidly to it, on the
+ * standard skeleton at the base's rest joints for this character's
+ * presentation and height (a table generated from the base), one flat
+ * skin material, no morphs or textures. Needs no base; well under a
+ * millisecond. The result stays valid until the next update or destroy. */
 typedef struct KlyCharProxy KlyCharProxy;
 KlyCharProxy *kly_char_proxy_create(void);
 void kly_char_proxy_destroy(KlyCharProxy *p);

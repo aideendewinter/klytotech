@@ -1,5 +1,5 @@
-/* Character module internals: deterministic math, the parametric body
- * model, the template mesh and the base. Shared by engine/character/ only. */
+/* Character module internals: deterministic math, the skeleton, the base
+ * and the bake's parts. Shared by engine/character/ only. */
 #ifndef KLY_CHARACTER_INTERNAL_H
 #define KLY_CHARACTER_INTERNAL_H
 
@@ -135,7 +135,7 @@ enum {
 };
 #define SP_SHAPE_COUNT SP_chest_size
 
-/* Body part groups (primitive masks and cage face parts). */
+/* Body part groups (the field's masks and face parts). */
 enum {
     G_TORSO, G_NECK, G_HEAD, G_NOSE, G_EAR_L, G_EAR_R,
     G_ARM_L, G_HAND_L, G_THUMB_L, G_INDEX_L, G_MIDDLE_L, G_RING_L, G_PINKY_L,
@@ -144,38 +144,6 @@ enum {
     G_COUNT
 };
 #define GB(g) (1u << (g))
-
-typedef enum PrimKind { PRIM_CONE, PRIM_ELLIPSOID, PRIM_BOX } PrimKind;
-
-/* A shape primitive: round cone (a, b, ra, rb), ellipsoid (centre a, axes
- * rotation, radii r) or rounded box (centre a, axes, half extents r,
- * rounding ra). Combined with a polynomial smooth union of radius k. */
-typedef struct Prim {
-    uint8_t kind, group;
-    int8_t bone;
-    uint8_t op; /* 0 smooth union, 1 smooth subtraction */
-    float k;
-    KlyVec3 a, b;
-    float ra, rb;
-    KlyVec3 r;
-    KlyVec3 ax, ay, az; /* ellipsoid/box frame */
-    /* derived */
-    KlyVec3 bc;
-    float br; /* bounding sphere */
-} Prim;
-
-#define BODY_MAX_PRIMS 192
-
-typedef struct CharBody {
-    KlyVec3 joint[J_COUNT];
-    KlyVec3 tail[J_COUNT]; /* bone end points (direction and length) */
-    KlyVec3 land[L_COUNT];
-    float eye_radius;
-    Prim prims[BODY_MAX_PRIMS];
-    uint32_t prim_count;
-} CharBody;
-
-void body_eval(const float *sp, CharBody *out);
 
 /* ---- rest skeleton and body field (KCB2) ------------------------------------
  * CharRest is the part of CharBody that attachments read (joints, bone
@@ -223,17 +191,8 @@ uint64_t char_field_hash(const CharField *f);
 #define CHAR_TOES 5
 extern const float char_toe_x[CHAR_TOES], char_toe_y[CHAR_TOES], char_toe_tip[CHAR_TOES], char_toe_r[CHAR_TOES];
 void body_default_params(float *sp);
-float body_sdf(const CharBody *b, KlyVec3 p, uint32_t mask);
-float char_prim_sdf(const Prim *pr, KlyVec3 p);
-bool char_prim_equal(const Prim *a, const Prim *b);
-KlyVec3 body_sdf_grad(const CharBody *b, KlyVec3 p, uint32_t mask);
-/* First crossing from inside to outside along a ray (t in [0, tmax]); false
- * if none (out = origin + dir * tmax). */
-bool body_ray(const CharBody *b, KlyVec3 o, KlyVec3 d, uint32_t mask, float tmax, KlyVec3 *out);
-/* Stature scale of an age (1 for adults). */
-float body_age_scale(float age);
 
-/* ---- polygon meshes (cage) and Catmull-Clark -------------------------------- */
+/* ---- face tags ------------------------------------------------------------------ */
 
 /* Face tags: part (G_*), band along a limb and labels. */
 enum {
@@ -253,31 +212,12 @@ typedef struct FaceTag {
     uint16_t flags;
 } FaceTag;
 
-typedef struct PolyMesh {
-    KlyVec(KlyVec3) pos;
-    KlyVec(uint32_t) fstart; /* face f: indices [fstart[f], fstart[f+1]) */
-    KlyVec(uint32_t) fidx;
-    KlyVec(FaceTag) ftag;
-    KlyVec(uint8_t) vfixed; /* vertices placed analytically (not projected) */
-} PolyMesh;
-
-void poly_init(PolyMesh *m);
-void poly_free(PolyMesh *m);
-uint32_t poly_vertex(PolyMesh *m, KlyVec3 p, bool fixed);
-uint32_t poly_face(PolyMesh *m, const uint32_t *idx, uint32_t n, FaceTag tag);
-static inline uint32_t poly_face_count(const PolyMesh *m) { return m->fstart.len ? m->fstart.len - 1 : 0; }
-/* Every edge is shared by exactly two faces with opposite directions. */
-bool poly_is_closed_manifold(const PolyMesh *m, uint32_t *bad_edges);
-
-/* An ordered vertex loop (limb cut rings). */
 typedef KlyVec(uint32_t) U32Vec;
 typedef KlyVec(KlyVec3) Vec3Vec;
 
-/* One Catmull-Clark level; loops are refined in place (each edge gains its
- * edge point). */
-void poly_subdivide(const PolyMesh *in, PolyMesh *out, U32Vec *loops, uint32_t loop_count);
-
-/* ---- cage construction ------------------------------------------------------ */
+/* ---- limb cut loops ---------------------------------------------------------------
+ * The 12 rings round the limbs where limb differences cut (from the base's
+ * RING chunk when it has one). */
 
 typedef enum CutLoop {
     CUT_ARM_L_ROOT, CUT_ARM_L_MID, CUT_ARM_L_DIST, CUT_ARM_R_ROOT, CUT_ARM_R_MID, CUT_ARM_R_DIST,
@@ -285,37 +225,8 @@ typedef enum CutLoop {
     CUT_COUNT
 } CutLoop;
 
-typedef struct CageOut {
-    PolyMesh mesh;
-    U32Vec loops[CUT_COUNT];
-    uint8_t cut_band[CUT_COUNT]; /* faces of the limb with band >= this are distal */
-} CageOut;
-
-void cage_build(const CharBody *b, CageOut *out);
-void cage_free(CageOut *c);
-/* The lid margin of an eye: the unit direction from the eye's centre to
- * its rim at polar angle phi about the eye seen from the front (0 towards
- * the outer corner, pi/2 up), in the left eye's frame (x outwards; mirror
- * x for the right eye). An almond: pointed corners, the upper lid over
- * the top of the iris, the lower lid at its bottom. The rim lies on a
- * sphere of CHAR_LID_RIM eye radii, the lids' outer surface (the field's
- * lid sphere) on one of CHAR_LID_OUTER, so the margin has a thickness. */
-#define CHAR_LID_RIM 1.05f
-#define CHAR_LID_OUTER 1.15f
 #define CHAR_EYEBALL_SCALE 1.025f /* the eyeball part's radius over the eye's */
 #define CHAR_GAZE_DOWN (14.0f * KLY_DEG2RAD) /* the eyes' rest at KlyCharEyes.gaze 1 */
-KlyVec3 char_eye_rim_dir(float phi);
-/* The rim parameter phi of a point d near the margin (the left eye's
- * frame, in rim radii): where it lies along the cage's margin polygon
- * (its corners at phi = 0, 45, ... degrees), so the subdivided margin's
- * vertices keep the cage's spacing along the curve. */
-float char_eye_rim_phi(KlyVec3 d);
-/* The lid's crease about the eye at phi (as char_eye_rim_dir), on a
- * sphere of CHAR_LID_FOLD eye radii in the cage: above the upper lid where
- * the lid's thickness tucks under the orbit's skin, below the lower lid
- * its junction with the cheek. */
-#define CHAR_LID_FOLD 1.40f
-KlyVec3 char_eye_fold_dir(float phi);
 
 /* ---- the base ----------------------------------------------------------------- */
 
@@ -326,6 +237,7 @@ typedef struct CharTarget {
     uint8_t kind;     /* TK_* */
     float at;         /* parameter value the target was generated at */
     uint32_t first, count; /* range in CharBase.t_idx / t_d */
+    uint32_t nb;      /* of them body vertices (first: the indices ascend; the rest are helpers) */
     KlyVec3 dj[J_COUNT];
     KlyVec3 dl[L_COUNT];
     float deye;       /* eyeball radius delta */
@@ -369,8 +281,6 @@ typedef struct ChartRect { float u0, v0, u1, v1; } ChartRect;
 extern const ChartRect char_chart_rects[CH_COUNT];
 
 typedef struct CharBase {
-    uint64_t seed;
-    float variation;
     /* welded template */
     uint32_t nv, nf;            /* vertices, quads */
     KlyVec3 *v0;                /* rest positions */
@@ -389,7 +299,7 @@ typedef struct CharBase {
     /* skeleton */
     KlyVec3 j0[J_COUNT], jt0[J_COUNT], l0[L_COUNT];
     float eye_r0;
-    /* limb cut loops on the welded mesh */
+    /* limb cut loops on the welded mesh (empty without a RING chunk) */
     U32Vec loops[CUT_COUNT];
     uint8_t cut_band[CUT_COUNT];
     /* morph targets: core then anatomy */
@@ -401,9 +311,8 @@ typedef struct CharBase {
     /* derived at load */
     uint32_t *vf_start, *vf_list; /* vertex -> faces */
     uint64_t hash;
-    CharBody body0;             /* body model at the defaults */
-    /* what attachments read: the rest skeleton (from body0 until KCB2)
-     * and the field of v0's surface (char_field.c) */
+    /* what attachments read: the rest skeleton (SKEL) and the field of
+     * v0's surface (char_field.c) */
     CharRest rest0;
     CharField *field0;
     /* KCB2 (char_base2.c): nh hidden helper vertices follow the nv body
@@ -416,9 +325,15 @@ typedef struct CharBase {
     uint64_t source_hash;
     uint32_t chart_count;
     ChartRect *chart_rect;
+    /* every target's deltas vertex-major (vertex v's from vt_start[v],
+     * in target order), over the nv + nh vertices: what the bakes sum,
+     * shared by every baker of the base (base_transpose) */
+    uint32_t ntt;               /* targets it holds */
+    uint32_t *vt_start, *vt_t;
+    KlyVec3 *vt_d;
     /* KCB2 COR chunk: the rest centre of rotation of each body and helper
      * vertex (nv + nh; a vertex on one joint has its own position); NULL
-     * without it (KCB1). Presentation only (skinning). */
+     * without it. Presentation only (skinning). */
     KlyVec3 *c0;
     /* KCB2 system meshes (SYSM; NULL: none): SYS_COUNT entries, nv 0
      * where absent */
@@ -434,8 +349,23 @@ typedef struct CharBase {
  * the base has no centres. */
 bool char_bake_centers(const CharBase *b, const KlyVec3 *ju, float S, const KlyVec3 *pos, uint32_t out_nv, KlyVec3 *out);
 /* The caps' UV rectangle (the strip limb caps and similar parts sample
- * skin from): the base's chart, else the KCB1 atlas's. */
+ * skin from): the base's chart, else a fixed strip. */
 ChartRect char_caps_rect(const CharBase *b);
+
+/* ---- the stand-ins' table (char_proxy.c) ---------------------------------
+ * Per gender corner (0 female, 1 male) of the young adult of average
+ * build: its head-top height, each joint's head and tail and the radius of
+ * the capsule round its bone (0: none). char_proxy_rest is the committed
+ * table (char_proxy_rest.inc); compute gives it from a base, emit its
+ * text. */
+typedef struct CharProxyRest {
+    float height[2];
+    KlyVec3 head[2][J_COUNT], tail[2][J_COUNT];
+    float radius[2][J_COUNT];
+} CharProxyRest;
+extern const CharProxyRest char_proxy_rest;
+void char_proxy_rest_compute(const CharBase *b, CharProxyRest *out);
+void char_proxy_rest_emit(const CharProxyRest *r, KlyStrBuf *out);
 
 /* ---- KCB2 base files (char_base2.c; docs/character-formats.md) ---------- */
 
@@ -468,52 +398,22 @@ int16_t char_quant(float x, int k);
 uint32_t char_macro_corner_count(int axis);
 void char_macro_factors(int axis, float value, float out[4]);
 float char_macro_weight(const CharTarget *t, const float factors[MACRO_AXES][4]);
+/* The macro axes' values from a shape vector (SP_*; char_bake.c): young,
+ * whether the young ages' corners may be used. */
+void char_macro_values(const float *sp, bool young, float out[MACRO_AXES]);
+/* The head top's height of the young adult of average build at a gender
+ * value (0 female .. 1 male): what the bake scales the height against. */
+float char_young_height(const CharBase *b, float gender);
 
-/* Builds derived data (adjacency, hash, default body) after generate/load. */
+/* Derived data of a loaded base: the rest skeleton, the body field and
+ * the vertex-major targets (char_base.c). */
 void base_finish(CharBase *b);
-/* Generation steps (char_template.c, char_targets.c). */
-void base_build_template(CharBase *b, const KlyCharBaseDesc *desc);
-void base_build_targets(CharBase *b);          /* shape targets (core) */
-void base_build_anatomy_targets(CharBase *b); /* after the expressions */
-void base_build_expressions(CharBase *b);
-/* Fits the template, deformed to body `to`, onto that body's surface. */
-void base_fit(const CharBase *b, const CharBody *to, KlyVec3 *out);
-/* Same, but vertices that `to` cannot affect (no moved bone, no changed
- * primitive nearby) copy ref, which must be base_fit(b, body0). */
-void base_fit_ex(const CharBase *b, const CharBody *to, const KlyVec3 *ref, KlyVec3 *out);
-void base_apply_variation(CharBase *b);
-/* Adds a sparse target (deltas below 1e-6 m are dropped). */
-CharTarget *base_add_target(CharBase *b, const char *name, int param, int side, int kind, float at,
-                            const KlyVec3 *delta, const CharBody *from, const CharBody *to);
+/* The vertex-major targets again (after targets were added). */
+void base_transpose(CharBase *b);
 const char *char_shape_param_id(int sp);
 float char_shape_param_default(int sp);
 void char_shape_param_range(int sp, float *lo, float *hi);
 
-/* Primitive groups each template vertex is fitted against (kly_free). */
-uint32_t *vertex_masks(const CharBase *b);
-
-/* Self-contact between the legs: each leg is fitted against its own
- * primitives, so full thighs would cross the body's mid-plane into each
- * other. Leg vertices keep at least LEG_CONTACT_GAP from it (a smooth
- * maximum, so the inner thigh flattens where they touch). side: +1 the
- * left leg (+X), -1 the right, 0 not a leg vertex. */
-#define LEG_CONTACT_GAP 0.0025f
-#define LEG_CONTACT_SOFT 0.012f
-static inline float leg_contact_x(float x, int side, float scale) {
-    if (!side) return x;
-    float g = LEG_CONTACT_GAP * scale, k = LEG_CONTACT_SOFT * scale, s = (float)side * x;
-    float h = (k - (s - g > 0 ? s - g : g - s)) / k;
-    float m = (s > g ? s : g) + (h > 0 ? h * h * k * 0.25f : 0.0f);
-    return (float)side * m;
-}
-/* Smoothing of P near centres (full weight within 30% of radius),
- * optionally only vertices of the primitive groups in mask (0 = all):
- * alternating steps of 0.5 and mu (Taubin keeps volume at mu = -0.53;
- * a smaller |mu| also rounds off apexes). */
-void char_smooth_near(const CharBase *b, KlyVec3 *P, const KlyVec3 *centers, int nc, float radius, int iters, uint32_t mask,
-                      float mu);
-/* Per welded vertex: +1 / -1 for vertices only on the left / right leg. */
-int8_t *leg_sides(const CharBase *b);
 
 /* Geometry helpers. */
 void char_vertex_normals(uint32_t nv, const KlyVec3 *p, uint32_t nf, const uint32_t *quads, KlyVec3 *out);
