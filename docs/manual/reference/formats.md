@@ -678,7 +678,7 @@ A character from the character creator: every slider and choice of the
 **Character** panel, as parameters (the mesh is baked from them).
 
 ```kdl
-kchar version=1
+kchar version=2
 character seed=4866371 shading="soft" nudity=#false cover_top=#false live_morphs=#false aligned_rest=#false {
     shape presentation=0.0 height=1.7 age=30.0 muscle=0.4 fat=0.25 ...
     skin tone=0.62 freckles=0.25 undertone="warm" ...
@@ -688,13 +688,40 @@ character seed=4866371 shading="soft" nudity=#false cover_top=#false live_morphs
     eyes gaze=0.4 heterochromia=#false {
         iris 0.36 0.24 0.12
     }
+    parts {
+        - id="horns" {
+            params 0.6 0.3 0.0 0.0
+            color 0.78 0.72 0.62
+        }
+    }
+    wear {
+        - id="shirt01" {
+            tint 1.0 1.0 1.0
+        }
+    }
 }
 ```
 
 Children: `shape` (body and face), `anatomy`, `skin`, `hair`, `eyes`,
-`limbs`, `accessories`, garments and `shading`, each field by name, as
-the panel labels them. Choices are written by name (`style="curly"`).
-`project.kproj`'s `player character=` names the one the player uses.
+`limbs`, `accessories`, garments, parts, wear and `shading`, each field by
+name, as the panel labels them. Choices are written by name
+(`style="curly"`). `project.kproj`'s `player character=` names the one the
+player uses.
+
+| Key | Meaning |
+| --- | --- |
+| `parts { - id= { params; color } }` | Body parts from the parts library (pointed ears, horns, a tail, digitigrade legs), at most one of each. `params` are the part's own settings in the order the part declares them (up to 4, the rest 0); `color` is used by parts with their own material, such as horns. |
+| `wear { - id= { tint } }` | Clothing and hair from the wear library. `tint` multiplies the item's colours (`1.0 1.0 1.0` keeps them). |
+
+An id is lowercase letters, digits and `_` (parts up to 31 characters,
+wear up to 47). When a character is loaded, values are clamped to their
+ranges, a repeated id is dropped, and of two parts that can't be worn
+together the later one is dropped; a wear item that can't be worn with a
+part is dropped and the part stays. A part or item the game doesn't have
+is kept in the file and left out of the character.
+
+Version 1 files still load: a pointed ear shape (`ear_point` above 0)
+becomes the `ears_pointed` part with the same value.
 
 ## .kfx {#kfx}
 

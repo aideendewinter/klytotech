@@ -5,6 +5,7 @@ pub const name = "character";
 pub const files = [_][]const u8{
     "engine/character/char_math.c",
     "engine/character/char_params.c",
+    "engine/character/char_library.c",
     "engine/character/char_color.c",
     "engine/character/char_body.c",
     "engine/character/char_mesh.c",
@@ -31,4 +32,4 @@ pub const files = [_][]const u8{
     "engine/character/char_proxy.c",
     "engine/character/char_materials.c",
 };
-pub const tests = [_][]const u8{ "character", "character_render", "character_anim" };
+pub const tests = [_][]const u8{ "character", "character_render", "character_anim", "char_recipe" };

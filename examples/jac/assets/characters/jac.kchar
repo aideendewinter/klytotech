@@ -1,4 +1,4 @@
-kchar version=1
+kchar version=2
 character seed=4866371 shading="soft" nudity=#false cover_top=#false live_morphs=#false aligned_rest=#false {
     shape presentation=0.0 height=1.7 age=30.0 frame=0.0 muscle=0.4 fat=0.25 posture=0.0 shoulder_width=0.1 chest_width=0.0 waist_width=0.0 hip_width=0.0 torso_length=0.0 leg_length=0.0 arm_length=0.0 neck_length=0.0 neck_width=0.0 head_size=0.0 hand_size=0.0 foot_size=0.0 fat_abdomen=0.0 fat_hips=0.0 fat_thighs=0.0 fat_arms=0.0 fat_face=0.0 face_width=0.0 face_length=0.0 eye_size=0.0 eye_spacing=0.0 eye_height=0.0 eye_tilt=0.0 eyelid=0.0 brow_height=0.0 brow_ridge=0.0 nose_width=0.0 nose_length=0.0 nose_bridge=0.2 nose_tip=0.0 mouth_width=0.0 lip_upper=0.0 lip_lower=0.0 mouth_height=0.0 ear_size=0.0 ear_angle=0.0 ear_point=0.0 jaw_width=0.0 chin_length=0.0 chin_width=0.0 cheekbones=0.0 cheek_fullness=0.0
     anatomy chest_size=0.0 chest_shape=0.0 genital_size=0.0 genitals="none" genital_variant=0
@@ -39,4 +39,6 @@ character seed=4866371 shading="soft" nudity=#false cover_top=#false live_morphs
             color 0.85 0.82 0.75
         }
     }
+    parts
+    wear
 }

@@ -64,7 +64,7 @@ KLY_EXTERN_C_BEGIN
 #define KLY_CHAR_ADULT_AGE 18.0f
 #define KLY_CHAR_MIN_AGE 6.0f   /* lowest age when KlyCharGates.young_ages is set */
 #define KLY_CHAR_MAX_AGE 90.0f
-#define KLY_CHAR_FILE_VERSION 1
+#define KLY_CHAR_FILE_VERSION 2 /* 2: parts and wear */
 #define KLY_CHAR_BASE_VERSION 17 /* generator version: bump on any output change */
 
 /* ---- parameters ------------------------------------------------------------
@@ -423,6 +423,125 @@ bool kly_char_nudity_allowed(const KlyCharacter *c, const KlyCharGates *g);
  * validates choices, clamps age to the gated range and clears anatomy on
  * bodies below the adult age. Returns the number of corrections. */
 uint32_t kly_char_sanitize(KlyCharacter *c, const KlyCharGates *g);
+
+/* ---- the parts and wear library ----
+ *
+ * What parts (parts/<id>.kpb, "KCP1") and wear items (wear/<id>.kwear,
+ * "KCW1") are installed, read from each file's header and META chunk only
+ * (docs/character-formats.md). A library scans one or more directories,
+ * usually the project's cooked .klyto/cooked/character first and the
+ * install's share/klytotech/character second; an id found again in a later
+ * directory is skipped. Corrupt files, wrong magic or version, and files
+ * built for another core base are skipped with one warning each. Parts and
+ * wear are listed in id order (bytewise), whatever the directory order. */
+
+#define KLY_CHAR_LABEL_MAX 64
+#define KLY_CHAR_PART_RINGS_MAX 8
+#define KLY_CHAR_RING_NAME_MAX 24
+#define KLY_CHAR_PART_CONFLICTS_MAX 16
+#define KLY_CHAR_PART_PARAM_NAME_MAX 32
+#define KLY_CHAR_WEAR_TEXT_MAX 128
+#define KLY_CHAR_WEAR_FILE_MAX 64
+
+typedef enum KlyCharPartKind {
+    KLY_CHAR_PART_REPLACE, /* removes the far side of its rings and takes their place */
+    KLY_CHAR_PART_ADDON,   /* bound to the body's surface */
+    KLY_CHAR_PART_KIND_COUNT
+} KlyCharPartKind;
+
+typedef enum KlyCharWearKind {
+    KLY_CHAR_WEAR_CLOTHING,
+    KLY_CHAR_WEAR_HAIR,
+    KLY_CHAR_WEAR_EYEBROWS,
+    KLY_CHAR_WEAR_EYELASHES,
+    KLY_CHAR_WEAR_KIND_COUNT
+} KlyCharWearKind;
+
+typedef struct KlyCharPartParam {
+    char name[KLY_CHAR_PART_PARAM_NAME_MAX]; /* "point", "length", "curl" */
+    float min, max, def;                     /* min < max, def within */
+} KlyCharPartParam;
+
+typedef struct KlyCharPartDesc {
+    char id[KLY_CHAR_PART_ID_MAX];
+    char label[KLY_CHAR_LABEL_MAX];
+    uint8_t kind;     /* KlyCharPartKind */
+    uint8_t mirror;   /* built on both sides (ears) */
+    uint8_t material; /* 0: drawn with the skin; else its own material (KlyCharPart.color) */
+    uint32_t ring_count, conflict_count, param_count;
+    char rings[KLY_CHAR_PART_RINGS_MAX][KLY_CHAR_RING_NAME_MAX];
+    /* part and wear ids this part can't be worn with (either side may list it) */
+    char conflicts[KLY_CHAR_PART_CONFLICTS_MAX][KLY_CHAR_WEAR_ID_MAX];
+    KlyCharPartParam params[KLY_CHAR_PART_PARAMS];
+    uint64_t core_hash;
+    const char *path; /* the file it was read from */
+} KlyCharPartDesc;
+
+typedef struct KlyCharWearDesc {
+    char id[KLY_CHAR_WEAR_ID_MAX];
+    char label[KLY_CHAR_LABEL_MAX];
+    uint8_t kind;  /* KlyCharWearKind */
+    uint8_t layer; /* drawing order, inner first (MakeHuman's z_depth) */
+    char author[KLY_CHAR_WEAR_TEXT_MAX], licence[KLY_CHAR_WEAR_TEXT_MAX];
+    /* texture files beside the .kwear file ("" = none) */
+    char diffuse[KLY_CHAR_WEAR_FILE_MAX], normal[KLY_CHAR_WEAR_FILE_MAX], opacity[KLY_CHAR_WEAR_FILE_MAX];
+    uint64_t core_hash;
+    const char *path;
+} KlyCharWearDesc;
+
+typedef struct KlyCharLibrary KlyCharLibrary;
+
+/* An empty library. */
+KlyCharLibrary *kly_char_library_create(void);
+/* Adds dir/parts/ *.kpb and dir/wear/ *.kwear. core_hash: the core base
+ * the files must have been built for (0 = any). Returns how many items it
+ * added; a missing directory adds none. */
+uint32_t kly_char_library_scan(KlyCharLibrary *lib, const char *dir, uint64_t core_hash);
+/* create, then scan each directory in order. */
+KlyCharLibrary *kly_char_library_open(const char *const *dirs, uint32_t dir_count, uint64_t core_hash);
+void kly_char_library_close(KlyCharLibrary *lib);
+
+uint32_t kly_char_library_part_count(const KlyCharLibrary *lib);
+const KlyCharPartDesc *kly_char_library_part(const KlyCharLibrary *lib, uint32_t index);
+const KlyCharPartDesc *kly_char_library_find_part(const KlyCharLibrary *lib, const char *id);
+uint32_t kly_char_library_wear_count(const KlyCharLibrary *lib);
+const KlyCharWearDesc *kly_char_library_wear(const KlyCharLibrary *lib, uint32_t index);
+const KlyCharWearDesc *kly_char_library_find_wear(const KlyCharLibrary *lib, const char *id);
+/* Whether a part and another part or wear item can't be worn together:
+ * either part lists the other id. */
+bool kly_char_library_conflict(const KlyCharLibrary *lib, const char *part_id, const char *other_id);
+
+/* The header and META chunk of a part or wear file (all the library
+ * reads), appended to out. klyto-charbase appends the geometry chunks;
+ * tests write files with nothing more. d->path and the counts beyond
+ * the arrays are ignored. */
+void kly_char_part_write_head(const KlyCharPartDesc *d, KlyStrBuf *out);
+void kly_char_wear_write_head(const KlyCharWearDesc *d, KlyStrBuf *out);
+
+/* An id the description can hold: 1 to max - 1 bytes of a-z, 0-9 and '_',
+ * NUL-terminated within max. */
+bool kly_char_id_valid(const char *id, uint32_t max);
+
+/* kly_char_sanitize, plus what needs the library: part parameters clamped
+ * to their declared ranges (unused ones zeroed) and conflicts resolved (a
+ * part conflicting with an earlier part is dropped; a wear item
+ * conflicting with a part is dropped). Without a library (NULL) parts and
+ * wear only lose malformed and repeated ids, non-finite values and
+ * colours outside 0..1. Ids the library doesn't have are kept. */
+uint32_t kly_char_sanitize_with_library(KlyCharacter *c, const KlyCharGates *g, const KlyCharLibrary *lib);
+
+/* Parts and wear on a description. Adding a part gives it its declared
+ * defaults and the default part colour and removes the parts and wear
+ * it conflicts with (the newest choice wins); adding a wear item removes
+ * the parts it conflicts with. Adding fails for an id the library
+ * doesn't have or one already there. */
+#define KLY_CHAR_PART_COLOR_DEFAULT { 0.78f, 0.72f, 0.62f }
+int32_t kly_char_find_part(const KlyCharacter *c, const char *id); /* index in c->parts, or -1 */
+int32_t kly_char_find_wear(const KlyCharacter *c, const char *id);
+bool kly_char_add_part(KlyCharacter *c, const KlyCharLibrary *lib, const char *id);
+bool kly_char_add_wear(KlyCharacter *c, const KlyCharLibrary *lib, const char *id);
+bool kly_char_remove_part(KlyCharacter *c, const char *id);
+bool kly_char_remove_wear(KlyCharacter *c, const char *id);
 
 /* Registers the player-level setting "content.nudity" (bool, default
  * false, category "Content"). A game whose project disallows nudity
@@ -837,12 +956,17 @@ const KlyCharBake *kly_char_proxy_update(KlyCharProxy *p, const KlyCharacter *c,
 
 /* ---- .kchar files ----
  *
- *   kchar version=1
+ *   kchar version=2
  *   character seed=0x2a nudity=#false ... {
  *       shape presentation=0.0 height=1.72 ...
  *       anatomy ...; skin ...; hair ...; eyes ...; limbs ...; accessories ...
- *       garments { garment kind="pants" color=... }
+ *       garments { - kind="pants" { color ... } }
+ *       parts { - id="horns" { params 0.6 0.3 0.0 0.0; color 0.78 0.72 0.62 } }
+ *       wear { - id="shirt01" { tint 1.0 1.0 1.0 } }
  *   }
+ *
+ * Version 1 files are read too: a pointed ear shape (shape.ear_point > 0)
+ * becomes the part "ears_pointed" with its value as the first parameter.
  *
  * Writing is deterministic (same description, same bytes) and reading is
  * fuzz-tested: unknown entries are skipped with a warning, values are

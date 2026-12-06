@@ -109,6 +109,9 @@ typedef struct KlyCharCreatorDesc {
     const char *style;           /* .kstyle text loaded after the default look */
     uint64_t seed;               /* randomize stream */
     const char *title;           /* NULL = "Create your character" */
+    /* The parts and wear offered (Body and Clothing tabs); borrowed, must
+     * outlive the creator. NULL = none ("No parts installed"). */
+    const KlyCharLibrary *library;
 } KlyCharCreatorDesc;
 
 /* Builds the screen. NULL (logged) without a kgui context. */

@@ -17,6 +17,7 @@ and the parts under `assets/character/parts/`.
   - A missing required chunk is an error.
   - Chunks appear in the order listed below.
 - **Quantised deltas:** shape and expression targets store each delta as `i16 x, y, z` with a per-target power-of-two quantum `q = 2^-k` metres. Decoding is `d = (float)i * q`, one exact multiply. `k` is the largest value that keeps every component in range.
+- **Strings and lists in `META`:** a string is a `u8` length and that many bytes (no NUL); a list is a `u8` count and that many strings.
 - **Index runs:** vertex index lists are stored as runs, `u32 run_count` then `(u32 start, u32 length)` pairs, ascending and non-overlapping. Deltas follow in index order.
 
 ## Core base: `humanoid.kcbase` ("KCB2")
@@ -59,11 +60,13 @@ Same header as KCA2, then a `TGTS` chunk with the baby-age macro corners. It is 
 
 Compiled from `assets/character/parts/<id>/part.kpart` (KDL) and its glTF.
 
-Header: `u32 magic "KCP1"`, `u32 version`, `u64 core hash`, then the `u8` id length and the id.
+Header: `u32 magic "KCP1"`, `u32 version` (`KLY_CHAR_BASE_VERSION`), `u64 core hash`, then the `u8` id length and the id (`a-z`, `0-9`, `_`, under `KLY_CHAR_PART_ID_MAX` bytes).
+
+The runtime's library (`char_library.c`) reads only the header and `META`; `kly_char_part_write_head` writes both.
 
 | Tag | Contents |
 | --- | --- |
-| `META` | `u8 kind` (0 replace, 1 addon); `u8 mirror`; `u8 material`; the label; ring names; conflicting part and wear ids; parameters (`name, f32 min, max, default`, at most `KLY_CHAR_PART_PARAMS`). |
+| `META` | `u8 kind` (0 replace, 1 addon); `u8 mirror` (0 or 1); `u8 material` (0 skin, else its own); the label (string, cut at 63 bytes); ring names (list, at most 8, each under 24 bytes); conflicting part and wear ids (list, at most 16); parameters: `u8 count` (at most `KLY_CHAR_PART_PARAMS`), then per parameter its name (string, under 32 bytes) and `f32 min, max, default` (finite, `min < max`, default within). |
 | `VERT` | `u32 n`; per vertex `u8 type`: 0 is a seam alias (`u32` body vertex); 1 is a binding (`u32 a, b, c`, `f32 u, v`, `f32×3` offset in the triangle's frame, the triangle possibly one the part removes). Then `f32×3 normal` and `f32 u, v` UVs. |
 | `TRIS` | `u32 count`, then `3·count` part vertex indices. |
 | `SKIN` | Per vertex `u16 joint[4], f32 weight[4]`. Joint indices at or above `J_COUNT` name the part's bones in `BONE` order. |
@@ -75,11 +78,11 @@ Header: `u32 magic "KCP1"`, `u32 version`, `u64 core hash`, then the `u8` id len
 
 Converted from MakeHuman `.mhclo` files listed in `tools/charbase/wear.list`.
 
-Header: `u32 magic "KCW1"`, `u32 version`, `u64 core hash`, then the id.
+Header: `u32 magic "KCW1"`, `u32 version` (`KLY_CHAR_BASE_VERSION`), `u64 core hash`, then the id as a string (under `KLY_CHAR_WEAR_ID_MAX` bytes). `kly_char_wear_write_head` writes the header and `META`.
 
 | Tag | Contents |
 | --- | --- |
-| `META` | The label, `u8 kind` (0 clothing, 1 hair, 2 eyebrows, 3 eyelashes), `u8 layer` (from `z_depth`), the author and licence lines, and the texture file names (diffuse, normal, opacity: siblings of the `.kwear` file). |
+| `META` | The label (string), `u8 kind` (0 clothing, 1 hair, 2 eyebrows, 3 eyelashes), `u8 layer` (from `z_depth`), the author and licence lines (strings, cut at 127 bytes), and the texture file names (strings under 64 bytes, empty for none: diffuse, normal, opacity, siblings of the `.kwear` file). |
 | `VERT` | `u32 n`; per vertex `u32 a, b, c`, `f32 wa, wb, wc`, `f32×3` offset (BIND_MHCLO), and `f32 u, v`. |
 | `SCAL` | Per axis `u32 a, b`, `f32 d0` (the reference distance). |
 | `TRIS` | `u32 count` then `3·count` indices (MHCLO quads split along the shorter diagonal). |

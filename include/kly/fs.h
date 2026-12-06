@@ -10,6 +10,10 @@ KLY_EXTERN_C_BEGIN
 /* Reads a whole file. The buffer is NUL-terminated (not counted in size).
  * Returns NULL if the file can't be read. Free with kly_free. */
 char *kly_fs_read(const char *path, size_t *out_size);
+/* Reads at most `max` bytes from the start of a file (fewer when the file
+ * is shorter; *out_size says how many). NUL-terminated like kly_fs_read.
+ * Returns NULL if the file can't be read. Free with kly_free. */
+char *kly_fs_read_head(const char *path, size_t max, size_t *out_size);
 /* Writes atomically: to a temp file in the same directory, then renames. */
 bool kly_fs_write(const char *path, const void *data, size_t size);
 bool kly_fs_exists(const char *path);
