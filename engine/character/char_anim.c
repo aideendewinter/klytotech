@@ -172,7 +172,8 @@ static KlyAnimMesh *anim_mesh(const KlyCharBake *b, const char *name, uint64_t i
     for (uint32_t i = 0; i < b->morph_count; ++i)
         if (!md[i].count) md[i].count = 1, md[i].indices = &zero_idx, md[i].positions = &zero_d, md[i].normals = &zero_d, md[i].tangents = NULL;
     KlyAnimMeshDesc d = { .name = name ? name : "character", .id = id, .geometry = kly_char_bake_mesh(b), .skin = skin,
-                          .joints = { jc, jn, ib }, .morphs = md, .morph_count = b->morph_count };
+                          .joints = { jc, jn, ib }, .morphs = md, .morph_count = b->morph_count,
+                          .centers = b->centers };
     KlySubmesh *subs = NULL;
     if (lod && b->lod_submesh_count) {
         /* the levels of detail after the bake's submeshes, their indices
