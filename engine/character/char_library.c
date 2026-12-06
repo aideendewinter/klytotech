@@ -8,7 +8,7 @@
  * so the library is the same on every platform whatever the directory
  * order. Strings in META are a u8 length and that many bytes; lists are
  * a u8 count and that many strings. */
-#include "kly/character.h"
+#include "character_internal.h"
 #include "kly/fs.h"
 #include "kly/log.h"
 #include "kly/serial.h"
@@ -231,6 +231,19 @@ static bool parse_wear_meta(KlyBinReader *r, KlyCharWearDesc *w, const char **wh
         *why = "bad texture name";
         return false;
     }
+    return true;
+}
+
+bool char_wear_read_head(const void *data, size_t size, KlyCharWearDesc *w, size_t *body, const char **why) {
+    Head h = { 0 };
+    size_t need = 0;
+    memset(w, 0, sizeof *w);
+    if (!data || parse_head(data, size, true, WEAR_MAGIC, KLY_CHAR_WEAR_ID_MAX, &h, &need, why) <= 0) return false;
+    memcpy(w->id, h.id, KLY_CHAR_WEAR_ID_MAX);
+    w->core_hash = h.core;
+    KlyBinReader r = kly_bin_reader(h.meta, h.meta_size);
+    if (!parse_wear_meta(&r, w, why)) return false;
+    *body = (size_t)(h.meta + h.meta_size - (const uint8_t *)data);
     return true;
 }
 

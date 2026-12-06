@@ -163,6 +163,7 @@ static KlyCharBaker *new_baker(EdChar *c) {
     if (!c->jobs) c->jobs = kly_jobs_create(&(KlyJobSystemDesc){ .name = "editor-char-bake" });
     KlyCharBaker *bk = kly_char_baker_create(c->base);
     kly_char_baker_set_jobs(bk, c->jobs);
+    if (c->lib) kly_char_baker_set_library(bk, c->lib);
     return bk;
 }
 
@@ -713,6 +714,9 @@ static const KlyCharLibrary *load_library(KlyEditor *ed, EdChar *c) {
         env = installed;
     const char *dirs[2] = { cooked, env && env[0] ? env : NULL };
     c->lib = kly_char_library_open(dirs, dirs[1] ? 2u : 1u, 0);
+    /* the bakers made before it draw its wear from now on */
+    if (c->baker) kly_char_baker_set_library(c->baker, c->lib);
+    kly_vec_foreach(EdCharView *, vp, &c->views) if ((*vp)->baker) kly_char_baker_set_library((*vp)->baker, c->lib);
     return c->lib;
 }
 

@@ -79,22 +79,56 @@ static bool line_end(Line *l) {
     return l->p == l->end;
 }
 
-static char *read_hashed(const MhStage *s, const char *path, size_t *n) {
+static char *read_hashed(uint64_t *hash, const char *path, size_t *n) {
     char *d = kly_fs_read(path, n);
-    if (d) *s->hash = kly_hash_bytes(d, *n, *s->hash);
+    if (d && hash) *hash = kly_hash_bytes(d, *n, *hash);
     return d;
 }
 
 /* ---- the .mhclo binding ---- */
 
-typedef struct Mhclo {
-    char obj[128];
-    CharBindScale scale;
-    KlyVec(CharBind) bind; /* original numbering until mapped */
-} Mhclo;
-
-static bool mhclo_parse(const char *text, size_t len, Mhclo *m) {
+void mh_clo_free(MhClo *m) {
+    kly_vec_free(&m->bind);
+    kly_vec_free(&m->del);
     memset(m, 0, sizeof *m);
+}
+
+/* The rest of the line as a plain file name (no directories) into out. */
+static bool line_name(Line *l, char *out, size_t cap, bool plain) {
+    skip_sp(l);
+    const char *e = l->end;
+    while (e > l->p && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r')) e--;
+    size_t n = (size_t)(e - l->p);
+    if (!n || n >= cap || (plain && (memchr(l->p, '/', n) || memchr(l->p, '\\', n)))) return false;
+    memcpy(out, l->p, n);
+    out[n] = 0;
+    return true;
+}
+
+/* delete_verts lines: indices and "a - b" ranges. */
+static bool delete_line(Line *l, U32Vec *del) {
+    uint32_t last = 0;
+    bool have = false;
+    for (;;) {
+        skip_sp(l);
+        if (l->p == l->end) return true;
+        if (*l->p == '-') {
+            l->p++;
+            uint32_t hi;
+            if (!have || !line_uint(l, &hi) || hi < last || hi - last > 1000000u) return false;
+            for (uint32_t v = last + 1; v <= hi; ++v) kly_vec_push(del, v);
+            have = false;
+            continue;
+        }
+        if (!line_uint(l, &last)) return false;
+        kly_vec_push(del, last);
+        have = true;
+    }
+}
+
+bool mh_clo_parse(const char *text, size_t len, MhClo *m) {
+    memset(m, 0, sizeof *m);
+    m->z_depth = -1;
     const char *p = text, *end = text + len;
     int section = 0; /* 1 verts, 2 delete_verts */
     bool scales[3] = { false, false, false };
@@ -103,7 +137,10 @@ static bool mhclo_parse(const char *text, size_t len, Mhclo *m) {
         if (l.p == l.end || *l.p == '#') continue;
         bool numeric = (*l.p >= '0' && *l.p <= '9') || *l.p == '-' || *l.p == '+' || *l.p == '.';
         if (numeric) {
-            if (section == 2) continue;
+            if (section == 2) {
+                if (!delete_line(&l, &m->del)) return false;
+                continue;
+            }
             if (section != 1) return false;
             CharBind bd = { 0 };
             bd.kind = BIND_MHCLO;
@@ -137,13 +174,19 @@ static bool mhclo_parse(const char *text, size_t len, Mhclo *m) {
             if (!(m->scale.d0[axis] > 0)) return false;
             scales[axis] = true;
         } else if (word_is(&l, "obj_file")) {
-            skip_sp(&l);
-            const char *e = l.end;
-            while (e > l.p && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r')) e--;
-            size_t n = (size_t)(e - l.p);
-            if (!n || n >= sizeof m->obj || memchr(l.p, '/', n) || memchr(l.p, '\\', n)) return false;
-            memcpy(m->obj, l.p, n);
-            m->obj[n] = 0;
+            if (!line_name(&l, m->obj, sizeof m->obj, true)) return false;
+            section = section == 2 ? 0 : section;
+        } else if (word_is(&l, "material")) {
+            if (!line_name(&l, m->material, sizeof m->material, false)) return false;
+            section = section == 2 ? 0 : section;
+        } else if (word_is(&l, "name")) {
+            if (!line_name(&l, m->name, sizeof m->name, false)) return false;
+            section = section == 2 ? 0 : section;
+        } else if (word_is(&l, "z_depth")) {
+            uint32_t z;
+            if (!line_uint(&l, &z) || !line_end(&l)) return false;
+            m->z_depth = (int32_t)(z > 255 ? 255 : z);
+            section = section == 2 ? 0 : section;
         } else if (word_is(&l, "verts")) {
             section = 1;
         } else if (word_is(&l, "delete_verts")) {
@@ -155,12 +198,11 @@ static bool mhclo_parse(const char *text, size_t len, Mhclo *m) {
     return m->obj[0] && m->bind.len && scales[0] && scales[1] && scales[2];
 }
 
-/* Original indices -> KCB2 (false if one is out of range or dropped). */
-static bool mhclo_map(const MhStage *s, Mhclo *m) {
+bool mh_clo_map(const int32_t *map, uint32_t no, MhClo *m) {
 #define MAP_(x)                                                         \
     do {                                                                \
-        if ((x) >= s->no || s->map[(x)] < 0) return false;              \
-        (x) = (uint32_t)s->map[(x)];                                    \
+        if ((x) >= no || map[(x)] < 0) return false;                    \
+        (x) = (uint32_t)map[(x)];                                       \
     } while (0)
     for (int k = 0; k < 3; ++k) {
         MAP_(m->scale.a[k]);
@@ -178,20 +220,14 @@ static bool mhclo_map(const MhStage *s, Mhclo *m) {
 
 /* ---- the asset's OBJ: vertex count, texture vertices, faces ---- */
 
-typedef struct AssetObj {
-    uint32_t nv;
-    KlyVec(KlyVec2) uv;
-    U32Vec fstart, fv, fvt; /* fvt: UINT32_MAX none */
-} AssetObj;
-
-static void asset_obj_free(AssetObj *o) {
+void mh_asset_obj_free(MhAssetObj *o) {
     kly_vec_free(&o->uv);
     kly_vec_free(&o->fstart);
     kly_vec_free(&o->fv);
     kly_vec_free(&o->fvt);
 }
 
-static bool asset_obj_parse(const char *text, size_t len, AssetObj *o) {
+bool mh_asset_obj_parse(const char *text, size_t len, MhAssetObj *o) {
     memset(o, 0, sizeof *o);
     kly_vec_push(&o->fstart, 0);
     const char *p = text, *end = text + len;
@@ -239,47 +275,41 @@ static bool asset_obj_parse(const char *text, size_t len, AssetObj *o) {
 
 /* ---- meshes ---- */
 
-typedef struct Asset {
-    Mhclo clo;
-    AssetObj obj;
-    KlyVec3 *rest; /* per OBJ vertex: the binding on the base */
-} Asset;
-
-static void asset_free(Asset *a) {
-    kly_vec_free(&a->clo.bind);
-    asset_obj_free(&a->obj);
+void mh_asset_free(MhAsset *a) {
+    mh_clo_free(&a->clo);
+    mh_asset_obj_free(&a->obj);
     kly_free(a->rest);
     memset(a, 0, sizeof *a);
 }
 
-/* Reads <root>/<rel>.mhclo and its OBJ. */
-static bool asset_read(const MhStage *s, const char *root, const char *rel, Asset *a) {
+bool mh_asset_read(const char *root, const char *rel, const int32_t *map, uint32_t no, const KlyVec3 *v0, uint64_t *hash,
+                   MhAsset *a, char *err, size_t errn) {
     memset(a, 0, sizeof *a);
     KlyStrBuf path = { 0 }, dirp = { 0 };
     char file[160];
     snprintf(file, sizeof file, "%s.mhclo", rel);
     kly_path_join(&path, root, file);
     size_t n = 0;
-    char *text = read_hashed(s, kly_sb_cstr(&path), &n);
-    bool ok = text && mhclo_parse(text, n, &a->clo) && mhclo_map(s, &a->clo);
+    char *text = read_hashed(hash, kly_sb_cstr(&path), &n);
+    bool ok = text && mh_clo_parse(text, n, &a->clo) && mh_clo_map(map, no, &a->clo);
     kly_free(text);
     if (ok) {
         /* the OBJ beside the .mhclo */
         const char *slash = strrchr(rel, '/');
         snprintf(file, sizeof file, "%.*s%s", slash ? (int)(slash - rel + 1) : 0, rel, a->clo.obj);
         kly_path_join(&dirp, root, file);
-        text = read_hashed(s, kly_sb_cstr(&dirp), &n);
-        ok = text && asset_obj_parse(text, n, &a->obj) && a->obj.nv == a->clo.bind.len;
+        text = read_hashed(hash, kly_sb_cstr(&dirp), &n);
+        ok = text && mh_asset_obj_parse(text, n, &a->obj) && a->obj.nv == a->clo.bind.len;
         kly_free(text);
     }
     if (ok) {
         a->rest = kly_alloc(sizeof(KlyVec3) * a->obj.nv);
-        for (uint32_t v = 0; v < a->obj.nv; ++v) a->rest[v] = attach_mhclo_eval(&a->clo.bind.data[v], &a->clo.scale, s->b->v0);
+        for (uint32_t v = 0; v < a->obj.nv; ++v) a->rest[v] = attach_mhclo_eval(&a->clo.bind.data[v], &a->clo.scale, v0);
     }
-    if (!ok && s->err) snprintf(s->err, s->errn, "system asset %s: cannot read or invalid", kly_sb_cstr(&path));
+    if (!ok && err) snprintf(err, errn, "asset %s: cannot read or invalid", kly_sb_cstr(&path));
     kly_sb_free(&path);
     kly_sb_free(&dirp);
-    if (!ok) asset_free(a);
+    if (!ok) mh_asset_free(a);
     return ok;
 }
 
@@ -289,9 +319,8 @@ static bool asset_read(const MhStage *s, const char *root, const char *rel, Asse
  * per OBJ vertex where eye_joint >= 0, with the eye map about that joint),
  * quads split along their shorter diagonal on the rest positions. False if
  * no face is left. */
-static bool asset_mesh(const MhStage *s, const Asset *a, const int32_t *kgroup, int32_t g, int eye_joint, CharSysMesh *m) {
-    const CharBase *b = s->b;
-    const AssetObj *o = &a->obj;
+bool mh_asset_mesh(const CharBase *b, const MhAsset *a, const int32_t *kgroup, int32_t g, int eye_joint, CharSysMesh *m) {
+    const MhAssetObj *o = &a->obj;
     uint32_t nf = o->fstart.len - 1;
     KlyVec(int32_t) head = { 0 }, next = { 0 };
     U32Vec src_v = { 0 }, src_t = { 0 }, tri = { 0 };
@@ -384,7 +413,7 @@ static void set_mesh(CharSysMesh *m, int part_kind, int material, int joint) {
 bool mh_system(const MhStage *s, const char *dir) {
     CharBase *b = s->b;
     KlyStrBuf root = { 0 };
-    Asset a = { 0 };
+    MhAsset a = { 0 };
     uint32_t nvh = b->nv + b->nh;
     int32_t *kgroup = kly_alloc(sizeof(int32_t) * (nvh ? nvh : 1));
     kly_path_join(&root, dir, "assets");
@@ -403,36 +432,53 @@ bool mh_system(const MhStage *s, const char *dir) {
     } eyes[2] = { { "helper-l-eye", SYS_EYE_L, PART_RIGID, MAT_EYES, J_EYE_L }, { "helper-r-eye", SYS_EYE_R, PART_RIGID, MAT_EYES, J_EYE_R } },
       teeth[2] = { { "helper-upper-teeth", SYS_TEETH_UPPER, PART_RIGID, MAT_TEETH, J_HEAD },
                    { "helper-lower-teeth", SYS_TEETH_LOWER, PART_JAW, MAT_TEETH, J_JAW } };
-    if (!asset_read(s, kly_sb_cstr(&root), PATH_EYES, &a)) goto fail;
+    if (!mh_asset_read(kly_sb_cstr(&root), PATH_EYES, s->map, s->no, b->v0, s->hash, &a, s->err, s->errn)) goto fail;
     for (int k = 0; k < 2; ++k) {
         int32_t g = mh_obj_group(s->obj, eyes[k].group);
         CharSysMesh *m = &b->sys[eyes[k].id];
-        if (g < 0 || !asset_mesh(s, &a, kgroup, g, eyes[k].joint, m)) FAIL("system asset " PATH_EYES ": no faces on %s", eyes[k].group);
+        if (g < 0 || !mh_asset_mesh(b, &a, kgroup, g, eyes[k].joint, m)) FAIL("system asset " PATH_EYES ": no faces on %s", eyes[k].group);
         set_mesh(m, eyes[k].kind, eyes[k].material, eyes[k].joint);
     }
-    asset_free(&a);
-    if (!asset_read(s, kly_sb_cstr(&root), PATH_TEETH, &a)) goto fail;
+    mh_asset_free(&a);
+    if (!mh_asset_read(kly_sb_cstr(&root), PATH_TEETH, s->map, s->no, b->v0, s->hash, &a, s->err, s->errn)) goto fail;
     for (int k = 0; k < 2; ++k) {
         int32_t g = mh_obj_group(s->obj, teeth[k].group);
         CharSysMesh *m = &b->sys[teeth[k].id];
-        if (g < 0 || !asset_mesh(s, &a, kgroup, g, -1, m)) FAIL("system asset " PATH_TEETH ": no faces on %s", teeth[k].group);
+        if (g < 0 || !mh_asset_mesh(b, &a, kgroup, g, -1, m)) FAIL("system asset " PATH_TEETH ": no faces on %s", teeth[k].group);
         set_mesh(m, teeth[k].kind, teeth[k].material, teeth[k].joint);
     }
-    asset_free(&a);
-    if (!asset_read(s, kly_sb_cstr(&root), PATH_TONGUE, &a)) goto fail;
-    if (!asset_mesh(s, &a, kgroup, -1, -1, &b->sys[SYS_TONGUE])) FAIL("system asset " PATH_TONGUE ": no faces");
+    mh_asset_free(&a);
+    if (!mh_asset_read(kly_sb_cstr(&root), PATH_TONGUE, s->map, s->no, b->v0, s->hash, &a, s->err, s->errn)) goto fail;
+    if (!mh_asset_mesh(b, &a, kgroup, -1, -1, &b->sys[SYS_TONGUE])) FAIL("system asset " PATH_TONGUE ": no faces");
     set_mesh(&b->sys[SYS_TONGUE], PART_TONGUE, MAT_TONGUE, J_JAW);
-    asset_free(&a);
-    if (!asset_read(s, kly_sb_cstr(&root), PATH_LASHES, &a)) goto fail;
-    if (!asset_mesh(s, &a, kgroup, -1, -1, &b->sys[SYS_EYELASHES])) FAIL("system asset " PATH_LASHES ": no faces");
-    set_mesh(&b->sys[SYS_EYELASHES], PART_BOUND, MAT_HAIR_CARDS, J_HEAD);
-    asset_free(&a);
+    mh_asset_free(&a);
+    if (!mh_asset_read(kly_sb_cstr(&root), PATH_LASHES, s->map, s->no, b->v0, s->hash, &a, s->err, s->errn)) goto fail;
+    if (!mh_asset_mesh(b, &a, kgroup, -1, -1, &b->sys[SYS_EYELASHES])) FAIL("system asset " PATH_LASHES ": no faces");
+    set_mesh(&b->sys[SYS_EYELASHES], PART_BOUND, MAT_LASHES, J_HEAD);
+    mh_asset_free(&a);
+    {
+        /* the lashes' texture (their alpha is the lashes), kept in the base */
+        KlyStrBuf png = { 0 };
+        kly_path_join(&png, kly_sb_cstr(&root), PATH_LASHES ".png");
+        size_t n = 0;
+        char *d = read_hashed(s->hash, kly_sb_cstr(&png), &n);
+        bool ok = d && n > 8 && n < (8u << 20) && !memcmp(d, "\x89PNG\r\n\x1a\n", 8);
+        if (ok) {
+            b->sys[SYS_EYELASHES].png = (uint8_t *)d;
+            b->sys[SYS_EYELASHES].png_len = (uint32_t)n;
+        } else {
+            kly_free(d);
+            if (s->err) snprintf(s->err, s->errn, "system asset %s: missing or not a PNG", kly_sb_cstr(&png));
+        }
+        kly_sb_free(&png);
+        if (!ok) goto fail;
+    }
     char_sys_rest(b);
     kly_sb_free(&root);
     kly_free(kgroup);
     return true;
 fail:
-    asset_free(&a);
+    mh_asset_free(&a);
     kly_sb_free(&root);
     kly_free(kgroup);
     return false;

@@ -249,7 +249,7 @@ KLY_TEST(editor_char_viewport_draws_the_mesh) {
         KLY_EXPECT(lag > 0.002f);
     }
     /* a live shape edit: the same mesh, new weights */
-    kly_get_mut(ecs, e, KlyCharacter)->shape.fat = 0.8f;
+    kly_get_mut(ecs, e, KlyCharacter)->shape.fat_thighs = 0.8f;
     edt_frames(&t, 2);
     sk = NULL;
     kly_vec_foreach(EdSceneSkin, s, &ed->scene.skins) if (s->mat_count) sk = s;

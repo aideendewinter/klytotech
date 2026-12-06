@@ -126,8 +126,8 @@ typedef enum KlyCharParamFlags {
     X(height, "Height", BODY, 1.40, 2.10, 1.72, KLY_CHAR_PARAM_SKELETAL, "Short", "Tall")                 \
     X(age, "Age", BODY, 18, 90, 30, KLY_CHAR_SK | KLY_CHAR_PARAM_AGE, "Younger", "Older")                 \
     X(frame, "Frame width", BODY, -1, 1, 0, KLY_CHAR_SK, "Narrow", "Broad")                                \
-    X(muscle, "Muscle", BODY, 0, 1, 0.3, KLY_CHAR_MO, "Soft", "Muscular")                                 \
-    X(fat, "Body fat", BODY, 0, 1, 0.25, KLY_CHAR_MO, "Lean", "Heavy")                                    \
+    X(muscle, "Muscle", BODY, 0, 1, 0.3, KLY_CHAR_SK, "Soft", "Muscular")                                 \
+    X(fat, "Body fat", BODY, 0, 1, 0.25, KLY_CHAR_SK, "Lean", "Heavy")                                    \
     X(posture, "Posture", BODY, -1, 1, 0, KLY_CHAR_SK, "Slouched", "Upright")                             \
     X(shoulder_width, "Shoulder width", PROPORTIONS, -1, 1, 0, KLY_CHAR_SK, "Narrow", "Wide")             \
     X(chest_width, "Ribcage width", PROPORTIONS, -1, 1, 0, KLY_CHAR_MO, "Narrow", "Wide")                 \
@@ -778,7 +778,7 @@ typedef struct KlyCharMorph {
 } KlyCharMorph;
 
 /* The most textures a bake carries (KlyCharBake.texture_count). */
-#define KLY_CHAR_MAX_TEXTURES 16
+#define KLY_CHAR_MAX_TEXTURES 32
 
 typedef struct KlyCharTexture {
     const char *name;
@@ -927,6 +927,12 @@ const KlyCharBake *kly_char_baker_result(const KlyCharBaker *bk);
  * the system must outlive the baker or be unset first. */
 typedef struct KlyJobSystem KlyJobSystem;
 void kly_char_baker_set_jobs(KlyCharBaker *bk, KlyJobSystem *jobs);
+/* The wear library the baker reads the description's wear items from
+ * (NULL: none, the default; items are then left out). Each item's file
+ * and textures are read when first worn and kept while the library is
+ * set; the library must outlive the baker or be unset first. Setting it
+ * makes the next update a full one. */
+void kly_char_baker_set_library(KlyCharBaker *bk, const KlyCharLibrary *lib);
 /* Whether the last update was interactive and left its refinement to do. */
 bool kly_char_baker_pending(const KlyCharBaker *bk);
 /* Completes an interactive bake: afterwards the result is byte for byte the

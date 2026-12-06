@@ -7,6 +7,7 @@ pub const files = [_][]const u8{
     "engine/character/char_params.c",
     "engine/character/char_rig.c",
     "engine/character/char_library.c",
+    "engine/character/char_wear.c",
     "engine/character/char_color.c",
     "engine/character/char_base.c",
     "engine/character/char_field.c",
