@@ -85,6 +85,19 @@ knots, Afro puffs) and **Facial hair**, then set **Hair darkness**,
 **Hair warmth** and **Gray**, or tick **Dyed hair** and pick a **Dye
 colour**.
 
+### Parts and wear
+Open **Parts** to give the body something a human base doesn't have:
+pointed ears, horns, a tail. Tick a part and a slider for each of its
+settings appears under it (**Horns length**, say), with a colour for
+parts that have their own (**Horns colour**). A part is shaped from the
+body, so it fits every build, age and face, and it moves with every
+animation.
+
+Open **Wear** for modelled clothes and hair: outfits, shoes and haircuts.
+Tick an item and its tint appears under it (**Bob 02 tint**: white keeps
+the item's own colours). Worn hair replaces the **Hair style**, and the
+skin under worn clothes isn't drawn.
+
 ### Limbs and accessories
 In **Limbs**, each arm and leg can be *Full* or end at the wrist, elbow or
 shoulder (arms) or the ankle, knee or hip (legs). Tick **Left leg
@@ -99,6 +112,8 @@ In **Accessories**, pick **Glasses** (None, Round, Rectangular) and
 Shorts, Trousers, Skirt, Shoes and Coat. Tick one and a colour for it
 appears (**Trousers colour**) with its fabric beside it (**Trousers
 fabric**: Knit, Weave, Denim, Leather or Linen). Garments fit any body.
+They are drawn as well as any worn clothes from **Wear**, so pick one or
+the other for a part of the body.
 
 ### Try Randomize
 Click **Randomize**. Body, face, skin, hair and clothing are redrawn, each
@@ -346,8 +361,17 @@ Choices, checkboxes and colours:
 | Limbs | Left / Right arm, Left / Right leg, a prosthesis checkbox and colour per limb |
 | Accessories | Glasses, Glasses frame, Hearing aids and their colour |
 | Clothing | the garments and their colours, Underwear top, May appear unclothed (adult, nudity allowed) |
+| Parts | a checkbox per installed part (ears, horns, tails), a slider per setting it has, its colour |
+| Wear | a checkbox per installed clothing or hair item, its tint |
 | Genitals | Genitals (None, Vulva, Penis), Form (Form 1-3) |
 | Rendering | Shading (Soft, Toon), Live shape morphs, Bone-aligned rest |
+
+**Parts** and **Wear** list the parts and wear that come with the engine
+(they are cooked into your project with the character base), with what
+kind of item each is. An item that can't be worn with something the
+character already has is greyed out and says what it would take off.
+You can still tick it: it replaces the other item. In the game's creator
+screen, parts are on the **Body** tab and wear on the **Clothing** tab.
 
 Skin tone walks through measured skin colours, spaced so equal steps look
 equally different; the undertone shifts the hue on top.
@@ -355,8 +379,13 @@ equally different; the undertone shifts the hue on top.
 The **Rendering** options are technical. **Shading** picks a soft or a
 toon look. **Live shape morphs** makes face and body changes cheaper to
 apply while the game runs (the player creator turns it on for its
-preview). **Bone-aligned rest** gives the skeleton Blender-style bone
-orientations; leave it off unless a tool you use needs them.
+preview). It covers the sliders that only reshape the skin. Sliders that
+move the skeleton rebuild the character either way: everything in
+**Body**, everything in **Proportions** but **Ribcage width**, **Waist
+width** and **Neck thickness**, all of **Face**, **Eye size**, **Eye
+spacing**, **Eye height** and **Jaw width**. **Bone-aligned rest** gives
+the skeleton Blender-style bone orientations; leave it off unless a tool
+you use needs them.
 
 :::note
 **Fabric isn't in the panel.** Each garment has a fabric (default, knit,
@@ -368,10 +397,12 @@ it can only be set in the `.kchar` file
 ## Troubleshooting
 
 **A grey mannequin stands where the character should be.** The engine is
-still building the character base the first time it is needed (a few
-seconds). The real character replaces the mannequin when it is ready.
-**Build Game** includes the base in your game, so players never see the
-mannequin.
+still loading the character base, which takes a moment the first time a
+character is needed. The real character replaces the mannequin when it
+is ready. If the mannequin stays, the Console says there is no
+character base or that it is unreadable: the editor's install is missing
+its `share/klytotech/character` folder, so reinstall the editor.
+**Build Game** includes the base in your game.
 
 **New Character says *Character names use letters, digits, spaces, - and
 _*.** The name is empty, longer than 60 characters, or has another

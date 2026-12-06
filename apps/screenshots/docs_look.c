@@ -1,5 +1,6 @@
 /* klyto-screenshots --set docs: the shots of docs/manual/look/ (framed as docs/manual/images/WANTED-look.md describes). */
 #include "shots.h"
+#include "kly/character.h"
 #include "kly/editor_anim.h"
 #include "kly/fs.h"
 #include "kly/mem.h"
@@ -104,6 +105,23 @@ static void shot_sky_celestial(Ctx *c) {
 }
 static void shot_sky_celestial_plane(Ctx *c) { if (!wanted(c, "look-sky-celestial-earth")) shot_sky_celestial(c); }
 
+/* The installed parts and wear in the panel's character (none installed:
+ * nothing changes): the library's first part and first clothing item, as
+ * their checkboxes put them on. */
+static void panel_items(Ed *e, KlyEntity ent) {
+    const KlyCharLibrary *lib = ed_char_library(e->ed);
+    KlyCharacter *ch = ent ? kly_get_mut(kly_editor_ecs(e->ed), ent, KlyCharacter) : NULL;
+    if (!lib || !ch) return;
+    if (kly_char_library_part_count(lib)) kly_char_add_part(ch, lib, kly_char_library_part(lib, 0)->id);
+    for (uint32_t w = 0; w < kly_char_library_wear_count(lib); ++w) {
+        const KlyCharWearDesc *d = kly_char_library_wear(lib, w);
+        if (d->kind != KLY_CHAR_WEAR_CLOTHING) continue;
+        kly_char_add_wear(ch, lib, d->id);
+        break;
+    }
+    editor_frames(e, 2);
+}
+
 static void shot_characters(Ctx *c) {
     Ed e;
     if (!wt_editor(c, &e, "look-characters", "Main")) return;
@@ -116,6 +134,8 @@ static void shot_characters(Ctx *c) {
     if (ent) kly_editor_select(e.ed, ent);
     editor_frames(&e, 3);
     if (!click(&e, "Add character")) fprintf(stderr, "klyto-screenshots: no Add character\n");
+    editor_frames(&e, 2);
+    panel_items(&e, ent);
     wt_aim(&e, kly_v3(17.0f, 1.3f, 11.0f), kly_v3(17.0f, 1.1f, 14.0f));
     wt_settle(&e, 200);
     if (wanted(c, "look-characters-panel")) editor_capture(c, &e, "look-characters-panel");

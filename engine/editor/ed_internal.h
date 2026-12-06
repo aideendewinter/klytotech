@@ -872,6 +872,10 @@ void ed_scene_gpu_release_terrain(EdSceneGpu *s, const KlyTerrain *t);
 
 void ed_char_panel(KlyEditor *ed, void *user);
 void ed_char_free(KlyEditor *ed);
+/* The parts and wear the panel lists and the viewport bakes with (the
+ * project's cooked character folder, then the installed one); opened on
+ * first use. */
+const struct KlyCharLibrary *ed_char_library(KlyEditor *ed);
 /* Characters in the viewport (ed_char.c): an entity with a KlyCharacter
  * (and no KlySkinnedMesh of its own) is baked through the runtime's path
  * (KlyCharBaker -> kly_char_bake_anim_mesh_ex / _skeleton_ex, live shape

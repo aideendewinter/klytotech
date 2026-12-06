@@ -35,16 +35,22 @@ never collided with. The example ships its own
 ## Character base
 
 `klyto-charbase` compiles the character creator's base body, its shape and
-expression targets, eyes, teeth, tongue and the starter clothes and hair
-from these packs when the engine is built (`share/klytotech/character`).
-Only their assets are used; the importer reimplements MakeHuman's file
-formats and uses none of its code.
+expression targets, eyes, teeth, tongue, eyelashes and the starter clothes
+and hair from these packs when the engine is built
+(`share/klytotech/character`). Only their assets are used; the importer
+reimplements MakeHuman's file formats and uses none of its code. The build
+also writes `share/klytotech/licenses/makehuman-assets.txt`, which names
+each MakeHuman item the engine ships (the eyes, teeth, tongue and
+eyelashes in the base, and every clothing and hair item in
+[`tools/charbase/wear.list`](tools/charbase/wear.list)) with its author,
+licence (all CC0) and copyright lines; game builds include it with the
+engine's other licences.
 
 | Pack | Author | License | What we use |
 | --- | --- | --- | --- |
 | [MakeHuman 1.x](https://github.com/makehumancommunity/makehuman) (commit `a8bc2d5`) | The MakeHuman team | Assets [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | The base mesh, the macro and modelling targets, the skeleton's joint positions and skin weights |
 | [MakeHuman extra targets](https://github.com/makehumancommunity/extra-targets) (commit `7eaba34`) | The MakeHuman community | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | The 52 face units (`faceunits01`) behind the expressions |
-| [MakeHuman-2 asset repository](https://github.com/Makehuman-2/MH2_Asset_Repository_CCO), hm08 system assets | The MakeHuman community | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | Eyes, teeth, tongue, eyebrows, eyelashes and the starter clothes and hair |
+| [MakeHuman-2 asset repository](https://github.com/Makehuman-2/MH2_Asset_Repository_CCO), hm08 system assets | The MakeHuman community | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | Eyes (`high-poly`), teeth (`teeth_base`), tongue (`tongue01`), eyelashes (`eyelashes01`) and the starter clothes and hair: `female_sportsuit01`, `male_casualsuit06`, `shoes02`, `shoes03`, `short03`, `bob02`, `long01`, `ponytail01` |
 
 ## Data
 

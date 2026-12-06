@@ -730,8 +730,8 @@ kgui) and used by designers in the editor. It produces a character asset
 
 **Bodies are a spectrum.** There are no "male" and "female" bodies.
 
-- Three authored bases (feminine, neutral, masculine) are blend endpoints on a
-  continuous *presentation* axis, not categories.
+- The base's two gender macro ends are blend endpoints on a continuous
+  *presentation* axis, not categories.
 - Every other body parameter is independent of presentation and never defaulted
   from it: height, build, muscle, fat distribution, shoulder, chest, waist and
   hip widths, limb and torso proportions, posture, age.
@@ -774,53 +774,122 @@ parameter, a name or a label.
 accessories such as glasses and hearing aids.
 
 **Clothing** fits any body through shared-topology morph transfer, in layers.
+Authored clothing and hair (wear) and body parts (ears, horns, a tail, legs
+of another shape) are bound to the base, so they fit every body too.
 
-**Content.** Base meshes are generated procedurally from parametric shapes with
-one shared topology and skeleton. That keeps the engine free of external art
-dependencies; artists can replace the bases with their own meshes that follow
-the same topology and skeleton conventions.
+**Content.** The body is MakeHuman's base mesh (CC0): an authored mesh of
+13,380 body vertices, all quads, watertight and exactly mirror-symmetric,
+with modelled toes, nostrils and ears, and hidden helper geometry (tights,
+skirt and hair proxies, eyes, teeth, tongue, eyelashes) that bound items
+follow. It replaced a procedurally generated body (a subdivided cage fitted
+to an implicit field of primitives), which kept failing on small anatomy:
+fused toes, nostril pockets with open edges, a thumb root whose change
+broke the mirror map and the skin weights, elbows and knees that lost
+volume in deep bends. An authored mesh settles those once, and parts let
+it carry bodies the human base doesn't have. The skeleton stays the
+engine's own (the `J_*` joints, with twist bones), so one clip plays on
+every body. The MakeHuman assets are pinned dependencies read only when
+the engine is built: `klyto-charbase` compiles them into the base files,
+the engine reads only those, and no MakeHuman code is used (the engine's
+own importer reads the file formats).
 
 Characters are reflected components, so their parameters can be animated (shape
 keys), saved in save games and edited in the inspector.
 
-**Implementation (v1).** `include/kly/character.h`, `engine/character/`. The
-base is a two-level Catmull-Clark subdivision of a ring cage swept along the
-skeleton, fitted to a smooth-union field of round cones, ellipsoids and
-rounded boxes (each limb one continuous sweep: its bones' round cones meet
-at the joints with matching radii and join without a smooth blend, which
-would inflate the concentric ends, and the elbow point and kneecap are
-small offset features; at rest every elbow and wrist ring is within 5% of
-its neighbours' on bodies across the extremes, a knee at most 8% under a
-full thigh tapering into it, a finger knuckle at most 8% proud); every
-parameter's range ends are refitted on the same topology
-into sparse morph targets (with joint and landmark deltas), plus the 52
-ARKit-named expressions, each authored as FACS action units (region masks
-of compact support on the template over the distance along the skin from
-each unit's centre, a geodesic in the unit's ellipsoidal metric that takes
-over gradually from the straight-line distance where the way round grows,
-gated by the lip, lid and jaw labels; painted masks are art content, which
-the generated base carries none of: artists' bases bring their own shapes)
-with a displacement per unit; lids turn about
-the eyeball and stop at the other lid (a rising lower lid short of the
-upper's rest, a closing upper lid at the lower lid's top after its own
-turn, whichever of its vertices, rim or outer surface, ends highest; a
-partial blink takes each upper lid vertex the same share of its way
-down), lips never cross each other (the
-guard compares their seams as continuous curves: the envelope of each
-lip's mesh edges seen from the front, checked at every lip vertex);
-correctives keep partial and combined shapes right (in-betweens of the
-blink and the jaw, combinations of the blink with the other lid shapes, the
-jaw with mouthClose and mouthFunnel, the smile with cheekSquint, and every
-other pair of lip shapes, of one eye's lid shapes, of a lid shape with the
-brows, cheeks or sneer and of a lip shape with the cheeks or sneer whose
-sum crosses the lips or lids or sinks a lid into the eye, found by summing
-every pair at full and half weights: driven morph targets,
-`KlyMorphTargetDesc.drivers`, at the full, half and uneven nodes of each
-pair, the quarter lattice's points between them and eighths where a lid's
-chord would sink into the eye between those; they carry the template's
-normal deltas; mouthClose at jawOpen's weight seals the lips' seam as at
-rest, with a funnel or a smile on top too). `klyto-charbase` (`zig build charbase`) writes the
-core and the separate anatomy file. A `KlyCharBaker` turns a `KlyCharacter`
+**Implementation (v1).** `include/kly/character.h`, `engine/character/`.
+
+*The importer* (`engine/character/build/`, compiled only into
+`klyto-charbase`, `zig build charbase`) reads MakeHuman's OBJ, target,
+`.mhskel` weights, `.mhclo` and manifest files itself. Numbers are parsed
+without `strtod` (an integer mantissa and a decimal exponent, then one IEEE
+division, which also turns decimetres into metres) and every sum runs in a
+fixed order with the module's own math, so the same packages give the same
+bytes on every machine. It reindexes the mesh (body vertices, then the
+helpers; the joint cubes dropped once their means are taken), re-poses it
+to the engine's rest (the arms at the 45 degree A-pose, the legs straight,
+the feet level), places the `J_*` joints at the means of MakeHuman's joint
+cubes (`build/mh_joints.inc`; twist joints at fixed fractions along their
+bones), sums MakeHuman's bones onto them (`build/mh_bones.inc`), splits the
+twist, keeps four influences and mirrors them exactly (`build/weights.c`),
+and freezes the rings parts and limb differences cut along
+(`build/mh_rings.inc`). Every target is read in MakeHuman's own numbering,
+re-posed with the mesh and only then reduced to joint, landmark and vertex
+deltas, so the skeleton and the surface move together.
+
+*The KCB2 base* (`char_base2.c`, `docs/character-formats.md`) is three
+files: `humanoid.kcbase` (the topology with its mirror map and face tags,
+the repacked UVs, the skeleton and landmarks, skin weights, centres of
+rotation, rings, the core targets, a head-and-neck distance grid and the
+system meshes: eyes, teeth, tongue and eyelashes as MakeHuman bindings),
+`humanoid_anatomy.kcbase` (KCA2: the breast macro, read only when a bake
+needs it) and `humanoid_young.kcbase` (KCY2: the baby-age corners, read
+only with young ages on). Deltas are int16 triples with a power-of-two
+quantum per target over runs of vertex indices; readers check every count,
+index and float, so a corrupt file fails cleanly.
+
+*Macros and slider targets.* Presentation, age, muscle and body fat drive
+MakeHuman's universal macro corners (gender × age × muscle × weight, the
+other macro corners folded in at a fixed equal mix at import): gender is
+`0.5 + 0.5·presentation`, ages 1, 11, 25 and 90 map to 0, 0.1875, 0.5 and
+1, and muscle and fat map so the defaults land on MakeHuman's average; a
+corner's weight is the product of its axes' factors. Height is a uniform
+scale, the height over the young adult's of average build at that gender,
+so age and build change the stature as MakeHuman's corners do. The other
+sliders keep their names and ranges: each end is one shape target, summed
+at import from the MakeHuman targets `build/mh_sliders.inc` lists. Macros
+move the skeleton, so presentation, age, muscle and fat are skeletal
+parameters (a re-bake), and so are face width, face length and jaw width,
+whose targets scale the whole head.
+
+*Expressions* are MakeHuman's 52 face units (the `faceunits01` extra
+targets, named as ARKit's shapes), one target each. They move the helpers
+too, so the eyelashes, eyeballs, lower teeth and tongue follow, and the
+jaw's shapes carry the jaw's rigid motion (a turn about the hinge and a
+translation, fitted by least squares to the lower teeth's helper, which
+the lower teeth and tongue follow in the bake). The units were authored
+one at a time, so the importer generates their correctives
+(`build/mh_expr_pairs.c`): every lip and lid shape, and every pair the
+face combines (the lip shapes with each other and with the cheeks and
+sneer; one eye's lid shapes with each other and with the brows, cheeks and
+sneer; mouthClose with jawOpen and with each other lip shape over the jaw
+it closes), is summed on a lattice of weights, a guard keeps the lips from
+passing each other's seam and the upper lid above the lower one and out of
+the eye, and each correction becomes a driven morph target
+(`KlyMorphTargetDesc.drivers`) with hats a half, a quarter or an eighth
+wide, the finer only where the coarser leave work: about 1100 nodes,
+mirrored to the right side.
+
+*The body field* (`char_field.c`, `CharField`): hair, beards, garments,
+locks and skin painting ask where the skin is. A bounding volume hierarchy
+over the default rest mesh's triangles (median split, ties broken by
+index, so builds are byte-identical) answers with the exact distance, the
+sign from angle-weighted pseudonormals (the whole mesh's winding number
+where the surface folds over itself), and a smooth gradient interpolated
+from the vertices' pseudonormals; a group mask selects an open piece of
+the body, closed across its border. It is built once per base, never per
+bake.
+
+*Parts* (`char_partfile.c`, `parts/<id>.kpb`, KCP1) are compiled from a
+`.kpart` source and its glb. A replace part removes the faces past its
+rings and draws its seam on the body's own ring vertices, so it is
+watertight; an addon sits on the surface. Every other vertex, and the
+ends of the part's bones and of the joints it moves, is bound to a body
+triangle (or an anchor triangle, for rigid pieces), so a part follows
+every macro, slider, expression and live shape. Its settings are live
+morphs; its bones come after the hair rig's, a chain of them simulated
+and saved like a hair strand; a joint it moves keeps its name, so clips
+still play. *Wear* (`char_wear.c`, `wear/<id>.kwear`, KCW1) is MakeHuman
+clothing and hair converted by `klyto-charbase` from the system package's
+`.mhclo` items (`tools/charbase/wear.list`): each vertex a MakeHuman
+binding on three base vertices (body or helper) with a scaled offset, the
+body faces the item hides, its layer and textures. A worn item takes the
+skin of the vertices it is bound to, hides its faces of the body and draws
+with its own material, tinted; worn hair replaces the hair style. The
+parts and wear library (`char_library.c`) reads only the files' headers;
+`kly_char_sanitize_with_library` resolves conflicts (of two parts the
+later goes; a wear item that conflicts with a part goes).
+
+A `KlyCharBaker` turns a `KlyCharacter`
 into vertex arrays with JOINTS_0/WEIGHTS_0, inverse binds, sparse morph
 targets, materials and RGBA8 textures; edits re-sum only the touched
 vertices and report what changed; an expression or corrective whose inputs
@@ -841,8 +910,16 @@ re-bake of the same topology updates the animated mesh in place
 its GPU skinning instance uploads only what changed. Waits on the job
 system help only their own job tree, so one character's background
 refinement never runs inline in another's bake.
-Characters skin with dual quaternions (`KlySkinnedMesh.dual_quaternion`),
-and the skeleton has twist bones for the upper arms, forearms and thighs
+Characters skin with centres of rotation (Le and Hodgins, "Real-time
+Skeletal Skinning with Optimized Centers of Rotation", 2016;
+`KLY_SKINNING_CENTER_OF_ROTATION`, `KlyAnimMeshDesc.centers`): the
+importer computes a rest centre per vertex from the body's triangles
+weighted by how alike their skin weights are (`kly_anim_compute_centers`,
+`build/mh_cor.c`), a bake moves each with its joints
+(`c = S·(c0 + Σ w·(J − J0))`, `char_centers.c`), and the skinning turns a
+vertex about its centre by the blend of its joints' rotations and moves
+the centre linearly; the CPU reference and the GPU path give the same
+result, and a mesh without centres skins linearly. The skeleton has twist bones for the upper arms, forearms and thighs
 (appended after the standard joints, so those keep their indices; never
 keyed: the secondary motion turns each onto its limb's twist, the skin's
 share of it growing along the limb, the inner thigh's excepted, so a 90
@@ -855,7 +932,7 @@ forward with an arm reaching forward, less what the clip already raised
 it, the arm keeping the direction the pose gave it. The joints' bends drive pose
 correctives (elbow, knee, the shoulder raised to the side and forward, hip
 flexion; made by the bake by
-bending the joint 90 degrees with the GPU's skinning and moving the skin
+bending the joint 45, 90 and 135 degrees with that skinning and moving the skin
 back to its rest distance from the limb's axis, bent round an arc at the
 joint, garments following; at the shoulder only the arm's share of the
 skin, the torso round the joint keeping its own shape; the forward raise's
@@ -865,7 +942,8 @@ is raised, none at the rest pose's 45 degrees and full from 105: made
 with the arm raised to the side, the skin under the joint drawn up into
 the armpit between the pectoral fold in front and the latissimus fold
 behind, the chest and back beyond them left alone), so a bent elbow or knee keeps its sections
-across and either side of the bend within 12% of rest, and an arm raised
+across and either side of the bend within 12% of rest at those angles
+and 14% between them, and an arm raised
 to the side, forward or overhead keeps the upper arm's sections within
 15%, the body's volume within 3%, its skin out of the torso's, and an
 armpit at least 3.5 mm deep (4 overhead) where the skinning alone leaves
@@ -887,32 +965,12 @@ texture; tempera modelling (`KlyMaterialDesc.tempera`: the base colour's
 hue turned at the same Oklab chroma, towards green earth in the
 half-tones round the sun's terminator, towards rose in the lights and
 warm umber in the shadows, with a matte sheen and a wider wrap: soft
-gradations without grey); a painted flush across the cheeks, nose and
-lips; and the head modelled as the paintings' forms (a long smooth oval:
-the skull narrower than deep with a high rounded forehead and gently
-hollowed temples, high soft cheekbones over lean cheeks, an elegant jaw,
-a small round chin and a slender neck; a long straight nose with a fine
-bridge flowing from the brow; heavy-lidded almond eyes whose upper lid
-has a thickness and a modelled crease where it tucks under the orbit,
-the crease's depth following `eyelid` from none on a smooth lid, a
-monolid, to deep on a creased one; a small mouth with a modelled lip
-line, the vermilion's border with the cupid's bow and the philtrum's
-columns above it, the upper lip finer than the fuller lower one, closed
-at rest over the teeth, and a mentolabial fold under it). The head's
-cage has more rings where the face needs them: 16 columns spaced closer
-over the face than round the skull, rings at the chin, the mentolabial
-fold, the lips, the nose's base and tip, the eyes, the brow and the
-forehead, a crease ring round each eye between its margin and the
-orbit, and a mouth loop of 12 with a ring at the lip line (faces tagged
-`FL_VERMILION`, which the skin paints as the lips' red with a clean
-border); the lids are placed out from the eye between the margin and
-the crease (rather than projected along normals that turn too fast
-there), and the lids, the lips and the skin round them follow the eyes
-and the mouth in every target before they are fitted. With the eyes at rest looking a
+gradations without grey); and a painted flush across the cheeks, nose and
+lips. The eyes rest looking a
 little down (`KlyCharEyes.gaze`, "Resting gaze", level to lowered by 14
 degrees; 0.4 by default).
-Textures are painted on the template's atlas per texel from the template
-position (so features land on the body, not the layout), in a stylized,
+Textures are painted on the base's UV atlas (MakeHuman's islands repacked,
+with room left for caps and strips) per texel from the rest position (so features land on the body, not the layout), in a stylized,
 painterly look: the skin (1024 square by default) with soft value dabs,
 warmer cheeks, nose, ears, knuckles, elbows and knees, cooler under the
 eyes, and creases darker and richer, all shifts in L*a*b* from the tone
@@ -925,31 +983,7 @@ an ORM map (oilier T-zone and lips, the wetline) go with it
 cornea bulge over the iris (its highlight, and the iris's depth), a soft
 limbus, an off-white sclera shaded under the upper lid and towards the
 corners, and a large, softly painted iris framed by the lids with a
-painted highlight (a spark that stays under any light). The lids'
-margins follow a heavy-lidded almond (pointed corners, the outer a
-little higher than the inner, the upper lid's arc over the iris's upper
-part, 9 degrees above the eye's centre, covering its top third, the
-lower lid just over its bottom, 37 below) on a sphere a few hundredths of the eye's radius out, the lids'
-outer surface on one about a seventh out (the margin has a thickness and
-a dark lash line, the lower one a wet lining), and the eyeball sits on
-its joint a little back in the socket, under a soft brow arch. The thumb
-grows from the hand's whole outer side, wrist to knuckles (it lies along
-it, adducted; the side's far edge is the web to the index finger's
-root), through a ring on the hand and thumb together halfway to its
-knuckle (its cones start inside the palm), its rings' corners on the
-diagonals between the back and the palm and between the web and its
-outside; with a pad and a round tip, and the template's grid relaxed at
-its root, where the fit projects onto the nearest surface rather than
-along the normal through the hand (no skin by the root folded over or
-stretched across the hand on any body); every finger and the thumb end in
-a ring close to the tip, so the cap is the tip's round dome, and each
-fingertip is as wide as its last joint, with a pad on its palm side. The
-arm's field is muscled, not a tube: a deltoid capping the shoulder that
-tapers into its V down the outside of the upper arm, biceps and triceps,
-the forearm fuller below the elbow (the flexors on the palm side, the
-extensors on the back) narrowing into the wrist, all following the muscle
-and fat parameters. The nose's tip is a soft wedge rather than a ball,
-its wings flatter and tucked back into the cheek. The clothes share one texture (the outermost
+painted highlight (a spark that stays under any light). The clothes share one texture (the outermost
 garment where layers overlap; the skirt's and coat's flares and the
 hair's tubes and bun in free strips of the atlas, their rings mapped
 round and back so they close without a seam): each garment's fabric
@@ -1053,12 +1087,12 @@ value (each lock its own tone, a few long strokes along it, the roots
 darker), the highlight's shift (per lock) and coverage; and the strands'
 direction for its tangent. Facial hair is sculpted the same way
 (`char_beard.c`): a mass over the lower face, a height field on a
-cylindrical grid round it (each node the template's outermost skin along
+cylindrical grid round it (each node the base's outermost skin along
 its ray, the head's and neck's quads rasterized into the grid, the
 columns closer together at the mouth), over a thin shell close on the
 skin (feathered by its texture's alpha, over skin tinted where it grows).
 Its thickness is designed over the face: thin by the mouth, where it
-wraps the lips (their red, the template's vermilion faces) with a
+wraps the lips (their red, the base's vermilion faces) with a
 clearance of about 2 mm, so the lips show and no ring of skin round them,
 and under the lower lip it fills the fold to the lip's reach rather than
 stepping down into it; fuller down the cheeks
@@ -1125,7 +1159,7 @@ body, so they move (rigid parts rigidly) as a re-bake places them. A re-bake's p
 crease is discontinuous in the weights (a garment vertex flips between laid
 on its own skin and pushed off the other thigh), so no morph follows it;
 instead a weight-only update pushes the garment vertices that can sit in a
-crease (the template's creases, those pushed at rest or corrected, and two
+crease (the base's creases, those pushed at rest or corrected, and two
 rings around them) and the hair cap and facial hair out again on the body
 at the new weights, on the
 workers, and hands their places on as rest positions for the morphs at
@@ -1170,8 +1204,9 @@ deltas, while everything the simulation reads (skeleton, colliders,
 strand rig, the live shapes' rig and collider deltas) is the interactive
 bake's own, the full bake's bytes, so ticks are the same on any number of
 workers and in replays (`runtime_char_interactive_bakes_refine_without_touching_the_simulation`); `.kchar` files are assets and the base files are cooked with the
-project (without them the base generates on a job while characters show
-stand-in mannequins; a recorded session notes the tick of the switch and
+project (the base loads on a job, and is never generated at run time,
+while characters show stand-in mannequins, a capsule per bone,
+`char_proxy.c`; a recorded session notes the tick of the switch and
 replays make it there: recordings from version 3 of the replay format on;
 older recordings carry no such tick and replay as they did). The hair's simulation state is saved with the game
 and carried over from bake to bake. Gates come from the project (`content nudity=#true` in

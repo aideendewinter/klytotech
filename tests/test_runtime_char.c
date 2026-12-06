@@ -10,6 +10,7 @@
 #include "kly_test.h"
 #include "runtime_fixtures.h"
 #include "char_base.h"
+#include "char_parts_stub.h"
 #include "character_gallery.h"
 #include "kly/anim.h"
 #include "kly/char_anim.h"
@@ -222,6 +223,79 @@ KLY_TEST(runtime_char_live_weights_keep_the_mesh) {
     KLY_EXPECT_NEAR(kly_anim_pose(kly_runtime_anim(rt), p)->morphs[m], want, 0.02);
     kly_char_fini(&c);
     kly_runtime_destroy(rt);
+}
+
+/* A recipe with parts and wear (the stub library cooked into the project,
+ * as the editor reads it): the game's bake has the horn, its live length
+ * and the tinted cap, and is the bake a baker gives with the library the
+ * editor opens on the same recipe, also after a .kchar round trip; a new
+ * length moves the weight alone. */
+KLY_TEST(runtime_char_parts_and_wear_bake_as_in_the_editor) {
+    char root[512];
+    rf_line_project(rf_dir("char_parts", root, sizeof root));
+    KlyRuntime *rt = runtime_at(root, 2, false);
+    KLY_REQUIRE(rt != NULL);
+    char dir[700];
+    snprintf(dir, sizeof dir, "%s/.klyto/cooked/character", root);
+    KLY_REQUIRE(test_parts_stub_write(kly_runtime_char_base(rt), dir));
+    const char *dirs[1] = { dir };
+    KlyCharLibrary *lib = kly_char_library_open(dirs, 1, 0); /* as the editor opens it */
+    KLY_REQUIRE(lib && kly_char_library_find_part(lib, "test_horn") && kly_char_library_find_wear(lib, "test_cap"));
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyEntity p = start(rt);
+    KlyCharacter c;
+    gallery_character(1, &c);
+    c.live_morphs = true;
+    KLY_REQUIRE(kly_char_add_part(&c, lib, "test_horn") && kly_char_add_wear(&c, lib, "test_cap"));
+    c.parts.data[0].params[0] = 0.8f;
+    c.parts.data[0].color = kly_v3(0.55f, 0.45f, 0.35f);
+    c.wear.data[0].tint = kly_v3(0.2f, 0.4f, 0.6f);
+    set_character(rt, p, &c);
+    kly_runtime_run_ticks(rt, 3);
+    const KlyCharBake *rb = kly_runtime_char_bake(rt, p);
+    KLY_REQUIRE(rb != NULL);
+    KLY_EXPECT(kly_char_bake_find_material(rb, "part.test_horn") >= 0);
+    KLY_EXPECT(kly_char_bake_find_material(rb, "wear.test_cap") >= 0);
+    KLY_EXPECT(kly_char_bake_find_morph(rb, "part.test_horn.length") >= 0);
+    uint64_t game = kly_char_bake_hash(rb);
+    KlyCharBakeOptions o = { .texture_size = 64, .no_textures = true };
+    KLY_EXPECT(kly_runtime_char_gates(rt, &o.gates));
+    KlyCharBaker *bk = kly_char_baker_create(kly_runtime_char_base(rt));
+    kly_char_baker_set_library(bk, lib);
+    kly_char_baker_update(bk, &c, &o);
+    KLY_EXPECT_EQ_U64(kly_char_bake_hash(kly_char_baker_result(bk)), game);
+    /* the recipe saved and read again */
+    char path[800];
+    snprintf(path, sizeof path, "%s/recipe.kchar", root);
+    KLY_REQUIRE(kly_char_save(&c, path));
+    KlyCharacter back;
+    kly_char_init(&back);
+    KLY_REQUIRE(kly_char_load(&back, path, &o.gates, NULL));
+    KLY_EXPECT(kly_char_equal(&back, &c));
+    KlyCharBaker *bk2 = kly_char_baker_create(kly_runtime_char_base(rt));
+    kly_char_baker_set_library(bk2, lib);
+    kly_char_baker_update(bk2, &back, &o);
+    KLY_EXPECT_EQ_U64(kly_char_bake_hash(kly_char_baker_result(bk2)), game);
+    kly_char_baker_destroy(bk2);
+    kly_char_baker_destroy(bk);
+    kly_char_fini(&back);
+    /* a new length: the same mesh, the weight on the rig */
+    const KlySkinnedMesh *sm = kly_get(ecs, p, KlySkinnedMesh);
+    KLY_REQUIRE(sm != NULL);
+    const KlyAnimMesh *mesh = kly_anim_library_mesh(kly_runtime_anim_library(rt), sm->mesh);
+    uint64_t mesh_hash = kly_anim_mesh_hash(mesh);
+    kly_get_mut(ecs, p, KlyCharacter)->parts.data[0].params[0] = 0.5f;
+    kly_runtime_run_ticks(rt, 2);
+    KLY_EXPECT(kly_anim_library_mesh(kly_runtime_anim_library(rt), sm->mesh) == mesh);
+    KLY_EXPECT_EQ_U64(kly_anim_mesh_hash(mesh), mesh_hash);
+    const KlyRig *rig = kly_anim_rig(kly_runtime_anim(rt), p);
+    KLY_REQUIRE(rig != NULL);
+    int32_t m = kly_rig_find_morph(rig, "part.test_horn.length");
+    KLY_REQUIRE(m >= 0);
+    KLY_EXPECT_NEAR(kly_anim_pose(kly_runtime_anim(rt), p)->morphs[m], 0.5f, 0.02);
+    kly_char_fini(&c);
+    kly_runtime_destroy(rt);
+    kly_char_library_close(lib);
 }
 
 /* Live shape sliders (weights only, no re-bake of the mesh) move the
