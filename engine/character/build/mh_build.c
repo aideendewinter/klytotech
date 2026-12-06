@@ -1014,6 +1014,16 @@ void mh_build_free(MhBuild *b) {
     memset(b, 0, sizeof *b);
 }
 
+bool mh_build_fit(KlyCharBytes *core, KlyCharBytes *anatomy, KlyCharBytes *young, char *err, size_t errn) {
+    CharBase *fb = char_base2_load(core->data, core->len);
+    bool ok = fb && char_base2_load_extra(fb, anatomy->data, anatomy->len) && char_base2_load_extra(fb, young->data, young->len) &&
+              char_bend_fit_table(fb);
+    ok = ok && char_base2_save(fb, core, anatomy, young);
+    if (!ok && err) snprintf(err, errn, "the bend correctives could not be fitted");
+    if (fb) kly_char_base_free((KlyCharBase *)fb);
+    return ok;
+}
+
 bool mh_build_files(const MhBuildDesc *d, KlyCharBytes *core, KlyCharBytes *anatomy, KlyCharBytes *young, char *err,
                     size_t errn) {
     MhBuild b;
@@ -1021,5 +1031,5 @@ bool mh_build_files(const MhBuildDesc *d, KlyCharBytes *core, KlyCharBytes *anat
     bool ok = char_base2_save(b.base, core, anatomy, young);
     if (!ok && err) snprintf(err, errn, "the base could not be written (a target out of range)");
     mh_build_free(&b);
-    return ok;
+    return ok && mh_build_fit(core, anatomy, young, err, errn);
 }

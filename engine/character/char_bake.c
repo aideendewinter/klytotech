@@ -143,6 +143,7 @@ enum { TEX_SKIN, TEX_EYES, TEX_CLOTH, TEX_HAIR, TEX_COUNT };
 typedef struct BendChain {
     uint64_t key;
     bool valid;
+    bool quick_made; /* made at the table's blend (an interactive bake's: the refinement fits it) */
     uint32_t n, c[BEND_CHAIN_MAX];
     float shape[BEND_CHAIN_MAX][4];
     KlyVec3 *d[BEND_CHAIN_MAX];
@@ -2634,8 +2635,14 @@ static uint64_t bend_chain_key(const KlyCharBaker *bk, int i, bool quick) {
  * the right take the left's shapes), or, quick, at the table's blend. */
 static void bend_chain_run(KlyCharBaker *bk, int i, bool quick) {
     BendChain *ch = &bk->bchain[i];
+    /* (the right's made in full from the left's shapes once those are
+     * fitted; an interactive bake keeps a fitted chain whose inputs are
+     * the same: nothing for its refinement to do) */
+    if (quick && i >= BEND_LIMBS && !bk->bchain[i - BEND_LIMBS].quick_made) quick = false;
+    if (quick && ch->valid && !ch->quick_made && ch->key == bend_chain_key(bk, i, false)) return;
     uint64_t key = bend_chain_key(bk, i, quick);
     if (ch->valid && ch->key == key) return;
+    ch->quick_made = quick;
     const KlyVec3 *prev = NULL;
     for (uint32_t k = 0; k < ch->n; ++k) {
         uint32_t c = ch->c[k];
@@ -2746,7 +2753,9 @@ static void joint_bend_morphs(KlyCharBaker *bk, MorphScratch *ms, const uint32_t
         BendChainJob j = { bk, BEND_LIMBS * half, quick };
         kly_job_parallel_for(bk->jobs, BEND_LIMBS, 1, bend_chain_chunk, &j);
     }
-    bk->bend_quick = quick && !bk->no_fit;
+    /* (pending: a chain at the table's blend) */
+    bk->bend_quick = false;
+    for (int i = 0; i < BEND_CHAINS; ++i) bk->bend_quick = bk->bend_quick || (bk->bchain[i].quick_made && !bk->no_fit);
     for (uint32_t c = 0; c < CHAR_BEND_COUNT; ++c) {
         CharBend bd;
         char_bend(c, &bd);

@@ -902,7 +902,10 @@ body, landmarks and parts, the hair colliders, the guides, the stature) is
 bit for bit the last bake's. Given a job system, a bake pushes
 garments out, builds morph targets and hashes its output on the workers
 (the same bytes as on one thread); interactive bakes (a slider being
-dragged) leave the live shapes' garment push-out in creases to a
+dragged) leave the live shapes' garment push-out in creases, and the fit
+of the limb bend correctives whose inputs changed (the table's blend
+meanwhile; a chain whose inputs are the last fitted ones keeps its fit,
+so an edit elsewhere leaves nothing pending), to a
 refinement that runs in the background and lands the full bake's bytes,
 carrying the last refined push-out of the same layout meanwhile. A
 re-bake of the same topology updates the animated mesh in place
@@ -1212,10 +1215,11 @@ it began in the world, in the simulation ticks (after the shoulder rhythm,
 put); sampled four times as often where
 held). The runtime bakes
 `KlyCharacter` components on the job system and applies results at tick
-boundaries; with workers the bakes are interactive and their
+boundaries; with workers the bakes after a character's first (a full
+one) are interactive and their
 refinement lands in the background whenever it finishes, which only
-presentation sees: it changes nothing but the mesh's live shape morph
-deltas, while everything the simulation reads (skeleton, colliders,
+presentation sees: it changes nothing but the mesh's morph deltas (live
+shapes, bend correctives), while everything the simulation reads (skeleton, colliders,
 strand rig, the live shapes' rig and collider deltas) is the interactive
 bake's own, the full bake's bytes, so ticks are the same on any number of
 workers and in replays (`runtime_char_interactive_bakes_refine_without_touching_the_simulation`); `.kchar` files are assets and the base files are cooked with the

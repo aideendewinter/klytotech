@@ -739,12 +739,25 @@ KLY_TEST_SLOW(character_bake_same_on_any_worker_count) {
             kly_char_baker_update(inter[w], &pre, &oi);
             kly_char_baker_refine(inter[w], false);
             kly_char_fini(&pre);
+            /* (a skeletal edit from `pre`: its bend correctives wait for
+             * the refinement's fit, so every step is pending) */
             kly_char_baker_update(inter[w], &c, &oi);
-            KLY_EXPECT(kly_char_baker_pending(inter[w]) == (bool)c.live_morphs);
+            KLY_EXPECT(kly_char_baker_pending(inter[w]));
             refined += kly_char_baker_pending(inter[w]);
             uint32_t dirty = refine_in_background(inter[w]);
             KLY_EXPECT(!c.live_morphs || dirty == KLY_CHAR_DIRTY_MORPHS);
             hi[w] = kly_char_bake_hash(kly_char_baker_result(inter[w]));
+            /* an edit that leaves the bends' inputs alone (the ears) keeps
+             * their fitted correctives: nothing pending without live shapes */
+            if (!c.live_morphs) {
+                KlyCharacter ear;
+                kly_char_init(&ear);
+                kly_char_copy(&ear, &c);
+                ear.shape.ear_size = c.shape.ear_size > 0 ? c.shape.ear_size - 0.3f : c.shape.ear_size + 0.3f;
+                kly_char_baker_update(inter[w], &ear, &oi);
+                KLY_EXPECT(!kly_char_baker_pending(inter[w]));
+                kly_char_fini(&ear);
+            }
         }
         for (int w = 0; w < 3; ++w) {
             KLY_EXPECT_EQ_U64(h[w], fresh[0]);
@@ -755,7 +768,7 @@ KLY_TEST_SLOW(character_bake_same_on_any_worker_count) {
         kly_char_fini(&c);
     }
     KLY_EXPECT_EQ_INT(compared, 54);
-    KLY_EXPECT_EQ_INT(refined, 9); /* the live steps */
+    KLY_EXPECT_EQ_INT(refined, 18); /* every step */
     for (int w = 0; w < 3; ++w) kly_char_baker_destroy(edits[w]), kly_char_baker_destroy(inter[w]);
     kly_jobs_destroy(one);
     kly_jobs_destroy(four);

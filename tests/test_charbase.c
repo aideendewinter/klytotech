@@ -992,20 +992,32 @@ KLY_TEST(charbase_mh_targets) {
     }
 }
 
+static void copy_bytes(KlyCharBytes *dst, const KlyCharBytes *src) {
+    kly_vec_resize(dst, src->len);
+    memcpy(dst->data, src->data, src->len);
+}
+
+/* The base built twice gives the same bytes: in this process (the
+ * shared build's, with the bend fit table fitted as klyto-charbase fits
+ * it, against a second build's), and klyto-charbase's from the build. */
 KLY_TEST_SLOW(charbase_mh_deterministic) {
     NEED_MH(s);
+    char err[512] = "";
+    KlyCharBytes fc = { 0 }, fa = { 0 }, fy = { 0 };
+    copy_bytes(&fc, &s->core);
+    copy_bytes(&fa, &s->anat);
+    copy_bytes(&fy, &s->young);
+    KLY_REQUIRE(mh_build_fit(&fc, &fa, &fy, err, sizeof err));
     /* a second build in this process */
     MhBuildDesc d = mh_desc();
     KlyCharBytes core = { 0 }, anat = { 0 }, young = { 0 };
-    char err[512] = "";
     KLY_REQUIRE(mh_build_files(&d, &core, &anat, &young, err, sizeof err));
-    KLY_EXPECT(same_bytes(&core, &s->core) && same_bytes(&anat, &s->anat) && same_bytes(&young, &s->young));
+    KLY_EXPECT(same_bytes(&core, &fc) && same_bytes(&anat, &fa) && same_bytes(&young, &fy));
     bytes_free(&core, &anat, &young);
     /* and klyto-charbase's, from the build (another process and build mode) */
     const char *dir = env_dir("KLY_TEST_CHAR_BASE");
-    if (!dir) return;
-    const KlyCharBytes *mine[3] = { &s->core, &s->anat, &s->young };
-    for (int i = 0; i < 3; ++i) {
+    const KlyCharBytes *mine[3] = { &fc, &fa, &fy };
+    for (int i = 0; dir && i < 3; ++i) {
         char path[700];
         snprintf(path, sizeof path, "%s/%s", dir, kly_char_base_file_names[i]);
         size_t n = 0;
@@ -1016,6 +1028,7 @@ KLY_TEST_SLOW(charbase_mh_deterministic) {
             kly_test_fail(__FILE__, __LINE__, "%s differs from this process's build", kly_char_base_file_names[i]);
         kly_free(data);
     }
+    bytes_free(&fc, &fa, &fy);
 }
 
 /* ---- the face variation sliders (face_pca.c) ---- */

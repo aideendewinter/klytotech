@@ -145,7 +145,11 @@ typedef struct MhBuild {
 
 bool mh_build_run(const MhBuildDesc *d, MhBuild *out, char *err, size_t errn);
 void mh_build_free(MhBuild *b);
-/* The three files' bytes (KCB2, KCA2, KCY2). */
+/* The base's files (as char_base2_save wrote them) again, with the limb
+ * bend correctives' shapes fitted on the base they load as
+ * (char_bend_fit_table): what klyto-charbase writes. */
+bool mh_build_fit(KlyCharBytes *core, KlyCharBytes *anatomy, KlyCharBytes *young, char *err, size_t errn);
+/* The three files' bytes (KCB2, KCA2, KCY2), fitted (mh_build_fit). */
 bool mh_build_files(const MhBuildDesc *d, KlyCharBytes *core, KlyCharBytes *anatomy, KlyCharBytes *young, char *err,
                     size_t errn);
 
