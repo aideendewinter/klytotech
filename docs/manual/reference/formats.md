@@ -723,6 +723,73 @@ is kept in the file and left out of the character.
 Version 1 files still load: a pointed ear shape (`ear_point` above 0)
 becomes the `ears_pointed` part with the same value.
 
+## Character base, parts and wear {#character-files}
+
+The character creator builds every body from files that ship with the
+editor in `share/klytotech/character` and are cooked into a project's
+`.klyto/cooked/character/` (so a game reads its own copy). They are
+binary, made by `klyto-charbase` when the engine is built, and never
+edited by hand.
+
+| File | Magic | What it holds |
+| --- | --- | --- |
+| `humanoid.kcbase` | `KCB2` | The base body: its mesh and UVs, the skeleton, skin weights and centres of rotation, the rings parts attach to, the body and face shape targets, the 52 expressions and their correctives, and the eyes, teeth, tongue and eyelashes. Built from the MakeHuman base mesh and assets (CC0). |
+| `humanoid_anatomy.kcbase` | `KCA2` | The anatomy targets (the chest form). Read only when a character needs them. |
+| `humanoid_young.kcbase` | `KCY2` | The targets for ages under 11. Read only when **Allow young ages** is on and a character is that young. |
+| `parts/<id>.kpb` | `KCP1` | A body part (pointed ears, horns, a tail), compiled from a `.kpart` source and its mesh. The **Parts** list in the Character panel is these files. |
+| `wear/<id>.kwear` | `KCW1` | A clothing or hair item converted from a MakeHuman asset, with its textures beside it (`<id>_diffuse.png`, `<id>_normal.png`). The **Wear** list is these files. |
+
+Each parts and wear file names the base it was made for and isn't
+drawn on any other. The byte layouts are in
+`docs/character-formats.md` in the engine's source.
+
+### .kpart {#kpart}
+
+A part's source: `part.kpart` and a binary glTF mesh, in a folder named
+for the part's id (`a-z`, `0-9` and `_`). `klyto-charbase --parts DIR`
+compiles each folder in `DIR` into `parts/<id>.kpb` against the base. The
+engine's own parts are in `assets/character/parts/` in its source, made
+by the Blender scripts in `tools/blender/parts/`.
+
+```kdl
+kpart 1
+part "goat_legs" label="Goat legs" kind="replace" mirror=#true
+mesh "goat_legs.glb"
+anchor 6102 6237 6460
+bind "kept"
+ring "knee_l"
+conflict "shoes02"
+param "point" min=0.0 max=1.0 default=0.5
+joints "LeftUpLeg" "LeftLeg" "LeftFoot" "LeftToeBase"
+bone "Tail1" parent="Hips" chain=0
+override "LeftFoot"
+```
+
+| Node | Meaning |
+| --- | --- |
+| `part ID label= kind= mirror= material=` | `kind="replace"` takes the body's place past one or more rings; `kind="addon"` sits on the body's surface. `mirror=#true` builds the part again on the other side. `material=#true` gives the part its own colour (the Character panel's **colour**); without it the part is drawn in the skin. |
+| `mesh FILE` | The glb beside `part.kpart`. |
+| `anchor A B C` | Optional, up to 16: three body vertices whose triangle the part binds to, so it moves as one piece and keeps its shape on every body (horns on the skull). Without anchors each vertex binds to the body's nearest face. |
+| `bind "kept"` | Optional: bind only to faces the part keeps (the default, `"any"`, includes the faces a replace part removes). |
+| `ring NAME` | A replace part's rings (at most 8): `neck`, `shoulder_l`, `wrist_l`, `waist`, `hip_l`, `knee_l`, `ankle_l`, `head_top`, `ear_l`, `sacrum` and the right side's `_r`. |
+| `conflict ID` | A part or wear id it can't be worn with (at most 16). |
+| `param NAME min= max= default=` | A setting the Character panel shows as a slider (at most 4). |
+| `joints NAME...` | What the mesh's `JOINTS_0` indexes: standard joints and the part's own bones. |
+| `bone NAME parent= chain=` | A bone of the part's own (at most 16), its parent a standard joint or an earlier bone. Bones with the same `chain` swing as a chain, like long hair. |
+| `override JOINT` | A standard joint the part moves (goat legs move the foot). It keeps its name, so clips still play. |
+
+The glb holds a mesh named `part`: one indexed triangle primitive with
+`POSITION` (metres, +Y up, +Z front, the body's left at +X), optionally
+`TEXCOORD_0`, `JOINTS_0` and `WEIGHTS_0`, and a morph target per setting
+that moves the part, named in the mesh's `extras.targetNames` (its shape
+at the setting's value 1). With bones or overrides it also holds a mesh
+named `bones`: a points primitive with each bone's head and tail, then
+each override's, in the `.kpart`'s order.
+
+A replace part's open edge must lie exactly on its rings, so the seam is
+the body's own edge, and the rest of the part must be closed. Without
+`TEXCOORD_0` the part takes the skin's texture where it lies.
+
 ## .kfx {#kfx}
 
 A world-shift effect: how the view blends from one world into another
@@ -900,7 +967,7 @@ layout):
 
 | Path | What it is |
 | --- | --- |
-| `.klyto/cooked/` | Cooked assets (`<guid>-<cook key>.kc`) and the character base (`character/humanoid.kcbase` and its anatomy and young files). |
+| `.klyto/cooked/` | Cooked assets (`<guid>-<cook key>.kc`) and the character base (`character/humanoid.kcbase` and its anatomy and young files, with the `parts/` and `wear/` libraries). |
 | `.klyto/bin/` | Compiled scripts and modules (`scripts.1.so`, `scripts.2.so`, ...: each build gets a new number, for hot reload). |
 | `.klyto/gen/scripts_module.c` | The generated glue that registers your scripts. |
 | `.klyto/shaders/` | Compiled custom shaders. |
@@ -910,11 +977,9 @@ layout):
 | `.klyto/anim_editor.kdl` | The animation editor's settings. |
 | `.klyto/trash/` | The folders of worlds deleted in Project Settings, moved here when you save. |
 
-`.kcbase` files (the character creator's base: mesh, skeleton, skin and
-targets, compiled from the MakeHuman assets) are binary, made by
-`klyto-charbase`, and ship with the editor; `humanoid.kcbase`,
-`humanoid_anatomy.kcbase` and `humanoid_young.kcbase` are cooked into a
-project's `.klyto/cooked/character/`.
+The character base and the parts and wear libraries are cooked into
+`.klyto/cooked/character/` too: see
+[Character base, parts and wear](reference/formats#character-files).
 
 ## Next
 

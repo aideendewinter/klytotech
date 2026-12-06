@@ -821,6 +821,7 @@ typedef struct KlyCharStrand {
     uint32_t first_joint, joint_count;
     float radius;              /* the strand's thickness against colliders */
     float stiffness;           /* pull to the styled shape per step; 0 = the simulation's (short guides, a bun: stiffer) */
+    bool part;                 /* a part's chain (a tail): simulated whether or not hair is (KlyCharSecondaryDesc.no_hair) */
 } KlyCharStrand;
 
 typedef enum KlyCharColliderKind {
