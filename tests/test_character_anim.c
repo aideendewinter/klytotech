@@ -1878,16 +1878,19 @@ KLY_TEST(character_bends_and_twists_keep_volume) {
                     }
                     worst_twist = fmaxf(worst_twist, worst);
                     KLY_EXPECT(worst < 0.03f);
-                    /* how far the skin turned about the forearm along it: a
-                     * vertex at each place, its turn from rest about d (the
-                     * forearm keeps its direction under a twist) */
+                    /* how far the skin turned about the forearm along it: the
+                     * vertices at each place, their turn from rest about d
+                     * (the forearm keeps its direction under a twist); the
+                     * place 6% of the forearm either way (the MakeHuman
+                     * forearm's rings lie 2-3 cm apart: on a short forearm
+                     * none within 3% of its middle) */
                     float turn[3] = { 0 }, wsum[3] = { 0 };
                     static const float tat[3] = { 0.08f, 0.5f, 0.92f };
                     for (uint32_t v = 0; v < nv; ++v) {
                         KlyVec3 r0 = kly_v3_sub(rest[v], f0);
                         float tt = kly_v3_dot(r0, d) / len;
                         for (int i = 0; i < 3; ++i) {
-                            if (fabsf(tt - tat[i]) > 0.03f) continue;
+                            if (fabsf(tt - tat[i]) > 0.06f) continue;
                             KlyVec3 x0 = kly_v3_sub(r0, kly_v3_scale(d, kly_v3_dot(r0, d)));
                             KlyVec3 r1 = kly_v3_sub(pp[v], f0), x1 = kly_v3_sub(r1, kly_v3_scale(d, kly_v3_dot(r1, d)));
                             if (kly_v3_len(x0) < 0.01f || kly_v3_len(x0) > 0.06f || kly_v3_len(x1) < 0.005f) continue;
@@ -1905,7 +1908,9 @@ KLY_TEST(character_bends_and_twists_keep_volume) {
                 }
             }
         }
-        /* the thigh twisted 40 degrees about itself: its sections whole */
+        /* the thigh twisted 40 degrees about itself: its sections whole
+         * (within 14 cm of the bone: a fat thigh's outer skin by the
+         * groin lies 12 cm from it) */
         {
             int32_t ju = kly_char_joint_find("LeftUpLeg"), jl = kly_char_joint_find("LeftLeg");
             KlyVec3 ax = kly_v3_sub(b->joints_desc[jl].position, b->joints_desc[ju].position);
@@ -1916,7 +1921,7 @@ KLY_TEST(character_bends_and_twists_keep_volume) {
             skin_posed(b, m, s, &t, 1, false, CHAR_SKINNING, pp, mp, NULL, NULL);
             for (int i = 0; i < 3; ++i) {
                 KlyVec3 c0 = kly_v3_add(u0, kly_v3_scale(d, (0.3f + 0.2f * (float)i) * len));
-                float q = skin_section(b, pp, c0, d, 0.12f, bones) / skin_section(b, rest, c0, d, 0.12f, bones);
+                float q = skin_section(b, pp, c0, d, 0.14f, bones) / skin_section(b, rest, c0, d, 0.14f, bones);
                 fprintf(stderr, "    note: body %u thigh twisted 40 deg: section at %.0f%% %.3f of rest\n", (unsigned)bi, (30.0f + 20.0f * (float)i), q);
                 KLY_EXPECT(fabsf(q - 1) < 0.03f);
             }

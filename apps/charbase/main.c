@@ -111,13 +111,10 @@ static bool build_mh(const MhBuildDesc *d, const char *out, const char *wear_lis
     if (!ok) fprintf(stderr, "klyto-charbase: %s\n", err);
     /* the limb bend correctives' shapes fitted on the base as read back
      * (over its macro corners), and the base written again with them */
-    CharBase *fb = ok ? char_base2_load(core.data, core.len) : NULL;
-    if (ok && !(fb && char_base2_load_extra(fb, anat.data, anat.len) && char_base2_load_extra(fb, young.data, young.len) &&
-                char_bend_fit_table(fb) && char_base2_save(fb, &core, &anat, &young))) {
-        fprintf(stderr, "klyto-charbase: the bend correctives could not be fitted\n");
+    if (ok && !mh_build_fit(&core, &anat, &young, err, sizeof err)) {
+        fprintf(stderr, "klyto-charbase: %s\n", err);
         ok = false;
     }
-    if (fb) kly_char_base_free((KlyCharBase *)fb);
     ok = ok && write_to(out, kly_char_base_file_names[0], &core) && write_to(out, kly_char_base_file_names[1], &anat) &&
          write_to(out, kly_char_base_file_names[2], &young);
     if (ok) {

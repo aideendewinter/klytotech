@@ -47,14 +47,15 @@
  * stages on the runtime's workers and bake interactively
  * (KlyCharBakeOptions.interactive): an in-game creator's slider re-bakes
  * in a fraction of a full bake, and lands, like any bake, at the next
- * tick start. What an interactive bake leaves out (the live shapes' crease
- * push-out of garments) is refined in the background once a tick ends
+ * tick start (a character's first bake is a full one). What an
+ * interactive bake leaves out (the live shapes' crease push-out of
+ * garments, the fit of bend correctives whose inputs changed) is refined in the background once a tick ends
  * without a new edit of the character (kly_char_baker_refine, a low
  * priority job); the refined morphs land at the first tick start after it
  * finished, and the mesh is re-baked in place (kly_anim_mesh_assign: no
  * new library entry, so no rig rebinds). Only presentation depends on
- * when that is: the refinement changes nothing but the mesh's live shape
- * morph deltas, while the skeleton, colliders, strand rig and the live
+ * when that is: the refinement changes nothing but the mesh's morph deltas
+ * (live shapes, bend correctives), while the skeleton, colliders, strand rig and the live
  * shapes' rig and collider deltas (all the simulation reads) are the
  * interactive bake's own bytes, which are the full bake's. So ticks are
  * the same on any number of workers and in replays whether or not (and
@@ -925,6 +926,10 @@ void rt_char_schedule(KlyRuntime *rt) {
             if (g.young_ages && ch[i].shape.age < 11.0f) need_extra(rt, c, 2);
             /* a refinement in flight goes (the update drops the baker's) */
             refine_drop(rt, s);
+            /* a character's first bake (spawned, loaded, after its
+             * stand-in) is a full one: its bend correctives fitted, not
+             * the table's blend left to a refinement */
+            if (!s->baker) opt.interactive = false;
             if (!s->baker) {
                 s->baker = kly_char_baker_create(c->base);
                 kly_char_baker_set_jobs(s->baker, rt->jobs);
