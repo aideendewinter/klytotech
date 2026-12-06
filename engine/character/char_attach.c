@@ -1349,11 +1349,18 @@ float char_garment_field(const CharRest *bd, KlyCharGarmentKind kind, int part, 
     KlyVec3 sh = bd->joint[J_ARM_L + o], wr = bd->joint[J_HAND_L + o];
     float alen = kly_v3_dist(sh, wr), along = kly_v3_dot(kly_v3_sub(c, sh), kly_v3_scale(kly_v3_sub(wr, sh), 1.0f / alen)) / alen;
     switch (kind) {
+    /* (edges by height and side, not where the template's regions meet:
+     * the leg openings rise from the crotch to the hips; a top's upper
+     * edge drops at the sides to pass under the armpits) */
     case KLY_CHAR_GARMENT_BRIEFS:
-        if (torso) return fminf(hips + 0.005f - c.y, c.y - (pub - 0.08f));
-        if (leg) return c.y - (upleg - 0.055f);
+        if (torso || leg) return fminf(hips + 0.005f - c.y, c.y - cm_lerp(pub - 0.08f, upleg - 0.055f, cm_smoothstep(0.015f, 0.06f, fabsf(c.x))));
         return -1;
-    case KLY_CHAR_GARMENT_TOP: return torso ? fminf(c.y - (chest - 0.075f), chest + 0.065f - c.y) : -1;
+    case KLY_CHAR_GARMENT_TOP:
+        if (torso) {
+            float side = cm_smoothstep(fabsf(sh.x) - 0.08f, fabsf(sh.x) - 0.035f, fabsf(c.x));
+            return fminf(c.y - (chest - 0.075f), cm_lerp(chest + 0.065f, sh.y - 0.10f, side) - c.y);
+        }
+        return -1;
     case KLY_CHAR_GARMENT_TSHIRT:
         if (torso || leg) return fminf(c.y - (hips - 0.02f), necklimit);
         if (arm) return 0.30f - along;
@@ -1374,10 +1381,7 @@ float char_garment_field(const CharRest *bd, KlyCharGarmentKind kind, int part, 
     /* (over the legs' tops too, where the template's torso ends above the
      * band: the flare starts under it) */
     case KLY_CHAR_GARMENT_SKIRT: return torso || leg ? fminf(waist + 0.01f - c.y, c.y - (hips - 0.04f)) : -1;
-    case KLY_CHAR_GARMENT_SHOES:
-        if (foot) return 1;
-        if (leg) return (ankle + 0.03f) - c.y;
-        return -1;
+    case KLY_CHAR_GARMENT_SHOES: return foot || leg ? (ankle + 0.03f) - c.y : -1;
     default: return -1;
     }
 }
