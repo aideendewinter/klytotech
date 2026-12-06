@@ -20,6 +20,7 @@ void part_free(CharPart *p) {
     kly_vec_free(&p->dir);
     kly_vec_free(&p->tri_lod[0]);
     kly_vec_free(&p->tri_lod[1]);
+    kly_vec_free(&p->alias);
 }
 
 void part_clear(CharPart *p) {
@@ -35,6 +36,7 @@ void part_clear(CharPart *p) {
     kly_vec_clear(&p->dir);
     kly_vec_clear(&p->tri_lod[0]);
     kly_vec_clear(&p->tri_lod[1]);
+    kly_vec_clear(&p->alias);
 }
 
 uint32_t part_vertex(CharPart *p, KlyVec3 pos, KlyVec2 uv, int bone) {

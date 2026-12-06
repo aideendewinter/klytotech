@@ -28,7 +28,10 @@
  * (.klyto/cooked/character/humanoid.kcbase and its anatomy and young
  * files), else $KLY_CHAR_BASE_DIR, else the editor install's
  * share/klytotech/character, and cooked into the project when the runtime
- * cooks assets, so a shipped game reads its own. The core file loads on a
+ * cooks assets, so a shipped game reads its own. The parts and wear
+ * library is the parts/ and wear/ folders beside them (cooked with them),
+ * opened once for the base's core hash and given to every baker, so worn
+ * items draw in a game as in the editor. The core file loads on a
  * background job and no tick waits for it: until it is in each character
  * shows a stand-in (kly_char_proxy_update: a capsule per bone on the same
  * skeleton, so it animates), replaced by the real bake once the base
@@ -130,6 +133,9 @@ struct RtChar {
     KlyCharBase *base;
     bool base_failed, anatomy_tried, young_tried;
     char dir[1024];            /* the folder the base files are read from */
+    /* the parts and wear beside the base files (dir/parts, dir/wear),
+     * opened with the first bake */
+    KlyCharLibrary *lib;
     /* the core file's background load */
     bool loading;
     KlyCharBase *loaded_base;
@@ -171,6 +177,38 @@ static bool find_base(const KlyRuntime *rt, RtChar *c) {
     return kly_char_base_find(NULL, install, c->dir, sizeof c->dir);
 }
 
+/* The parts and wear folders beside the base files, copied with them
+ * (each folder's files in kly_fs_list order). */
+static bool cook_library(const char *from_dir, const char *to_dir) {
+    static const char *const subs[2] = { "parts", "wear" };
+    bool ok = true;
+    for (int k = 0; k < 2 && ok; ++k) {
+        KlyStrBuf from = { 0 }, to = { 0 };
+        kly_path_join(&from, from_dir, subs[k]);
+        kly_path_join(&to, to_dir, subs[k]);
+        KlyPathList files = { 0 };
+        if (kly_fs_is_dir(kly_sb_cstr(&from)) && kly_fs_list(kly_sb_cstr(&from), &files)) {
+            kly_fs_mkdirs(kly_sb_cstr(&to));
+            for (uint32_t i = 0; i < files.len && ok; ++i) {
+                KlyStrBuf f = { 0 }, t = { 0 };
+                kly_path_join(&f, kly_sb_cstr(&from), files.data[i]);
+                kly_path_join(&t, kly_sb_cstr(&to), files.data[i]);
+                size_t n = 0;
+                char *data = kly_fs_is_dir(kly_sb_cstr(&f)) ? NULL : kly_fs_read(kly_sb_cstr(&f), &n);
+                if (data) ok = kly_fs_write(kly_sb_cstr(&t), data, n);
+                if (!ok) kly_log_error("runtime: cannot cook the character file %s", kly_sb_cstr(&f));
+                kly_free(data);
+                kly_sb_free(&f);
+                kly_sb_free(&t);
+            }
+        }
+        kly_fs_list_free(&files);
+        kly_sb_free(&from);
+        kly_sb_free(&to);
+    }
+    return ok;
+}
+
 /* Copies the base files into the project's cooked folder (what games
  * ship) from where they were found. */
 static bool cook_base(KlyRuntime *rt, const RtChar *c) {
@@ -192,9 +230,21 @@ static bool cook_base(KlyRuntime *rt, const RtChar *c) {
             kly_sb_free(&from);
             kly_sb_free(&to);
         }
+        ok = ok && cook_library(c->dir, kly_sb_cstr(&dir));
     }
     kly_sb_free(&dir);
     return ok;
+}
+
+/* The library of the parts and wear beside the base files (built for
+ * this core base), opened once on the tick's thread; the bakers only read
+ * it. Listed in id order, so every machine resolves the same items. */
+static const KlyCharLibrary *char_library(RtChar *c) {
+    if (!c->lib && c->base && c->dir[0]) {
+        const char *dirs[1] = { c->dir };
+        c->lib = kly_char_library_open(dirs, 1, kly_char_base_hash(c->base));
+    }
+    return c->lib;
 }
 
 /* One of the base's files (0 core, 1 anatomy, 2 young) from c->dir. */
@@ -878,6 +928,7 @@ void rt_char_schedule(KlyRuntime *rt) {
             if (!s->baker) {
                 s->baker = kly_char_baker_create(c->base);
                 kly_char_baker_set_jobs(s->baker, rt->jobs);
+                kly_char_baker_set_library(s->baker, char_library(c));
                 uint64_t guid = kly_entity_guid(rt->ecs, e);
                 s->key = guid ? guid : kly_hash_u64(e);
                 s->rest = 0xff; /* after a stand-in: build the skeleton and mesh */
@@ -934,6 +985,7 @@ void rt_char_destroy(KlyRuntime *rt, RtChar *c) {
     kly_query_free(rt->ecs, c->q_char);
     kly_query_free(rt->ecs, c->q_asset);
     kly_char_base_free(c->base);
+    kly_char_library_close(c->lib);
     kly_map_free(&c->recooked);
     loaded_clear(c);
     kly_vec_free(&c->loaded);

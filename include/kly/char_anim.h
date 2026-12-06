@@ -110,7 +110,7 @@ KlySkeleton *kly_char_bake_skeleton(const KlyCharBake *b);
 KlySkeleton *kly_char_bake_skeleton_ex(const KlyCharBake *b, KlyCharRest rest);
 /* Bone descriptors of a bake (KLY_CHAR_JOINT_MAX entries max; names point
  * into static tables). Returns the count. */
-#define KLY_CHAR_JOINT_MAX 128u
+#define KLY_CHAR_JOINT_MAX 256u
 uint32_t kly_char_bake_bones(const KlyCharBake *b, KlyBoneDesc *out, uint32_t cap);
 uint32_t kly_char_bake_bones_ex(const KlyCharBake *b, KlyCharRest rest, KlyBoneDesc *out, uint32_t cap);
 /* A joint's rest rotation in the bake's frame (+Z forward): identity for

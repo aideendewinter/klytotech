@@ -1604,10 +1604,10 @@ bool kly_char_retarget_clip(const KlyClip *src, const KlyCharRetargetDesc *desc_
 
     /* per target bone: its source bone and K = Q_s(s)^-1 * C * Q_t(b), C
      * turning the target's rest bone direction onto the source's */
-    int32_t src_of[KLY_SKELETON_MAX_BONES > 256 ? 256 : KLY_SKELETON_MAX_BONES];
-    KlyQuat K[256];
+    int32_t src_of[KLY_SKELETON_MAX_BONES];
+    KlyQuat K[KLY_SKELETON_MAX_BONES];
     uint32_t tn = desc.target ? kly_skeleton_bone_count(desc.target) : 0;
-    if (tn > 256) tn = 256;
+    if (tn > KLY_SKELETON_MAX_BONES) tn = KLY_SKELETON_MAX_BONES;
     for (uint32_t b = 0; b < tn; ++b) src_of[b] = -1, K[b] = kly_quat_identity();
     for (uint32_t b = 0; desc.source && b < kly_skeleton_bone_count(desc.source); ++b) {
         const char *m = map_bone_name(&desc, kly_skeleton_bone(desc.source, b)->name);
