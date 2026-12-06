@@ -15,6 +15,9 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   chest form was. MakeHuman's helper genital shape and its three penis
   targets are not used yet. The breast macro is never a live shape: a
   chest slider re-bakes.
+- Body fat and muscle drive MakeHuman's macro corners, which move the
+  skeleton: they are skeletal sliders now (a re-bake, not live shape
+  weights), as presentation and age are.
 - Stand-ins (`char_proxy.c`) are a capsule per bone on the young adult's
   skeleton at the body's presentation and height (`char_proxy_rest.inc`,
   regenerated with `klyto-charbase --emit-proxy-table`); they don't follow

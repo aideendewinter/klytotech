@@ -126,8 +126,8 @@ typedef enum KlyCharParamFlags {
     X(height, "Height", BODY, 1.40, 2.10, 1.72, KLY_CHAR_PARAM_SKELETAL, "Short", "Tall")                 \
     X(age, "Age", BODY, 18, 90, 30, KLY_CHAR_SK | KLY_CHAR_PARAM_AGE, "Younger", "Older")                 \
     X(frame, "Frame width", BODY, -1, 1, 0, KLY_CHAR_SK, "Narrow", "Broad")                                \
-    X(muscle, "Muscle", BODY, 0, 1, 0.3, KLY_CHAR_MO, "Soft", "Muscular")                                 \
-    X(fat, "Body fat", BODY, 0, 1, 0.25, KLY_CHAR_MO, "Lean", "Heavy")                                    \
+    X(muscle, "Muscle", BODY, 0, 1, 0.3, KLY_CHAR_SK, "Soft", "Muscular")                                 \
+    X(fat, "Body fat", BODY, 0, 1, 0.25, KLY_CHAR_SK, "Lean", "Heavy")                                    \
     X(posture, "Posture", BODY, -1, 1, 0, KLY_CHAR_SK, "Slouched", "Upright")                             \
     X(shoulder_width, "Shoulder width", PROPORTIONS, -1, 1, 0, KLY_CHAR_SK, "Narrow", "Wide")             \
     X(chest_width, "Ribcage width", PROPORTIONS, -1, 1, 0, KLY_CHAR_MO, "Narrow", "Wide")                 \
