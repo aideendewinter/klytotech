@@ -15,7 +15,7 @@
 #include <string.h>
 
 /* Bump on any change to the importer's output. */
-#define MH_IMPORTER_VERSION 9u
+#define MH_IMPORTER_VERSION 11u
 /* Our rest pose (the procedural body's, which the clips, the creator's
  * poses and the retargeting assume), radians: the arms 45 degrees below
  * horizontal; the forearm all but continuing the upper arm (bent 5.4
@@ -453,6 +453,15 @@ static bool setup_repose(Ctx *c) {
         if (m == v) c->pos[v].x = 0;
         else if (c->obj->pos[v].x > 0) c->pos[m] = mx(c->pos[v]);
     }
+    /* back on the ground: the repose moves the feet (the shins turned,
+     * the feet levelled), so the body's lowest vertex (a heel's or a toe
+     * tip's: the soles) goes back to y = 0, as MakeHuman grounds it and
+     * the bake grounds a body (char_bake.c) */
+    float low = 1e30f;
+    for (uint32_t v = 0; v < c->no; ++v)
+        if (c->map[v] >= 0 && c->map[v] < (int32_t)c->nv) low = fminf(low, c->pos[v].y);
+    if (low < 1e30f)
+        for (uint32_t v = 0; v < c->no; ++v) c->pos[v].y -= low;
     return true;
 }
 

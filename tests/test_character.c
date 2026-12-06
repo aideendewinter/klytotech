@@ -761,6 +761,61 @@ KLY_TEST_SLOW(character_bake_same_on_any_worker_count) {
     kly_jobs_destroy(four);
 }
 
+/* A skeletal slider dragged in small steps (hip width, shoulder width,
+ * leg length; long hair, a t-shirt or a coat and pants, live shapes off
+ * and on): the expressions and correctives taken from the cache are left
+ * in place in the bake's arrays and only those made again written over
+ * theirs. Every step is a fresh bake's bytes, on the calling thread and
+ * on four workers, and so is an interactive drag once refined. */
+KLY_TEST_SLOW(character_bake_skeletal_drag_same_bytes) {
+    const KlyCharBase *base = shared_base();
+    KlyJobSystem *four = kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = 4, .name = "char-drag-4" });
+    KlyCharBakeOptions o = bake_opts(false), oi = o;
+    oi.interactive = true;
+    static const float steps[][3] = { { 0, 0, 0 },         { 0.05f, 0, 0 },        { 0.1f, 0, 0 },        { 0.1f, -0.05f, 0 },
+                                      { 0.1f, -0.1f, 0 },  { 0.1f, -0.1f, 0.05f }, { 0.15f, -0.1f, 0.05f } };
+    const uint32_t nsteps = sizeof steps / sizeof steps[0];
+    uint32_t compared = 0;
+    for (int variant = 0; variant < 2; ++variant) {
+        KlyCharacter c;
+        kly_char_init(&c);
+        c.hair.style = KLY_CHAR_HAIR_LONG;
+        c.hair.length = 1.0f;
+        c.live_morphs = variant == 1;
+        kly_char_add_garment(&c, variant ? KLY_CHAR_GARMENT_COAT : KLY_CHAR_GARMENT_TSHIRT, kly_v3(0.25f, 0.45f, 0.7f));
+        kly_char_add_garment(&c, KLY_CHAR_GARMENT_PANTS, kly_v3(0.2f, 0.2f, 0.25f));
+        KlyCharBaker *one = kly_char_baker_create(base), *w4 = kly_char_baker_create(base), *in = kly_char_baker_create(base);
+        kly_char_baker_set_jobs(w4, four);
+        kly_char_baker_set_jobs(in, four);
+        for (uint32_t s = 0; s < nsteps; ++s) {
+            c.shape.hip_width = steps[s][0], c.shape.shoulder_width = steps[s][1], c.shape.leg_length = steps[s][2];
+            kly_char_baker_update(one, &c, &o);
+            kly_char_baker_update(w4, &c, &o);
+            kly_char_baker_update(in, &c, &oi);
+            KlyCharBaker *f = kly_char_baker_create(base);
+            kly_char_baker_update(f, &c, &o);
+            uint64_t fresh = kly_char_bake_hash(kly_char_baker_result(f));
+            kly_char_baker_destroy(f);
+            KLY_EXPECT_EQ_U64(kly_char_bake_hash(kly_char_baker_result(one)), fresh);
+            KLY_EXPECT_EQ_U64(kly_char_bake_hash(kly_char_baker_result(w4)), fresh);
+            compared += 2;
+            /* the interactive drag refined every other step (the others
+             * go on from an unrefined bake) */
+            if (s % 2 == 0 || s + 1 == nsteps) {
+                if (kly_char_baker_pending(in)) refine_in_background(in);
+                KLY_EXPECT_EQ_U64(kly_char_bake_hash(kly_char_baker_result(in)), fresh);
+                compared++;
+            }
+        }
+        kly_char_baker_destroy(one);
+        kly_char_baker_destroy(w4);
+        kly_char_baker_destroy(in);
+        kly_char_fini(&c);
+    }
+    KLY_EXPECT_EQ_INT(compared, 36);
+    kly_jobs_destroy(four);
+}
+
 /* A face's live shapes (nose, lips, jaw, ears...) keep their morphs and
  * rig deltas across edits that change nothing they read (a hip width
  * drag) and make them again for everything that does: the head or the
@@ -2729,7 +2784,12 @@ KLY_TEST(character_beard_underside) {
             uint32_t v = b->indices[i];
             if (b->positions[v].y > chin_y) continue;
             below++;
-            down += b->normals[v].y < -0.6f;
+            /* (turned down: within 60 degrees of straight down; the
+             * MakeHuman chin meets the throat high, so the underside rises
+             * back to it at about 50 degrees from level, its faces about
+             * -0.65 down: 12.0% of the corners below the jaw within 53
+             * degrees, 16.1% within 60) */
+            down += b->normals[v].y < -0.5f;
         }
     }
     fprintf(stderr, "    note: full beard: %u of its %u corners below the jaw face down\n", down, below);

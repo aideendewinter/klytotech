@@ -95,7 +95,7 @@ typedef struct CharBend {
     float lo, hi;    /* the direction's previous and next samples (lo 0 for the first, hi = angle for the last) */
     float fade;      /* past the last sample: the weight fades out by this bend (0: stays 1) */
 } CharBend;
-#define CHAR_BEND_SIDE 18 /* bends per side */
+#define CHAR_BEND_SIDE 20 /* bends per side */
 #define CHAR_BEND_AXILLA 14 /* the armpit's hollow (driven by the arm's elevation, char_axilla_weight) */
 #define CHAR_BEND_CLAVICLE 17 /* the clavicle's rise (the shoulder rhythm's volume) */
 #define CHAR_BEND_COUNT (2 * CHAR_BEND_SIDE)

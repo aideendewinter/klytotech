@@ -315,8 +315,9 @@ uint32_t kly_char_secondary_bend_weights(const KlyCharSecondary *s, float *out, 
 
 const char *kly_char_joint_bend_name(uint32_t i) {
 #define BEND_NAMES_(S)                                                                                                             \
-    "jointBend." S ".elbow45", "jointBend." S ".elbow90", "jointBend." S ".elbow135", "jointBend." S ".knee45",                    \
-        "jointBend." S ".knee90", "jointBend." S ".knee135", "jointBend." S ".shoulder45", "jointBend." S ".shoulder90",            \
+    "jointBend." S ".elbow45", "jointBend." S ".elbow90", "jointBend." S ".elbow112", "jointBend." S ".elbow135",                \
+        "jointBend." S ".knee45", "jointBend." S ".knee90", "jointBend." S ".knee112", "jointBend." S ".knee135",                \
+        "jointBend." S ".shoulder45", "jointBend." S ".shoulder90",                                                                \
         "jointBend." S ".shoulder135", "jointBend." S ".hip45", "jointBend." S ".hip90", "jointBend." S ".hip135",                \
         "jointBend." S ".shoulderFront45", "jointBend." S ".shoulderFront90", "jointBend." S ".axilla", "jointBend." S ".shoulderBack45", \
         "jointBend." S ".hipOut45", "jointBend." S ".clavicle"

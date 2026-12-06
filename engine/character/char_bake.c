@@ -74,6 +74,8 @@ typedef struct MorphSink {
     MorphVec m;
     U32Vec idx;
     V3Vec pos, nrm;
+    const struct MorphCache *hit; /* the morph is this cache's output (idx, pos, nrm unused) */
+    uint32_t base;                /* where its entries go in the bake's arrays */
 } MorphSink;
 /* Dense morph scratch of one chunk of targets beyond the first (whose
  * scratch is the baker's s_ arrays); left cleared by every target. */
@@ -255,6 +257,13 @@ struct KlyCharBaker {
     MorphSink *msink;
     uint32_t msink_cap;
     KlyVec(uint64_t) morder; /* the morph tasks by cost */
+    /* the expressions' and correctives' layout in the morph arrays the
+     * last bake left (chunks_end): per task its key, first entry and
+     * entry count; pl_end: where they end */
+    KlyVec(uint64_t) pl_key;
+    KlyVec(uint32_t) pl_base, pl_count;
+    uint32_t pl_end;
+    bool pl_valid;
     KlyCharMaterial o_mat[MAT_COUNT];
     char mat_names[MAT_COUNT][64];
     KlyCharTexture o_tex[KLY_CHAR_MAX_TEXTURES];
@@ -359,6 +368,9 @@ struct KlyCharBaker {
     char part_morph_names[CHAR_PART_MAX][KLY_CHAR_PART_PARAMS][KLY_CHAR_PART_ID_MAX + KLY_CHAR_PART_PARAM_NAME_MAX + 8];
     PartInst pinst[2 * CHAR_PART_MAX];
     uint32_t pinst_n;
+    /* the sides of each part a limb difference takes away (bit 1 << side):
+     * a replace part with a cut on its far side isn't drawn there */
+    uint8_t part_off[CHAR_PART_MAX];
     uint32_t part_joint0; /* the parts' first bone (after the hair rig's) */
     /* the parts' joint overrides: which standard joints moved, their tails */
     bool jovr_on[J_COUNT];
@@ -810,6 +822,9 @@ void kly_char_baker_destroy(KlyCharBaker *bk) {
         kly_vec_free(&bk->msink[i].nrm);
     }
     kly_free(bk->msink);
+    kly_vec_free(&bk->pl_key);
+    kly_vec_free(&bk->pl_base);
+    kly_vec_free(&bk->pl_count);
     kly_vec_free(&bk->morder);
     kly_free(bk->part_first);
     for (uint32_t i = 0; i < bk->lp_parts.len; ++i) part_free(&bk->lp_parts.data[i]);
@@ -1312,6 +1327,62 @@ static void compute_tangents(KlyCharBaker *bk) {
 
 static void tangents_job(void *arg) { compute_tangents(arg); }
 
+/* The output vertices of the geometry stage: item i < blocks is the body's
+ * render vertices [i GEO_BLOCK, (i + 1) GEO_BLOCK), the rest one part each. */
+#define GEO_BLOCK 4096
+typedef struct GeoJob {
+    KlyCharBaker *bk;
+    const uint32_t *part_first;
+    uint32_t blocks;
+} GeoJob;
+static void geo_skin(KlyCharBaker *bk, uint32_t o, uint32_t n) {
+    for (uint32_t v = o; v < o + n; ++v)
+        for (int k = 0; k < 4; ++k) {
+            bk->o_j[v][k] = bk->o_skin.data[v].j[k];
+            bk->o_w[v][k] = bk->o_skin.data[v].w[k];
+        }
+}
+static void geo_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    GeoJob *g = ctx;
+    KlyCharBaker *bk = g->bk;
+    const CharBase *b = bk->b;
+    KLY_UNUSED(chunk);
+    for (uint32_t it = begin; it < end; ++it) {
+        if (it < g->blocks) {
+            uint32_t r0 = it * GEO_BLOCK, r1 = r0 + GEO_BLOCK < b->nr ? r0 + GEO_BLOCK : b->nr;
+            for (uint32_t r = r0; r < r1; ++r) {
+                uint32_t v = b->r_geo[r];
+                CharSkinW *s = &bk->o_skin.data[r];
+                for (int k = 0; k < 4; ++k) s->j[k] = b->sj[v][k], s->w[k] = b->sw[v][k];
+                bk->o_pos.data[r] = bk->pw[v];
+                bk->o_nrm.data[r] = bk->nw[v];
+                bk->o_uv.data[r] = b->r_uv[r];
+                bk->o_vcol.data[r] = kly_v4(1, 1, 1, 1);
+                bk->o_dir.data[r] = kly_v3(0, 0, 0);
+            }
+            geo_skin(bk, r0, r1 - r0);
+            continue;
+        }
+        uint32_t i = it - g->blocks;
+        const CharPart *p = &bk->parts.data[i];
+        uint32_t o = g->part_first[i], n = p->p.len;
+        memcpy(&bk->o_pos.data[o], p->p.data, sizeof(KlyVec3) * n);
+        memcpy(&bk->o_nrm.data[o], p->n.data, sizeof(KlyVec3) * n);
+        memcpy(&bk->o_uv.data[o], p->uv.data, sizeof(KlyVec2) * n);
+        memcpy(&bk->o_skin.data[o], p->skin.data, sizeof(CharSkinW) * n);
+        /* hair without data of its own: open, neutral, covered */
+        bool hairm = p->material == MAT_HAIR || p->material == MAT_HAIR_CARDS || p->material == MAT_HAIR_LOCKS || p->material == MAT_HAIR_TIPS ||
+                     p->material == MAT_LASHES ||
+                     (p->material >= MAT_WEAR && p->material < MAT_PART && bk->wcache.data[bk->wear_of[p->material - MAT_WEAR]].w->desc.kind != KLY_CHAR_WEAR_CLOTHING);
+        KlyVec4 dc = hairm ? kly_v4(1, 0.5f, 0.5f, 1) : kly_v4(1, 1, 1, 1);
+        for (uint32_t k = 0; k < n; ++k) {
+            bk->o_vcol.data[o + k] = p->col.len == n ? p->col.data[k] : dc;
+            bk->o_dir.data[o + k] = p->dir.len == n ? p->dir.data[k] : kly_v3(0, 0, 0);
+        }
+        geo_skin(bk, o, n);
+    }
+}
+
 static uint64_t hash_bytes(uint64_t h, const void *p, size_t n) { return kly_hash_combine(h, kly_hash_bytes(p, n, 0)); }
 
 /* What changed between bakes (KlyCharBake's dirty bits) is found by
@@ -1380,6 +1451,7 @@ typedef struct MorphScratch {
      * interactive bake's taken over from the last bake that made them */
     CreaseCarry *rec;
     const CreaseCarry *use;
+    MorphSink *sink; /* the sink om and the others are (a cache hit is left in the cache) */
 } MorphScratch;
 
 /* The welded vertices (body or helpers) a binding reads, each once, in
@@ -1829,6 +1901,329 @@ static void clavicle_morph(KlyCharBaker *bk, MorphScratch *ms, uint32_t c) {
     kly_free(moved);
 }
 
+/* A tube corrective's shape at its sample: the arc's tangent at most td
+ * radii either side of the joint, the inside of the bend held at crease
+ * of the arc's radius from it, the push at gain of its full size, flesh
+ * pressed flat widened at most spread times (tube_spread). */
+typedef struct {
+    float td, crease, gain, spread;
+} TubeShape;
+
+/* A tube corrective's joint at rest and its skin (bend_v from i0, n). */
+typedef struct {
+    CharBend bd;
+    uint32_t i0, n;
+    KlyVec3 pj, pe, pa, h, dl;
+    float R;
+    bool arc;
+    int8_t other;
+} Tube;
+
+static void tube_init(const KlyCharBaker *bk, uint32_t c, Tube *t) {
+    char_bend(c, &t->bd);
+    const CharBend *bd = &t->bd;
+    t->i0 = bk->bend_start[c], t->n = bk->bend_start[c + 1] - t->i0;
+    t->pj = bk->jw[bd->j], t->pe = bk->jw[bd->e];
+    t->pa = bd->a >= 0 ? bk->jw[bd->a] : bd->torso ? kly_v3_add(t->pj, kly_v3(0, kly_v3_dist(t->pj, t->pe), 0)) : t->pj;
+    t->h = char_bend_hinge(bd, t->pj, t->pe), t->dl = kly_v3_norm(kly_v3_sub(t->pe, t->pj));
+    t->R = bd->radius * bk->scale;
+    t->arc = bd->a >= 0 || bd->torso;
+    /* the hip: the other leg is not this joint's */
+    t->other = bd->torso ? (t->pj.x >= 0 ? -1 : 1) : 0;
+}
+
+/* The tube corrective bent to th in shape ts: each skin vertex's move
+ * (bind pose; zero where it has none) into d[0 .. t->n). */
+static void tube_push(const KlyCharBaker *bk, const Tube *t, float th, const TubeShape *ts, KlyVec3 *d) {
+    const CharBend *bd = &t->bd;
+    const KlyVec3 pj = t->pj, pa = t->pa, h = t->h, dl = t->dl;
+    const float R = t->R;
+    KlyQuat qb = cm_quat_axis_angle(h, th);
+    KlyVec3 pe1 = kly_v3_add(pj, kly_quat_rotate(qb, kly_v3_sub(t->pe, pj)));
+    /* the bent limb's axis: the bone above, an arc of radius rho round
+     * the joint (a smoothly bent tube keeps its sections), the bent bone */
+    KlyVec3 u = kly_v3_norm(kly_v3_sub(pj, pa)), w = kly_v3_norm(kly_v3_sub(pe1, pj));
+    float rho = 1.15f * R, td = 0;
+    KlyVec3 t1 = pj, t2 = pj, cc = pj, pn = h;
+    if (t->arc) {
+        KlyVec3 x = kly_v3_cross(u, w);
+        td = rho * kly_v3_len(x) / (1.0f + kly_v3_dot(u, w)); /* rho tan(half the turn) */
+        td = fminf(td, 0.5f * fminf(kly_v3_dist(pa, pj), kly_v3_dist(pj, pe1)));
+        td = fminf(td, ts->td * R);
+        rho = td * (1.0f + kly_v3_dot(u, w)) / fmaxf(kly_v3_len(x), 1e-6f);
+        pn = kly_v3_norm(x);
+        t1 = kly_v3_sub(pj, kly_v3_scale(u, td)), t2 = kly_v3_add(pj, kly_v3_scale(w, td));
+        cc = kly_v3_add(t1, kly_v3_scale(kly_v3_norm(kly_v3_sub(w, kly_v3_scale(u, kly_v3_dot(u, w)))), rho));
+    }
+    /* a limb's joint: where the bent limb's two halves meet (the plane
+     * bisecting the bones, through the joint), neither crosses into the
+     * other (the forearm on the biceps, the calf on the thigh: the flesh
+     * stops at the contact instead of passing through) */
+    const bool contact = bd->a >= 0;
+    const KlyVec3 nm = kly_v3_norm(kly_v3_add(u, w));
+    const float ch = cm_cos(0.5f * th), sh = cm_sin(0.5f * th);
+    for (uint32_t k = 0; k < t->n; ++k) {
+        uint32_t i = t->i0 + k, v = bk->bend_v[i];
+        d[k] = kly_v3(0, 0, 0);
+        if (t->other && bk->leg_side[v] == t->other) continue;
+        KlyVec3 p = bk->pw[v];
+        float f = 1.0f - cm_smoothstep(1.0f * R, 2.2f * R, kly_v3_dist(p, pj));
+        /* the shoulder: the limb's side of the joint only */
+        float limb_side = cm_smoothstep(-0.6f * R, 0.0f, kly_v3_dot(kly_v3_sub(p, pj), dl));
+        if (bd->a < 0 && !bd->torso) f *= limb_side;
+        /* the shoulder: the torso round the joint keeps its own shape
+         * (pushed out from the arm's axis it would swell the armpit
+         * and the chest): the push takes the arm's share of the skin */
+        if (bd->keep_torso) f *= cm_smoothstep(0.15f, 0.75f, bk->bend_w[i]);
+        if (f <= 0) continue;
+        /* the blended turn of the bent skin about the hinge */
+        KlyQuat qv = bend_turn(h, bk->bend_w[i], ch, sh);
+        KlyVec3 pp = bend_place(bk, v, p, pj, qb, qv, bk->bend_w[i]);
+        /* rest distance from the limb's axis, the bent skin's from the bent axis */
+        float r0 = kly_v3_dist(p, seg_closest(p, pj, t->pe));
+        if (t->arc) r0 = fminf(r0, kly_v3_dist(p, seg_closest(p, pa, pj)));
+        /* the hip: the torso's side only near the joint's axis (the
+         * buttock, the groin, the flank over the joint) */
+        if (bd->torso) f *= cm_lerp(1.0f - cm_smoothstep(1.4f * R, 2.2f * R, r0), 1.0f, limb_side);
+        if (f <= 0) continue;
+        KlyVec3 cp = seg_closest(pp, t->arc ? t2 : pj, pe1);
+        bool on_arc = false;
+        if (t->arc) {
+            KlyVec3 c1 = seg_closest(pp, pa, t1);
+            if (kly_v3_dist(pp, c1) < kly_v3_dist(pp, cp)) cp = c1;
+            KlyVec3 q = kly_v3_sub(pp, cc);
+            q = kly_v3_sub(q, kly_v3_scale(pn, kly_v3_dot(pn, q)));
+            float ql = kly_v3_len(q);
+            KlyVec3 e1 = kly_v3_sub(t1, cc), e2 = kly_v3_sub(t2, cc);
+            if (ql > 1e-6f * bk->scale && kly_v3_dot(kly_v3_cross(e1, q), pn) >= 0 && kly_v3_dot(kly_v3_cross(q, e2), pn) >= 0) {
+                KlyVec3 ca = kly_v3_add(cc, kly_v3_scale(q, rho / ql));
+                if (kly_v3_dist(pp, ca) <= kly_v3_dist(pp, cp)) cp = ca, on_arc = true;
+            }
+        }
+        float dist = kly_v3_dist(pp, cp);
+        if (dist < 1e-6f * bk->scale) continue;
+        /* inside the bend the skin stops short of the arc's centre (a crease) */
+        float rt = r0;
+        if (on_arc && kly_v3_dot(kly_v3_sub(pp, cp), kly_v3_sub(cc, cp)) > 0) rt = fminf(rt, ts->crease * rho);
+        KlyVec3 dpos = kly_v3_scale(kly_v3_sub(kly_v3_add(cp, kly_v3_scale(kly_v3_sub(pp, cp), rt / dist)), pp), f * ts->gain);
+        float dl2 = kly_v3_len(dpos);
+        if (dl2 > 0.7f * R) dpos = kly_v3_scale(dpos, 0.7f * R / dl2);
+        if (contact) {
+            float sd = kly_v3_dot(kly_v3_sub(kly_v3_add(pp, dpos), pj), nm);
+            if ((bk->bend_w[i] < 0.5f && sd > 0) || (bk->bend_w[i] >= 0.5f && sd < 0)) dpos = kly_v3_sub(dpos, kly_v3_scale(nm, sd));
+        }
+        d[k] = kly_quat_rotate(kly_quat_conj(qv), dpos);
+    }
+}
+
+/* A limb joint's sections as the bends are judged (across the bend: the
+ * plane bisecting the bones through the joint; either side: across each
+ * bone a fifth of its length from the joint), over the body's quads near
+ * the joint whose vertices lean most on the limb's bones (1: the bone
+ * above, 2: the bone below; their twist bones with them). */
+typedef struct {
+    uint32_t *tri, nt;
+    uint8_t *cls;
+    uint32_t *vl, nvl; /* the triangles' vertices */
+    int32_t *ri;       /* body vertex -> its index in the tube's skin (-1 none) */
+    KlyVec3 *pos;      /* posed body vertices (those of vl) */
+    float rest[3], reach, lu, lw;
+} TubeSec;
+
+static void tube_sec_init(const KlyCharBaker *bk, const Tube *t, TubeSec *sc) {
+    const CharBase *b = bk->b;
+    memset(sc, 0, sizeof *sc);
+    sc->reach = 2.7f * t->R;
+    sc->lu = kly_v3_dist(t->pa, t->pj), sc->lw = kly_v3_dist(t->pj, t->pe);
+    float near = sc->reach + 0.2f * fmaxf(sc->lu, sc->lw) + 0.5f * t->R;
+    sc->ri = kly_alloc(sizeof(int32_t) * b->nv);
+    memset(sc->ri, 0xff, sizeof(int32_t) * b->nv);
+    for (uint32_t k = 0; k < t->n; ++k) sc->ri[bk->bend_v[t->i0 + k]] = (int32_t)k;
+    sc->pos = kly_alloc(sizeof(KlyVec3) * b->nv);
+    sc->tri = kly_alloc(sizeof(uint32_t) * 6 * (b->nf ? b->nf : 1));
+    sc->cls = kly_alloc(2 * (b->nf ? b->nf : 1));
+    sc->vl = kly_alloc(sizeof(uint32_t) * (b->nv ? b->nv : 1));
+    uint8_t *seen = kly_calloc(b->nv ? b->nv : 1, 1);
+    for (uint32_t f = 0; f < b->nf; ++f) {
+        const uint32_t *q = &b->quads[4 * f];
+        bool skip = false, close = false;
+        uint8_t cl = 0;
+        for (int k = 0; k < 4; ++k) {
+            uint32_t v = q[k];
+            if (b->vfixed[v]) skip = true;
+            if (kly_v3_dist(bk->pw[v], t->pj) < near) close = true;
+            int best = 0;
+            for (int m = 1; m < 4; ++m)
+                if (b->sw[v][m] > b->sw[v][best]) best = m;
+            int32_t j = b->sj[v][best];
+            if (j >= 0 && J_IS_TWIST(j)) j = char_joint_parent[j];
+            if (j == t->bd.a) cl |= 1;
+            if (j == t->bd.j) cl |= 2;
+        }
+        if (skip || !close || !cl) continue;
+        for (int s = 0; s < 2; ++s) {
+            uint32_t *o = &sc->tri[3 * sc->nt];
+            o[0] = q[0], o[1] = q[1 + s], o[2] = q[2 + s];
+            sc->cls[sc->nt++] = cl;
+        }
+        for (int k = 0; k < 4; ++k)
+            if (!seen[q[k]]) seen[q[k]] = 1, sc->vl[sc->nvl++] = q[k];
+    }
+    kly_free(seen);
+}
+
+static void tube_sec_free(TubeSec *sc) {
+    kly_free(sc->tri);
+    kly_free(sc->cls);
+    kly_free(sc->vl);
+    kly_free(sc->ri);
+    kly_free(sc->pos);
+}
+
+/* The section by the plane through c across a (unit), of the triangles of
+ * class mask, within reach of c. */
+static float tube_area(const TubeSec *sc, KlyVec3 c, KlyVec3 a, uint8_t mask) {
+    double area = 0;
+    for (uint32_t t = 0; t < sc->nt; ++t) {
+        if (!(sc->cls[t] & mask)) continue;
+        KlyVec3 p[3], x[2];
+        float d[3];
+        for (int k = 0; k < 3; ++k) p[k] = sc->pos[sc->tri[3 * t + k]], d[k] = kly_v3_dot(kly_v3_sub(p[k], c), a);
+        int n = 0;
+        for (int k = 0; k < 3 && n < 2; ++k) {
+            float d0 = d[k], d1 = d[(k + 1) % 3];
+            if ((d0 < 0) == (d1 < 0)) continue;
+            x[n++] = kly_v3_lerp(p[k], p[(k + 1) % 3], d0 / (d0 - d1));
+        }
+        if (n < 2 || kly_v3_dist(x[0], c) > sc->reach || kly_v3_dist(x[1], c) > sc->reach) continue;
+        KlyVec3 nf = kly_v3_cross(kly_v3_sub(p[1], p[0]), kly_v3_sub(p[2], p[0])), seg = kly_v3_sub(x[1], x[0]);
+        if (kly_v3_dot(seg, kly_v3_cross(a, nf)) < 0) seg = kly_v3_neg(seg), x[0] = x[1];
+        area += 0.5 * (double)kly_v3_dot(a, kly_v3_cross(kly_v3_sub(x[0], c), seg));
+    }
+    return (float)fabs(area);
+}
+
+/* The sections across ax (unit) at s = step * b from c (b < nb), of the
+ * triangles of class mask, within reach of each one's centre: one pass,
+ * each triangle at the planes between its vertices. */
+static void tube_area_bins(const TubeSec *sc, KlyVec3 c, KlyVec3 ax, uint8_t mask, float step, int nb, float *out) {
+    double area[32] = { 0 };
+    for (uint32_t t = 0; t < sc->nt; ++t) {
+        if (!(sc->cls[t] & mask)) continue;
+        KlyVec3 p[3];
+        float e[3], lo = 1e30f, hi = -1e30f;
+        for (int k = 0; k < 3; ++k) {
+            p[k] = sc->pos[sc->tri[3 * t + k]], e[k] = kly_v3_dot(kly_v3_sub(p[k], c), ax);
+            lo = fminf(lo, e[k]), hi = fmaxf(hi, e[k]);
+        }
+        int b0 = (int)ceilf(lo / step), b1 = (int)floorf(hi / step);
+        if (b0 < 0) b0 = 0;
+        if (b1 > nb - 1) b1 = nb - 1;
+        KlyVec3 nf = kly_v3_cross(kly_v3_sub(p[1], p[0]), kly_v3_sub(p[2], p[0]));
+        for (int b = b0; b <= b1; ++b) {
+            float sb = step * (float)b, d[3] = { e[0] - sb, e[1] - sb, e[2] - sb };
+            KlyVec3 cb = kly_v3_add(c, kly_v3_scale(ax, sb)), x[2];
+            int n = 0;
+            for (int k = 0; k < 3 && n < 2; ++k) {
+                float d0 = d[k], d1 = d[(k + 1) % 3];
+                if ((d0 < 0) == (d1 < 0)) continue;
+                x[n++] = kly_v3_lerp(p[k], p[(k + 1) % 3], d0 / (d0 - d1));
+            }
+            if (n < 2 || kly_v3_dist(x[0], cb) > sc->reach || kly_v3_dist(x[1], cb) > sc->reach) continue;
+            KlyVec3 seg = kly_v3_sub(x[1], x[0]);
+            if (kly_v3_dot(seg, kly_v3_cross(ax, nf)) < 0) seg = kly_v3_neg(seg), x[0] = x[1];
+            area[b] += 0.5 * (double)kly_v3_dot(ax, kly_v3_cross(kly_v3_sub(x[0], cb), seg));
+        }
+    }
+    for (int b = 0; b < nb; ++b) out[b] = (float)fabs(area[b]);
+}
+
+/* The sections bent to th with the correctives d1 and d2 (bind moves of
+ * the tube's skin, NULL none) at weights w1 and w2, of their rest's (the
+ * worst of the three's change returned). */
+static float tube_sections(const KlyCharBaker *bk, const Tube *t, TubeSec *sc, float th, const KlyVec3 *d1, float w1,
+                           const KlyVec3 *d2, float w2, float q[3]) {
+    const KlyVec3 pj = t->pj, h = t->h;
+    KlyQuat qb = cm_quat_axis_angle(h, th);
+    const float ch = cm_cos(0.5f * th), sh = cm_sin(0.5f * th);
+    for (uint32_t k = 0; k < sc->nvl; ++k) {
+        uint32_t v = sc->vl[k];
+        int32_t r = sc->ri[v];
+        if (r < 0) {
+            sc->pos[v] = bk->pw[v];
+            continue;
+        }
+        float W = bk->bend_w[t->i0 + (uint32_t)r];
+        KlyQuat qv = bend_turn(h, W, ch, sh);
+        KlyVec3 dd = kly_v3(0, 0, 0);
+        if (d1) dd = kly_v3_add(dd, kly_v3_scale(d1[r], w1));
+        if (d2) dd = kly_v3_add(dd, kly_v3_scale(d2[r], w2));
+        sc->pos[v] = kly_v3_add(bend_place(bk, v, bk->pw[v], pj, qb, qv, W), kly_quat_rotate(qv, dd));
+    }
+    KlyVec3 pe1 = kly_v3_add(pj, kly_quat_rotate(qb, kly_v3_sub(t->pe, pj)));
+    KlyVec3 u = kly_v3_norm(kly_v3_sub(pj, t->pa)), w = kly_v3_norm(kly_v3_sub(pe1, pj));
+    float a[3] = { tube_area(sc, pj, kly_v3_norm(kly_v3_add(u, w)), 3),
+                   tube_area(sc, kly_v3_sub(pj, kly_v3_scale(u, 0.2f * sc->lu)), u, 1),
+                   tube_area(sc, kly_v3_add(pj, kly_v3_scale(w, 0.2f * sc->lw)), w, 2) };
+    float worst = 0;
+    for (int k = 0; k < 3; ++k) {
+        q[k] = sc->rest[k] > 0 ? a[k] / sc->rest[k] : a[k];
+        worst = fmaxf(worst, fabsf(q[k] - 1.0f));
+    }
+    return worst;
+}
+
+/* Flesh pressed flat where the limb's halves meet spreads sideways: along
+ * each half (every quarter radius out to three from the joint) the bent
+ * section's area short of its rest's is made up by widening the flesh
+ * along the hinge (parallel to where they meet, so it stays apart), never
+ * narrowing it. d (the corrective's bind moves) gets the widening. */
+#define SPREAD_BINS 13
+static void tube_spread(const KlyCharBaker *bk, const Tube *t, TubeSec *sc, float th, float most, KlyVec3 *d,
+                        const float rest_bins[2][SPREAD_BINS]) {
+    if (most <= 1.0f) return;
+    float q[3];
+    tube_sections(bk, t, sc, th, d, 1.0f, NULL, 0, q); /* posed: sc->pos */
+    const KlyVec3 pj = t->pj, h = t->h;
+    KlyQuat qb = cm_quat_axis_angle(h, th);
+    KlyVec3 pe1 = kly_v3_add(pj, kly_quat_rotate(qb, kly_v3_sub(t->pe, pj)));
+    KlyVec3 ax[2] = { kly_v3_norm(kly_v3_sub(t->pa, pj)), kly_v3_norm(kly_v3_sub(pe1, pj)) };
+    float k[2][SPREAD_BINS], a[SPREAD_BINS];
+    for (int half = 0; half < 2; ++half) {
+        tube_area_bins(sc, pj, ax[half], (uint8_t)(1 << half), 0.25f * t->R, SPREAD_BINS, a);
+        for (int b = 0; b < SPREAD_BINS; ++b) {
+            float r = a[b] > 0 ? rest_bins[half][b] / a[b] : 1.0f;
+            /* fading out towards the last */
+            k[half][b] = 1.0f + (fminf(fmaxf(r, 1.0f), most) - 1.0f) * (1.0f - cm_smoothstep(0.6f, 1.0f, (float)b / (float)(SPREAD_BINS - 1)));
+        }
+    }
+    const float ch = cm_cos(0.5f * th), sh = cm_sin(0.5f * th);
+    for (uint32_t i = 0; i < t->n; ++i) {
+        uint32_t v = bk->bend_v[t->i0 + i];
+        float W = bk->bend_w[t->i0 + i];
+        if (sc->ri[v] < 0) continue;
+        KlyQuat qv = bend_turn(h, W, ch, sh);
+        KlyVec3 p = kly_v3_add(bend_place(bk, v, bk->pw[v], pj, qb, qv, W), kly_quat_rotate(qv, d[i]));
+        int half = W < 0.5f ? 0 : 1;
+        float sb = kly_v3_dot(kly_v3_sub(p, pj), ax[half]) / (0.25f * t->R);
+        if (sb >= (float)(SPREAD_BINS - 1)) continue;
+        float f = sb <= 0 ? k[half][0] : cm_lerp(k[half][(int)sb], k[half][(int)sb + 1], sb - (float)(int)sb);
+        if (f <= 1.0f) continue;
+        KlyVec3 dpos = kly_v3_scale(h, kly_v3_dot(kly_v3_sub(p, pj), h) * (f - 1.0f));
+        d[i] = kly_v3_add(d[i], kly_quat_rotate(kly_quat_conj(qv), dpos));
+    }
+}
+
+/* The rest's areas for tube_spread. */
+static void tube_spread_rest(const KlyCharBaker *bk, const Tube *t, TubeSec *sc, float rest_bins[2][SPREAD_BINS]) {
+    float q[3];
+    float keep[3] = { sc->rest[0], sc->rest[1], sc->rest[2] };
+    tube_sections(bk, t, sc, 0.0f, NULL, 0, NULL, 0, q);
+    KlyVec3 ax[2] = { kly_v3_norm(kly_v3_sub(t->pa, t->pj)), t->dl };
+    for (int half = 0; half < 2; ++half) tube_area_bins(sc, t->pj, ax[half], (uint8_t)(1 << half), 0.25f * t->R, SPREAD_BINS, rest_bins[half]);
+    memcpy(sc->rest, keep, sizeof keep);
+}
+
 /* Pose correctives of the joints' bends (kly_char_joint_bend_name: the
  * elbow, knee, shoulder and hip of each side, each direction sampled at a
  * few bends; the secondary motion weights each by where the pose's bend
@@ -1837,111 +2232,100 @@ static void clavicle_morph(KlyCharBaker *bk, MorphScratch *ms, uint32_t c) {
  * everything under it) is turned about the joint's hinge, and the skin
  * skinned as the GPU does (centre-of-rotation skinning, bend_place: a
  * vertex with share W of the turning bones turns by the angle their blend
- * gives, about its centre). The bent skin is then moved back to the distance from the
- * limb's axis it had at rest (the bent axis: the bones joined by an arc
- * round the joint, as a smoothly bent tube; inside the bend the skin
- * stops short of the arc's centre, a crease; the outside stays round),
- * within the corrective's region around the joint, and that move, turned
- * back into the bind pose, is the morph: so bends keep the limb's volume.
- * The hip's axis continues up from the joint (the torso's side bends as
- * the tube's other half: the groin's crease, the buttock round), the
- * torso far from it left alone, the other leg too. Bound parts (garments)
- * follow their skin. Deterministic: fixed order, the module's own
- * trigonometry. */
+ * gives, about its centre). The bent skin is then moved back to the
+ * distance from the limb's axis it had at rest (the bent axis: the bones
+ * joined by an arc round the joint, as a smoothly bent tube; inside the
+ * bend the skin stops short of the arc's centre, a crease; the outside
+ * stays round), within the corrective's region around the joint, and that
+ * move, turned back into the bind pose, is the morph: so bends keep the
+ * limb's volume. The elbow's and the knee's correctives are each fitted
+ * to their sample on this body (tube_fit: the arc's length, the crease's
+ * depth and the push's strength chosen among a few for the sections at
+ * the sample, and halfway from the sample before, blended with its
+ * corrective as the drivers blend them), and their limb's halves stop
+ * where they meet. The hip's axis continues up from the joint (the
+ * torso's side bends as the tube's other half: the groin's crease, the
+ * buttock round), the torso far from it left alone, the other leg too.
+ * Bound parts (garments) follow their skin. Deterministic: fixed order,
+ * the module's own trigonometry. */
 static void joint_bend_morphs(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *part_first) {
     float S = bk->scale;
+    /* the limb's last sample's corrective (the one before in its direction) */
+    KlyVec3 *prev = NULL;
+    int32_t prev_c = -1;
     for (uint32_t c = 0; c < CHAR_BEND_COUNT; ++c) {
-        CharBend bd;
-        char_bend(c, &bd);
-        if (bd.kind != CB_TUBE) {
-            kly_vec_clear(&ms->sup);
-            if (bd.kind == CB_AXILLA) axilla_morph(bk, ms, c);
+        Tube t;
+        tube_init(bk, c, &t);
+        kly_vec_clear(&ms->sup);
+        if (t.bd.kind != CB_TUBE) {
+            if (t.bd.kind == CB_AXILLA) axilla_morph(bk, ms, c);
             else clavicle_morph(bk, ms, c);
             bend_emit(bk, ms, part_first, c);
             continue;
         }
-        KlyVec3 pj = bk->jw[bd.j], pe = bk->jw[bd.e];
-        KlyVec3 pa = bd.a >= 0 ? bk->jw[bd.a] : bd.torso ? kly_v3_add(pj, kly_v3(0, kly_v3_dist(pj, pe), 0)) : pj;
-        KlyVec3 h = char_bend_hinge(&bd, pj, pe), dl = kly_v3_norm(kly_v3_sub(pe, pj));
-        float R = bd.radius * S, th = bd.angle;
-        KlyQuat qb = cm_quat_axis_angle(h, th);
-        KlyVec3 pe1 = kly_v3_add(pj, kly_quat_rotate(qb, kly_v3_sub(pe, pj)));
-        /* the bent limb's axis: the bone above, an arc of radius rho round
-         * the joint (a smoothly bent tube keeps its sections), the bent bone */
-        KlyVec3 u = kly_v3_norm(kly_v3_sub(pj, pa)), w = kly_v3_norm(kly_v3_sub(pe1, pj));
-        float rho = 1.15f * R, td = 0;
-        KlyVec3 t1 = pj, t2 = pj, cc = pj, pn = h;
-        bool arc = bd.a >= 0 || bd.torso;
-        if (arc) {
-            KlyVec3 x = kly_v3_cross(u, w);
-            td = rho * kly_v3_len(x) / (1.0f + kly_v3_dot(u, w)); /* rho tan(half the turn) */
-            td = fminf(td, 0.5f * fminf(kly_v3_dist(pa, pj), kly_v3_dist(pj, pe1)));
-            /* a limb's joint (the elbow, the knee): the arc no longer than
-             * 1.2 radii either side, so a deep bend creases at the joint
-             * instead of rounding the limb off a fifth of the way along
-             * its bones (the MakeHuman arms' and legs' skin weights reach
-             * that far) */
-            if (bd.a >= 0) td = fminf(td, 1.2f * R);
-            rho = td * (1.0f + kly_v3_dot(u, w)) / fmaxf(kly_v3_len(x), 1e-6f);
-            pn = kly_v3_norm(x);
-            t1 = kly_v3_sub(pj, kly_v3_scale(u, td)), t2 = kly_v3_add(pj, kly_v3_scale(w, td));
-            cc = kly_v3_add(t1, kly_v3_scale(kly_v3_norm(kly_v3_sub(w, kly_v3_scale(u, kly_v3_dot(u, w)))), rho));
-        }
-        /* the hip: the other leg is not this joint's */
-        int8_t other = bd.torso ? (pj.x >= 0 ? -1 : 1) : 0;
-        kly_vec_clear(&ms->sup);
-        const float ch = cm_cos(0.5f * th), sh = cm_sin(0.5f * th);
-        for (uint32_t i = bk->bend_start[c]; i < bk->bend_start[c + 1]; ++i) {
-            uint32_t v = bk->bend_v[i];
-            if (other && bk->leg_side[v] == other) continue;
-            KlyVec3 p = bk->pw[v];
-            float f = 1.0f - cm_smoothstep(1.0f * R, 2.2f * R, kly_v3_dist(p, pj));
-            /* the shoulder: the limb's side of the joint only */
-            float limb_side = cm_smoothstep(-0.6f * R, 0.0f, kly_v3_dot(kly_v3_sub(p, pj), dl));
-            if (bd.a < 0 && !bd.torso) f *= limb_side;
-            /* the shoulder: the torso round the joint keeps its own shape
-             * (pushed out from the arm's axis it would swell the armpit
-             * and the chest): the push takes the arm's share of the skin */
-            if (bd.keep_torso) f *= cm_smoothstep(0.15f, 0.75f, bk->bend_w[i]);
-            if (f <= 0) continue;
-            /* the blended turn of the bent skin about the hinge */
-            KlyQuat qv = bend_turn(h, bk->bend_w[i], ch, sh);
-            KlyVec3 pp = bend_place(bk, v, p, pj, qb, qv, bk->bend_w[i]);
-            /* rest distance from the limb's axis, the bent skin's from the bent axis */
-            float r0 = kly_v3_dist(p, seg_closest(p, pj, pe));
-            if (arc) r0 = fminf(r0, kly_v3_dist(p, seg_closest(p, pa, pj)));
-            /* the hip: the torso's side only near the joint's axis (the
-             * buttock, the groin, the flank over the joint) */
-            if (bd.torso) f *= cm_lerp(1.0f - cm_smoothstep(1.4f * R, 2.2f * R, r0), 1.0f, limb_side);
-            if (f <= 0) continue;
-            KlyVec3 cp = seg_closest(pp, arc ? t2 : pj, pe1);
-            bool on_arc = false;
-            if (arc) {
-                KlyVec3 c1 = seg_closest(pp, pa, t1);
-                if (kly_v3_dist(pp, c1) < kly_v3_dist(pp, cp)) cp = c1;
-                KlyVec3 q = kly_v3_sub(pp, cc);
-                q = kly_v3_sub(q, kly_v3_scale(pn, kly_v3_dot(pn, q)));
-                float ql = kly_v3_len(q);
-                KlyVec3 e1 = kly_v3_sub(t1, cc), e2 = kly_v3_sub(t2, cc);
-                if (ql > 1e-6f * bk->scale && kly_v3_dot(kly_v3_cross(e1, q), pn) >= 0 && kly_v3_dot(kly_v3_cross(q, e2), pn) >= 0) {
-                    KlyVec3 ca = kly_v3_add(cc, kly_v3_scale(q, rho / ql));
-                    if (kly_v3_dist(pp, ca) <= kly_v3_dist(pp, cp)) cp = ca, on_arc = true;
-                }
+        KlyVec3 *d = kly_alloc(sizeof(KlyVec3) * (t.n ? t.n : 1));
+        TubeShape best = { t.bd.a >= 0 ? 1.2f : 1e6f, 0.9f, 1.0f, t.bd.a >= 0 ? 1.6f : 1.0f };
+        if (t.bd.a >= 0) {
+            /* the sample before in the same direction (its skin the same) */
+            CharBend pb;
+            bool chained = false;
+            if (prev_c >= 0) {
+                char_bend((uint32_t)prev_c, &pb);
+                chained = pb.kind == CB_TUBE && pb.j == t.bd.j && pb.e == t.bd.e && pb.toward.x == t.bd.toward.x &&
+                          pb.toward.y == t.bd.toward.y && pb.toward.z == t.bd.toward.z && pb.angle < t.bd.angle &&
+                          bk->bend_start[prev_c + 1] - bk->bend_start[prev_c] == t.n;
             }
-            float dist = kly_v3_dist(pp, cp);
-            if (dist < 1e-6f * bk->scale) continue;
-            /* inside the bend the skin stops short of the arc's centre (a crease) */
-            float rt = r0;
-            if (on_arc && kly_v3_dot(kly_v3_sub(pp, cp), kly_v3_sub(cc, cp)) > 0) rt = fminf(rt, 0.9f * rho);
-            KlyVec3 dpos = kly_v3_scale(kly_v3_sub(kly_v3_add(cp, kly_v3_scale(kly_v3_sub(pp, cp), rt / dist)), pp), f);
-            float dl2 = kly_v3_len(dpos);
-            if (dl2 > 0.7f * R) dpos = kly_v3_scale(dpos, 0.7f * R / dl2);
-            KlyVec3 d = kly_quat_rotate(kly_quat_conj(qv), dpos);
-            if (kly_v3_len2(d) < 1e-12f * S * S) continue;
-            bend_record(bk, ms, v, d);
-        }
+            float th0 = chained ? pb.angle : t.bd.lo, mid = 0.5f * (th0 + t.bd.angle);
+            float wp = chained ? char_bend_weight(&pb, mid) : 0.0f, wc = char_bend_weight(&t.bd, mid);
+            TubeSec sc;
+            tube_sec_init(bk, &t, &sc);
+            float q[3];
+            /* the rest's areas (q: the areas themselves while rest is 0) */
+            tube_sections(bk, &t, &sc, 0.0f, NULL, 0, NULL, 0, q);
+            sc.rest[0] = q[0], sc.rest[1] = q[1], sc.rest[2] = q[2];
+            float rest_bins[2][SPREAD_BINS];
+            tube_spread_rest(bk, &t, &sc, rest_bins);
+            /* each of the shape's choices in turn (the others as chosen so
+             * far), twice over: the sections at the sample, and halfway
+             * from the sample before with its corrective, as close to
+             * their rest's as they get (the section across the bend, the
+             * plane where the halves meet, may grow a quarter for the
+             * sides' tenth: the halves pressed together) */
+            static const float choice[4][5] = { { 1.0f, 1.3f, 1.6f, 2.0f, 2.5f }, { 0.8f, 1.2f, 1.6f, 2.4f, 1e6f },
+                                                { 0.9f, 0.6f, 0.3f, 0.3f, 0.3f }, { 1.0f, 0.7f, 0.4f, 0.4f, 0.4f } };
+            static const int nchoice[4] = { 5, 5, 3, 3 };
+            float best_e = 1e30f;
+            for (int pass = 0; pass < 2; ++pass)
+                for (int pr = 0; pr < 4; ++pr)
+                    for (int ci = 0; ci < nchoice[pr]; ++ci) {
+                        TubeShape ts = best;
+                        float *f = pr == 0 ? &ts.spread : pr == 1 ? &ts.td : pr == 2 ? &ts.crease : &ts.gain;
+                        *f = choice[pr][ci];
+                        tube_push(bk, &t, t.bd.angle, &ts, d);
+                        tube_spread(bk, &t, &sc, t.bd.angle, ts.spread, d, rest_bins);
+                        float q1[3], q2[3];
+                        tube_sections(bk, &t, &sc, t.bd.angle, d, 1.0f, NULL, 0, q1);
+                        tube_sections(bk, &t, &sc, mid, chained ? prev : NULL, wp, d, wc, q2);
+                        float e = 0;
+                        for (int k = 0; k < 2; ++k) {
+                            const float *qq = k ? q2 : q1;
+                            e = fmaxf(e, qq[0] > 1.0f ? 0.4f * (qq[0] - 1.0f) : 1.0f - qq[0]);
+                            e = fmaxf(e, fmaxf(fabsf(qq[1] - 1.0f), fabsf(qq[2] - 1.0f)));
+                        }
+                        if (e < best_e) best_e = e, best = ts;
+                    }
+            tube_push(bk, &t, t.bd.angle, &best, d);
+            tube_spread(bk, &t, &sc, t.bd.angle, best.spread, d, rest_bins);
+            tube_sec_free(&sc);
+        } else
+            tube_push(bk, &t, t.bd.angle, &best, d);
+        for (uint32_t k = 0; k < t.n; ++k)
+            if (kly_v3_len2(d[k]) >= 1e-12f * S * S) bend_record(bk, ms, bk->bend_v[t.i0 + k], d[k]);
+        kly_free(prev);
+        prev = d, prev_c = (int32_t)c;
         bend_emit(bk, ms, part_first, c);
     }
+    kly_free(prev);
 }
 
 /* A bend corrective's end: the bound parts on the skin it moved follow
@@ -3973,7 +4357,7 @@ static void part_joint_overrides(KlyCharBaker *bk) {
         const PartCache *e = &bk->pcache.data[bk->part_of[s]];
         int sides = part_mirrored(e) ? 2 : 1;
         for (int side = 0; side < sides; ++side)
-            for (uint32_t i = 0; i < e->f->njovr; ++i) {
+            for (uint32_t i = 0; !(bk->part_off[s] >> side & 1) && i < e->f->njovr; ++i) {
                 const CharPartJovr *o = &e->f->jovr[i];
                 int32_t j = part_side_joint(o->joint, side);
                 CharBind h = part_side_bind(bk->b, &o->head, side), t = part_side_bind(bk->b, &o->tail, side);
@@ -4001,6 +4385,26 @@ static void part_override_centers(KlyCharBaker *bk, KlyVec3 *cor) {
     }
 }
 
+/* The sides of the replace parts a limb difference reaches (face_removed
+ * holds the cuts' faces): one that cuts any of a ring's far faces, or the
+ * ring itself, keeps the limb as the description chose it. */
+static void part_sides_cut(KlyCharBaker *bk) {
+    const CharBase *b = bk->b;
+    for (uint32_t s = 0; s < bk->part_n; ++s) {
+        const PartCache *e = &bk->pcache.data[bk->part_of[s]];
+        bk->part_off[s] = 0;
+        if (e->f->desc.kind != KLY_CHAR_PART_REPLACE) continue;
+        int sides = part_mirrored(e) ? 2 : 1;
+        for (int side = 0; side < sides; ++side)
+            for (uint32_t r = 0; r < e->f->desc.ring_count; ++r) {
+                const CharRing *rg = &b->rings[side ? char_ring_mirror(e->ring[r]) : e->ring[r]];
+                bool cut = false;
+                for (uint32_t k = 0; k < rg->far.len && !cut; ++k) cut = bk->face_removed[rg->far.data[k]] != 0;
+                if (cut) bk->part_off[s] |= (uint8_t)(1u << side);
+            }
+    }
+}
+
 /* Replace parts remove their rings' far faces. */
 static void part_faces_removed(KlyCharBaker *bk) {
     const CharBase *b = bk->b;
@@ -4009,7 +4413,7 @@ static void part_faces_removed(KlyCharBaker *bk) {
         if (e->f->desc.kind != KLY_CHAR_PART_REPLACE) continue;
         int sides = part_mirrored(e) ? 2 : 1;
         for (int side = 0; side < sides; ++side)
-            for (uint32_t r = 0; r < e->f->desc.ring_count; ++r) {
+            for (uint32_t r = 0; !(bk->part_off[s] >> side & 1) && r < e->f->desc.ring_count; ++r) {
                 int g = side ? char_ring_mirror(e->ring[r]) : e->ring[r];
                 const CharRing *rg = &b->rings[g];
                 for (uint32_t k = 0; k < rg->far.len; ++k) bk->face_removed[rg->far.data[k]] = 1;
@@ -4058,6 +4462,7 @@ static void part_instances(KlyCharBaker *bk) {
         const CharPartFile *f = e->f;
         int sides = part_mirrored(e) ? 2 : 1;
         for (int side = 0; side < sides; ++side) {
+            if (bk->part_off[s] >> side & 1) continue;
             PartInst *pi = &bk->pinst[bk->pinst_n++];
             pi->slot = s, pi->side = (uint8_t)side, pi->part = -1;
             pi->joint0 = bk->joint_count;
@@ -4306,6 +4711,11 @@ static bool morph_cache_take(KlyCharBaker *bk, MorphScratch *ms, const CharTarge
     for (uint32_t i = 0; i < mc->c_reads.len; ++i)
         if (bk->mn_moved[mc->c_reads.data[i]]) return false;
     uint32_t first = ms->oidx->len, n = mc->c_idx.len;
+    if (ms->sink) {
+        /* copied once, straight into the bake's arrays (chunks_end) */
+        ms->sink->hit = mc;
+        n = 0;
+    }
     kly_vec_resize(ms->oidx, first + n);
     kly_vec_resize(ms->opos, first + n);
     kly_vec_resize(ms->onrm, first + n);
@@ -4319,7 +4729,7 @@ static bool morph_cache_take(KlyCharBaker *bk, MorphScratch *ms, const CharTarge
     m.kind = tk->kind;
     m.param = -1;
     m.weight = tk->weight;
-    m.count = n;
+    m.count = mc->c_idx.len;
     m.indices = (const uint32_t *)(uintptr_t)first; /* fixed up once the arrays stop growing */
     kly_vec_push(ms->om, m);
     return true;
@@ -4373,7 +4783,7 @@ static void morph_task_run(KlyCharBaker *bk, MorphScratch *ms, const MorphTask *
 
 typedef struct MorphJob {
     KlyCharBaker *bk;
-    MorphScratch *ms; /* per chunk */
+    MorphScratch *ms;       /* per chunk */
     const MorphTask *tasks;
     uint32_t ntasks, nchunks, out_nv;
     const uint32_t *part_first;
@@ -4396,33 +4806,27 @@ static void morph_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk)
         kly_vec_clear(&sk->idx);
         kly_vec_clear(&sk->pos);
         kly_vec_clear(&sk->nrm);
-        ms->om = &sk->m, ms->oidx = &sk->idx, ms->opos = &sk->pos, ms->onrm = &sk->nrm;
+        sk->hit = NULL;
+        ms->om = &sk->m, ms->oidx = &sk->idx, ms->opos = &sk->pos, ms->onrm = &sk->nrm, ms->sink = sk;
         morph_task_run(j->bk, ms, &j->tasks[i], j->part_first, j->out_nv);
     }
 }
 
-/* Builds the tasks' morphs into ms's arrays, in task order. With workers
- * the targets are built by chunks (each with its own scratch, every
- * target on its own: a target reads nothing another writes) into one sink
- * each, appended in order after: the same bytes as one after another. */
-static void build_morphs(KlyCharBaker *bk, MorphScratch *ms, const MorphTask *tasks, uint32_t n, const uint32_t *part_first,
-                         uint32_t out_nv) {
+/* The chunks' scratch for n tasks (the shared tables, read only, and each
+ * chunk's own arrays; the first chunk's are ms's) and n sinks; the chunk
+ * count. */
+static uint32_t chunks_begin(KlyCharBaker *bk, const MorphScratch *ms, MorphScratch *cms, uint32_t n, uint32_t out_nv) {
     uint32_t nchunks = bk->jobs ? kly_jobs_worker_count(bk->jobs) + 1 : 1;
     if (nchunks > MORPH_CHUNKS) nchunks = MORPH_CHUNKS;
     if (nchunks > n) nchunks = n;
-    if (nchunks <= 1) {
-        for (uint32_t i = 0; i < n; ++i) morph_task_run(bk, ms, &tasks[i], part_first, out_nv);
-        return;
-    }
+    if (!nchunks) nchunks = 1;
     const CharBase *b = bk->b;
     if (bk->msink_cap < n) {
         bk->msink = kly_realloc(bk->msink, sizeof(MorphSink) * n);
         memset(bk->msink + bk->msink_cap, 0, sizeof(MorphSink) * (n - bk->msink_cap));
         bk->msink_cap = n;
     }
-    MorphScratch cms[MORPH_CHUNKS];
     for (uint32_t c = 0; c < nchunks; ++c) {
-        /* the shared tables (read only) and this chunk's own scratch */
         MorphScratch *x = &cms[c];
         *x = *ms;
         memset(&x->sup, 0, sizeof x->sup);
@@ -4456,6 +4860,118 @@ static void build_morphs(KlyCharBaker *bk, MorphScratch *ms, const MorphTask *ta
         x->ro = mc->ro, x->rn = mc->rn, x->rm = mc->rm, x->bmark = mc->bmark;
         x->cd = chunk_cd(bk, c);
     }
+    return nchunks;
+}
+
+/* The sinks' entries copied to their places in the arrays (each to its
+ * own range); with `fresh_only`, only those of targets made this bake (a
+ * cache hit's are in place already). */
+typedef struct SinkCopy {
+    const MorphSink *sink;
+    MorphScratch *ms;
+    bool fresh_only;
+} SinkCopy;
+static void sink_copy(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    SinkCopy *c = ctx;
+    KLY_UNUSED(chunk);
+    for (uint32_t i = begin; i < end; ++i) {
+        const MorphSink *sk = &c->sink[i];
+        if (!sk->m.len || (c->fresh_only && sk->hit)) continue;
+        const uint32_t *idx = sk->hit ? sk->hit->c_idx.data : sk->idx.data;
+        const KlyVec3 *pos = sk->hit ? sk->hit->c_pos.data : sk->pos.data, *nrm = sk->hit ? sk->hit->c_nrm.data : sk->nrm.data;
+        uint32_t k = sk->hit ? sk->hit->c_idx.len : sk->idx.len;
+        if (!k) continue;
+        memcpy(c->ms->oidx->data + sk->base, idx, sizeof(uint32_t) * k);
+        memcpy(c->ms->opos->data + sk->base, pos, sizeof(KlyVec3) * k);
+        memcpy(c->ms->onrm->data + sk->base, nrm, sizeof(KlyVec3) * k);
+    }
+}
+
+/* A plain task's identity in the kept layout. */
+static uint64_t plain_key(const MorphTask *tk) {
+    return (uint64_t)tk->t | (uint64_t)(uint32_t)tk->kind << 32 | (uint64_t)(uint16_t)tk->expr << 40;
+}
+
+/* The chunks' scratch freed and the n sinks' morphs added to ms's arrays
+ * in task order. With `plain` (the bake's expressions and correctives,
+ * first in its arrays): when the last bake left the same targets there
+ * with the same entry counts, only the targets made again are written
+ * over their old places (a cache hit's entries are its last output, which
+ * is what that place holds: a target's cache changes only when the target
+ * is made, and then its place is written too); else every target's are
+ * copied, and the layout kept for the next bake. Either way the same
+ * bytes. */
+static void chunks_end(KlyCharBaker *bk, MorphScratch *ms, MorphScratch *cms, uint32_t nchunks, const MorphTask *tasks, uint32_t n,
+                       bool plain) {
+    for (uint32_t c = 0; c < nchunks; ++c) {
+        kly_vec_free(&cms[c].sup);
+        kly_vec_free(&cms[c].ring);
+        kly_vec_free(&cms[c].faces);
+        kly_vec_free(&cms[c].touched);
+        kly_vec_free(&cms[c].marked);
+        kly_vec_free(&cms[c].sort_tmp);
+    }
+    bool patch = plain && bk->pl_valid && ms->oidx->len == 0 && n == bk->pl_key.len && ms->oidx->cap >= bk->pl_end &&
+                 ms->opos->cap >= bk->pl_end && ms->onrm->cap >= bk->pl_end;
+    for (uint32_t i = 0; i < n && patch; ++i) {
+        const MorphSink *sk = &bk->msink[i];
+        patch = sk->m.len && bk->pl_key.data[i] == plain_key(&tasks[i]) &&
+                bk->pl_count.data[i] == (sk->hit ? sk->hit->c_idx.len : sk->idx.len);
+    }
+    uint32_t at = ms->oidx->len;
+    if (patch) {
+        for (uint32_t i = 0; i < n; ++i) bk->msink[i].base = bk->pl_base.data[i];
+        /* (the arrays' contents up to there are the last bake's: no clearing) */
+        ms->oidx->len = ms->opos->len = ms->onrm->len = bk->pl_end;
+    } else {
+        for (uint32_t i = 0; i < n; ++i) {
+            MorphSink *sk = &bk->msink[i];
+            sk->base = at;
+            if (sk->m.len) at += sk->hit ? sk->hit->c_idx.len : sk->idx.len;
+        }
+        kly_vec_resize(ms->oidx, at);
+        kly_vec_resize(ms->opos, at);
+        kly_vec_resize(ms->onrm, at);
+    }
+    SinkCopy sc = { bk->msink, ms, patch };
+    kly_job_parallel_for(bk->jobs, n, 16, sink_copy, &sc);
+    for (uint32_t i = 0; i < n; ++i) {
+        const MorphSink *sk = &bk->msink[i];
+        if (!sk->m.len) continue; /* a cancelled refinement's (dropped) */
+        KlyCharMorph m = sk->m.data[0];
+        m.indices = (const uint32_t *)(uintptr_t)sk->base;
+        kly_vec_push(ms->om, m);
+    }
+    if (plain && !patch) {
+        bk->pl_valid = bk->msink[0].base == 0;
+        kly_vec_resize(&bk->pl_key, n);
+        kly_vec_resize(&bk->pl_base, n);
+        kly_vec_resize(&bk->pl_count, n);
+        for (uint32_t i = 0; i < n; ++i) {
+            const MorphSink *sk = &bk->msink[i];
+            bk->pl_valid = bk->pl_valid && sk->m.len;
+            bk->pl_key.data[i] = plain_key(&tasks[i]);
+            bk->pl_base.data[i] = sk->base;
+            bk->pl_count.data[i] = sk->hit ? sk->hit->c_idx.len : sk->idx.len;
+        }
+        bk->pl_end = at;
+    }
+}
+
+/* Builds the tasks' morphs into ms's arrays, in task order (`plain`: see
+ * chunks_end). With workers the targets are built by chunks (each with
+ * its own scratch, every target on its own: a target reads nothing
+ * another writes) into one sink each, added in order after: the same
+ * bytes as one after another. */
+static void build_morphs(KlyCharBaker *bk, MorphScratch *ms, const MorphTask *tasks, uint32_t n, const uint32_t *part_first,
+                         uint32_t out_nv, bool plain) {
+    if (!n) {
+        if (plain) bk->pl_valid = false;
+        return;
+    }
+    MorphScratch cms[MORPH_CHUNKS];
+    uint32_t nchunks = chunks_begin(bk, ms, cms, n, out_nv);
+    const CharBase *b = bk->b;
     /* live shapes (pushes in creases), then the rest, larger supports first */
     kly_vec_resize(&bk->morder, n);
     for (uint32_t i = 0; i < n; ++i) {
@@ -4466,33 +4982,12 @@ static void build_morphs(KlyCharBaker *bk, MorphScratch *ms, const MorphTask *ta
     uint32_t *order = kly_alloc(sizeof(uint32_t) * n);
     for (uint32_t i = 0; i < n; ++i) order[i] = 0xfffffu - (uint32_t)(bk->morder.data[i] & 0xfffffu);
     MorphJob j = { bk, cms, tasks, n, nchunks, out_nv, part_first, order, 0 };
-    kly_job_parallel_for(bk->jobs, nchunks, 1, morph_chunk, &j);
+    if (nchunks > 1) kly_job_parallel_for(bk->jobs, nchunks, 1, morph_chunk, &j);
+    else morph_chunk(&j, 0, n, 0);
     kly_free(order);
-    for (uint32_t c = 0; c < nchunks; ++c) {
-        kly_vec_free(&cms[c].sup);
-        kly_vec_free(&cms[c].ring);
-        kly_vec_free(&cms[c].faces);
-        kly_vec_free(&cms[c].touched);
-        kly_vec_free(&cms[c].marked);
-        kly_vec_free(&cms[c].sort_tmp);
-    }
-    for (uint32_t i = 0; i < n; ++i) {
-        const MorphSink *sk = &bk->msink[i];
-        if (!sk->m.len) continue; /* a cancelled refinement's (dropped) */
-        uint32_t base = ms->oidx->len, k = sk->idx.len;
-        kly_vec_resize(ms->oidx, base + k);
-        kly_vec_resize(ms->opos, base + k);
-        kly_vec_resize(ms->onrm, base + k);
-        if (k) {
-            memcpy(ms->oidx->data + base, sk->idx.data, sizeof(uint32_t) * k);
-            memcpy(ms->opos->data + base, sk->pos.data, sizeof(KlyVec3) * k);
-            memcpy(ms->onrm->data + base, sk->nrm.data, sizeof(KlyVec3) * k);
-        }
-        KlyCharMorph m = sk->m.data[0];
-        m.indices = (const uint32_t *)(uintptr_t)((uint32_t)(uintptr_t)m.indices + base);
-        kly_vec_push(ms->om, m);
-    }
+    chunks_end(bk, ms, cms, nchunks, tasks, n, plain);
 }
+
 
 #define HASH_ARRAYS 11
 typedef struct HashJob {
@@ -4747,7 +5242,7 @@ static void refine_run(KlyCharBaker *bk) {
         kly_vec_push(&bk->r_target, bk->morph_target.data[i]);
     }
     for (uint32_t i = 0; i < tasks.len; ++i) kly_vec_push(&bk->r_target, tasks.data[i].t);
-    build_morphs(bk, &ms, tasks.data, tasks.len, part_first, out_nv);
+    build_morphs(bk, &ms, tasks.data, tasks.len, part_first, out_nv, false);
     kly_vec_free(&tasks);
     if (!atomic_load(&bk->r_cancel)) {
         if (!bk->lp_valid || bk->lp_w.len != bk->ntt || memcmp(bk->lp_w.data, bk->wl, sizeof(float) * bk->ntt) != 0) live_push_prepare(bk);
@@ -4812,6 +5307,7 @@ static void morph_tangents(KlyCharBaker *bk) {
 static uint32_t refine_land(KlyCharBaker *bk) {
     MorphVec m = bk->o_morph;
     bk->o_morph = bk->r_morph, bk->r_morph = m;
+    bk->pl_valid = false; /* (other arrays now) */
     U32Vec u = bk->o_midx;
     bk->o_midx = bk->r_midx, bk->r_midx = u;
     u = bk->morph_target, bk->morph_target = bk->r_target, bk->r_target = u;
@@ -4936,6 +5432,16 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     for (uint32_t v = 0; v < b->nv + b->nh; ++v) bk->pw[v] = scaled_rest(bk, v, bk->pu[v]);
     for (int j = 0; j < J_COUNT; ++j) bk->jw[j] = kly_v3_scale(bk->ju[j], S);
     for (int l = 0; l < L_COUNT; ++l) bk->lw[l] = kly_v3_scale(bk->lu[l], S);
+    memset(bk->face_removed, 0, b->nf);
+    for (int l = 0; l < KLY_CHAR_LIMB_COUNT; ++l) {
+        int cut = c.limbs[l].cut;
+        if (cut == KLY_CHAR_LIMB_FULL) continue;
+        CutLoop cl = cut_loop(l, cut);
+        if (!b->loops[cl].len) continue; /* a base without its limb rings */
+        for (uint32_t f = 0; f < b->nf; ++f)
+            if (limb_face(&b->ftag[f], l, b->cut_band[cl])) bk->face_removed[f] = 1;
+    }
+    part_sides_cut(bk);
     part_joint_overrides(bk);
     body_normals(bk);
     CharPose ps = { b, bk->pw, bk->nw, bk->jw, bk->lw, bk->eu * S, S };
@@ -4953,16 +5459,8 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     }
     memcpy(bk->pw_mn, bk->pw, sizeof(KlyVec3) * nvh);
 
-    /* 4. limb differences */
-    memset(bk->face_removed, 0, b->nf);
-    for (int l = 0; l < KLY_CHAR_LIMB_COUNT; ++l) {
-        int cut = c.limbs[l].cut;
-        if (cut == KLY_CHAR_LIMB_FULL) continue;
-        CutLoop cl = cut_loop(l, cut);
-        if (!b->loops[cl].len) continue; /* a base without its limb rings */
-        for (uint32_t f = 0; f < b->nf; ++f)
-            if (limb_face(&b->ftag[f], l, b->cut_band[cl])) bk->face_removed[f] = 1;
-    }
+    /* 4. limb differences (their faces, with the parts' sides they take
+     * away, are found before the joint overrides above) */
     part_faces_removed(bk);
     /* the body drawn: less the faces under the wear (each item's HIDE
      * faces; the bound parts are still kept out of them) */
@@ -5192,32 +5690,16 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     kly_vec_resize(&bk->o_vcol, out_nv);
     kly_vec_resize(&bk->o_dir, out_nv);
     kly_vec_resize(&bk->o_skin, out_nv);
-    for (uint32_t r = 0; r < b->nr; ++r) {
-        uint32_t v = b->r_geo[r];
-        CharSkinW *s = &bk->o_skin.data[r];
-        for (int k = 0; k < 4; ++k) s->j[k] = b->sj[v][k], s->w[k] = b->sw[v][k];
-        bk->o_pos.data[r] = bk->pw[v];
-        bk->o_nrm.data[r] = bk->nw[v];
-        bk->o_uv.data[r] = b->r_uv[r];
-        bk->o_vcol.data[r] = kly_v4(1, 1, 1, 1);
-        bk->o_dir.data[r] = kly_v3(0, 0, 0);
+    if (bk->o_jcap < out_nv) {
+        bk->o_jcap = out_nv + out_nv / 4;
+        bk->o_j = kly_realloc(bk->o_j, sizeof(*bk->o_j) * bk->o_jcap);
+        bk->o_w = kly_realloc(bk->o_w, sizeof(*bk->o_w) * bk->o_jcap);
     }
-    for (uint32_t i = 0; i < bk->parts.len; ++i) {
-        const CharPart *p = &bk->parts.data[i];
-        uint32_t o = part_first[i], n = p->p.len;
-        memcpy(&bk->o_pos.data[o], p->p.data, sizeof(KlyVec3) * n);
-        memcpy(&bk->o_nrm.data[o], p->n.data, sizeof(KlyVec3) * n);
-        memcpy(&bk->o_uv.data[o], p->uv.data, sizeof(KlyVec2) * n);
-        memcpy(&bk->o_skin.data[o], p->skin.data, sizeof(CharSkinW) * n);
-        /* hair without data of its own: open, neutral, covered */
-        bool hairm = p->material == MAT_HAIR || p->material == MAT_HAIR_CARDS || p->material == MAT_HAIR_LOCKS || p->material == MAT_HAIR_TIPS ||
-                     p->material == MAT_LASHES ||
-                     (p->material >= MAT_WEAR && p->material < MAT_PART && bk->wcache.data[bk->wear_of[p->material - MAT_WEAR]].w->desc.kind != KLY_CHAR_WEAR_CLOTHING);
-        KlyVec4 dc = hairm ? kly_v4(1, 0.5f, 0.5f, 1) : kly_v4(1, 1, 1, 1);
-        for (uint32_t k = 0; k < n; ++k) {
-            bk->o_vcol.data[o + k] = p->col.len == n ? p->col.data[k] : dc;
-            bk->o_dir.data[o + k] = p->dir.len == n ? p->dir.data[k] : kly_v3(0, 0, 0);
-        }
+    /* the body's render vertices in fixed blocks, then each part (on the
+     * workers: each item writes its own vertices only) */
+    {
+        GeoJob gj = { bk, part_first, (b->nr + GEO_BLOCK - 1) / GEO_BLOCK };
+        kly_job_parallel_for(bk->jobs, gj.blocks + bk->parts.len, 1, geo_chunk, &gj);
     }
     uint32_t total_idx = 0, slot_first[MAT_COUNT];
     for (int m = 0; m < MAT_COUNT; ++m) slot_first[m] = total_idx, total_idx += mat_n[m];
@@ -5282,16 +5764,6 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     KlyJobCounter tanc = { 0 };
     if (bk->jobs) kly_job_submit(bk->jobs, tangents_job, bk, KLY_JOB_HIGH, &tanc);
     else compute_tangents(bk);
-    if (bk->o_jcap < out_nv) {
-        bk->o_jcap = out_nv + out_nv / 4;
-        bk->o_j = kly_realloc(bk->o_j, sizeof(*bk->o_j) * bk->o_jcap);
-        bk->o_w = kly_realloc(bk->o_w, sizeof(*bk->o_w) * bk->o_jcap);
-    }
-    for (uint32_t v = 0; v < out_nv; ++v)
-        for (int k = 0; k < 4; ++k) {
-            bk->o_j[v][k] = bk->o_skin.data[v].j[k];
-            bk->o_w[v][k] = bk->o_skin.data[v].w[k];
-        }
 
     /* 7. skeleton: rest pose with identity orientations (the hair rig after
      * the standard joints) */
@@ -5412,10 +5884,10 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
      * it; the output is the same arrays as one stage over every task) */
     uint32_t n_plain = 0;
     while (n_plain < tasks.len && tasks.data[n_plain].kind != KLY_CHAR_MORPH_SHAPE) n_plain++;
-    build_morphs(bk, &ms, tasks.data, n_plain, part_first, out_nv);
+    build_morphs(bk, &ms, tasks.data, n_plain, part_first, out_nv, true);
     if (any_live && bk->jobs) kly_job_wait(bk->jobs, &lrc);
     else if (any_live) live_rigs(bk, bk->strand_vn);
-    build_morphs(bk, &ms, tasks.data + n_plain, tasks.len - n_plain, part_first, out_nv);
+    build_morphs(bk, &ms, tasks.data + n_plain, tasks.len - n_plain, part_first, out_nv, false);
     kly_vec_free(&tasks);
     if (any_live && bk->jobs) kly_job_wait(bk->jobs, &lpc);
     else if (any_live) live_push_prepare(bk);
