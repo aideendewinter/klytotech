@@ -35,6 +35,33 @@ void attach_free(CharAttach *a) {
     memset(a, 0, sizeof *a);
 }
 
+#define COPY_VEC(dst, src)                                                              \
+    do {                                                                                \
+        kly_vec_resize(&(dst), (src).len);                                              \
+        if ((src).len) memcpy((dst).data, (src).data, sizeof(*(src).data) * (src).len); \
+    } while (0)
+
+void attach_copy(const CharAttach *a, CharAttach *out) {
+    memset(out, 0, sizeof *out);
+    out->material = a->material, out->min_gap = a->min_gap;
+    COPY_VEC(out->p, a->p);
+    COPY_VEC(out->uv, a->uv);
+    COPY_VEC(out->tri, a->tri);
+    COPY_VEC(out->bind, a->bind);
+    COPY_VEC(out->weld, a->weld);
+    COPY_VEC(out->col, a->col);
+    COPY_VEC(out->dir, a->dir);
+    COPY_VEC(out->tri_lod[0], a->tri_lod[0]);
+    COPY_VEC(out->tri_lod[1], a->tri_lod[1]);
+    COPY_VEC(out->tri_face, a->tri_face);
+    for (int sd = 0; sd < 2; ++sd) {
+        COPY_VEC(out->shoe.skin[sd], a->shoe.skin[sd]);
+        COPY_VEC(out->shoe.hide[sd], a->shoe.hide[sd]);
+        out->shoe.len0[sd] = a->shoe.len0[sd];
+    }
+    out->shoe.off = a->shoe.off;
+}
+
 /* ---- triangle grid ---- */
 
 /* Dense uniform grid of the mesh's quads (each two triangles, 2q and
@@ -1763,9 +1790,10 @@ bool attach_garment(const CharBase *b, KlyCharGarmentKind kind, uint32_t rank, C
      * vertices (and so folds the leather) where the nearest skin is beside
      * a vertex rather than under it */
     if (kind == KLY_CHAR_GARMENT_SHOES) {
-        off = CHAR_SHOE_UPPER;
-        out->min_gap = off * 0.35f;
-        char_shoe_make(b, off, out);
+        /* (the same on every bake of a base: made once, kept with it) */
+        const CharAttach *t = char_shoe_template(b);
+        if (t) attach_copy(t, out);
+        else memset(out, 0, sizeof *out);
         return out->p.len > 0;
     }
     GarmentCtx ctx = { &b->rest0, kind, off };
