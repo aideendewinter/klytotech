@@ -1733,6 +1733,8 @@ static void shoe_fill(const CharBase *b, CharAttach *a) {
 
 bool attach_garment(const CharBase *b, KlyCharGarmentKind kind, uint32_t rank, CharAttach *out) {
     memset(out, 0, sizeof *out);
+    /* the shell reads the body's field (built when a base is loaded) */
+    if (!b->field0) return false;
     out->material = (uint8_t)(MAT_GARMENT + kind);
     float off = 0.0035f + 0.0035f * (float)rank + (kind == KLY_CHAR_GARMENT_COAT ? 0.008f : 0.0f) +
                 (kind == KLY_CHAR_GARMENT_SHOES ? 0.003f : 0.0f);
@@ -1745,7 +1747,7 @@ bool attach_garment(const CharBase *b, KlyCharGarmentKind kind, uint32_t rank, C
         flare(b->field0, out, 0, bd->joint[J_HIPS].y - 0.03f, bd->joint[J_LEG_L].y + 0.07f, off, 0.07f);
     if (kind == KLY_CHAR_GARMENT_COAT)
         flare(b->field0, out, 1, bd->joint[J_HIPS].y - 0.04f, bd->joint[J_UPLEG_L].y - 0.24f, off, 0.04f);
-    attach_bind(b, out, GB(G_NECK) | GB(G_TORSO) | GB(G_LEG_L) | GB(G_LEG_R) | GB(G_ARM_L) | GB(G_ARM_R) | GB(G_FOOT_L) | GB(G_FOOT_R));
+    attach_bind(b, out, CHAR_GARMENT_BIND_PARTS);
     return out->p.len > 0;
 }
 
@@ -2077,6 +2079,9 @@ bool attach_cut(const CharBase *b, const CharAttach *in, const CharHoles *holes,
     return true;
 }
 
+#define WEAR_HOLE_LIFT 0.003f
+#define WEAR_HOLE_LIFT_REACH 0.025f
+
 CharWear *char_wear_cut(const CharBase *b, const CharWear *in, const CharHoles *holes) {
     uint32_t nv = in->nv;
     float *val = kly_alloc(sizeof(float) * (nv ? nv : 1)), *far = kly_alloc(sizeof(float) * (nv ? nv : 1));
@@ -2111,23 +2116,45 @@ CharWear *char_wear_cut(const CharBase *b, const CharWear *in, const CharHoles *
     memcpy(w->uv, in->uv, sizeof(KlyVec2) * nv);
     for (uint32_t i = 0; i < nv; ++i) w->weld[i] = in->weld ? in->weld[i] : i;
     /* a vertex on the cut: bound as the nearer end of its edge is (its
-     * triangle and weights), the offset refitted to its place at rest */
+     * triangle and weights), refitted to its place at rest */
+    KlyVec3 *at = kly_alloc(sizeof(KlyVec3) * (w->nv ? w->nv : 1));
+    float *hv = kly_alloc(sizeof(float) * (w->nv ? w->nv : 1));
+    memcpy(at, pos, sizeof(KlyVec3) * nv);
+    memcpy(hv, val, sizeof(float) * nv);
     for (uint32_t i = 0; i < mc.in.len; ++i) {
         uint32_t a = mc.in.data[i], z = mc.out.data[i];
         float t = mc.t.data[i];
-        KlyVec3 want = kly_v3_lerp(pos[a], pos[z], t);
-        CharBind bd = in->bind[t < 0.5f ? a : z];
-        bd.off = kly_v3(0, 0, 0);
-        KlyVec3 base = attach_mhclo_eval(&bd, &in->scale, b->v0);
-        bd.off = kly_v3(1, 1, 1);
-        KlyVec3 s = kly_v3_sub(attach_mhclo_eval(&bd, &in->scale, b->v0), base);
-        bd.off = kly_v3(s.x > 1e-6f ? (want.x - base.x) / s.x : 0.0f, s.y > 1e-6f ? (want.y - base.y) / s.y : 0.0f,
-                        s.z > 1e-6f ? (want.z - base.z) / s.z : 0.0f);
-        w->bind[nv + i] = bd;
+        at[nv + i] = kly_v3_lerp(pos[a], pos[z], t), hv[nv + i] = 0;
+        w->bind[nv + i] = in->bind[t < 0.5f ? a : z];
         KlyVec2 ua = in->uv[a], uz = in->uv[z];
         w->uv[nv + i] = kly_v2(cm_lerp(ua.x, uz.x, t), cm_lerp(ua.y, uz.y, t));
         w->weld[nv + i] = nv + mc.first.data[i];
     }
+    /* near the hole, lifted off the skin (WEAR_HOLE_LIFT at the edge, none
+     * from WEAR_HOLE_LIFT_REACH in): the skin round the hole is drawn even
+     * where the item hides it (char_bake.c), and a tight item would sit
+     * in it there */
+    KlyVec3 *nn = kly_calloc(w->nv ? w->nv : 1, sizeof(KlyVec3));
+    for (uint32_t t = 0; t < 3 * w->ntri; t += 3) {
+        const uint32_t *q = &w->tri[t];
+        KlyVec3 n = kly_v3_cross(kly_v3_sub(at[q[1]], at[q[0]]), kly_v3_sub(at[q[2]], at[q[0]]));
+        for (int k = 0; k < 3; ++k) nn[w->weld[q[k]]] = kly_v3_add(nn[w->weld[q[k]]], n);
+    }
+    for (uint32_t i = 0; i < w->nv; ++i) {
+        float lift = WEAR_HOLE_LIFT * (1.0f - cm_smoothstep(0.2f * WEAR_HOLE_LIFT_REACH, WEAR_HOLE_LIFT_REACH, hv[i]));
+        if (i < nv && !(lift > 0)) continue;
+        KlyVec3 want = kly_v3_add(at[i], kly_v3_scale(kly_v3_norm(nn[w->weld[i]]), lift));
+        CharBind *bd = &w->bind[i];
+        bd->off = kly_v3(0, 0, 0);
+        KlyVec3 base = attach_mhclo_eval(bd, &in->scale, b->v0);
+        bd->off = kly_v3(1, 1, 1);
+        KlyVec3 sc = kly_v3_sub(attach_mhclo_eval(bd, &in->scale, b->v0), base);
+        bd->off = kly_v3(sc.x > 1e-6f ? (want.x - base.x) / sc.x : 0.0f, sc.y > 1e-6f ? (want.y - base.y) / sc.y : 0.0f,
+                         sc.z > 1e-6f ? (want.z - base.z) / sc.z : 0.0f);
+    }
+    kly_free(nn);
+    kly_free(hv);
+    kly_free(at);
     kly_vec_free(&tri);
     cut_free(&mc);
     kly_free(val);

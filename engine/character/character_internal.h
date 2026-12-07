@@ -749,6 +749,9 @@ void attach_bind(const CharBase *b, CharAttach *a, uint32_t part_mask);
 void attach_bind_near(const CharBase *b, CharAttach *a, uint32_t part_mask, float reach);
 bool attach_hair(const CharBase *b, const KlyCharHair *h, CharAttach *out);
 bool attach_facial_hair(const CharBase *b, int facial, CharAttach *out);
+/* The body parts garments bind to. */
+#define CHAR_GARMENT_BIND_PARTS                                                                                                      \
+    (GB(G_NECK) | GB(G_TORSO) | GB(G_LEG_L) | GB(G_LEG_R) | GB(G_ARM_L) | GB(G_ARM_R) | GB(G_FOOT_L) | GB(G_FOOT_R))
 bool attach_garment(const CharBase *b, KlyCharGarmentKind kind, uint32_t rank, CharAttach *out);
 /* Replace parts' holes in what covers the body: a value that is 0 on a
  * smooth line just outside each ring (its loop smoothed, every ring
@@ -771,10 +774,12 @@ float char_holes_at(const CharBase *b, const CharHoles *h, const CharBind *bd, K
  * part_mask), those beyond it gone; tri_face and tri_lod follow. False
  * (out empty) when nothing is cut. */
 bool attach_cut(const CharBase *b, const CharAttach *in, const CharHoles *holes, uint32_t part_mask, CharAttach *out);
-/* A worn item cut along the holes' zero line as attach_cut cuts
- * (a vertex on the cut bound as the nearer end of its edge, its offset
- * refitted to its place at rest); no HIDE list (the item's own still
- * applies). NULL when nothing is cut; char_wear_free frees it. */
+/* A worn item cut along the holes' zero line as attach_cut cuts (a
+ * vertex on the cut bound as the nearer end of its edge, its offset
+ * refitted to its place at rest), and lifted off the skin near the hole
+ * (3 mm at its edge, none from 2.5 cm in: the skin round the hole is
+ * drawn under it); no HIDE list (the item's own still applies). NULL when
+ * nothing is cut; char_wear_free frees it. */
 CharWear *char_wear_cut(const CharBase *b, const CharWear *in, const CharHoles *holes);
 /* Where a garment covers the template (> 0) at c on body part `part`
  * (G_*); about metres from its hem (along an arm: arm lengths). */
