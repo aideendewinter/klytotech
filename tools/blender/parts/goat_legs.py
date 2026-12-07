@@ -4,8 +4,9 @@ mirrors them to the right) with a digitigrade leg. The first rows past
 the seam are the body's own shin (its next edge loops, copied, which stay
 on the body: no step at the knee on any body); from there a full calf
 swells back, narrows to a defined hock, the cannon tapers down to the
-fetlock, and a short pastern stands on a broad cloven hoof with about a
-foot's ground area. The foot and toe joints move to the hock and the
+fetlock, and a short pastern stands on a tall cloven hoof: its wall
+slopes forward and rounds under at the sole, the toes parted at the
+front and the heels at the back. The foot and toe joints move to the hock and the
 fetlock (joint overrides: same names, so clips still play); the skin
 blends from the knee down the leg, foot and toe joints. Below the copied
 rows the leg follows the body's shin at first (its nearest faces) and
@@ -33,19 +34,24 @@ PROFILE = [
     (0.255, -0.030, 0.045, 0.036, 0.058),
     (0.215, -0.058, 0.036, 0.031, 0.042),
     (0.180, -0.072, 0.031, 0.030, 0.036),   # the hock
-    (0.150, -0.070, 0.025, 0.025, 0.026),
-    (0.115, -0.060, 0.020, 0.020, 0.019),   # the cannon
-    (0.088, -0.048, 0.026, 0.025, 0.030),   # the fetlock
-    (0.068, -0.030, 0.023, 0.023, 0.023),   # the pastern
+    (0.160, -0.070, 0.025, 0.025, 0.026),
+    (0.138, -0.062, 0.020, 0.020, 0.019),   # the cannon
+    (0.116, -0.050, 0.026, 0.025, 0.030),   # the fetlock
+    (0.097, -0.034, 0.022, 0.022, 0.022),   # the pastern
 ]
 # the hoof: horizontal rows down to the sole (height, forward shift, half
-# width, half depth front and back, the cleft's depth)
+# width, half depth front and back, the cleft's depth). A tall wall
+# sloping forward from the coronet, rounded all round, the two toes'
+# cleft opening at the front and the heels' at the back
 HOOF = [
-    (0.056, 0.006, 0.034, 0.036, 0.030, 0.10),   # the coronet
-    (0.042, 0.016, 0.041, 0.050, 0.034, 0.28),
-    (0.026, 0.026, 0.048, 0.064, 0.038, 0.42),
-    (0.010, 0.034, 0.053, 0.074, 0.041, 0.50),
-    (0.0012, 0.036, 0.054, 0.075, 0.041, 0.50),  # the sole: about a foot's ground area
+    (0.086, 0.003, 0.024, 0.024, 0.023, 0.00),   # the coronet
+    (0.074, 0.008, 0.028, 0.031, 0.026, 0.12),
+    (0.058, 0.015, 0.032, 0.040, 0.029, 0.26),
+    (0.041, 0.022, 0.035, 0.048, 0.031, 0.38),
+    (0.024, 0.028, 0.037, 0.054, 0.032, 0.46),
+    (0.010, 0.031, 0.038, 0.057, 0.033, 0.50),
+    (0.0025, 0.032, 0.037, 0.056, 0.032, 0.50),  # the wall's rounded lower edge
+    (0.0005, 0.032, 0.034, 0.052, 0.029, 0.50),  # the sole
 ]
 
 

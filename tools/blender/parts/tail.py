@@ -20,22 +20,22 @@ import partlib as P
 
 BONES = 8
 ROWS = 60
-LENGTH_PTS = [(0.0, 0.0), (-0.004, -0.03), (-0.03, -0.07), (-0.10, -0.16), (-0.24, -0.28), (-0.38, -0.43),
+LENGTH_PTS = [(0.0, 0.0), (-0.004, -0.03), (-0.012, -0.08), (-0.08, -0.17), (-0.24, -0.28), (-0.38, -0.43),
               (-0.46, -0.60), (-0.43, -0.76), (-0.33, -0.84)]   # (dy, dz) from the ring's centre
 # the section's half width and half height by distance along the tail (m),
-# from where the root has rounded out of the back: about 3.5 cm across,
+# from where the root has rounded out of the back: about 3.2 cm across,
 # tapering over the first quarter
-SECTION = [(0.035, 0.019, 0.018), (0.06, 0.017, 0.017), (0.10, 0.016, 0.016), (0.22, 0.012, 0.012), (1.0, 0.007, 0.007)]
+SECTION = [(0.035, 0.016, 0.016), (0.06, 0.015, 0.015), (0.10, 0.0145, 0.0145), (0.22, 0.011, 0.011), (1.0, 0.007, 0.007)]
 ROOT = 0.035   # the root's rounding from the seam into the tube reaches this far out
-LIFT = math.radians(5.0)   # the root's surface at the seam: this far off the body's
-REACH = 0.8   # how far the root's rounding runs in along the body before it rises (of its span)
-SHRINK = 1.0   # the root's section past its rounding: the loop's shape, this much smaller
+LIFT = math.radians(20.0)  # the root's surface at the footprint: this far off the body's
+REACH = 0.3  # how far the root's rounding runs in along the body before it rises (of its span)
+SHRINK = 0.7   # the root's section past its rounding: the loop's shape, this much smaller
 SOFTEN = 12     # ... its corners rounded first
-MORPH = 0.05   # ... becoming the section's ellipse by this far along
+MORPH = 0.03   # ... becoming the section's ellipse by this far along
 SKIRT = 3      # rows over the patch's own surface first, from the seam in to ...
-FOOT = 0.8     # ... an ellipse this much of the loop's size, where the root rises (no corners)
+FOOT = 0.7     # ... an ellipse this much of the loop's size, where the root rises (no corners)
 HOLD = 0.015   # the skirt and the root's foot stay on the body's faces this far out, and
-FADE = 0.08    # the root follows the body's faces at the seam, the sacrum's triangle this far out
+FADE = 0.035    # the root follows the body's faces at the seam, the sacrum's triangle this far out
 
 
 def section(s, table):
@@ -53,7 +53,7 @@ def build(g, out_dir, script="tail"):
     c = P.centroid(L)
     n = P.centroid([g.normals()[i] for i in loop]).normalized()   # out of the back
     ctrl = [c + Vector((0.0, dy, dz)) for dy, dz in LENGTH_PTS]
-    ctrl[1] = c + n * 0.035 + Vector((0.0, -0.01, 0.0))   # (standing out of the back, turning down)
+    ctrl[1] = c + n * 0.04 + Vector((0.0, -0.003, 0.0))   # (standing out of the back, then turning down)
     dense, total = P.catmull_rom(ctrl, 2001)
     # rows closer together at the root, where its shape changes most
     pick = [int(round(2000 * (k / ROWS) ** 1.5)) for k in range(ROWS + 1)]
@@ -75,7 +75,10 @@ def build(g, out_dir, script="tail"):
         per.append(per[-1] + (mids[i] - mids[i - 1]).length)
     whole = per[-1] + (mids[0] - mids[-1]).length
     sign = 1.0 if phi[-1] > phi[0] else -1.0
-    even = [phi[0] + sign * 2.0 * math.pi * p / whole for p in per]
+    # (counted from the loop's top midline vertex, so the columns stay
+    # mirror images of each other: no twist at the root)
+    jm = 2 * max(range(len(L)), key=lambda i: (abs(L[i].x) < 1e-6, L[i].y))
+    even = [phi[jm] + sign * 2.0 * math.pi * (p - per[jm]) / whole for p in per]
     local = [((p - c).dot(n0), (p - c).dot(b0), (p - c).dot(t0)) for p in mids]
     table = [(0.0, max(abs(x) for x, _, _ in local), max(abs(y) for _, y, _ in local))] + SECTION
 
@@ -193,12 +196,39 @@ def build(g, out_dir, script="tail"):
 
     tris = B.triangles()
     B.free()
+    # the body's texture is split down the back's midline (its UV seam):
+    # the columns through the loop's midline vertices, and the tip, are
+    # copied, the copy taking the triangles on the -x side, so the compiler
+    # gives each side the body's UVs there (the bake welds the copies)
+    pos = list(B.pos)
+    mid = set()
+    for r in rows:
+        for j, i in enumerate(r):
+            if abs(L[j * len(L) // len(r)].x) < 1e-6 and (len(r) == len(L) or j % 2 == 0):
+                mid.add(i)
+    mid.add(tip)
+    copy = {}
+    out = []
+    for t in tris:
+        cx = sum(pos[i].x for i in t) / 3.0
+        nt = []
+        for i in t:
+            if i in mid and cx < pos[i].x:
+                if i not in copy:
+                    copy[i] = len(pos)
+                    pos.append(pos[i].copy())
+                    joints.append(joints[i])
+                    weights.append(weights[i])
+                i = copy[i]
+            nt.append(i)
+        out.append(tuple(nt))
+    tris = out
     names = ["Tail%d" % (i + 1) for i in range(BONES)]
-    P.write_glb(out_dir + "/tail.glb", B.pos, tris, joints=joints, weights=weights, points=points,
-                body=g.body_of([ring], B.pos))
+    P.write_glb(out_dir + "/tail.glb", pos, tris, joints=joints, weights=weights, points=points,
+                body=g.body_of([ring], pos))
     P.write_kpart(out_dir + "/part.kpart", {
         "script": script, "id": "tail", "label": "Tail", "kind": "replace", "mesh": "tail.glb",
         "blend": anchor + (HOLD, FADE), "rings": [ring], "joints": ["Hips"] + names,
         "bones": [(names[i], "Hips" if i == 0 else names[i - 1], 0) for i in range(BONES)],
     })
-    return len(B.pos), len(tris)
+    return len(pos), len(tris)

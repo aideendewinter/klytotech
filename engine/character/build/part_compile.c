@@ -242,8 +242,9 @@ typedef struct BindTo {
 } BindTo;
 
 /* p bound as to says (the first nearest triangle on a tie); the body's
- * UV at the nearest usable face in *uv. */
-static CharBind bind_nearest(const BindTo *to, KlyVec3 p, KlyVec2 *uv) {
+ * UV at the nearest usable face in *uv (side +1 / -1: of the faces on that
+ * side of the mirror plane, x > 0 / x < 0). */
+static CharBind bind_nearest_side(const BindTo *to, KlyVec3 p, KlyVec2 *uv, int side) {
     const Body *s = to->body;
     const CharBase *b = s->b;
     const uint8_t *skip = to->skip;
@@ -252,7 +253,7 @@ static CharBind bind_nearest(const BindTo *to, KlyVec3 p, KlyVec2 *uv) {
     KlyVec3 at = p;
     uint32_t rc[3] = { 0, 0, 0 };
     for (uint32_t f = 0; (uv || !to->nanchor) && f < b->nf; ++f) {
-        if (!s->use[f] || (skip && skip[f]) || kly_v3_dist(p, s->fc[f]) - s->fr[f] >= best) continue;
+        if (!s->use[f] || (skip && skip[f]) || (side && (float)side * s->fc[f].x <= 0) || kly_v3_dist(p, s->fc[f]) - s->fr[f] >= best) continue;
         const uint32_t *q = &b->quads[4 * f];
         for (int t = 0; t < 2; ++t) {
             uint32_t ia = q[0], ib = q[t + 1], ic = q[t + 2];
@@ -286,6 +287,34 @@ static CharBind bind_nearest(const BindTo *to, KlyVec3 p, KlyVec2 *uv) {
     return bd;
 }
 
+static CharBind bind_nearest(const BindTo *to, KlyVec3 p, KlyVec2 *uv) { return bind_nearest_side(to, p, uv, 0); }
+
+/* The body's UV at p's nearest point of the usable faces within r of c
+ * (side as bind_nearest_side's); false when there are none. */
+static bool region_uv(const BindTo *to, KlyVec3 c, float r, KlyVec3 p, int side, KlyVec2 *uv) {
+    const Body *s = to->body;
+    const CharBase *b = s->b;
+    float best = 1e30f;
+    bool got = false;
+    for (uint32_t f = 0; f < b->nf; ++f) {
+        if (!s->use[f] || (to->skip && to->skip[f]) || (side && (float)side * s->fc[f].x <= 0) || kly_v3_dist(c, s->fc[f]) > r) continue;
+        if (kly_v3_dist(p, s->fc[f]) - s->fr[f] >= best) continue;
+        const uint32_t *q = &b->quads[4 * f];
+        for (int t = 0; t < 2; ++t) {
+            float u, v;
+            KlyVec3 x = tri_closest(p, b->v0[q[0]], b->v0[q[t + 1]], b->v0[q[t + 2]], &u, &v);
+            float d = kly_v3_dist(p, x);
+            if (d >= best) continue;
+            best = d;
+            got = true;
+            KlyVec2 ua = b->r_uv[b->corner_r[4 * f]], ub = b->r_uv[b->corner_r[4 * f + t + 1]], uc = b->r_uv[b->corner_r[4 * f + t + 2]];
+            float w = 1.0f - u - v;
+            *uv = (KlyVec2){ ua.x * w + ub.x * u + uc.x * v, ua.y * w + ub.y * u + uc.y * v };
+        }
+    }
+    return got;
+}
+
 /* p bound to the triangle of body vertices t at its closest point. */
 static CharBind bind_on(const CharBase *b, const uint32_t t[3], KlyVec3 p) {
     CharBind bd = { .kind = BIND_TRIANGLE, .a = t[0], .b = t[1], .c = t[2] };
@@ -294,8 +323,17 @@ static CharBind bind_on(const CharBase *b, const uint32_t t[3], KlyVec3 p) {
     return bd;
 }
 
-/* The UV of body vertex v in the first face round it the part keeps. */
-static KlyVec2 alias_uv(const CharBase *b, const uint8_t *removed, uint32_t v) {
+/* The UV of body vertex v in the first face round it the part keeps (side
+ * +1 / -1: the first such face on that side of the mirror plane, if any). */
+static KlyVec2 alias_uv_side(const CharBase *b, const uint8_t *removed, uint32_t v, int side) {
+    for (uint32_t k = b->vf_start[v]; side && k < b->vf_start[v + 1]; ++k) {
+        uint32_t f = b->vf_list[k];
+        float x = 0;
+        for (int q = 0; q < 4; ++q) x += b->v0[b->quads[4 * f + q]].x;
+        if (removed[f] || (float)side * x <= 0) continue;
+        for (int q = 0; q < 4; ++q)
+            if (b->quads[4 * f + q] == v) return b->r_uv[b->corner_r[4 * f + q]];
+    }
     KlyVec2 uv = { 0, 0 };
     bool got = false;
     for (uint32_t k = b->vf_start[v]; k < b->vf_start[v + 1]; ++k) {
@@ -308,6 +346,30 @@ static KlyVec2 alias_uv(const CharBase *b, const uint8_t *removed, uint32_t v) {
             }
     }
     return uv;
+}
+
+/* Per vertex of a part with copies (the same place: a vertex split at the
+ * body's UV seam on the mirror plane): which side of it its triangles lie
+ * (+1 / -1 in x), so each copy takes the body's UV on its side; 0 for the
+ * rest. NULL when no vertex has a copy. */
+static int8_t *twin_sides(const float *pos, uint32_t nv, const float *idx, uint32_t nidx) {
+    int8_t *side = NULL;
+    for (uint32_t v = 0; v < nv; ++v)
+        for (uint32_t w = v + 1; w < nv; ++w)
+            if (pos[3 * v] == pos[3 * w] && pos[3 * v + 1] == pos[3 * w + 1] && pos[3 * v + 2] == pos[3 * w + 2]) {
+                if (!side) side = kly_calloc(nv, 1);
+                side[v] = side[w] = 1;
+            }
+    if (!side) return NULL;
+    float *dx = kly_calloc(nv, sizeof(float));
+    for (uint32_t t = 0; t + 2 < nidx; t += 3) {
+        uint32_t i[3] = { (uint32_t)idx[t], (uint32_t)idx[t + 1], (uint32_t)idx[t + 2] };
+        float cx = (pos[3 * i[0]] + pos[3 * i[1]] + pos[3 * i[2]]) / 3.0f;
+        for (int k = 0; k < 3; ++k) dx[i[k]] += cx - pos[3 * i[k]];
+    }
+    for (uint32_t v = 0; v < nv; ++v) side[v] = (int8_t)(!side[v] ? 0 : dx[v] > 0 ? 1 : dx[v] < 0 ? -1 : 0);
+    kly_free(dx);
+    return side;
 }
 
 /* The body vertex of a removed face that p equals exactly, or UINT32_MAX. */
@@ -361,7 +423,8 @@ typedef struct Src {
 
 /* Each part vertex's distance from the seam (body_of set) along the
  * triangles' edges (Dijkstra, the first lowest vertex on a tie;
- * unreached: 1e30). */
+ * unreached: 1e30); copies (the same place) are joined, so they get the
+ * same distance. */
 static float *seam_distance(const CharPartFile *f, const uint32_t *body_of, const float *pos) {
     uint32_t nv = f->nv;
     float *d = kly_alloc(sizeof(float) * nv);
@@ -377,6 +440,14 @@ static float *seam_distance(const CharPartFile *f, const uint32_t *body_of, cons
             adj[start[b] + fill[b]++] = a;
         }
     for (uint32_t v = 0; v < nv; ++v) d[v] = body_of[v] != UINT32_MAX ? 0.0f : 1e30f;
+    /* the vertices with copies */
+    uint32_t *cp = kly_alloc(sizeof(uint32_t) * (nv ? nv : 1)), ncp = 0;
+    for (uint32_t v = 0; v < nv; ++v)
+        for (uint32_t w = 0; w < nv; ++w)
+            if (w != v && pos[3 * v] == pos[3 * w] && pos[3 * v + 1] == pos[3 * w + 1] && pos[3 * v + 2] == pos[3 * w + 2]) {
+                cp[ncp++] = v;
+                break;
+            }
     for (;;) {
         uint32_t u = UINT32_MAX;
         for (uint32_t v = 0; v < nv; ++v)
@@ -388,7 +459,12 @@ static float *seam_distance(const CharPartFile *f, const uint32_t *body_of, cons
             float l = d[u] + kly_v3_dist(kly_v3(pos[3 * u], pos[3 * u + 1], pos[3 * u + 2]), kly_v3(pos[3 * w], pos[3 * w + 1], pos[3 * w + 2]));
             if (l < d[w]) d[w] = l;
         }
+        for (uint32_t k = 0; k < ncp; ++k) {
+            uint32_t w = cp[k];
+            if (w != u && pos[3 * u] == pos[3 * w] && pos[3 * u + 1] == pos[3 * w + 1] && pos[3 * u + 2] == pos[3 * w + 2] && d[u] < d[w]) d[w] = d[u];
+        }
     }
+    kly_free(cp);
     kly_free(done), kly_free(start), kly_free(adj), kly_free(fill);
     return d;
 }
@@ -517,15 +593,26 @@ static bool read_kpart(const char *path, const char *dir_id, uint32_t nv, Src *s
 
 /* Each listed ring's loop edge (a, b), as the ring's far face runs it,
  * must be run the same way by exactly one part triangle; every other edge
- * of the part by two, opposite ways. */
-static bool check_closed(const CharBase *b, const CharPartFile *f, const uint8_t *removed, const uint32_t *body_of, PcErr *e) {
+ * of the part by two, opposite ways (copies of a vertex, the same place,
+ * as one: pos). */
+static bool check_closed(const CharBase *b, const CharPartFile *f, const uint8_t *removed, const uint32_t *body_of, const float *pos,
+                         PcErr *e) {
+    uint32_t *first = kly_alloc(sizeof(uint32_t) * (f->nv ? f->nv : 1));
+    for (uint32_t v = 0; v < f->nv; ++v) {
+        first[v] = v;
+        for (uint32_t w = 0; w < v; ++w)
+            if (pos[3 * v] == pos[3 * w] && pos[3 * v + 1] == pos[3 * w + 1] && pos[3 * v + 2] == pos[3 * w + 2]) {
+                first[v] = w;
+                break;
+            }
+    }
     KlyVec(uint64_t) ed = { 0 };
     for (uint32_t t = 0; t < f->ntri; ++t)
         for (int k = 0; k < 3; ++k) {
             uint32_t x = f->tri[3 * t + k], y = f->tri[3 * t + (k + 1) % 3];
             /* seam vertices by their body vertex, so a ring edge is one key */
-            uint64_t kx = body_of[x] != UINT32_MAX ? (uint64_t)body_of[x] | 1ull << 63 : x;
-            uint64_t ky = body_of[y] != UINT32_MAX ? (uint64_t)body_of[y] | 1ull << 63 : y;
+            uint64_t kx = body_of[x] != UINT32_MAX ? (uint64_t)body_of[x] | 1ull << 63 : first[x];
+            uint64_t ky = body_of[y] != UINT32_MAX ? (uint64_t)body_of[y] | 1ull << 63 : first[y];
             kly_vec_push(&ed, kx);
             kly_vec_push(&ed, ky);
         }
@@ -564,6 +651,7 @@ static bool check_closed(const CharBase *b, const CharPartFile *f, const uint8_t
         bad += fwd != 1 || rev != 1;
     }
     kly_free(key);
+    kly_free(first);
     kly_vec_free(&ed);
     if (bad) {
         char c[32];
@@ -592,6 +680,7 @@ static bool compile_part(const CharBase *b, const Body *body, const char *dir, c
         have_glb = gd && glb_open(&g, gd, gn);
         if (!have_glb) ok = fail(e, "%s: %s", kly_sb_cstr(&p), "not a glTF binary");
     }
+    int8_t *tside = NULL;
     float *pos = NULL, *uv = NULL, *jn = NULL, *wt = NULL, *idx = NULL, *pts = NULL, *bix = NULL, *fpos = NULL, *fbix = NULL;
     float *tg[KLY_CHAR_PART_PARAMS] = { 0 };
     int tg_param[KLY_CHAR_PART_PARAMS];
@@ -735,6 +824,7 @@ static bool compile_part(const CharBase *b, const Body *body, const char *dir, c
         f->uv = kly_calloc(nv, sizeof(KlyVec2));
         body_of = kly_alloc(sizeof(uint32_t) * nv);
         follow_of = kly_alloc(sizeof(uint32_t) * nv);
+        tside = twin_sides(pos, nv, idx, nidx);
         uint32_t snapped = 0, seams = 0, followed = 0, fv;
         float snap_most = 0;
         for (uint32_t v = 0; v < nv; ++v) {
@@ -769,19 +859,23 @@ static bool compile_part(const CharBase *b, const Body *body, const char *dir, c
             }
             if (body_of[v] != UINT32_MAX) {
                 f->bind[v] = (CharBind){ .kind = BIND_VERTEX, .a = body_of[v] };
-                f->uv[v] = alias_uv(b, removed, body_of[v]);
-                seams++;
+                f->uv[v] = alias_uv_side(b, removed, body_of[v], tside ? tside[v] : 0);
+                /* (a copy at the body's UV seam counts once) */
+                bool again = false;
+                for (uint32_t w = 0; tside && tside[v] && w < v && !again; ++w) again = body_of[w] == body_of[v];
+                seams += !again;
             } else if (s.follow && (fv = named != UINT32_MAX ? named : bix ? UINT32_MAX : follow_vertex(b, removed, q)) != UINT32_MAX) {
                 /* on a vertex of the removed faces: bound to a removed face
                  * round it at that corner, offset zero, so it is the body's
                  * own surface there on every body */
                 f->bind[v] = corner_bind(b, removed, fv);
                 follow_of[v] = fv;
-                f->uv[v] = uv ? (KlyVec2){ uv[2 * v], uv[2 * v + 1] } : alias_uv(b, removed, fv);
+                f->uv[v] = uv ? (KlyVec2){ uv[2 * v], uv[2 * v + 1] } : alias_uv_side(b, removed, fv, tside ? tside[v] : 0);
                 followed++;
             } else {
                 KlyVec2 buv;
                 f->bind[v] = bind_nearest(&to, q, &buv);
+                if (!uv && tside && tside[v]) bind_nearest_side(&to, q, &buv, tside[v]);
                 f->uv[v] = uv ? (KlyVec2){ uv[2 * v], uv[2 * v + 1] } : buv;
                 if (fabsf(f->bind[v].off.x) > 1.0f || fabsf(f->bind[v].off.y) > 1.0f || fabsf(f->bind[v].off.z) > 1.0f)
                     ok = fail(e, "%s: %s", dir_id, "a vertex is more than a metre from the body");
@@ -795,13 +889,13 @@ static bool compile_part(const CharBase *b, const Body *body, const char *dir, c
         uint32_t loop_n = 0;
         for (uint32_t r = 0; f->desc.kind == KLY_CHAR_PART_REPLACE && r < f->desc.ring_count; ++r)
             loop_n += b->rings[char_ring_find(f->desc.rings[r])].loop.len;
-        if (ok && seams != loop_n) ok = fail(e, "%s: %s", dir_id, "the seam vertices must be the rings' loop vertices, each once");
+        if (ok && seams != loop_n) ok = fail(e, "%s: %s", dir_id, "the seam vertices must be the rings' loop vertices, each once (or twice, split at the UV seam)");
     }
     if (ok) {
         f->ntri = nidx / 3;
         f->tri = kly_alloc(sizeof(uint32_t) * nidx);
         for (uint32_t i = 0; i < nidx; ++i) f->tri[i] = (uint32_t)idx[i];
-        ok = check_closed(b, f, removed, body_of, e);
+        ok = check_closed(b, f, removed, body_of, pos, e);
     }
     /* blend: by the distance over the part from its seam, from the body's
      * nearest face toward the blend triangle (smoothstep from from to to),
@@ -809,10 +903,25 @@ static bool compile_part(const CharBase *b, const Body *body, const char *dir, c
     if (ok && s.blend) {
         float *dist = seam_distance(f, body_of, pos);
         uint32_t blended = 0;
+        /* (without UVs of its own, a vertex blending to the triangle takes,
+         * as much, the UV of the skin round the triangle: the faces it
+         * removes within half again the triangle's reach of its centre, so
+         * a part reaching past the body's shape there, a hoof below an
+         * ankle, doesn't read the skin it happens to come near) */
+        const uint32_t *bt = s.blend_tri;
+        KlyVec3 bc = kly_v3_scale(kly_v3_add(kly_v3_add(b->v0[bt[0]], b->v0[bt[1]]), b->v0[bt[2]]), 1.0f / 3.0f);
+        float br = 0;
+        for (int k = 0; k < 3; ++k) br = fmaxf(br, kly_v3_dist(bc, b->v0[bt[k]]));
+        br *= 1.5f;
         for (uint32_t v = 0; v < nv; ++v) {
             if (body_of[v] != UINT32_MAX || follow_of[v] != UINT32_MAX || dist[v] / fit_scale <= s.blend_from) continue;
             float t = (float)(dist[v] / fit_scale - s.blend_from) / (s.blend_to - s.blend_from);
             KlyVec3 q = kly_v3(pos[3 * v], pos[3 * v + 1], pos[3 * v + 2]);
+            KlyVec2 ru;
+            if (!uv && region_uv(&to, bc, br, q, tside ? tside[v] : 0, &ru)) {
+                float w = t >= 1.0f ? 1.0f : t * t * (3.0f - 2.0f * t);
+                f->uv[v] = (KlyVec2){ f->uv[v].x + (ru.x - f->uv[v].x) * w, f->uv[v].y + (ru.y - f->uv[v].y) * w };
+            }
             if (t >= 1.0f) {
                 f->bind[v] = bind_on(b, s.blend_tri, q);
                 continue;
@@ -911,6 +1020,7 @@ static bool compile_part(const CharBase *b, const Body *body, const char *dir, c
     kly_free(removed);
     kly_free(kept);
     kly_free(body_of);
+    kly_free(tside);
     kly_free(follow_of);
     if (have_glb) mh_json_free(&g.js);
     kly_free(gd);

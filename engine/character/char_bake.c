@@ -4763,6 +4763,42 @@ static CharBind part_side_bind(const CharBase *b, const CharBind *bd, int side) 
     return m;
 }
 
+/* The body's UV at a BIND_TRIANGLE binding on one of its faces (the face
+ * with all three of its vertices, each at its corner's render vertex);
+ * false when no face has them (a triangle of anchors). */
+static bool part_face_uv(const CharBase *b, const CharBind *bd, KlyVec2 *uv) {
+    if (bd->kind != BIND_TRIANGLE || bd->a >= b->nv) return false;
+    for (uint32_t k = b->vf_start[bd->a]; k < b->vf_start[bd->a + 1]; ++k) {
+        uint32_t f = b->vf_list[k];
+        const uint32_t *q = &b->quads[4 * f];
+        int ca = -1, cb = -1, cc = -1;
+        for (int i = 0; i < 4; ++i) {
+            if (q[i] == bd->a) ca = i;
+            if (q[i] == bd->b) cb = i;
+            if (q[i] == bd->c) cc = i;
+        }
+        if (ca < 0 || cb < 0 || cc < 0) continue;
+        KlyVec2 ua = b->r_uv[b->corner_r[4 * f + (uint32_t)ca]], ub = b->r_uv[b->corner_r[4 * f + (uint32_t)cb]],
+                uc = b->r_uv[b->corner_r[4 * f + (uint32_t)cc]];
+        float w = 1.0f - bd->u - bd->v;
+        *uv = (KlyVec2){ ua.x * w + ub.x * bd->u + uc.x * bd->v, ua.y * w + ub.y * bd->u + uc.y * bd->v };
+        return true;
+    }
+    return false;
+}
+
+/* A part vertex's UV on this side: the part's own, except that a vertex of
+ * a mirrored side whose UV is the body's at its binding (a part with no
+ * UVs of its own, in the skin's texture) takes the body's UV at the
+ * mirrored binding, so it reads the texture of its own side's skin and
+ * meets the seam's UVs there. */
+static KlyVec2 part_side_uv(const CharBase *b, const CharBind *bd0, KlyVec2 uv0, int side) {
+    KlyVec2 u0, u1;
+    if (!side || !part_face_uv(b, bd0, &u0) || fabsf(u0.x - uv0.x) > 1e-5f || fabsf(u0.y - uv0.y) > 1e-5f) return uv0;
+    CharBind m = part_side_bind(b, bd0, side);
+    return part_face_uv(b, &m, &u1) ? u1 : uv0;
+}
+
 static KlyVec3 part_side_delta(KlyVec3 d, int side) { return side ? kly_v3(-d.x, d.y, d.z) : d; }
 
 static int32_t part_side_joint(int32_t j, int side) { return side && j >= 0 && j < J_COUNT ? char_joint_mirror(j) : j; }
@@ -4952,8 +4988,18 @@ static bool part_conflicts_garment(const KlyCharBaker *bk, int g) {
 
 /* The body render vertex drawn for welded vertex v: its corner in the
  * first face round it that is kept (else the first face). */
-static uint32_t part_alias_render(const CharBase *b, const uint8_t *face_removed, uint32_t v) {
+static uint32_t part_alias_render(const CharBase *b, const uint8_t *face_removed, uint32_t v, KlyVec2 uv) {
     uint32_t pick = UINT32_MAX;
+    /* (the corner with the part's UV there, when one has it: a vertex on
+     * the body's UV seam, copied on each side of it) */
+    for (uint32_t k = b->vf_start[v]; k < b->vf_start[v + 1]; ++k) {
+        uint32_t f = b->vf_list[k];
+        for (int q = 0; q < 4; ++q) {
+            uint32_t r = b->corner_r[4 * f + (uint32_t)q];
+            if (b->quads[4 * f + q] == v && !face_removed[f] && fabsf(b->r_uv[r].x - uv.x) <= 1e-5f && fabsf(b->r_uv[r].y - uv.y) <= 1e-5f)
+                return r;
+        }
+    }
     for (uint32_t k = b->vf_start[v]; k < b->vf_start[v + 1]; ++k) {
         uint32_t f = b->vf_list[k];
         for (int q = 0; q < 4; ++q) {
@@ -5034,6 +5080,10 @@ static void part_instances(KlyCharBaker *bk) {
             kly_vec_resize(&p->skin, f->nv);
             kly_vec_resize(&p->bind, f->nv);
             kly_vec_resize(&p->alias, f->nv);
+            if (f->weld) {
+                kly_vec_resize(&p->weld, f->nv);
+                memcpy(p->weld.data, f->weld, sizeof(uint32_t) * f->nv);
+            }
             for (uint32_t v = 0; v < f->nv; ++v) p->bind.data[v] = part_side_bind(b, &f->bind[v], side);
             if (f->blend) {
                 kly_vec_resize(&p->bind2, f->nv);
@@ -5057,8 +5107,8 @@ static void part_instances(KlyCharBaker *bk) {
                 p->p.data[v] = part_bind_eval(bk->pw, bd, S);
                 if (f->blend && f->blend[v] > 0)
                     p->p.data[v] = kly_v3_lerp(p->p.data[v], part_bind_eval(bk->pw, &p->bind2.data[v], S), f->blend[v]);
-                p->uv.data[v] = f->uv[v];
-                p->alias.data[v] = bd->kind == BIND_VERTEX ? part_alias_render(b, bk->face_removed, bd->a) : UINT32_MAX;
+                p->uv.data[v] = p->material == MAT_SKIN ? part_side_uv(b, &f->bind[v], f->uv[v], side) : f->uv[v];
+                p->alias.data[v] = bd->kind == BIND_VERTEX ? part_alias_render(b, bk->face_removed, bd->a, f->uv[v]) : UINT32_MAX;
                 CharSkinW *sw = &p->skin.data[v];
                 if (bd->kind == BIND_VERTEX) {
                     for (int k = 0; k < 4; ++k) sw->j[k] = b->sj[bd->a][k], sw->w[k] = b->sw[bd->a][k];
