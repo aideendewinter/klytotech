@@ -1296,7 +1296,10 @@ KLY_TEST(charbase_mh_rings) {
  * steps), and the cut is the same twice. */
 KLY_TEST(charbase_mh_holes) {
     NEED_MH(s);
-    const CharBase *b = s->build.base;
+    /* loaded as the runtime loads it (the build's base has no field,
+     * which the garments' shells need) */
+    CharBase *b = char_base2_load(s->core.data, s->core.len);
+    KLY_REQUIRE(b);
     const uint32_t rings[3] = { RING_KNEE_L, RING_KNEE_R, RING_SACRUM };
     uint8_t *rm = kly_calloc(b->nf, 1);
     for (int r = 0; r < 3; ++r)
@@ -1337,7 +1340,7 @@ KLY_TEST(charbase_mh_holes) {
     KLY_EXPECT(c[0].tri.len < a.tri.len && c[0].p.len > a.p.len);
     /* nothing kept on the hole's side; the new vertices on its edge, bound
      * to the body's triangles; every open edge either on the cut or one of
-     * the trousers' own hems (well away from the holes) */
+     * the trousers' own hems */
     uint32_t nv = c[0].p.len, under = 0, off_cut = 0, unbound = 0, stray = 0;
     float *val = kly_alloc(sizeof(float) * nv);
     for (uint32_t i = 0; i < nv; ++i) val[i] = char_holes_at(b, h, &c[0].bind.data[i], c[0].p.data[i]);
@@ -1354,7 +1357,14 @@ KLY_TEST(charbase_mh_holes) {
             for (uint32_t u = 0; u < c[0].tri.len && !shared; u += 3)
                 for (int j = 0; j < 3 && !shared; ++j)
                     shared = c[0].weld.data[c[0].tri.data[u + j]] == q && c[0].weld.data[c[0].tri.data[u + (j + 1) % 3]] == p;
-            if (!shared) stray += fabsf(val[p]) > 0.0015f && val[p] < 0.01f;
+            if (shared || !(fabsf(val[p]) > 0.0015f && val[p] < 0.01f) || !(fabsf(val[q]) > 0.0015f)) continue;
+            /* (a hem of the trousers' own, open before the cut, is fine,
+             * and so is one the cut crosses: its end on the line) */
+            bool hem = p < a.p.len && q < a.p.len;
+            for (uint32_t u = 0; u < a.tri.len && hem; u += 3)
+                for (int j = 0; j < 3 && hem; ++j)
+                    hem = !(a.weld.data[a.tri.data[u + j]] == q && a.weld.data[a.tri.data[u + (j + 1) % 3]] == p);
+            stray += !hem;
         }
     kly_log_info("holes: trousers %u -> %u vertices, %u -> %u triangles; %u corners under the holes, %u cut vertices off the line, %u unbound, "
                  "%u open edges near the holes off the line",
@@ -1366,6 +1376,7 @@ KLY_TEST(charbase_mh_holes) {
     char_holes_free(h);
     kly_free(gone);
     kly_free(rm);
+    kly_char_base_free((KlyCharBase *)b);
 }
 
 KLY_TEST(charbase_mh_face_tags) {
@@ -2433,10 +2444,9 @@ KLY_TEST_SLOW(charbase_mh_wear_bake) {
         kly_vec_push(&c.wear, keep);
         c.garments.len = 0;
     }
-    /* goat legs under the suit: the suit loses every triangle whose
-     * vertices are all bound mostly to vertices of the faces the legs
-     * remove (below the knees), or to helper vertices nearest them, one
-     * past the knee ring, and keeps the rest */
+    /* goat legs under the suit: the suit is cut round the knee rings'
+     * holes (char_wear_cut: below the knees gone, a smooth edge just past
+     * each ring), the rest kept */
     {
         char gsrc[600], pdir[700];
         repo_path("assets/character/parts/goat_legs", gsrc, sizeof gsrc);
@@ -2459,18 +2469,14 @@ KLY_TEST_SLOW(charbase_mh_wear_bake) {
             kly_char_library_scan(glib, pdir, core->hash);
             KLY_REQUIRE(kly_char_library_find_part(glib, "goat_legs"));
             kly_char_baker_set_library(bk, glib);
-            uint8_t *ggone = kly_calloc(core->nv, 1);
+            uint8_t *grm = kly_calloc(core->nf, 1);
+            uint32_t grings[2];
             static const char *const knees[2] = { "knee_l", "knee_r" };
             for (int k = 0; k < 2; ++k) {
                 int r = char_ring_find(knees[k]);
                 KLY_REQUIRE(r >= 0);
-                for (uint32_t i = 0; i < core->rings[r].far.len; ++i)
-                    for (int q = 0; q < 4; ++q) ggone[core->quads[4 * core->rings[r].far.data[i] + (uint32_t)q]] = 2;
-            }
-            /* (1: also on a kept face) */
-            for (int k = 0; k < 2; ++k) {
-                int r = char_ring_find(knees[k]);
-                for (uint32_t i = 0; i < core->rings[r].loop.len; ++i) ggone[core->rings[r].loop.data[i]] = 1;
+                grings[k] = (uint32_t)r;
+                for (uint32_t i = 0; i < core->rings[r].far.len; ++i) grm[core->rings[r].far.data[i]] = 1;
             }
             /* (a helper vertex counts as the body vertex nearest it) */
             uint32_t *hb = kly_alloc(sizeof(uint32_t) * (core->nh ? core->nh : 1));
@@ -2481,20 +2487,19 @@ KLY_TEST_SLOW(charbase_mh_wear_bake) {
                     if (d < best) best = d, hb[h] = v;
                 }
             }
-            uint32_t suit_keep = 0;
-            for (uint32_t t = 0; t < suit->ntri; ++t) {
-                bool over = true, inside = false;
-                for (int k = 0; k < 3 && over; ++k) {
-                    const CharBind *bd = &suit->bind[suit->tri[3 * t + (uint32_t)k]];
-                    uint32_t v = bd->u >= bd->v && bd->u >= bd->w ? bd->a : bd->v >= bd->w ? bd->b : bd->c;
-                    if (v >= core->nv && v < core->nv + core->nh) v = hb[v - core->nv];
-                    over = v < core->nv && ggone[v];
-                    inside = inside || (over && ggone[v] == 2);
-                }
-                over = over && inside;
-                suit_keep += !over;
+            CharHoles *holes = char_holes_create(core, grings, 2, grm, hb);
+            CharWear *cut = char_wear_cut(core, suit, holes);
+            KLY_REQUIRE(cut);
+            /* nothing of it on the holes' side */
+            uint32_t suit_keep = cut->ntri, under = 0;
+            for (uint32_t i = 0; i < 3 * cut->ntri; ++i) {
+                const CharBind *bd = &cut->bind[cut->tri[i]];
+                under += char_holes_at(core, holes, bd, attach_mhclo_eval(bd, &cut->scale, core->v0)) < -0.0015f;
             }
-            kly_free(ggone);
+            KLY_EXPECT(under == 0);
+            char_wear_free(cut);
+            char_holes_free(holes);
+            kly_free(grm);
             kly_free(hb);
             KLY_REQUIRE(kly_char_find_wear(&c, "female_sportsuit01") >= 0);
             KlyCharPart gp = { .color = KLY_CHAR_PART_COLOR_DEFAULT };
@@ -2770,11 +2775,15 @@ static int cmp_u64_asc(const void *a, const void *b) {
 }
 
 /* Edges used by exactly one triangle of the bake's submeshes, the body's
- * render vertices welded (UV seams aren't holes). */
+ * render vertices welded (UV seams aren't holes); garments and worn items
+ * left out (a replace part cuts them, which opens new hems: the check is
+ * of the body and its parts). */
 static uint32_t open_edges(const CharBase *b, const KlyCharBake *o) {
     KlyVec(uint64_t) e = { 0 };
     for (uint32_t s = 0; s < o->submesh_count; ++s) {
         const KlySubmesh *sm = &o->submeshes[s];
+        const char *mn = sm->material < o->material_count ? o->materials[sm->material].name : NULL;
+        if (mn && (!strncmp(mn, "garment.", 8) || !strncmp(mn, "wear.", 5))) continue;
         for (uint32_t t = 0; t + 3 <= sm->index_count; t += 3) {
             uint32_t id[3];
             for (int k = 0; k < 3; ++k) {
@@ -3349,9 +3358,9 @@ KLY_TEST_SLOW(charbase_mh_part_sources) {
 
     /* goat legs with trousers and shoes: the shoes can't be worn with them
      * (adding the part and the sanitizing drop them, and the bake doesn't
-     * draw them while the description lists them); the trousers lose every
-     * triangle over the faces the legs remove (below the knees) and keep
-     * the rest */
+     * draw them while the description lists them); the trousers are cut
+     * round the knee rings' holes (attach_cut: below the knees gone) and
+     * keep the rest */
     {
         KLY_EXPECT(kly_char_library_conflict_garment(lib, "goat_legs", KLY_CHAR_GARMENT_SHOES));
         KLY_EXPECT(!kly_char_library_conflict_garment(lib, "goat_legs", KLY_CHAR_GARMENT_PANTS));
@@ -3368,17 +3377,25 @@ KLY_TEST_SLOW(charbase_mh_part_sources) {
         KLY_EXPECT(gc.garments.len == 1 && gc.garments.data[0].kind == KLY_CHAR_GARMENT_PANTS);
         kly_char_add_garment(&gc, KLY_CHAR_GARMENT_SHOES, kly_v3(0.1f, 0.1f, 0.1f));
         uint8_t *gone = kly_calloc(core->nf, 1);
+        uint32_t grings[2];
         static const char *const knees[2] = { "knee_l", "knee_r" };
         for (int k = 0; k < 2; ++k) {
             int r = char_ring_find(knees[k]);
             KLY_REQUIRE(r >= 0);
+            grings[k] = (uint32_t)r;
             for (uint32_t i = 0; i < core->rings[r].far.len; ++i) gone[core->rings[r].far.data[i]] = 1;
         }
-        CharAttach pa;
+        CharHoles *holes = char_holes_create(core, grings, 2, gone, NULL);
+        CharAttach pa, pc;
         KLY_REQUIRE(attach_garment(core, KLY_CHAR_GARMENT_PANTS, 0, &pa));
-        KLY_REQUIRE(pa.tri_face.len * 3 == pa.tri.len);
-        uint32_t drawn = 0;
-        for (uint32_t t = 0; t < pa.tri_face.len; ++t) drawn += pa.tri_face.data[t] == UINT32_MAX || !gone[pa.tri_face.data[t]];
+        KLY_REQUIRE(attach_cut(core, &pa, holes, CHAR_GARMENT_BIND_PARTS, &pc));
+        KLY_REQUIRE(pc.tri_face.len * 3 == pc.tri.len);
+        uint32_t drawn = pc.tri_face.len, under = 0;
+        for (uint32_t i = 0; i < pc.tri.len; ++i)
+            under += char_holes_at(core, holes, &pc.bind.data[pc.tri.data[i]], pc.p.data[pc.tri.data[i]]) < -0.0015f;
+        KLY_EXPECT(under == 0);
+        attach_free(&pc);
+        char_holes_free(holes);
         for (int run = 0; run < 2; ++run) {
             kly_char_baker_update(bk, &gc, &opt);
             o = kly_char_baker_result(bk);
