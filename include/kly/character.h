@@ -895,7 +895,8 @@ typedef struct KlyCharBake {
     uint32_t crease_count;
     const uint32_t *crease_indices;
     const KlyVec3 *crease_rest;
-    /* Levels of detail of the sculpted hair (its mass and locks): at level
+    /* Levels of detail of the sculpted hair (its mass and locks) and the
+     * shoes (every second and fourth section, row and column): at level
      * 1 and 2 (the head small in the view, smaller) each listed submesh is
      * drawn instead of its material's own one, and the hair's small locks
      * ("hair.tips") not at all at level 2. Their indices follow the

@@ -727,15 +727,16 @@ typedef struct CharPose {
     float eye_radius, scale;
 } CharPose;
 
-/* A shoe's foot vertex: the attachment's vertex idx, the shell vertex of
- * body vertex v (offset off along its normal), its foot (0 left), its
- * place along the toe box (its share of the box's length), its angle
- * round it and how much it lies on it (0 the plain shell, behind the
- * ball). */
-typedef struct ShoeVert {
-    uint32_t idx, v, side;
-    float u, th, w, off;
-} ShoeVert;
+/* A shoe (char_shoe.c): a mesh of its own, the same layout on every
+ * body (CHAR_SHOE_NV vertices per foot, left foot first), placed by each
+ * bake over that body's foot. skin: per foot, the body vertices whose
+ * shell it closes round; hide: per foot, the body faces under it (not
+ * drawn while it is); off: the shell's offset (scaled by the body's). */
+typedef struct CharShoe {
+    U32Vec skin[2], hide[2];
+    float off;
+    float len0[2]; /* each foot's length on the template, heel to toe tip */
+} CharShoe;
 
 /* Template-space attachments (hair, beards, garments), generated once per
  * key and evaluated against each bake's body. */
@@ -754,9 +755,9 @@ typedef struct CharAttach {
      * skin), or UINT32_MAX (a flare, a lock): garments drop the triangles
      * over faces worn clothes hide (char_bake.c) */
     U32Vec tri_face;
-    /* a shoe's foot vertices: their place on its toe box (char_attach.c
-     * shoe_refit puts them on the box made over each bake's body) */
-    KlyVec(ShoeVert) shoe;
+    /* a shoe's own mesh (empty skin lists: not a shoe): each bake places
+     * it over the body's feet (char_shoe.c) */
+    CharShoe shoe;
 } CharAttach;
 
 void attach_free(CharAttach *a);
@@ -810,6 +811,33 @@ void char_flare_uv(int which, float s, float t, KlyVec2 *uv);
 void attach_eval(const CharAttach *a, const CharPose *ps, CharPart *out);
 /* Vertex i's position as attach_eval places it. */
 KlyVec3 attach_eval_point(const CharAttach *a, const CharPose *ps, uint32_t i);
+/* The same for n vertices idx (a shoe made once for all of them). */
+void attach_eval_points(const CharAttach *a, const CharPose *ps, const uint32_t *idx, uint32_t n, KlyVec3 *out);
+/* attach_bind with the faces skip marks left out (NULL: none). */
+void attach_bind_skip(const CharBase *b, CharAttach *a, uint32_t part_mask, const uint8_t *skip);
+/* Shoes (char_shoe.c). The mesh per foot: CHAR_SHOE_NV vertices. */
+#define CHAR_SHOE_NV 1541
+bool char_shoe_is(const CharAttach *a);
+/* The shoe's mesh over the template (positions, UVs, triangles, levels
+ * of detail, bindings, the skin it closes round and the faces it hides),
+ * its shell offset off (template metres). */
+void char_shoe_make(const CharBase *b, float off, CharAttach *out);
+/* Its vertices over the body evaluated (P: the attachment's vertex
+ * count; skin NULL: positions only). */
+void char_shoe_eval(const CharAttach *a, const CharPose *ps, KlyVec3 *P, CharSkinW *skin);
+/* A shoe's part p (else nothing): each of its quads over the diagonal
+ * that folds it least where its vertices are now (after its fit, and
+ * again after the push out of the body). */
+void char_shoe_refold(CharPart *p);
+/* A drawn shoe's part p (attach_eval of a) in the bake: a foot whose
+ * skin a limb difference removes loses its shoe; the other's skin under
+ * it is not drawn (face_drawn). */
+void char_shoe_feet(const CharAttach *a, const uint8_t *face_removed, CharPart *p, uint8_t *face_drawn);
+/* Places on the shoe's own chart of the clothes atlas (CHAR_UV_SHOE):
+ * the section's share heel to toe (sections spaced on every body as on
+ * the template, so the same rows) of the cuff's back and front, the
+ * ball's, and the welt band's share of the side (1 at the welt). */
+extern const float CHAR_SHOE_T_CUFF[2], CHAR_SHOE_T_BALL, CHAR_SHOE_R_BAND;
 /* Whether p is at least gap outside every triangle around welded vertex a
  * (what the push-out checks first for a shell vertex). */
 bool attach_ring_clear(const CharBase *b, const CharPose *ps, uint32_t a, KlyVec3 p, float gap);
@@ -1353,6 +1381,9 @@ void hair_atlas_texture(const CharBase *b, const CharTexel *g, uint32_t gsize, u
 /* Free rectangles of the atlas (u0, v0, u1, v1). */
 extern const float CHAR_UV_FLARE[2][4]; /* the skirt's, the coat's */
 extern const float CHAR_UV_STRANDS[4];
+/* the shoe's upper (u: 0 along its top's middle, 1 at the welt; v: heel
+ * to toe, both sides mapped onto the same texels) and its sole */
+extern const float CHAR_UV_SHOE[2][4];
 /* A garment's fabric (its own, or its kind's default). */
 KlyCharFabric char_garment_fabric(const KlyCharGarment *g);
 KlyVec3 char_srgb_to_linear3(KlyVec3 s);
