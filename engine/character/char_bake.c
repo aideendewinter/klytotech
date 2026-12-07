@@ -3347,7 +3347,7 @@ static void face_key(KlyCharBaker *bk) {
         if (face_landmark(l)) key_put(fk, &bk->lw[l], sizeof(KlyVec3)), key_put(rk, &bk->lw[l], sizeof(KlyVec3));
     for (uint32_t i = 0; i < bk->parts.len; ++i) {
         const CharPart *p = &bk->parts.data[i];
-        uint32_t pk[3] = { p->kind, p->material, p->p.len };
+        uint32_t pk[4] = { p->kind, p->material, p->p.len, p->own_idx };
         key_put(fk, pk, sizeof pk);
     }
     for (uint32_t gi = 0; gi < bk->nrgen; ++gi) {
@@ -5138,6 +5138,10 @@ static void part_instances(KlyCharBaker *bk) {
                 p->tri.data[3 * t + 1] = side ? q[2] : q[1];
                 p->tri.data[3 * t + 2] = side ? q[1] : q[2];
             }
+            if (f->own_from < f->ntri) {
+                p->own_mat = (uint8_t)(MAT_PART + (int)s);
+                p->own_idx = 3 * (f->ntri - f->own_from);
+            }
             part_normals(p);
             /* a vertex on the body's own surface (bound to a body triangle
              * at offset zero, not blended: a copy of the skin, the start of
@@ -6439,7 +6443,8 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     for (uint32_t i = 0; i < bk->parts.len; ++i) {
         part_first[i] = out_nv;
         out_nv += bk->parts.data[i].p.len;
-        mat_n[bk->parts.data[i].material] += bk->parts.data[i].tri.len;
+        mat_n[bk->parts.data[i].material] += bk->parts.data[i].tri.len - bk->parts.data[i].own_idx;
+        mat_n[bk->parts.data[i].own_mat] += bk->parts.data[i].own_idx;
     }
     kly_vec_resize(&bk->o_pos, out_nv);
     kly_vec_resize(&bk->o_nrm, out_nv);
@@ -6472,12 +6477,13 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     }
     for (uint32_t i = 0; i < bk->parts.len; ++i) {
         const CharPart *p = &bk->parts.data[i];
-        uint32_t *t = &bk->o_idx.data[fill[p->material]];
-        fill[p->material] += p->tri.len;
-        for (uint32_t k = 0; k < p->tri.len; ++k) t[k] = part_first[i] + p->tri.data[k];
-        /* seam aliases: the body's vertex */
-        for (uint32_t k = 0; p->alias.len && k < p->tri.len; ++k)
-            if (p->alias.data[p->tri.data[k]] != UINT32_MAX) t[k] = p->alias.data[p->tri.data[k]];
+        uint32_t split = p->tri.len - p->own_idx;
+        for (uint32_t k = 0; k < p->tri.len; ++k) {
+            uint32_t *t = &bk->o_idx.data[fill[k < split ? p->material : p->own_mat]++];
+            *t = part_first[i] + p->tri.data[k];
+            /* seam aliases: the body's vertex */
+            if (p->alias.len && p->alias.data[p->tri.data[k]] != UINT32_MAX) *t = p->alias.data[p->tri.data[k]];
+        }
     }
     part_seam_normals(bk, total_idx);
     kly_vec_clear(&bk->o_sub);

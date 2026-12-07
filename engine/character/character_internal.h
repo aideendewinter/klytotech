@@ -616,6 +616,8 @@ typedef struct CharPartFile {
     uint32_t *weld;        /* nv, NULL: no copies; each vertex's first copy (the same bindings
                             * and skin: a vertex split at the body's UV seam), set on loading */
     uint32_t *tri;         /* 3 * ntri, counter-clockwise from outside */
+    uint32_t own_from;     /* the triangles from this one on are drawn in the part's own colour
+                            * (a hoof on a leg in the skin); ntri: none (TOWN chunk) */
     CharSkinW *skin;       /* nv (NULL: from the bindings); joints from J_COUNT: the part's bones */
     CharPartBone *bone;
     CharPartJovr *jovr;
@@ -660,6 +662,10 @@ typedef enum PartKind { PART_RIGID, PART_BOUND, PART_JAW, PART_TONGUE, PART_STRA
 
 typedef struct CharPart {
     uint8_t material, kind;
+    /* the last own_idx indices of tri are drawn in own_mat instead (a hoof
+     * in the part's own colour on a leg in the skin); 0: none */
+    uint8_t own_mat;
+    uint32_t own_idx;
     float min_gap;     /* bound parts: kept at least this far outside the body */
     KlyVec(KlyVec3) p; /* model space (evaluated) */
     KlyVec(KlyVec3) n;

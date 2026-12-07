@@ -428,7 +428,7 @@ static void build_parts(KlyCharCreator *cc, KlyGuiBuilder *b, uint32_t tab) {
         snprintf(id, sizeof id, "cc-part-%s", d->id);
         build_toggle_button(cc, b, ri, id, d->label[0] ? d->label : d->id);
         build_item_notes(cc, b, ri, "part", d->id, d, NULL);
-        if (d->material) {
+        if (d->material || d->has_color) { /* (or a hoof in its own colour) */
             snprintf(id, sizeof id, "cc-pc-%s", d->id);
             build_swatches(cc, b, &cc->rows.data[ri], ri, id, (Palette){ p_part, KLY_ARRAY_COUNT(p_part) });
         }
