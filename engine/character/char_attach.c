@@ -858,14 +858,28 @@ static void push_run(PushJob *j, KlyJobSystem *jobs) {
  * push (and whose own input is unchanged) keep their previous result,
  * which is exactly what recomputing them gives: the push of a vertex only
  * reads the body within its clearance plus a few centimetres. */
-void attach_push_out(CharPartVec *parts, const CharPose *ps, const uint8_t *face_removed, PushCache *cache, KlyJobSystem *jobs) {
-    const CharBase *b = ps->base;
+/* The push's body half (attach_push_prepare): what moved since the cached
+ * push and the grid its queries start in. */
+struct PushPrep {
+    bool reuse;
+    DirtyGrid dirty, region;
+    KlyAabb bb;
+    PushGrids pg;
+};
+
+static bool push_any(const CharPartVec *parts) {
     bool any = false;
     for (uint32_t i = 0; i < parts->len; ++i) any = any || (parts->data[i].kind == PART_BOUND && parts->data[i].min_gap > 0);
-    if (!any) return;
+    return any;
+}
+
+PushPrep *attach_push_prepare(const CharPose *ps, const uint8_t *face_removed, const PushCache *cache, KlyJobSystem *jobs) {
+    const CharBase *b = ps->base;
+    PushPrep *pp = kly_calloc(1, sizeof *pp);
     /* what moved since the cached push */
     bool reuse = cache && cache->prev_p && cache->nv == b->nv && cache->prev_scale == ps->scale &&
                  memcmp(cache->prev_removed, face_removed, b->nf) == 0;
+    pp->reuse = reuse;
     /* dirty: cells within a cell of a moved vertex (results there are
      * recomputed); region: one cell further, the triangles a partial grid
      * holds, enough for every query made from inside `dirty` */
@@ -890,6 +904,59 @@ void attach_push_out(CharPartVec *parts, const CharPose *ps, const uint8_t *face
         dirty_dilate(&region, tmp);
         kly_free(tmp);
     }
+    pp->dirty = dirty, pp->region = region, pp->bb = bb;
+    /* the grid: the partial one (triangles near what moved) when the cache
+     * holds, else the full one (made whether or not any vertex needs it:
+     * the pushes read it only) */
+    pp->pg = (PushGrids){ b, ps, face_removed, { 0 }, { 0 }, false, false, reuse ? &pp->dirty : NULL };
+    PushGrids *pg = &pp->pg;
+    if (reuse) {
+        /* faces with a vertex in the region, in face order (so ties
+         * between equally near triangles break as in the full grid) */
+        uint8_t *in = kly_alloc(b->nv ? b->nv : 1);
+        for (uint32_t v = 0; v < b->nv; ++v) in[v] = (uint8_t)dirty_has(&pp->region, ps->p[v]);
+        uint32_t *fl = kly_alloc(sizeof(uint32_t) * (b->nf ? b->nf : 1)), nfl = 0;
+        for (uint32_t f = 0; f < b->nf; ++f) {
+            if ((face_removed && face_removed[f]) || (b->ftag[f].flags & FL_ANALYTIC)) continue;
+            const uint32_t *qd = &b->quads[4 * f];
+            if (in[qd[0]] | in[qd[1]] | in[qd[2]] | in[qd[3]]) fl[nfl++] = f;
+        }
+        grid_build_faces(&pg->part, b, ps->p, bb, PUSH_GRID_CELL, fl, nfl, jobs);
+        pg->have_part = true;
+        kly_free(fl);
+        kly_free(in);
+    } else {
+        uint32_t *fl = kly_alloc(sizeof(uint32_t) * (b->nf ? b->nf : 1));
+        grid_build_faces(&pg->full, b, ps->p, bb, PUSH_GRID_CELL, fl, push_faces(b, face_removed, fl), jobs);
+        kly_free(fl);
+        pg->have_full = true;
+    }
+    return pp;
+}
+
+void attach_push_prep_free(PushPrep *pp) {
+    if (!pp) return;
+    if (pp->pg.have_part) grid_free(&pp->pg.part);
+    if (pp->pg.have_full) grid_free(&pp->pg.full);
+    kly_free(pp->dirty.bits);
+    kly_free(pp->region.bits);
+    kly_free(pp);
+}
+
+void attach_push_out(CharPartVec *parts, const CharPose *ps, const uint8_t *face_removed, PushCache *cache, KlyJobSystem *jobs) {
+    if (!push_any(parts)) return;
+    attach_push_out_prepared(parts, ps, face_removed, cache, jobs, attach_push_prepare(ps, face_removed, cache, jobs));
+}
+
+void attach_push_out_prepared(CharPartVec *parts, const CharPose *ps, const uint8_t *face_removed, PushCache *cache, KlyJobSystem *jobs,
+                              PushPrep *pp) {
+    const CharBase *b = ps->base;
+    if (!push_any(parts)) {
+        attach_push_prep_free(pp);
+        return;
+    }
+    bool reuse = pp->reuse;
+    const DirtyGrid dirty = pp->dirty;
     /* the vertices to push: those whose cached result doesn't hold */
     uint32_t total_v = 0, nparts = parts->len;
     for (uint32_t pi = 0; pi < nparts; ++pi) total_v += parts->data[pi].p.len;
@@ -917,33 +984,11 @@ void attach_push_out(CharPartVec *parts, const CharPose *ps, const uint8_t *face
             todo_part[ntodo] = pi, todo_index[ntodo] = i, ntodo++;
         }
     }
-    /* the grids, then the pushes */
-    PushGrids pg = { b, ps, face_removed, { 0 }, { 0 }, false, false, reuse ? &dirty : NULL };
+    /* the pushes (the grids were made with the prepare) */
+    PushGrids pg = pp->pg;
+    KlyAabb bb = pp->bb;
     KlyVec3 *res = kly_alloc(sizeof(KlyVec3) * (ntodo + 1));
     uint8_t *defer = kly_alloc(ntodo + 1);
-    if (ntodo) {
-        if (reuse) {
-            /* faces with a vertex in the region, in face order (so ties
-             * between equally near triangles break as in the full grid) */
-            uint8_t *in = kly_alloc(b->nv ? b->nv : 1);
-            for (uint32_t v = 0; v < b->nv; ++v) in[v] = (uint8_t)dirty_has(&region, ps->p[v]);
-            uint32_t *fl = kly_alloc(sizeof(uint32_t) * (b->nf ? b->nf : 1)), nfl = 0;
-            for (uint32_t f = 0; f < b->nf; ++f) {
-                if ((face_removed && face_removed[f]) || (b->ftag[f].flags & FL_ANALYTIC)) continue;
-                const uint32_t *qd = &b->quads[4 * f];
-                if (in[qd[0]] | in[qd[1]] | in[qd[2]] | in[qd[3]]) fl[nfl++] = f;
-            }
-            grid_build_faces(&pg.part, b, ps->p, bb, PUSH_GRID_CELL, fl, nfl, jobs);
-            pg.have_part = true;
-            kly_free(fl);
-            kly_free(in);
-        } else {
-            uint32_t *fl = kly_alloc(sizeof(uint32_t) * (b->nf ? b->nf : 1));
-            grid_build_faces(&pg.full, b, ps->p, bb, PUSH_GRID_CELL, fl, push_faces(b, face_removed, fl), jobs);
-            kly_free(fl);
-            pg.have_full = true;
-        }
-    }
     /* query stamps per chunk, kept with the cache */
     uint32_t stamp_n = b->nf ? b->nf : 1, local_query[PUSH_CHUNKS] = { 0 };
     uint32_t *stamp = NULL, *query = local_query;
@@ -1021,10 +1066,9 @@ void attach_push_out(CharPartVec *parts, const CharPose *ps, const uint8_t *face
         }
         if (cache) kly_vec_push(&next, e);
     }
-    if (pg.have_part) grid_free(&pg.part);
-    if (pg.have_full) grid_free(&pg.full);
-    kly_free(dirty.bits);
-    kly_free(region.bits);
+    /* (a full grid made for the deferred vertices is the prepare's to free) */
+    pp->pg.full = pg.full, pp->pg.have_full = pg.have_full;
+    attach_push_prep_free(pp);
     kly_free(res);
     kly_free(defer);
     kly_free(todo_part);

@@ -929,6 +929,16 @@ void push_cache_free(PushCache *c);
  * be NULL (the same bytes with or without either). */
 typedef struct KlyJobSystem KlyJobSystem;
 void attach_push_out(CharPartVec *parts, const CharPose *ps, const uint8_t *face_removed, PushCache *cache, KlyJobSystem *jobs);
+/* attach_push_out in two halves: the body's (what moved since the cached
+ * push, the triangle grid), which may run before the parts are made, then
+ * the parts' (which frees the prepare). The pose's body positions and
+ * normals, face_removed and the cache must not change in between: the
+ * same bytes as attach_push_out. */
+typedef struct PushPrep PushPrep;
+PushPrep *attach_push_prepare(const CharPose *ps, const uint8_t *face_removed, const PushCache *cache, KlyJobSystem *jobs);
+void attach_push_out_prepared(CharPartVec *parts, const CharPose *ps, const uint8_t *face_removed, PushCache *cache, KlyJobSystem *jobs,
+                              PushPrep *prep);
+void attach_push_prep_free(PushPrep *prep);
 /* Only the listed vertices (part, index) pushed, results into out (the
  * parts unchanged): what attach_push_out gives them. */
 void attach_push_listed(const CharPartVec *parts, const CharPose *ps, const uint8_t *face_removed, const uint32_t *part,
