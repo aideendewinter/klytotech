@@ -180,6 +180,7 @@ double kly_dpow(double x, double y);
 static inline float kly_dsinf(float x) { return (float)kly_dsin(x); }
 static inline float kly_dcosf(float x) { return (float)kly_dcos(x); }
 static inline float kly_dtanf(float x) { return (float)kly_dtan(x); }
+static inline float kly_datanf(float x) { return (float)kly_datan(x); }
 static inline float kly_datan2f(float y, float x) { return (float)kly_datan2(y, x); }
 static inline float kly_dacosf(float x) { return (float)kly_dacos(x); }
 static inline float kly_dasinf(float x) { return (float)kly_dasin(x); }

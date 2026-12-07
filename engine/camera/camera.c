@@ -236,7 +236,7 @@ void kly_camera_set_env(KlyCameraSystem *s, const KlyCameraEnv *env) { s->env = 
 
 float kly_camera_damp(float delta, float time, float dt) {
     if (!(time > 1e-4f) || !(dt > 0.0f)) return dt > 0.0f || !(time > 1e-4f) ? delta : 0.0f;
-    return delta * (1.0f - expf(LOG_RESIDUAL * dt / time));
+    return delta * (1.0f - kly_dexpf(LOG_RESIDUAL * dt / time));
 }
 
 static float smooth(float t) { return t * t * (3.0f - 2.0f * t); }
@@ -288,13 +288,13 @@ float kly_camera_noise(uint32_t seed, uint32_t axis, float t) {
 static KlyVec3 fwd_of(KlyQuat q) { return kly_quat_rotate(q, kly_v3(0, 0, -1)); }
 static float yaw_of(KlyQuat q) {
     KlyVec3 f = fwd_of(q);
-    return atan2f(-f.x, -f.z);
+    return kly_datan2f(-f.x, -f.z);
 }
 
 bool kly_camera_screen_point(const KlyCameraState *cam, float aspect, KlyVec3 p, KlyVec2 *out) {
     KlyVec3 d = kly_quat_rotate(kly_quat_conj(cam->rot), kly_v3_sub(p, cam->pos));
     if (!(d.z < -1e-6f)) return false;
-    float th = tanf(cam->fov_deg * 0.5f * DEG);
+    float th = kly_dtanf(cam->fov_deg * 0.5f * DEG);
     float a = aspect > 0 ? aspect : 16.0f / 9.0f;
     out->x = 0.5f + (d.x / -d.z) / (2.0f * th * a);
     out->y = 0.5f + (d.y / -d.z) / (2.0f * th);
@@ -802,7 +802,7 @@ static float clamp_rect(float v, float centre, float half) { return clampf(v, ce
 static void body_framing(KlyCameraSystem *s, Ctx *c, const KlyCamFraming *f, float aspect) {
     KLY_UNUSED(s);
     if (!c->has_follow) return;
-    float th = tanf(c->fov * 0.5f * DEG);
+    float th = kly_dtanf(c->fov * 0.5f * DEG);
     KlyVec3 lt = kly_quat_rotate(kly_quat_conj(c->rot), kly_v3_sub(c->ft.pos, c->pos));
     float depth = -lt.z;
     if (depth < 1e-3f || c->snap) {
@@ -833,12 +833,12 @@ static void aim_composer(KlyCameraSystem *s, Ctx *c, const KlyCamComposer *k, Kl
         if (!c->snap) return;
         d = kly_quat_rotate(kly_quat_conj(c->rot), kly_v3_sub(target, c->pos));
     }
-    float th = tanf(c->fov * 0.5f * DEG), a = aspect;
+    float th = kly_dtanf(c->fov * 0.5f * DEG), a = aspect;
     /* angles of the target and of the zones (horizontal about up, vertical about right) */
-    float ax = atanf(d.x / -d.z), ay = atanf(d.y / sqrtf(d.x * d.x + d.z * d.z));
-    float wx = atanf((k->screen_x - 0.5f) * 2.0f * th * a), wy = atanf((k->screen_y - 0.5f) * 2.0f * th);
-    float dx = atanf(k->dead_w * th * a), dy = atanf(k->dead_h * th);
-    float sx = atanf(KLY_MAX(k->soft_w, k->dead_w) * th * a), sy = atanf(KLY_MAX(k->soft_h, k->dead_h) * th);
+    float ax = kly_datanf(d.x / -d.z), ay = kly_datanf(d.y / sqrtf(d.x * d.x + d.z * d.z));
+    float wx = kly_datanf((k->screen_x - 0.5f) * 2.0f * th * a), wy = kly_datanf((k->screen_y - 0.5f) * 2.0f * th);
+    float dx = kly_datanf(k->dead_w * th * a), dy = kly_datanf(k->dead_h * th);
+    float sx = kly_datanf(KLY_MAX(k->soft_w, k->dead_w) * th * a), sy = kly_datanf(KLY_MAX(k->soft_h, k->dead_h) * th);
     float hx = ax - clampf(ax, wx - sx, wx + sx), hy = ay - clampf(ay, wy - sy, wy + sy);
     float bx = ax - hx, by = ay - hy;
     float rx = bx - clampf(bx, wx - dx, wx + dx), ry = by - clampf(by, wy - dy, wy + dy);
@@ -897,7 +897,7 @@ static void framing_rotation(Ctx *c, const KlyCamFraming *f) {
     if (c->snap || !(f->rotation_damping > 1e-4f)) {
         c->rot = want;
     } else {
-        float k = 1.0f - expf(LOG_RESIDUAL * c->dt / f->rotation_damping);
+        float k = 1.0f - kly_dexpf(LOG_RESIDUAL * c->dt / f->rotation_damping);
         c->rot = kly_quat_norm(kly_quat_slerp(c->rot, want, k));
     }
     c->body_rot = true;
@@ -942,7 +942,7 @@ static KlyVec3 impulse_at(const KlyCameraSystem *s, KlyEntity cam, KlyVec3 pos, 
         float d = kly_v3_dist(t.pos, pos);
         float fall = d <= src->radius ? 1.0f : src->dissipation > 0 ? clampf(1.0f - (d - src->radius) / src->dissipation, 0, 1) : 0.0f;
         if (fall <= 0) continue;
-        float sig = envelope(src) * (src->frequency > 0 ? sinf(2.0f * KLY_PI * src->frequency * src->time) : 1.0f);
+        float sig = envelope(src) * (src->frequency > 0 ? kly_dsinf(2.0f * KLY_PI * src->frequency * src->time) : 1.0f);
         KlyVec3 v = s->env.frame_xf && *ep != cam ? kly_quat_rotate(kly_quat_mul(t.rot, kly_quat_conj(kly_get(s->ecs, *ep, KlyTransform)->rot)), src->velocity)
                                                   : src->velocity;
         sum = kly_v3_add(sum, kly_v3_scale(v, sig * fall));
@@ -1211,7 +1211,7 @@ static void update_vcam(KlyCameraSystem *s, KlyEntity e, float dt) {
         if (box) {
             /* the box's corners in view space (centred on the view axis): the
              * distance (dolly) or tangent (zoom) that fits both screen axes */
-            float th = tanf(c.fov * 0.5f * DEG), need_d = 0.0f, need_t = 0.0f;
+            float th = kly_dtanf(c.fov * 0.5f * DEG), need_d = 0.0f, need_t = 0.0f;
             for (int k = 0; k < 8; k++) {
                 KlyVec3 p = kly_v3((k & 1) ? bmax.x : bmin.x, (k & 2) ? bmax.y : bmin.y, (k & 4) ? bmax.z : bmin.z);
                 KlyVec3 v = kly_quat_rotate(kly_quat_conj(c.rot), kly_v3_sub(p, centre)); /* relative to the centre */
@@ -1224,12 +1224,12 @@ static void update_vcam(KlyCameraSystem *s, KlyEntity e, float dt) {
             else radius = need_t * dist * size;
         }
         if (gf->mode == KLY_CAM_GROUP_DOLLY) {
-            float want = radius / (size * tanf(c.fov * 0.5f * DEG));
+            float want = radius / (size * kly_dtanf(c.fov * 0.5f * DEG));
             want = clampf(want, gf->min_distance, gf->max_distance > 0 ? gf->max_distance : 1e6f);
             float move = damp(&c, dist - want, gf->damping);
             c.pos = kly_v3_add(c.pos, kly_v3_scale(fwd_of(c.rot), move));
         } else {
-            float want = dist > 1e-4f ? 2.0f * atanf(radius / (dist * size)) / DEG : c.fov;
+            float want = dist > 1e-4f ? 2.0f * kly_datanf(radius / (dist * size)) / DEG : c.fov;
             want = clampf(want, KLY_MAX(gf->min_fov, 1.0f), KLY_MIN(gf->max_fov > 0 ? gf->max_fov : 179.0f, 179.0f));
             float now = gf->fov_now > 0 && !c.snap ? gf->fov_now : want;
             now += damp(&c, want - now, gf->damping);
