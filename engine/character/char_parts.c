@@ -8,6 +8,7 @@
 #include <math.h>
 
 void part_free(CharPart *p) {
+    kly_vec_free(&p->smooth);
     kly_vec_free(&p->p);
     kly_vec_free(&p->n);
     kly_vec_free(&p->uv);

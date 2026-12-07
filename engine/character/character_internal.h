@@ -677,6 +677,11 @@ typedef struct CharPart {
      * weight (0: bind alone); the vertex is at the mix of the two. */
     KlyVec(CharBind) bind2;
     KlyVec(float) blend;
+    /* per vertex (empty: none) 1 where `bind` is in its triangle's smooth
+     * frame (normal and first edge from the vertices' normals; offsets
+     * turned into it): a blended part's face bindings, so a fade between
+     * two bindings doesn't print the body's facets */
+    KlyVec(uint8_t) smooth;
     KlyVec(uint8_t) pushed; /* PART_BOUND: 1 the push-out moved this vertex, 2 the push under worn clothes did */
     /* Shells split at the atlas's UV seams: each vertex's first copy (its
      * own index when it is the first), whose normal they share. Empty:
