@@ -3283,6 +3283,12 @@ KLY_TEST_SLOW(charbase_mh_part_sources) {
             kly_char_init(&c);
             c.shape.age = 6.0f;
         }
+        /* (shoes hide the skin under them, opening it there; goat legs
+         * drop them: the body measured without) */
+        uint32_t no_shoes = 0;
+        for (uint32_t gi = 0; gi < c.garments.len; ++gi)
+            if (c.garments.data[gi].kind != KLY_CHAR_GARMENT_SHOES) c.garments.data[no_shoes++] = c.garments.data[gi];
+        kly_vec_resize(&c.garments, no_shoes);
         kly_char_baker_update(bk, &c, &opt);
         uint32_t open0 = open_edges(core, kly_char_baker_result(bk));
         for (int i = 0; i < 4; ++i) KLY_REQUIRE(kly_char_add_part(&c, lib, ids[i]));

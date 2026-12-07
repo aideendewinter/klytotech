@@ -869,23 +869,46 @@ from the vertices' pseudonormals; a group mask selects an open piece of
 the body, closed across its border. It is built once per base, never per
 bake.
 
-*Shoes* (`char_attach.c`, `shoe_fill`, `shoe_refit`): a shoe is a
-smooth form over the whole foot that follows neither the toes nor the
-skin's rings, with the skin's shell for its cuff. Each bake makes the
-form over that body's foot from heel to toe: sections across the foot,
-each the plan view's width and the highest skin across it (widened over
-a centimetre each way and smoothed along the foot, so the toes' steps and
-the gaps between them are bridged), grown where any skin would still
-show through, an ellipse above the middle and a near-box below it, so
-the sole is flat and the upper rounded, the toe rounding over its last
-3.5 cm and the heel over its first 2.5. The template puts every foot
-vertex onto the form at its place along the foot and angle round it,
-fully from four rings in from the foot's edge (the cuff stays the leg's
-shell), relaxed over the form so the skin between the toes spreads
-instead of folding; each bake puts them on its own form at those places,
-relaxes their angles again and smooths the whole shoe (Taubin's
-shrink-free smoothing, the sole's heights and the cuff's edge kept,
-every vertex outside the skin by the garment's gap).
+*Shoes* (`char_shoe.c`) are a mesh of their own, not the skin's shell:
+on each foot a loft of 44 sections from a pole behind the heel to one
+in front of the toes, each a row of 25 vertices from one welt up over
+the top to the other, and a flat sole of 9 across between the welts.
+The cuff is a level ellipse round the leg at the ankle's height plus
+3 cm: the 12 sections across it stop at its ring (their tops split into
+its two sides), the 8 behind it close over the heel and the 24 in front
+over the instep and toes. The topology, its UVs (the upper unwrapped
+round, both halves on the same texels, and the sole, on a chart of their
+own at the clothes atlas's right edge, `CHAR_UV_SHOE`, where
+`char_cloth.c` paints the leather with its welt, collar, heel and toe cap
+seams, creases over the ball and laces) and its two coarser levels
+(every second and every fourth section, row and column) are the same on
+every body. Each bake fits the mesh over that body's foot, in the
+foot's frame (heel to toe tip along it, every length the template's
+times the foot's length over the template's): the foot's shell (its
+skin out by the garment's offset) below the cuff, in 48 bins along the
+foot and 96 round each, gives the farthest shell point each way from
+the bin's centre, so the upper follows the skin's own height column by
+column across the instep and hugs its sides; over the toes the bins are
+widened and made convex, so the toe box is one rounded shape and not
+the toes'. That hull is smoothed round and along, grown wherever a
+shell point would still be outside, and rounded to the poles over the
+heel's first centimetres and the toe's last 3.5, closing towards a point
+a little above the sole (8 mm at the toe, so the sole springs up into
+it, 3 at the heel). Each section's row is spread by arc length (its
+first step the sole's edge) and the sections along the foot by the arc
+length of the shoe's profile, so they gather where the caps and the
+instep turn; a side whose end at the cuff is
+inside the hull goes up the hull and in along the cuff's height, not
+through it. Each quad takes the diagonal that folds it least where its
+vertices are, again after the push out of the body. The shoe is skinned
+to the foot and, past the ball, the toe, its cuff blending to the leg
+skin's own weights at the ankle, and bound for morphs to the foot's and
+leg's triangles, never a toe's. The skin under it (the foot's and
+leg's faces wholly 1.2 cm below the cuff) isn't drawn, as under a worn
+item that hides it; a foot whose skin a limb difference removes loses
+its shoe. Its clearance for the push is 0.35 of its offset rather than
+the shells' 0.6: the fit already keeps it off the foot, and the push
+moves single vertices.
 
 *Parts* (`char_partfile.c`, `parts/<id>.kpb`, KCP2) are compiled from a
 `.kpart` source and its glb. A replace part removes the faces past its

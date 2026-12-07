@@ -121,14 +121,10 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   capsules and with a depth map of the torso (front and back per
   centimetre, the worn clothes' standoff added): a lock past the
   torso's side is the capsules' alone, and none collides with another.
-- Shoes (`char_attach.c`): the shoe's form is remade on every bake, but
-  a single garment vertex evaluated for a live shape's crease
-  (`attach_eval_point`) is the template's place skinned to the foot, not
-  that form's, so a live foot shape can move a few shoe vertices
-  differently from a re-bake. The toes' undersides and the skin between
-  them, put on the form by their angle round it, still fold over in a
-  few places under the front of the toe cap (about 2% of the shoe's
-  triangles), which shows as dark patches low on the cap.
+- Shoes (`char_shoe.c`): the sole is as thick as the garment's offset,
+  which grows with the number of garments worn with it (6.5 mm with
+  nothing else, about 2 cm under a full outfit), and lies that far below the foot, so a shod body
+  stands that far into the floor.
 
 **Platforms**
 - macOS (MoltenVK) builds but is untested. CI runs the macOS test jobs
