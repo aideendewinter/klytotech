@@ -249,23 +249,35 @@ static bool grow_strand(const CharField *fd, KlyVec3 root, KlyVec3 dir, float le
 }
 
 /* The root's binding: the nearest head triangle (CharBind kind 1). */
-static void bind_root(const CharBase *b, KlyVec3 p, CharBind *out) {
+/* The guides' and the locks' roots (their first points) bound to the
+ * head, all in one search (each binds as it would alone). */
+static void bind_roots(const CharBase *b, HairRig *r) {
+    uint32_t n = r->guides.len + r->locks.len;
+    if (!n) return;
     CharAttach a = { 0 };
-    kly_vec_push(&a.p, p);
-    kly_vec_push(&a.uv, kly_v2(0, 0));
-    CharBind bd = { 0 };
-    bd.kind = 1;
-    kly_vec_push(&a.bind, bd);
+    kly_vec_resize(&a.p, n);
+    kly_vec_resize(&a.uv, n);
+    kly_vec_resize(&a.bind, n);
+    for (uint32_t i = 0; i < n; ++i) {
+        a.p.data[i] = i < r->guides.len ? r->guides.data[i].p[0] : r->locks.data[i - r->guides.len].shape.P[0];
+        a.uv.data[i] = kly_v2(0, 0);
+        memset(&a.bind.data[i], 0, sizeof(CharBind));
+        a.bind.data[i].kind = 1;
+    }
     attach_bind(b, &a, GB(G_HEAD));
-    *out = a.bind.data[0];
+    for (uint32_t i = 0; i < n; ++i) {
+        if (i < r->guides.len) r->guides.data[i].root = a.bind.data[i];
+        else r->locks.data[i - r->guides.len].root = a.bind.data[i];
+    }
     attach_free(&a);
 }
 
+/* (its root bound at the end: bind_roots) */
 static uint32_t add_guide(const CharBase *b, HairRig *r, const KlyVec3 *pts) {
+    KLY_UNUSED(b);
     HairGuide g;
     memset(&g, 0, sizeof g);
     memcpy(g.p, pts, sizeof g.p);
-    bind_root(b, pts[0], &g.root);
     kly_vec_push(&r->guides, g);
     return r->guides.len - 1;
 }
@@ -343,8 +355,7 @@ static void add_locks(const CharBase *b, HairRig *r, const HairSculpt *sc, const
              * centimetres below */
             lk.r[i] = i <= exit ? 0.0f : cm_smoothstep(0.0f, 0.02f, along);
         }
-        bind_root(b, L->P[0], &lk.root);
-        kly_vec_push(&r->locks, lk);
+        kly_vec_push(&r->locks, lk); /* (its root: bind_roots) */
     }
 }
 
@@ -409,6 +420,7 @@ void hair_tail_shapes(const KlyVec3 *G, float R0, SculptLock *out, float (*gs_ou
 /* A ponytail's tail on guide g (hair_tail_shapes): on the head at the tie
  * (its rings in the mass), on the guide from a little below it. */
 static void add_tail(const CharBase *b, HairRig *r, uint32_t g, float R0) {
+    KLY_UNUSED(b);
     const HairGuide *gd = &r->guides.data[g];
     SculptLock shapes[HAIR_TAIL_LOCKS];
     float gs[HAIR_TAIL_LOCKS][SCULPT_PTS];
@@ -425,9 +437,8 @@ static void add_tail(const CharBase *b, HairRig *r, uint32_t g, float R0) {
             lk.r[i] = cm_smoothstep((float)L->join, (float)L->join + 1.5f, (float)i);
         }
         lk.g0 = lk.g1 = (uint8_t)g;
-        /* (where its first ring is: the rings on the head keep their
-         * places from it) */
-        bind_root(b, L->P[0], &lk.root);
+        /* (its root, bind_roots, where its first ring is: the rings on
+         * the head keep their places from it) */
         kly_vec_push(&r->locks, lk);
     }
 }
@@ -671,6 +682,7 @@ bool hair_rig_build(const CharBase *b, const KlyCharHair *h, const HairSculpt *s
     default: break;
     }
     KLY_UNUSED(head_out);
+    bind_roots(b, out);
     return out->guides.len > 0 && (out->strips.len > 0 || out->locks.len > 0 || out->shell || out->bun >= 0);
 }
 
