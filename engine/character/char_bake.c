@@ -242,7 +242,17 @@ struct KlyCharBaker {
     CharAttach garment_cut[KLY_CHAR_GARMENT_COUNT];
     bool garment_cut_on[KLY_CHAR_GARMENT_COUNT];
     uint64_t garment_cut_hash[KLY_CHAR_GARMENT_COUNT];
+    /* what garment_cut[g] was made from (holes_gen << 32 | garment_gen[g];
+     * 0: nothing), whether it cut anything and its hash then */
+    uint64_t garment_cut_key[KLY_CHAR_GARMENT_COUNT], garment_cut_h[KLY_CHAR_GARMENT_COUNT];
+    bool garment_cut_res[KLY_CHAR_GARMENT_COUNT];
+    uint32_t garment_gen[KLY_CHAR_GARMENT_COUNT]; /* +1 whenever garment[g] is made again */
     CharHoles *holes;
+    /* what holes were made from (part_holes): the rings and the removed
+     * faces' marks (NULL: none made); +1 whenever they are made again */
+    U32Vec holes_rings;
+    uint8_t *holes_rm;
+    uint32_t holes_gen;
     uint32_t garment_rank[KLY_CHAR_GARMENT_COUNT];
     bool garment_valid[KLY_CHAR_GARMENT_COUNT], garment_ok[KLY_CHAR_GARMENT_COUNT];
     int32_t garment_part[KLY_CHAR_GARMENT_COUNT]; /* index in parts this bake, -1 = not worn */
@@ -440,6 +450,10 @@ struct KlyCharBaker {
 typedef struct WearCache {
     char id[KLY_CHAR_WEAR_ID_MAX];
     CharWear *w;
+    /* w cut round the holes of holes_gen cut_gen (0: not made; NULL:
+     * nothing cut) */
+    CharWear *cut;
+    uint32_t cut_gen;
     uint32_t tex_size;
     CharMaps maps; /* albedo, normal */
     uint32_t size[2][3]; /* each's width, height and levels */
@@ -465,6 +479,7 @@ static void part_cache_free(KlyCharBaker *bk) {
 static void wear_cache_free(KlyCharBaker *bk) {
     kly_vec_foreach(WearCache, e, &bk->wcache) {
         char_wear_free(e->w);
+        char_wear_free(e->cut);
         char_maps_free(&e->maps);
     }
     kly_vec_free(&bk->wcache);
@@ -853,6 +868,8 @@ void kly_char_baker_destroy(KlyCharBaker *bk) {
     hair_sculpt_free(&bk->sculpt);
     for (int g = 0; g < KLY_CHAR_GARMENT_COUNT; ++g) attach_free(&bk->garment[g]), attach_free(&bk->garment_cut[g]);
     char_holes_free(bk->holes);
+    kly_vec_free(&bk->holes_rings);
+    kly_free(bk->holes_rm);
     kly_free(bk->gbuf);
     for (int t = 0; t < TEX_COUNT; ++t) char_maps_free(&bk->tex[t]);
     wear_cache_free(bk);
@@ -5389,8 +5406,6 @@ static void part_faces_removed(KlyCharBaker *bk) { part_faces_mark(bk, bk->face_
  * without any. */
 static void part_holes(KlyCharBaker *bk) {
     const CharBase *b = bk->b;
-    char_holes_free(bk->holes);
-    bk->holes = NULL;
     U32Vec rings = { 0 };
     for (uint32_t s = 0; s < bk->part_n; ++s) {
         const PartCache *e = &bk->pcache.data[bk->part_of[s]];
@@ -5400,13 +5415,100 @@ static void part_holes(KlyCharBaker *bk) {
             for (uint32_t r = 0; !(bk->part_off[s] >> side & 1) && r < e->f->desc.ring_count; ++r)
                 kly_vec_push(&rings, (uint32_t)(side ? char_ring_mirror(e->ring[r]) : e->ring[r]));
     }
-    if (rings.len) {
-        uint8_t *rm = kly_calloc(b->nf ? b->nf : 1, 1);
-        part_faces_mark(bk, rm);
-        bk->holes = char_holes_create(b, rings.data, rings.len, rm, helper_body(bk));
-        kly_free(rm);
+    if (!rings.len) {
+        char_holes_free(bk->holes);
+        bk->holes = NULL;
+        kly_free(bk->holes_rm);
+        bk->holes_rm = NULL;
+        kly_vec_free(&rings);
+        return;
     }
-    kly_vec_free(&rings);
+    uint8_t *rm = kly_calloc(b->nf ? b->nf : 1, 1);
+    part_faces_mark(bk, rm);
+    /* kept while the rings and the faces marked are (the base and the
+     * helper table are the same for the baker's life: the table is made
+     * from the base alone, once) */
+    bool same = bk->holes && bk->holes_rm && bk->holes_rings.len == rings.len &&
+                !memcmp(bk->holes_rings.data, rings.data, sizeof(uint32_t) * rings.len) && !memcmp(bk->holes_rm, rm, b->nf);
+#ifndef NDEBUG
+    if (same) {
+        CharHoles *h = char_holes_create(b, rings.data, rings.len, rm, helper_body(bk));
+        KLY_ASSERT(char_holes_same(b, h, bk->holes));
+        char_holes_free(h);
+    }
+#endif
+    if (same) {
+        kly_free(rm);
+        kly_vec_free(&rings);
+        return;
+    }
+    char_holes_free(bk->holes);
+    bk->holes = char_holes_create(b, rings.data, rings.len, rm, helper_body(bk));
+    bk->holes_gen++;
+    kly_vec_free(&bk->holes_rings);
+    bk->holes_rings = rings;
+    kly_free(bk->holes_rm);
+    bk->holes_rm = rm;
+}
+
+#ifndef NDEBUG
+static bool vec_same(const void *a, const void *b, uint32_t na, uint32_t nb, size_t sz) { return na == nb && (!na || !memcmp(a, b, sz * na)); }
+#define VEC_SAME(x, y) vec_same((x).data, (y).data, (x).len, (y).len, sizeof *(x).data)
+static bool attach_same(const CharAttach *x, const CharAttach *y) {
+    return x->material == y->material && f32_bits(x->min_gap) == f32_bits(y->min_gap) && VEC_SAME(x->p, y->p) && VEC_SAME(x->uv, y->uv) &&
+           VEC_SAME(x->tri, y->tri) && VEC_SAME(x->bind, y->bind) && VEC_SAME(x->weld, y->weld) && VEC_SAME(x->col, y->col) &&
+           VEC_SAME(x->dir, y->dir) && VEC_SAME(x->tri_lod[0], y->tri_lod[0]) && VEC_SAME(x->tri_lod[1], y->tri_lod[1]) &&
+           VEC_SAME(x->tri_face, y->tri_face);
+}
+static bool wear_same(const CharWear *x, const CharWear *y) {
+    if (!x || !y) return x == y;
+    return x->nv == y->nv && x->ntri == y->ntri && x->nhide == y->nhide && !memcmp(&x->scale, &y->scale, sizeof x->scale) &&
+           vec_same(x->bind, y->bind, x->nv, y->nv, sizeof(CharBind)) && vec_same(x->uv, y->uv, x->nv, y->nv, sizeof(KlyVec2)) &&
+           vec_same(x->weld, y->weld, x->nv, y->nv, sizeof(uint32_t)) && vec_same(x->tri, y->tri, 3 * x->ntri, 3 * y->ntri, sizeof(uint32_t));
+}
+#endif
+
+/* Garment g cut round the holes (bk->holes, not NULL) into garment_cut[g]:
+ * whether anything was cut. Made again only when the holes or the
+ * garment's attachment are (debug builds check a kept one against making
+ * it). */
+static bool garment_cut_make(KlyCharBaker *bk, int g) {
+    uint64_t key = (uint64_t)bk->holes_gen << 32 | bk->garment_gen[g];
+    if (bk->garment_cut_key[g] == key) {
+#ifndef NDEBUG
+        CharAttach t;
+        bool r = attach_cut(bk->b, &bk->garment[g], bk->holes, CHAR_GARMENT_BIND_PARTS, &t);
+        KLY_ASSERT(r == bk->garment_cut_res[g] && attach_same(&t, &bk->garment_cut[g]));
+        attach_free(&t);
+#endif
+        return bk->garment_cut_res[g];
+    }
+    attach_free(&bk->garment_cut[g]);
+    bool r = attach_cut(bk->b, &bk->garment[g], bk->holes, CHAR_GARMENT_BIND_PARTS, &bk->garment_cut[g]);
+    const CharAttach *ca = &bk->garment_cut[g];
+    bk->garment_cut_h[g] =
+        r ? hash_bytes(hash_bytes(ca->p.len, ca->p.data, sizeof(KlyVec3) * ca->p.len), ca->tri.data, sizeof(uint32_t) * ca->tri.len) : 0;
+    bk->garment_cut_res[g] = r;
+    bk->garment_cut_key[g] = key;
+    return r;
+}
+
+/* Wear item e cut round the holes (bk->holes, not NULL; NULL: nothing
+ * cut), made again only when the holes are (an entry's item never
+ * changes). */
+static const CharWear *wear_cut(KlyCharBaker *bk, WearCache *e) {
+    if (e->cut_gen == bk->holes_gen) {
+#ifndef NDEBUG
+        CharWear *t = char_wear_cut(bk->b, e->w, bk->holes);
+        KLY_ASSERT(wear_same(t, e->cut));
+        char_wear_free(t);
+#endif
+        return e->cut;
+    }
+    char_wear_free(e->cut);
+    e->cut = char_wear_cut(bk->b, e->w, bk->holes);
+    e->cut_gen = bk->holes_gen;
+    return e->cut;
 }
 
 /* Whether a part on the character can't be worn with garment kind g (its
@@ -5452,6 +5554,7 @@ static void garment_make(KlyCharBaker *bk, int g, uint32_t rank) {
     bk->garment_ok[g] = attach_garment(bk->b, (KlyCharGarmentKind)g, rank, &bk->garment[g]);
     bk->garment_rank[g] = rank;
     bk->garment_valid[g] = true;
+    bk->garment_gen[g]++;
     bk->bind_gen++;
 }
 
@@ -5471,12 +5574,7 @@ static unsigned shoe_feet(KlyCharBaker *bk, const bool *wear) {
     garment_make(bk, g, rank);
     const CharAttach *a = &bk->garment[g];
     if (!bk->garment_ok[g] || !a->tri.len || !char_shoe_is(a) || part_conflicts_garment(bk, g)) return 0;
-    if (bk->holes) {
-        CharAttach cut;
-        bool in = attach_cut(bk->b, a, bk->holes, CHAR_GARMENT_BIND_PARTS, &cut);
-        attach_free(&cut);
-        if (in) return 0;
-    }
+    if (bk->holes && garment_cut_make(bk, g)) return 0;
     uint8_t *worn = worn_faces(bk);
     bool covered = garment_covered(a, worn);
     kly_free(worn);
@@ -6878,14 +6976,9 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
             if (!wear[g] || kly_char_garment_layer((KlyCharGarmentKind)g) != layer) continue;
             garment_make(bk, g, rank);
             rank++;
-            attach_free(&bk->garment_cut[g]);
-            bk->garment_cut_on[g] = bk->garment_ok[g] && bk->holes &&
-                                    attach_cut(b, &bk->garment[g], bk->holes, CHAR_GARMENT_BIND_PARTS, &bk->garment_cut[g]);
+            bk->garment_cut_on[g] = bk->garment_ok[g] && bk->holes && garment_cut_make(bk, g);
             {
-                const CharAttach *ca = &bk->garment_cut[g];
-                uint64_t h = bk->garment_cut_on[g] ? hash_bytes(hash_bytes(ca->p.len, ca->p.data, sizeof(KlyVec3) * ca->p.len), ca->tri.data,
-                                                                sizeof(uint32_t) * ca->tri.len)
-                                                   : 0;
+                uint64_t h = bk->garment_cut_on[g] ? bk->garment_cut_h[g] : 0;
                 if (h != bk->garment_cut_hash[g]) bk->garment_cut_hash[g] = h, bk->bind_gen++;
             }
             const CharAttach *ga = garment_attach(bk, g);
@@ -6913,11 +7006,10 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
      * cut round replace parts' holes (a hole round a tail's root, trousers
      * ending at goat legs' knees) */
     for (uint32_t k = 0; k < bk->wear_n; ++k) {
-        const CharWear *w = bk->wcache.data[bk->wear_of[k]].w;
-        CharWear *cw = bk->holes ? char_wear_cut(b, w, bk->holes) : NULL;
-        const CharWear *u = cw ? cw : w;
+        WearCache *e = &bk->wcache.data[bk->wear_of[k]];
+        const CharWear *cw = bk->holes ? wear_cut(bk, e) : NULL;
+        const CharWear *u = cw ? cw : e->w;
         mhclo_part(bk, MAT_WEAR + (int)k, u->bind, u->uv, u->weld, u->nv, u->tri, u->ntri, &u->scale);
-        char_wear_free(cw);
     }
     /* the parts (their bones after the hair rig's) */
     part_instances(bk);

@@ -1911,6 +1911,11 @@ CharHoles *char_holes_create(const CharBase *b, const uint32_t *rings, uint32_t 
 
 const float *char_holes_phi(const CharHoles *h) { return h->phi; }
 
+bool char_holes_same(const CharBase *b, const CharHoles *x, const CharHoles *y) {
+    uint32_t nvh = b->nv + b->nh;
+    return x->n == y->n && (!x->n || !memcmp(x->loop, y->loop, sizeof(HoleLoop) * x->n)) && !memcmp(x->phi, y->phi, sizeof(float) * nvh);
+}
+
 void char_holes_free(CharHoles *h) {
     if (!h) return;
     kly_free(h->loop);

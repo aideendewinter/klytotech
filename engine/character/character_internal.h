@@ -790,6 +790,8 @@ bool attach_garment(const CharBase *b, KlyCharGarmentKind kind, uint32_t rank, C
 typedef struct CharHoles CharHoles;
 CharHoles *char_holes_create(const CharBase *b, const uint32_t *rings, uint32_t nring, const uint8_t *removed, const uint32_t *helper_body);
 const float *char_holes_phi(const CharHoles *h);
+/* Whether two holes are the same, byte for byte (debug checks). */
+bool char_holes_same(const CharBase *b, const CharHoles *x, const CharHoles *y);
 void char_holes_free(CharHoles *h);
 /* The value at a vertex bound by bd, at its place p at rest (as the cuts
  * below measure it). */
