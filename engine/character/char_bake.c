@@ -6245,6 +6245,20 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     bk->joint_count = J_COUNT;
     bk->strand_part_first = bk->parts.len;
     if (bk->rig_ok) {
+        /* (the clothes over the torso: as far off the skin as the
+         * outermost one's shell, attach_garment's offset at its rank, and
+         * its cloth) */
+        bk->rig.cloth = 0.0f;
+        uint32_t grank = 0;
+        for (uint32_t layer = 0; layer < 3; ++layer)
+            for (int g = 0; g < KLY_CHAR_GARMENT_COUNT; ++g) {
+                bool worn_g = false;
+                for (uint32_t i = 0; i < c.garments.len; ++i) worn_g = worn_g || c.garments.data[i].kind == g;
+                if (!worn_g || kly_char_garment_layer((KlyCharGarmentKind)g) != layer) continue;
+                if (g == KLY_CHAR_GARMENT_TOP || g == KLY_CHAR_GARMENT_TSHIRT || g == KLY_CHAR_GARMENT_LONGSLEEVE || g == KLY_CHAR_GARMENT_COAT)
+                    bk->rig.cloth = fmaxf(bk->rig.cloth, (0.0035f + 0.0035f * (float)grank + (g == KLY_CHAR_GARMENT_COAT ? 0.008f : 0.0f) + 0.0015f) * S);
+                grank++;
+            }
         hair_rig_eval(&bk->rig, &ps, bk->o_col, bk->ncol, J_COUNT, bk->hj, &bk->parts, bk->gp);
         for (uint32_t g = 0; g < bk->rig.guides.len; ++g)
             bk->o_strand[bk->nstrand++] = (KlyCharStrand){ J_COUNT + g * HAIR_BONES, HAIR_BONES, bk->rig.radius * S, bk->rig.stiffness };

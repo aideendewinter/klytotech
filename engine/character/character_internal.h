@@ -727,6 +727,16 @@ typedef struct CharPose {
     float eye_radius, scale;
 } CharPose;
 
+/* A shoe's foot vertex: the attachment's vertex idx, the shell vertex of
+ * body vertex v (offset off along its normal), its foot (0 left), its
+ * place along the toe box (its share of the box's length), its angle
+ * round it and how much it lies on it (0 the plain shell, behind the
+ * ball). */
+typedef struct ShoeVert {
+    uint32_t idx, v, side;
+    float u, th, w, off;
+} ShoeVert;
+
 /* Template-space attachments (hair, beards, garments), generated once per
  * key and evaluated against each bake's body. */
 typedef struct CharAttach {
@@ -744,6 +754,9 @@ typedef struct CharAttach {
      * skin), or UINT32_MAX (a flare, a lock): garments drop the triangles
      * over faces worn clothes hide (char_bake.c) */
     U32Vec tri_face;
+    /* a shoe's foot vertices: their place on its toe box (char_attach.c
+     * shoe_refit puts them on the box made over each bake's body) */
+    KlyVec(ShoeVert) shoe;
 } CharAttach;
 
 void attach_free(CharAttach *a);
@@ -1072,6 +1085,7 @@ typedef struct HairRig {
     float knot_r;                /* its reach (vertices within 1.35 of it ride its guide) */
     bool knot_fade;              /* a knot's base stays on the head (puffs, knots: not a bun) */
     float stiffness;             /* the guides' pull to their style per step (0 = the runtime's) */
+    float cloth;                 /* set by each bake: how far the clothes over the torso stand off the skin (metres) */
 } HairRig;
 /* Skins a hair cap (attach_hair's part, template positions `tp`) to the
  * rig's shell guides and bun (joints from first_joint). */

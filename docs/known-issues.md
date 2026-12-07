@@ -116,7 +116,16 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   skinned to the neck and upper chest, with no collision). The hanging
   locks and the mass are vertices that head-moving live targets (face
   width, length, fat, ears) carry, and a hair length drag remakes the
-  mass, its locks, the strand rig and the cap.
+  mass, its locks, the strand rig and the cap. Hanging locs, box braids
+  and twists collide with the head, neck, shoulders and upper back
+  capsules and with a depth map of the torso (front and back per
+  centimetre, the worn clothes' standoff added): a lock past the
+  torso's side is the capsules' alone, and none collides with another.
+- Shoes (`char_attach.c`): the toe box is remade on every bake, but a
+  single garment vertex evaluated for a live shape's crease
+  (`attach_eval_point`) is the template's place skinned to the foot, not
+  that box's, so a live foot shape can move a few toe-box vertices
+  differently from a re-bake.
 
 **Platforms**
 - macOS (MoltenVK) builds but is untested. CI runs the macOS test jobs
