@@ -271,6 +271,7 @@ struct KlyCharBaker {
     int32_t ti[TEX_COUNT][3];
     CharPartVec parts;
     PushCache push;
+    CharShoeCache shoe_fit; /* the shoes' fits, kept while what they read is the same */
     /* each morph target's ring (the vertices whose normals it changes) and
      * normal deltas, computed once on the template */
     struct MorphCache *mcache;
@@ -758,6 +759,7 @@ KlyCharBaker *kly_char_baker_create(const KlyCharBase *kb) {
     KlyCharBaker *bk = KLY_NEW(KlyCharBaker);
     bk->b = (const CharBase *)kb;
     const CharBase *b = bk->b;
+    char_shoe_cache_init(&bk->shoe_fit);
     kly_char_init(&bk->desc);
     bk->pu = kly_alloc(sizeof(KlyVec3) * (b->nv + b->nh));
     bk->pw = kly_alloc(sizeof(KlyVec3) * (b->nv + b->nh));
@@ -814,6 +816,7 @@ static void refine_stop(KlyCharBaker *bk);
 void kly_char_baker_destroy(KlyCharBaker *bk) {
     if (!bk) return;
     refine_stop(bk);
+    char_shoe_cache_free(&bk->shoe_fit);
     for (int i = 0; i < BEND_CHAINS; ++i)
         for (uint32_t k = 0; k < BEND_CHAIN_MAX; ++k) kly_free(bk->bchain[i].d[k]);
     kly_free(bk->vdom);
@@ -956,6 +959,7 @@ void kly_char_baker_set_jobs(KlyCharBaker *bk, KlyJobSystem *jobs) {
     if (!bk) return;
     refine_stop(bk);
     bk->jobs = jobs;
+    bk->shoe_fit.jobs = jobs;
 }
 
 const KlyCharBake *kly_char_baker_result(const KlyCharBaker *bk) { return bk && bk->baked ? &bk->out : NULL; }
@@ -3358,7 +3362,7 @@ static void live_push_prepare(KlyCharBaker *bk) {
         pw[v] = scaled_rest(bk, v, pu[v]);
     }
     char_vertex_normals(b->nv, pw, b->nf, b->quads, nw);
-    CharPose ps = { b, pw, nw, bk->jw, bk->lw, bk->eu * S, S };
+    CharPose ps = { b, pw, nw, bk->jw, bk->lw, bk->eu * S, S, &bk->shoe_fit };
     for (int a = 0; a < FOLLOW_COUNT; ++a) {
         bk->lp_of[a] = -1;
         if (bk->follow_part[a] < 0) continue;
@@ -3390,7 +3394,7 @@ static void live_push_listed(KlyCharBaker *bk, const float *w, const uint32_t *g
         pw[v] = scaled_rest(bk, v, pu[v]);
     }
     char_vertex_normals(b->nv, pw, b->nf, b->quads, nw);
-    CharPose ps = { b, pw, nw, bk->jw, bk->lw, bk->eu * S, S };
+    CharPose ps = { b, pw, nw, bk->jw, bk->lw, bk->eu * S, S, &bk->shoe_fit };
     /* the listed vertices only, as compact parts (one per garment: what the
      * push reads, their place and binding) */
     CharPartVec parts = { 0 };
@@ -6791,7 +6795,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     for (int l = 0; l < L_COUNT; ++l) bk->lw[l] = kly_v3_scale(bk->lu[l], S);
     part_joint_overrides(bk);
     body_normals(bk);
-    CharPose ps = { b, bk->pw, bk->nw, bk->jw, bk->lw, bk->eu * S, S };
+    CharPose ps = { b, bk->pw, bk->nw, bk->jw, bk->lw, bk->eu * S, S, &bk->shoe_fit };
     /* the body vertices that moved since the last update (what the morph
      * stage and the live shapes' rigs keep reads) */
     /* (the helpers too: wear and the system eyelashes are bound to them) */

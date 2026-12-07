@@ -33,9 +33,11 @@
  * the foot's triangles, never the toes'. Every length is the foot's: the
  * template's scaled by the body's foot length over the template's. */
 #include "character_internal.h"
+#include "kly/job.h"
 
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* ---- layout ---- */
 
@@ -607,51 +609,151 @@ static void pts_free(ShoePts *pt) {
     kly_free(pt->y0);
 }
 
-void char_shoe_eval(const CharAttach *a, const CharPose *ps, KlyVec3 *P, CharSkinW *skin) {
-    const CharBase *b = ps->base;
-    if (a->p.len != 2 * SH_NV) return;
-    ShoeFit *f = kly_alloc(sizeof(ShoeFit));
-    for (int sd = 0; sd < 2; ++sd) {
-        KlyVec3 heel = ps->land[sd ? L_HEEL_R : L_HEEL_L], tip = ps->land[sd ? L_TOETIP_R : L_TOETIP_L];
-        KlyVec3 d = kly_v3(tip.x - heel.x, 0, tip.z - heel.z);
-        if (!(kly_v3_len2(d) > 1e-8f)) continue;
-        KlyVec3 ax = kly_v3_norm(d), lat = kly_v3_cross(kly_v3(0, 1, 0), ax);
-        ShoePts pt;
-        pts_make(a, ps, sd, heel, ax, lat, &pt);
-        bool ok = fit_make(f, ps, sd, kly_v3_len(d), a->shoe.len0[sd], heel, ax, lat, &pt);
-        KlyVec3 *out = P + (size_t)sd * SH_NV;
-        if (ok) sh_place(f, out);
-        if (ok && skin) {
-            /* the foot, the toe past the ball, the leg skin's own weights
-             * at the cuff (its nearest shell point's there) */
-            int lo = sd ? J_LEG_OFFSET : 0;
-            uint16_t jf = (uint16_t)(J_FOOT_L + lo), jt = (uint16_t)(J_TOE_L + lo);
-            for (uint32_t i = 0; i < SH_NV; ++i) {
-                KlyVec3 r = kly_v3_sub(out[i], f->heel);
-                float s = kly_v3_dot(r, f->ax), x = kly_v3_dot(r, f->lat), y = out[i].y;
-                float wt = cm_smoothstep(f->sball - 0.01f * f->F, f->sball + 0.04f * f->F, s);
-                float wl = cm_smoothstep(f->ya, f->yc, y) * (1.0f - wt);
-                SkinMix m = { { 0 }, { 0 }, 0 };
-                mix_add(&m, jf, (1.0f - wl) * (1.0f - wt));
-                mix_add(&m, jt, (1.0f - wl) * wt);
-                if (wl > 0) {
-                    uint32_t best = UINT32_MAX;
-                    float bd = 1e30f;
-                    for (uint32_t k = 0; k < pt.n; ++k) {
-                        if (fabsf(pt.y[k] - f->yc) > 0.015f * f->F) continue;
-                        float dd = (pt.s[k] - s) * (pt.s[k] - s) + (pt.x[k] - x) * (pt.x[k] - x);
-                        if (dd < bd) bd = dd, best = pt.v[k];
-                    }
-                    if (best == UINT32_MAX) mix_add(&m, (uint16_t)(J_LEG_L + lo), wl);
-                    else
-                        for (int k = 0; k < 4; ++k) mix_add(&m, b->sj[best][k], wl * b->sw[best][k]);
-                }
-                mix_out(&m, &skin[(size_t)sd * SH_NV + i]);
-            }
-        }
-        pts_free(&pt);
+/* The values foot sd's fit reads (in: room for 6 per skin vertex and 16
+ * more), their count: the shell points' positions and normals, the heel,
+ * toe tip, foot and toe joints, the scale, the upper's offset and the
+ * foot's length on the template. */
+static uint32_t fit_inputs(const CharAttach *a, const CharPose *ps, int sd, float *in) {
+    const U32Vec *sk = &a->shoe.skin[sd];
+    int lo = sd ? J_LEG_OFFSET : 0;
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < sk->len; ++i) {
+        memcpy(in + n, &ps->p[sk->data[i]], sizeof(KlyVec3)), n += 3;
+        memcpy(in + n, &ps->n[sk->data[i]], sizeof(KlyVec3)), n += 3;
     }
+    memcpy(in + n, &ps->land[sd ? L_HEEL_R : L_HEEL_L], sizeof(KlyVec3)), n += 3;
+    memcpy(in + n, &ps->land[sd ? L_TOETIP_R : L_TOETIP_L], sizeof(KlyVec3)), n += 3;
+    memcpy(in + n, &ps->joint[J_FOOT_L + lo], sizeof(KlyVec3)), n += 3;
+    memcpy(in + n, &ps->joint[J_TOE_L + lo], sizeof(KlyVec3)), n += 3;
+    in[n++] = ps->scale, in[n++] = a->shoe.off, in[n++] = a->shoe.len0[sd];
+    return n;
+}
+
+/* Foot sd fitted afresh: its vertices into out (left as they are when
+ * the fit can't be made: false), and their skin weights (NULL: none). */
+static bool foot_fit(const CharAttach *a, const CharPose *ps, int sd, KlyVec3 *out, CharSkinW *skin) {
+    const CharBase *b = ps->base;
+    KlyVec3 heel = ps->land[sd ? L_HEEL_R : L_HEEL_L], tip = ps->land[sd ? L_TOETIP_R : L_TOETIP_L];
+    KlyVec3 d = kly_v3(tip.x - heel.x, 0, tip.z - heel.z);
+    if (!(kly_v3_len2(d) > 1e-8f)) return false;
+    KlyVec3 ax = kly_v3_norm(d), lat = kly_v3_cross(kly_v3(0, 1, 0), ax);
+    ShoeFit *f = kly_alloc(sizeof(ShoeFit));
+    ShoePts pt;
+    pts_make(a, ps, sd, heel, ax, lat, &pt);
+    bool ok = fit_make(f, ps, sd, kly_v3_len(d), a->shoe.len0[sd], heel, ax, lat, &pt);
+    if (ok) sh_place(f, out);
+    if (ok && skin) {
+        /* the foot, the toe past the ball, the leg skin's own weights
+         * at the cuff (its nearest shell point's there) */
+        int lo = sd ? J_LEG_OFFSET : 0;
+        uint16_t jf = (uint16_t)(J_FOOT_L + lo), jt = (uint16_t)(J_TOE_L + lo);
+        for (uint32_t i = 0; i < SH_NV; ++i) {
+            KlyVec3 r = kly_v3_sub(out[i], f->heel);
+            float s = kly_v3_dot(r, f->ax), x = kly_v3_dot(r, f->lat), y = out[i].y;
+            float wt = cm_smoothstep(f->sball - 0.01f * f->F, f->sball + 0.04f * f->F, s);
+            float wl = cm_smoothstep(f->ya, f->yc, y) * (1.0f - wt);
+            SkinMix m = { { 0 }, { 0 }, 0 };
+            mix_add(&m, jf, (1.0f - wl) * (1.0f - wt));
+            mix_add(&m, jt, (1.0f - wl) * wt);
+            if (wl > 0) {
+                uint32_t best = UINT32_MAX;
+                float bd = 1e30f;
+                for (uint32_t k = 0; k < pt.n; ++k) {
+                    if (fabsf(pt.y[k] - f->yc) > 0.015f * f->F) continue;
+                    float dd = (pt.s[k] - s) * (pt.s[k] - s) + (pt.x[k] - x) * (pt.x[k] - x);
+                    if (dd < bd) bd = dd, best = pt.v[k];
+                }
+                if (best == UINT32_MAX) mix_add(&m, (uint16_t)(J_LEG_L + lo), wl);
+                else
+                    for (int k = 0; k < 4; ++k) mix_add(&m, b->sj[best][k], wl * b->sw[best][k]);
+            }
+            mix_out(&m, &skin[i]);
+        }
+    }
+    pts_free(&pt);
     kly_free(f);
+    return ok;
+}
+
+/* Foot sd: its kept fit when every value it reads is the same, else
+ * fitted afresh (and kept, in place of the foot's older one). */
+static void foot_eval(const CharAttach *a, const CharPose *ps, int sd, KlyVec3 *out, CharSkinW *skin) {
+    CharShoeCache *c = ps->shoe;
+    if (!c) {
+        foot_fit(a, ps, sd, out, skin);
+        return;
+    }
+    float *in = kly_alloc(sizeof(float) * (6 * a->shoe.skin[sd].len + 16));
+    uint32_t nin = fit_inputs(a, ps, sd, in);
+    kly_mutex_lock(&c->lock);
+    CharShoeFitKept *hit = NULL;
+    for (int k = 0; k < 2 && !hit; ++k) {
+        CharShoeFitKept *e = &c->kept[sd][k];
+        if (e->used && e->nin == nin && !memcmp(e->in, in, sizeof(float) * nin)) hit = e;
+    }
+    if (hit && (!skin || hit->has_skin)) {
+        if (hit->ok) memcpy(out, hit->p, sizeof(KlyVec3) * SH_NV);
+        if (hit->ok && skin) memcpy(skin, hit->skin, sizeof(CharSkinW) * SH_NV);
+        hit->stamp = ++c->clock;
+        kly_mutex_unlock(&c->lock);
+        kly_free(in);
+        return;
+    }
+    kly_mutex_unlock(&c->lock);
+    bool ok = foot_fit(a, ps, sd, out, skin);
+    kly_mutex_lock(&c->lock);
+    CharShoeFitKept *e = hit;
+    for (int k = 0; k < 2 && !e; ++k)
+        if (!c->kept[sd][k].used) e = &c->kept[sd][k];
+    if (!e) e = c->kept[sd][0].stamp <= c->kept[sd][1].stamp ? &c->kept[sd][0] : &c->kept[sd][1];
+    kly_free(e->in);
+    e->in = in, e->nin = nin, e->used = true, e->ok = ok, e->has_skin = ok && skin, e->stamp = ++c->clock;
+    if (ok) {
+        if (!e->p) e->p = kly_alloc(sizeof(KlyVec3) * SH_NV);
+        memcpy(e->p, out, sizeof(KlyVec3) * SH_NV);
+    }
+    if (e->has_skin) {
+        if (!e->skin) e->skin = kly_alloc(sizeof(CharSkinW) * SH_NV);
+        memcpy(e->skin, skin, sizeof(CharSkinW) * SH_NV);
+    }
+    kly_mutex_unlock(&c->lock);
+}
+
+typedef struct FeetJob {
+    const CharAttach *a;
+    const CharPose *ps;
+    KlyVec3 *P;
+    CharSkinW *skin;
+} FeetJob;
+
+static void feet_job(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    KLY_UNUSED(chunk);
+    const FeetJob *j = ctx;
+    for (uint32_t sd = begin; sd < end; ++sd)
+        foot_eval(j->a, j->ps, (int)sd, j->P + (size_t)sd * SH_NV, j->skin ? j->skin + (size_t)sd * SH_NV : NULL);
+}
+
+void char_shoe_eval(const CharAttach *a, const CharPose *ps, KlyVec3 *P, CharSkinW *skin) {
+    if (a->p.len != 2 * SH_NV) return;
+    /* (each foot's fit its own: the same bytes on any number of workers) */
+    FeetJob j = { a, ps, P, skin };
+    kly_job_parallel_for(ps->shoe ? ps->shoe->jobs : NULL, 2, 1, feet_job, &j);
+}
+
+void char_shoe_cache_init(CharShoeCache *c) {
+    memset(c, 0, sizeof *c);
+    kly_mutex_init(&c->lock);
+}
+
+void char_shoe_cache_free(CharShoeCache *c) {
+    for (int sd = 0; sd < 2; ++sd)
+        for (int k = 0; k < 2; ++k) {
+            kly_free(c->kept[sd][k].in);
+            kly_free(c->kept[sd][k].p);
+            kly_free(c->kept[sd][k].skin);
+        }
+    kly_mutex_destroy(&c->lock);
+    memset(c, 0, sizeof *c);
 }
 
 /* ---- the template ---- */
@@ -838,6 +940,32 @@ void char_shoe_make(const CharBase *b, float off, CharAttach *out) {
     }
     attach_bind_skip(b, out, GB(G_FOOT_L) | GB(G_FOOT_R) | GB(G_LEG_L) | GB(G_LEG_R), skip);
     kly_free(skip);
+}
+
+const CharAttach *char_shoe_template(const CharBase *b) {
+    CharBase *mb = (CharBase *)(uintptr_t)b;
+    CharAttach *t = atomic_load(&mb->shoe);
+    if (t) return t->p.len ? t : NULL;
+    /* (made here; a bake on another thread asking meanwhile makes the
+     * same and keeps whichever was first) */
+    CharAttach *made = KLY_NEW(CharAttach);
+    made->material = (uint8_t)(MAT_GARMENT + KLY_CHAR_GARMENT_SHOES);
+    made->min_gap = CHAR_SHOE_UPPER * 0.35f;
+    char_shoe_make(b, CHAR_SHOE_UPPER, made);
+    CharAttach *none = NULL;
+    if (!atomic_compare_exchange_strong(&mb->shoe, &none, made)) {
+        attach_free(made);
+        kly_free(made);
+        made = none;
+    }
+    return made->p.len ? made : NULL;
+}
+
+void char_shoe_template_free(CharBase *b) {
+    CharAttach *t = atomic_exchange(&b->shoe, NULL);
+    if (!t) return;
+    attach_free(t);
+    kly_free(t);
 }
 
 /* ---- in the bake ---- */

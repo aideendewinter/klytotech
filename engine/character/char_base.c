@@ -47,6 +47,7 @@ static void base_clear(CharBase *b) {
     kly_free(b->vt_d);
     char_field_free(b->field0);
     b->field0 = NULL;
+    char_shoe_template_free(b);
     kly_free(b->chart_rect);
     kly_free(b->c0);
     char_sys_free(b);
@@ -95,6 +96,7 @@ void base_finish(CharBase *b) {
     char_field_groups(b->ftag, b->nf, group);
     char_field_free(b->field0);
     b->field0 = char_field_build(b->v0, b->quads, b->nf, group);
+    char_shoe_template_free(b); /* (made again from this template when asked for) */
     kly_free(group);
     base_transpose(b);
 }

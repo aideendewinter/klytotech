@@ -5,6 +5,7 @@
 
 #include "kly/character.h"
 #include "kly/mem.h"
+#include "kly/thread.h"
 
 /* ---- deterministic math ----------------------------------------------------
  * libm transcendentals differ between C libraries, so everything that feeds
@@ -344,6 +345,9 @@ typedef struct CharBase {
      * v0's surface (char_field.c) */
     CharRest rest0;
     CharField *field0;
+    /* the shoe's mesh over this template (char_shoe_template), made the
+     * first time a bake asks for it */
+    _Atomic(struct CharAttach *) shoe;
     /* KCB2 (char_base2.c): nh hidden helper vertices follow the nv body
      * vertices in v0, sj and sw (faces, mirror and the render vertices
      * cover the body alone); the young-age targets follow the anatomy
@@ -723,6 +727,27 @@ void part_tube(CharPart *p, const KlyVec3 *pts, const float *radius, uint32_t n,
 void part_tube_mirrored(CharPart *p, const KlyVec3 *pts, const float *radius, uint32_t n, int sides, float flatten,
                         KlyVec3 flat_axis, bool caps, int bone, KlyVec2 uv0, KlyVec2 uv1);
 
+/* A baker's shoe fits (char_shoe.c), each foot's last two kept with
+ * every value the fit read: a foot whose values are all the same again
+ * takes its kept fit, the same bytes as fitting it afresh. The feet are
+ * fitted as two jobs on jobs (NULL: one after the other). */
+typedef struct CharShoeFitKept {
+    float *in; /* the values the fit read */
+    uint32_t nin;
+    bool used, ok, has_skin;
+    uint64_t stamp;
+    KlyVec3 *p;      /* CHAR_SHOE_NV, when ok */
+    CharSkinW *skin; /* CHAR_SHOE_NV, when has_skin */
+} CharShoeFitKept;
+typedef struct CharShoeCache {
+    CharShoeFitKept kept[2][2];
+    uint64_t clock;
+    KlyJobSystem *jobs;
+    KlyMutex lock;
+} CharShoeCache;
+void char_shoe_cache_init(CharShoeCache *c);
+void char_shoe_cache_free(CharShoeCache *c);
+
 /* Evaluated body for parts and attachments. */
 typedef struct CharPose {
     const CharBase *base;
@@ -730,6 +755,7 @@ typedef struct CharPose {
     const KlyVec3 *joint;  /* J_COUNT */
     const KlyVec3 *land;   /* L_COUNT */
     float eye_radius, scale;
+    CharShoeCache *shoe; /* a shoe's fits kept (NULL: none) */
 } CharPose;
 
 /* A shoe (char_shoe.c): a mesh of its own, the same layout on every
@@ -836,6 +862,13 @@ bool char_shoe_is(const CharAttach *a);
  * of detail, bindings, the skin it closes round and the faces it hides),
  * its shell offset off (template metres). */
 void char_shoe_make(const CharBase *b, float off, CharAttach *out);
+/* The base's shoe (char_shoe_make at CHAR_SHOE_UPPER), made once (by
+ * whichever bake asks first) and kept with the base; NULL when the feet
+ * can't take one. char_shoe_template_free frees it. */
+const CharAttach *char_shoe_template(const CharBase *b);
+void char_shoe_template_free(CharBase *b);
+/* A copy of attachment a into out. */
+void attach_copy(const CharAttach *a, CharAttach *out);
 /* The feet (bit 0 left, bit 1 right) whose shoe a limb difference
  * leaves (face_removed: none of the skin it hides removed). */
 unsigned char_shoe_kept(const CharAttach *a, const uint8_t *face_removed);
