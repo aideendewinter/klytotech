@@ -364,13 +364,15 @@ static bool cloth_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *o)
         for (int i = 0; i < cx->n; ++i) {
             if (cx->kind[i] != want) continue;
             float s = (u - r[0]) / (r[2] - r[0]), t = (v - r[1]) / (r[3] - r[1]);
-            float y0 = k ? bd->joint[J_HIPS].y - 0.04f : bd->joint[J_HIPS].y - 0.03f;
+            float y0 = bd->joint[J_HIPS].y - 0.04f;
             float y1 = k ? bd->joint[J_UPLEG_L].y - 0.24f : bd->joint[J_LEG_L].y + 0.07f;
             float len = y0 - y1, r0 = k ? 0.2f : 0.19f;
             /* s runs front (0) to back (1) round either side */
             float ang = s * KLY_PI;
+            /* (the side seam as wide as on the band above: a skirt's flare
+             * is sewn to it) */
             ClothAt at = { kly_v3(cm_sin(ang) * r0, cm_lerp(y0, y1, t), cm_cos(ang) * r0), cm_lerp(y0, y1, t), ang * r0 * (1.0f + 0.3f * t),
-                           (1.0f - t) * len, fabsf(s - 0.5f) * KLY_PI * r0, -1, k ? s * KLY_PI * r0 : -1, false, false, true };
+                           (1.0f - t) * len, fabsf(s - 0.5f) * KLY_PI * (k ? r0 : 0.14f), -1, k ? s * KLY_PI * r0 : -1, false, false, true };
             tx = (KLY_PI * r0) / ((r[2] - r[0]) * (float)cx->size);
             float fields[PAINT_COARSE_VALUES];
             cloth_coarse(cx, at.p, fields);
