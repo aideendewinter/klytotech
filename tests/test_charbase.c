@@ -3225,15 +3225,27 @@ KLY_TEST_SLOW(charbase_mh_part_sources) {
         KLY_EXPECT(a.len == b.len && memcmp(a.data, b.data, a.len) == 0);
         CharPartFile *f = char_part_load(a.data, a.len, core->hash, core->nv, NULL);
         KLY_REQUIRE(f);
-        uint32_t seam = 0, bound = 0;
-        for (uint32_t v = 0; v < f->nv; ++v) seam += f->bind[v].kind == BIND_VERTEX, bound += f->bind[v].kind == BIND_TRIANGLE;
+        /* seam vertices by body vertex: a copy pair split at a UV seam
+         * (the tail's midline) counts once */
+        uint32_t seam = 0, bound = 0, nseam = 0;
+        uint8_t *on_body = kly_calloc(core->nv, 1);
+        for (uint32_t v = 0; v < f->nv; ++v) {
+            bound += f->bind[v].kind == BIND_TRIANGLE;
+            if (f->bind[v].kind != BIND_VERTEX) continue;
+            nseam++;
+            if (f->bind[v].a < core->nv && !on_body[f->bind[v].a]) on_body[f->bind[v].a] = 1, seam++;
+        }
+        kly_free(on_body);
         uint32_t loop = 0;
         for (uint32_t r = 0; r < f->desc.ring_count; ++r) loop += core->rings[char_ring_find(f->desc.rings[r])].loop.len;
         kly_log_info("part %s: %u vertices (%u on the seam), %u triangles, %u bones, %u overrides, %u targets, %zu bytes", ids[i],
                      f->nv, seam, f->ntri, f->nbone, f->njovr, f->ntgt, (size_t)a.len);
         KLY_EXPECT_EQ_U64(seam, f->desc.kind == KLY_CHAR_PART_REPLACE ? loop : 0);
-        KLY_EXPECT(bound > 0 && seam + bound == f->nv);
+        KLY_EXPECT(bound > 0 && nseam + bound == f->nv);
         if (!strcmp(ids[i], "goat_legs")) {
+            /* the hooves in the part's own colour (dark horn), the legs in the skin */
+            KLY_EXPECT(!f->desc.material && f->desc.has_color && f->own_from > 0 && f->own_from < f->ntri);
+            KLY_EXPECT(f->desc.color.x < 0.3f && f->desc.color.y < 0.3f && f->desc.color.z < 0.3f);
             /* the copied shin loops (follow): on a body vertex, offset zero,
              * three loops of the knee ring's length */
             uint32_t on = 0;

@@ -208,6 +208,18 @@ static bool parse_part_meta(KlyBinReader *r, KlyCharPartDesc *p, const char **wh
             return false;
         }
     }
+    /* (optional, after the parameters) the own material's default colour */
+    if (kly_bin_remaining(r) >= 13) {
+        p->has_color = kly_bin_read_u8(r);
+        p->color.x = kly_bin_read_f32(r);
+        p->color.y = kly_bin_read_f32(r);
+        p->color.z = kly_bin_read_f32(r);
+        if (r->failed || p->has_color > 1 || !finite3(p->color.x, p->color.y, p->color.z) || p->color.x < 0 || p->color.x > 1 ||
+            p->color.y < 0 || p->color.y > 1 || p->color.z < 0 || p->color.z > 1) {
+            *why = "bad colour";
+            return false;
+        }
+    }
     return true;
 }
 
@@ -430,6 +442,12 @@ void kly_char_part_write_head(const KlyCharPartDesc *d, KlyStrBuf *out) {
         kly_bin_f32(&w, d->params[i].max);
         kly_bin_f32(&w, d->params[i].def);
     }
+    if (d->has_color) {
+        kly_bin_u8(&w, 1);
+        kly_bin_f32(&w, d->color.x);
+        kly_bin_f32(&w, d->color.y);
+        kly_bin_f32(&w, d->color.z);
+    }
     finish(&w, size_at, out);
 }
 
@@ -480,6 +498,7 @@ bool kly_char_add_part(KlyCharacter *c, const KlyCharLibrary *lib, const char *i
         else i++;
     }
     KlyCharPart p = { .color = KLY_CHAR_PART_COLOR_DEFAULT };
+    if (d->has_color) p.color = d->color;
     memcpy(p.id, d->id, sizeof p.id);
     for (uint32_t k = 0; k < d->param_count; ++k) p.params[k] = d->params[k].def;
     kly_vec_push(&c->parts, p);

@@ -24,9 +24,10 @@
 #include <string.h>
 
 #define TAG_(a, b, c, d) ((uint32_t)(a) | (uint32_t)(b) << 8 | (uint32_t)(c) << 16 | (uint32_t)(d) << 24)
-enum { P_VERT, P_TRIS, P_SKIN, P_BONE, P_JOVR, P_TGTS, P_COUNT };
+enum { P_VERT, P_TRIS, P_SKIN, P_BONE, P_JOVR, P_TGTS, P_TOWN, P_COUNT };
 static const uint32_t g_ptags[P_COUNT] = { TAG_('V', 'E', 'R', 'T'), TAG_('T', 'R', 'I', 'S'), TAG_('S', 'K', 'I', 'N'),
-                                           TAG_('B', 'O', 'N', 'E'), TAG_('J', 'O', 'V', 'R'), TAG_('T', 'G', 'T', 'S') };
+                                           TAG_('B', 'O', 'N', 'E'), TAG_('J', 'O', 'V', 'R'), TAG_('T', 'G', 'T', 'S'),
+                                           TAG_('T', 'O', 'W', 'N') };
 #define PART_MAX_VERTS 1000000u
 #define PART_MAX_WEIGHT 64.0f
 #define PART_MAX_OFFSET 1.0f
@@ -156,6 +157,11 @@ void char_part_write(const CharPartFile *p, KlyStrBuf *out) {
         }
         chunk_end(&b, at);
     }
+    if (p->own_from < p->ntri) {
+        at = chunk_begin(&b, P_TOWN);
+        kly_bin_u32(&b, p->own_from);
+        chunk_end(&b, at);
+    }
     kly_sb_append(out, (KlyStr){ (const char *)b.bytes.data, b.bytes.len });
     kly_bin_free(&b);
 }
@@ -217,6 +223,7 @@ static bool read_tris(CharPartFile *p, KlyBinReader *r) {
     uint32_t n = kly_bin_read_u32(r);
     if (r->failed || n == 0 || (uint64_t)n * 12 != kly_bin_remaining(r)) return false;
     p->ntri = n;
+    p->own_from = n;
     p->tri = kly_alloc(sizeof(uint32_t) * 3 * n);
     for (uint32_t i = 0; i < 3 * n; ++i) {
         p->tri[i] = kly_bin_read_u32(r);
@@ -416,6 +423,7 @@ CharPartFile *char_part_load(const void *data, size_t size, uint64_t core_hash, 
                 : k == P_SKIN ? read_skin(p, &c)
                 : k == P_BONE ? read_bone(p, &c, nv)
                 : k == P_JOVR ? read_jovr(p, &c, nv)
+                : k == P_TOWN ? (p->own_from = kly_bin_read_u32(&c), p->own_from < p->ntri)
                               : read_tgts(p, &c);
         if (!ok || c.failed || kly_bin_remaining(&c)) {
             *why = "bad geometry chunk";

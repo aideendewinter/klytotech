@@ -503,6 +503,13 @@ static bool read_kpart(const char *path, const char *dir_id, uint32_t nv, Src *s
         } else if (!strcmp(n->name, "ring")) {
             if (!a0 || char_ring_find(a0) < 0 || d->ring_count >= KLY_CHAR_PART_RINGS_MAX) why = "ring: an unknown ring";
             else snprintf(d->rings[d->ring_count++], sizeof d->rings[0], "%s", a0);
+        } else if (!strcmp(n->name, "color")) {
+            /* the default colour of the part's own material (sRGB 0..1) */
+            float c[3];
+            for (uint32_t k = 0; k < 3; ++k) c[k] = (float)kly_kdl_as_float(kly_kdl_get_arg(n, k), -1);
+            if (n->arg_count != 3 || !(c[0] >= 0 && c[0] <= 1 && c[1] >= 0 && c[1] <= 1 && c[2] >= 0 && c[2] <= 1))
+                why = "color: three numbers from 0 to 1";
+            else d->has_color = 1, d->color = kly_v3(c[0], c[1], c[2]);
         } else if (!strcmp(n->name, "conflict")) {
             if (!a0 || !kly_char_id_valid(a0, KLY_CHAR_WEAR_ID_MAX) || d->conflict_count >= KLY_CHAR_PART_CONFLICTS_MAX)
                 why = "conflict: an id";
@@ -687,8 +694,10 @@ static bool compile_part(const CharBase *b, const Body *body, const char *dir, c
     uint32_t nv = 0, nidx = 0, npts = 0, ntg = 0, nfit = 0;
     uint8_t *removed = kly_calloc(b->nf, 1);
     uint32_t *body_of = NULL, *follow_of = NULL;
+    const MhJson *own = NULL;
     if (ok) {
         const MhJson *mesh = NULL, *prim = glb_prim(&g, "part", &mesh), *at = mh_json_get(prim, "attributes");
+        own = mh_json_get(mh_json_get(mesh, "extras"), "ownFrom");
         uint32_t ai, mode = 4, c2;
         if (mh_json_get(prim, "mode")) js_u32(mh_json_get(prim, "mode"), &mode);
         if (!prim || mode != 4 || !js_u32(mh_json_get(at, "POSITION"), &ai) || !(pos = glb_accessor(&g, ai, 3, &nv)) || !nv)
@@ -893,9 +902,14 @@ static bool compile_part(const CharBase *b, const Body *body, const char *dir, c
     }
     if (ok) {
         f->ntri = nidx / 3;
+        /* (extras.ownFrom: the triangles from there on in the part's own colour) */
+        f->own_from = f->ntri;
+        uint32_t of = 0;
+        if (own && (!js_u32(own, &of) || of >= f->ntri)) ok = fail(e, "%s: %s", dir_id, "extras.ownFrom: a triangle index");
+        else if (own) f->own_from = of;
         f->tri = kly_alloc(sizeof(uint32_t) * nidx);
         for (uint32_t i = 0; i < nidx; ++i) f->tri[i] = (uint32_t)idx[i];
-        ok = check_closed(b, f, removed, body_of, pos, e);
+        if (ok) ok = check_closed(b, f, removed, body_of, pos, e);
     }
     /* blend: by the distance over the part from its seam, from the body's
      * nearest face toward the blend triangle (smoothstep from from to to),

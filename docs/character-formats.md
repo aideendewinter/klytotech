@@ -122,13 +122,14 @@ The runtime's library (`char_library.c`) reads only the header and `META`; `kly_
 
 | Tag | Contents |
 | --- | --- |
-| `META` | `u8 kind` (0 replace, 1 addon); `u8 mirror` (0 or 1); `u8 material` (0 skin, else its own); the label (string, cut at 63 bytes); ring names (list, at most 8, each under 24 bytes); conflicting part and wear ids (list, at most 16); parameters: `u8 count` (at most `KLY_CHAR_PART_PARAMS`), then per parameter its name (string, under 32 bytes) and `f32 min, max, default` (finite, `min < max`, default within). |
+| `META` | `u8 kind` (0 replace, 1 addon); `u8 mirror` (0 or 1); `u8 material` (0 skin, else its own); the label (string, cut at 63 bytes); ring names (list, at most 8, each under 24 bytes); conflicting part and wear ids (list, at most 16); parameters: `u8 count` (at most `KLY_CHAR_PART_PARAMS`), then per parameter its name (string, under 32 bytes) and `f32 min, max, default` (finite, `min < max`, default within). Optionally (older files end before it) `u8 1` and `f32×3` the own colour's default (sRGB, 0 to 1; the `.kpart`'s `color`). |
 | `VERT` | `u32 n`; per vertex `u8 type`: 0 is a seam alias (`u32` body vertex); 1 is a binding; 2 is a blended vertex: two bindings and `f32` the second's weight, in (0, 1), the vertex at their mix. Then `f32 u, v` UVs. |
 | `TRIS` | `u32 count`, then `3·count` part vertex indices, counter-clockwise from outside. |
 | `SKIN` | Optional. Per vertex `u16 joint[4], f32 weight[4]`. Joint indices at or above `J_COUNT` name the part's bones in `BONE` order. Without it, each vertex takes the skin of the triangle it is bound to. |
 | `BONE` | Optional. `u32 n` (at most 16); per bone its name (string, under 24 bytes, not a standard joint's), `i16 parent` (a `J_*` joint, or `J_COUNT` plus an earlier bone), its head and tail as bindings, and `u8 chain` (a verlet chain id, or `0xff`). A chain's bones follow one another, each the next one's parent, at most 8. |
 | `JOVR` | Optional. Joint overrides: `u32 n`; per override the `u16 J_*` index and its new head and tail as bindings. |
 | `TGTS` | Optional. The parameters' targets: `u8 count`; per target `u8` parameter index, `u32 n`, then `n` times `u32` part vertex (ascending, none a seam alias) and `f32×3` delta at parameter value 1, in the vertex's binding frame. |
+| `TOWN` | Optional. `u32 first`, below `TRIS`'s count: the triangles from `first` on are drawn in the part's own colour (`part.<id>`), the rest as the part is (the glb's `extras.ownFrom`). |
 
 A binding is `u32 a, b, c` (body vertices), `f32 u, v` (the weights of `b` and `c`; `a` has `1 - u - v`), then `f32×3` offset along the triangle's normal, its first edge (`a` to `b`) and their cross product, in template metres. The triangle may be one the part removes, or any three body vertices (an anchor). Chunks come in the order above; unknown chunks are skipped.
 
@@ -142,7 +143,7 @@ In the bake:
 - The part's bones come after the hair rig's. Each chain is a strand, which the secondary motion simulates and saves like a hair strand, also when the hair's simulation is off.
 - Joint overrides move a standard joint and keep its name, so clips still play. The body's centres of rotation move with the joint, by each vertex's weight on it.
 - A mirrored part is built again on the other side: on the mirror vertices and rings, with its joints mirrored and its bones' names ending in `_R` (from `_L`) or `.R`. In the skin's material, a vertex whose UV is the body's at its binding takes there the body's UV at the mirrored binding, so it reads its own side's skin texture (the two sides' UVs are separate islands) and meets the seam's UVs.
-- A part with its own material draws in the part's colour, as `part.<id>`.
+- A part with its own material draws in the part's colour, as `part.<id>`; so do a part's `TOWN` triangles (the goat legs' hooves, on legs in the skin). The colour starts at the `.kpart`'s `color` when it gives one.
 
 ## Wear: `wear/<id>.kwear` ("KCW1")
 

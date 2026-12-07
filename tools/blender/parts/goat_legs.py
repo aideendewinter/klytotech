@@ -2,13 +2,15 @@
 """Goat legs: replace the left leg below the knee (ring knee_l; the bake
 mirrors them to the right) with a digitigrade leg. The first rows past
 the seam are the body's own shin (its next edge loops, copied, which stay
-on the body: no step at the knee on any body); from there a full calf
-swells back, narrows to a defined hock, the cannon tapers down to the
-fetlock, and a short pastern stands on a tall cloven hoof: its wall
-slopes forward and rounds under at the sole, the toes parted at the
-front and the heels at the back. The foot and toe joints move to the hock and the
-fetlock (joint overrides: same names, so clips still play); the skin
-blends from the knee down the leg, foot and toe joints. Below the copied
+on the body: no step at the knee on any body); from there the shin, a
+full calf behind it, angles back to a high hock at mid-calf height, a
+long slim cannon angles forward from it down to the fetlock, and a short
+pastern sets a cloven hoof on its tip, the heel off the ground. The hoof
+is drawn in the part's own colour (dark horn; extras.ownFrom), the leg in
+the skin. The foot and toe joints move to the fetlock and the hoof (joint
+overrides: same names, so clips still play and bend there); the skin
+blends from the knee down the leg, foot and toe joints. The leg keeps the
+body's length: the hoof's tip stands where the sole is. Below the copied
 rows the leg follows the body's shin at first (its nearest faces) and
 then, over FADE down the leg, more and more the ankle (a blend triangle
 round the ankle's loop), as one piece that keeps its shape on every body:
@@ -23,36 +25,39 @@ import partlib as P
 COPIED = 3     # the body's own edge loops past the seam
 ANKLE_ROW = 12 # the ankle's loop: this many edge loops past the knee's
 FADE = 0.12    # from the copied rows to the ankle triangle, over this far down the leg
-ROWS = 44
+ROWS = 48
 BLEND = 8      # rows from the last copied loop's shape to the leg's section
-TILT = 12      # rows over which the sections turn level
+TILT = 16      # rows over which the sections turn level
 # the path's (height, depth from the knee's centre) and the section's half
-# width, half depth to the front and to the back
+# width, half depth to the front and to the back (level sections)
 PROFILE = [
-    (0.345, 0.000, 0.052, 0.050, 0.064),
-    (0.300, -0.008, 0.053, 0.044, 0.076),   # the calf at its fullest
-    (0.255, -0.030, 0.045, 0.036, 0.058),
-    (0.215, -0.058, 0.036, 0.031, 0.042),
-    (0.180, -0.072, 0.031, 0.030, 0.036),   # the hock
-    (0.160, -0.070, 0.025, 0.025, 0.026),
-    (0.138, -0.062, 0.020, 0.020, 0.019),   # the cannon
-    (0.116, -0.050, 0.026, 0.025, 0.030),   # the fetlock
-    (0.097, -0.034, 0.022, 0.022, 0.022),   # the pastern
+    (0.355, -0.014, 0.046, 0.038, 0.064),   # the calf at its fullest, high
+    (0.325, -0.039, 0.039, 0.031, 0.055),
+    (0.295, -0.068, 0.029, 0.025, 0.038),   # the calf thins to the tendon
+    (0.272, -0.091, 0.022, 0.021, 0.031),   # the hock: its point at the back
+    (0.250, -0.094, 0.019, 0.019, 0.022),
+    (0.215, -0.074, 0.0155, 0.017, 0.016),  # the cannon, long and slim
+    (0.165, -0.044, 0.0150, 0.0165, 0.0155),
+    (0.132, -0.022, 0.0165, 0.018, 0.018),
+    (0.112, -0.008, 0.0195, 0.020, 0.025),  # the fetlock
 ]
-# the hoof: horizontal rows down to the sole (height, forward shift, half
-# width, half depth front and back, the cleft's depth). A tall wall
-# sloping forward from the coronet, rounded all round, the two toes'
-# cleft opening at the front and the heels' at the back
+# the hoof, in its own frame (pitched forward by PITCH about the toe's
+# tip): rows from the coronet down to the sole (height, forward shift,
+# half width, half depth front and back, the cleft's depth). The wall
+# slopes forward from the coronet, the two toes parted at the front and
+# the heels at the back
 HOOF = [
-    (0.086, 0.003, 0.024, 0.024, 0.023, 0.00),   # the coronet
-    (0.074, 0.008, 0.028, 0.031, 0.026, 0.12),
-    (0.058, 0.015, 0.032, 0.040, 0.029, 0.26),
-    (0.041, 0.022, 0.035, 0.048, 0.031, 0.38),
-    (0.024, 0.028, 0.037, 0.054, 0.032, 0.46),
-    (0.010, 0.031, 0.038, 0.057, 0.033, 0.50),
-    (0.0025, 0.032, 0.037, 0.056, 0.032, 0.50),  # the wall's rounded lower edge
-    (0.0005, 0.032, 0.034, 0.052, 0.029, 0.50),  # the sole
+    (0.052, 0.000, 0.0215, 0.023, 0.023, 0.00),  # the coronet
+    (0.044, 0.007, 0.0245, 0.031, 0.025, 0.14),
+    (0.032, 0.015, 0.0275, 0.040, 0.026, 0.28),
+    (0.018, 0.022, 0.0300, 0.048, 0.027, 0.40),
+    (0.008, 0.025, 0.0310, 0.053, 0.027, 0.47),
+    (0.0022, 0.026, 0.0305, 0.053, 0.026, 0.50),  # the wall's rounded lower edge
+    (0.0004, 0.026, 0.0275, 0.048, 0.024, 0.50),  # the sole
 ]
+PITCH = math.radians(24)  # the sole's slope: the heel off the ground
+TOE_Z = 0.085             # the toe's tip ahead of the knee's centre
+HOOF_COLOR = (0.12, 0.10, 0.10)  # dark horn
 
 
 def section(C, nn, bb, a, bf, bk, phi, cleft=0.0):
@@ -77,6 +82,7 @@ def build(g, out_dir, script="goat_legs"):
     c3 = P.centroid(last)
     t3 = (c3 - P.centroid([g.v[i] for i in rows_b[-2]])).normalized()
     splay = (g.joint("LeftFoot")[0].x - g.joint("LeftLeg")[0].x) / (g.joint("LeftLeg")[0].y - g.joint("LeftFoot")[0].y)
+    up = Vector((0.0, 1.0, 0.0))
 
     def at(y, dz):
         # the shin's own line just past the copied rows, turning to the
@@ -84,6 +90,25 @@ def build(g, out_dir, script="goat_legs"):
         shin = c3 + t3 * ((c3.y - y) / -t3.y)
         leg = Vector((c.x + (c.y - y) * splay, y, c.z))
         return shin.lerp(leg, P.smoothstep(c3.y, c3.y - 0.12, y)) + Vector((0.0, 0.0, dz))
+
+    # the hoof's frame: the toe's tip on the ground ahead of the knee, the
+    # hoof pitched forward about it (its rows tilt up toward the heel)
+    side = Vector((1.0, 0.0, 0.0))
+    front = Vector((0.0, 0.0, 1.0))
+    hf = front * math.cos(PITCH) - up * math.sin(PITCH)   # the hoof's front
+    hu = up * math.cos(PITCH) + front * math.sin(PITCH)   # and its up
+    tip_at = at(0.0, TOE_Z)
+    sole_f = HOOF[-1][1] + HOOF[-1][3]
+    origin = Vector((tip_at.x, 0.0, tip_at.z)) - hf * sole_f
+
+    def hoof(h, f):
+        return origin + hu * h + hf * f
+
+    coronet = hoof(HOOF[0][0], HOOF[0][1])
+    fet = at(PROFILE[-1][0], PROFILE[-1][1])
+    # the pastern: from the fetlock to just above the coronet
+    past = coronet.lerp(fet, 0.35)
+    pastern = (past.y, past.z - at(past.y, 0.0).z, HOOF[0][2] * 1.03, HOOF[0][3] * 1.03, HOOF[0][4] * 1.05)
 
     # the first frame: along the shin past the last copied loop
     t0 = t3
@@ -115,7 +140,7 @@ def build(g, out_dir, script="goat_legs"):
     a0 = max(abs(x) for x, _, _ in local)
     f0 = max(y for _, y, _ in local)
     k0 = max(-y for _, y, _ in local)
-    prof = [(c3.y, 0.0, a0, f0, k0)] + PROFILE
+    prof = [(c3.y, 0.0, a0, f0, k0)] + [q for q in PROFILE if q[0] < c3.y - 0.01] + [pastern]
 
     def size(y, ks=(2, 3, 4)):
         # a cubic through the profile (Catmull-Rom tangents), so the
@@ -156,10 +181,13 @@ def build(g, out_dir, script="goat_legs"):
         ev = P.smoothstep(0.45 * ROWS, 0.85 * ROWS, float(k))
         tilt = P.smoothstep(0.0, float(TILT), float(k))
         # the sections turn from the copied loop's plane to level: level
-        # sections can't fold where the leg bends back to the hock
+        # sections can't fold where the leg bends back to the hock; down
+        # the pastern they pitch as the hoof does
         t = t0.lerp(down, tilt).normalized()
         nn = (x_ - t * x_.dot(t)).normalized()
         bb = t.cross(nn)
+        pitch = PITCH * P.smoothstep(fet.y, past.y, path[k].y)
+        bb = bb * math.cos(pitch) - up * math.sin(pitch)
         ang = [P.lerp(phi[j], even[j], ev) for j in range(len(phi))]
         pts = []
         for j, th in enumerate(ang):
@@ -172,25 +200,21 @@ def build(g, out_dir, script="goat_legs"):
         rows.append(B.row(pts))
         B.bridge(rows[-2], rows[-1])
         row_y.append(path[k].y)
-    # the hoof: horizontal rows, broad at the sole, cleft at the front
-    side = Vector((nn.x, 0.0, nn.z)).normalized()
-    front = Vector((bb.x, 0.0, bb.z)).normalized()
-    front = (front - side * front.dot(side)).normalized()
-    end = path[-1]
-    for y, fwd, a, bf, bk, cleft in HOOF:
-        C = Vector((end.x, y, end.z)) + front * fwd
-        rows.append(B.row([section(C, side, front, a, bf, bk, th, cleft) for th in ang]))
+    # the hoof: rows level in its own frame, cleft at the front and back
+    hoof_first = len(B.pos)
+    for h, fwd, a, bf, bk, cleft in HOOF:
+        rows.append(B.row([section(hoof(h, fwd), side, hf, a, bf, bk, th, cleft) for th in ang]))
         B.bridge(rows[-2], rows[-1])
-        row_y.append(y)
-    sole = Vector((end.x, 0.0, end.z)) + front * (HOOF[-1][1] + 0.2 * (HOOF[-1][3] - HOOF[-1][4]))
+        row_y.append(hoof(h, fwd).y)
+    sole = hoof(0.0, HOOF[-1][1] + 0.2 * (HOOF[-1][3] - HOOF[-1][4]))
     tip = B.row([sole])[0]
     B.fan(rows[-1], tip)
-    row_y.append(0.0)
+    row_y.append(sole.y)
 
-    hock = at(PROFILE[4][0], PROFILE[4][1])
-    fetlock = at(PROFILE[7][0], PROFILE[7][1])
-    toe = sole + front * (HOOF[-1][3] * 0.85) + Vector((0.0, 0.01, 0.0))
-    points = [hock, fetlock, fetlock, toe]
+    # the bones: the foot from the fetlock to the coronet, the toe from
+    # there to the toe's tip
+    toe = Vector((tip_at.x, 0.0, tip_at.z)) + up * 0.004
+    points = [fet, coronet, coronet, toe]
 
     # skin: 0 LeftUpLeg, 1 LeftLeg, 2 LeftFoot, 3 LeftToeBase
     n_loop = len(loop)
@@ -208,8 +232,8 @@ def build(g, out_dir, script="goat_legs"):
             k = COPIED + 1 + (v - n_loop * (COPIED + 1)) // len(ang)
         y = row_y[k - 1]
         w_knee = 0.4 * (1.0 - P.smoothstep(0.0, 5.0, k))
-        w_foot = P.smoothstep(hock.y + 0.03, hock.y - 0.03, y)
-        w_toe = P.smoothstep(fetlock.y + 0.02, fetlock.y - 0.02, y)
+        w_foot = P.smoothstep(fet.y + 0.02, fet.y - 0.012, y)
+        w_toe = 1.0 if v >= hoof_first else P.smoothstep(past.y + 0.008, past.y - 0.004, y)
         joints.append((0, 1, 2, 3))
         weights.append((w_knee * (1.0 - w_foot), (1.0 - w_foot) * (1.0 - w_knee), w_foot * (1.0 - w_toe), w_foot * w_toe))
 
@@ -222,15 +246,22 @@ def build(g, out_dir, script="goat_legs"):
     d3 = round(d3, 3)   # (to the millimetre)
     blend = (ankle[0], ankle[len(ankle) // 3], ankle[2 * len(ankle) // 3], d3, round(d3 + FADE, 3))
 
+    # the hoof's triangles last: from there on in the part's own colour
     tris = B.triangles()
+    leg = [t for t in tris if min(t) < hoof_first]
+    horn = [t for t in tris if min(t) >= hoof_first]
+    tris = leg + horn
     pos = B.pos
     B.free()
     P.write_glb(out_dir + "/goat_legs.glb", pos, tris, joints=joints, weights=weights, points=points,
-                body=g.body_of([ring], pos, far=True))
+                body=g.body_of([ring], pos, far=True), own_from=len(leg))
     P.write_kpart(out_dir + "/part.kpart", {
         "script": script, "id": "goat_legs", "label": "Goat legs", "kind": "replace", "mirror": True,
         "mesh": "goat_legs.glb", "follow": True, "blend": blend, "rings": [ring],
         "conflicts": ["shoes02", "shoes03", "garment_shoes"], "joints": ["LeftUpLeg", "LeftLeg", "LeftFoot", "LeftToeBase"],
-        "overrides": ["LeftFoot", "LeftToeBase"],
+        "overrides": ["LeftFoot", "LeftToeBase"], "color": HOOF_COLOR,
     })
+    print("goat_legs: a0 f0 k0 %.3f %.3f %.3f" % (a0, f0, k0))
+    print("goat_legs: c3 %.3f, hock %.3f, fetlock %.3f, coronet %.3f %.3f, heel %.3f" %
+          (c3.y, PROFILE[3][0], fet.y, coronet.y, coronet.z, hoof(HOOF[-1][0], HOOF[-1][1] - HOOF[-1][4]).y))
     return len(pos), len(tris)
