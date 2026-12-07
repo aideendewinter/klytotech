@@ -229,7 +229,8 @@ struct KlyCharBaker {
      * this bake's first output vertex of their parts (UINT32_MAX: none):
      * their tangents run along it (compute_tangents) */
     uint64_t locks_key;
-    HairSculpt sculpt; /* the hair's sculpted forms (key sculpt_key) */
+    const HairSculpt *sculpt; /* the hair's sculpted forms (key sculpt_key; the base's, held in sculpt_held) */
+    struct SculptShared *sculpt_held;
     uint64_t sculpt_key;
     bool sculpt_valid;
     int flocks_key;
@@ -866,7 +867,7 @@ void kly_char_baker_destroy(KlyCharBaker *bk) {
     attach_free(&bk->locks);
     attach_free(&bk->flocks);
     attach_free(&bk->tips);
-    hair_sculpt_free(&bk->sculpt);
+    hair_sculpt_release(bk->sculpt_held);
     for (int g = 0; g < KLY_CHAR_GARMENT_COUNT; ++g) attach_free(&bk->garment[g]), attach_free(&bk->garment_cut[g]);
     char_holes_free(bk->holes);
     kly_vec_free(&bk->holes_rings);
@@ -6851,14 +6852,16 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     }
     /* the sculpted hair (the locks over the cap and the strand rig's) */
     if (!bk->sculpt_valid || bk->sculpt_key != hk) {
-        hair_sculpt_build(b, &c.hair, bk->jobs, &bk->sculpt);
+        struct SculptShared *was = bk->sculpt_held;
+        bk->sculpt = hair_sculpt_get(b, &c.hair, bk->jobs, &bk->sculpt_held);
+        hair_sculpt_release(was);
         bk->sculpt_key = hk;
         bk->sculpt_valid = true;
     }
     /* the strand rig and what follows it */
     if (!bk->rig_valid || bk->rig_key != hk) {
         hair_rig_free(&bk->rig);
-        bk->rig_ok = hair_rig_build(b, &c.hair, &bk->sculpt, &bk->rig) && bk->rig.guides.len <= BAKE_HAIR_STRAND_MAX;
+        bk->rig_ok = hair_rig_build(b, &c.hair, bk->sculpt, &bk->rig) && bk->rig.guides.len <= BAKE_HAIR_STRAND_MAX;
         bk->rig_key = hk;
         bk->rig_valid = true;
         bk->bind_gen++;
@@ -6893,7 +6896,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     /* the lock cards over the cap (springing with it on shell styles) */
     if (!bk->locks_valid || bk->locks_key != hk) {
         attach_free(&bk->locks);
-        bk->locks_ok = attach_hair_locks(b, &bk->sculpt, false, &bk->locks);
+        bk->locks_ok = attach_hair_locks(b, bk->sculpt, false, &bk->locks);
         bk->locks_key = hk;
         bk->locks_valid = true;
         bk->bind_gen++;
@@ -6909,7 +6912,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
      * the runtime leaves out far away */
     if (!bk->tips_valid || bk->tips_key != hk) {
         attach_free(&bk->tips);
-        bk->tips_ok = attach_hair_locks(b, &bk->sculpt, true, &bk->tips);
+        bk->tips_ok = attach_hair_locks(b, bk->sculpt, true, &bk->tips);
         bk->tips_key = hk;
         bk->tips_valid = true;
         bk->bind_gen++;

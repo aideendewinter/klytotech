@@ -1721,6 +1721,140 @@ static const ScalpGrid *scalp_grid(const CharBase *b, const HairVol *v, KlyJobSy
 
 void char_sculpt_scalp_free(CharBase *b) { kly_free(atomic_exchange(&b->scalp, NULL)); }
 
+/* ---- the base's sculpted hair, shared ---- */
+
+/* What a build reads of the hair (hair_vol_init, the ponytail's guide
+ * and tail): the style and the shape parameters, as their bits. */
+#define SCULPT_KEY_N 10
+static void sculpt_key(const KlyCharHair *h, uint32_t *k) {
+    const float f[SCULPT_KEY_N - 1] = { h->length, h->volume, h->coil, h->clump, h->shrinkage, h->part, h->fringe, h->top, h->front };
+    k[0] = (uint32_t)h->style;
+    for (int i = 0; i < SCULPT_KEY_N - 1; ++i) memcpy(&k[i + 1], &f[i], sizeof(uint32_t));
+}
+
+struct SculptShared {
+    HairSculpt s;
+    uint32_t key[SCULPT_KEY_N];
+    _Atomic uint32_t refs; /* the cache's and each holder's */
+};
+
+typedef struct SculptCache {
+    KlyMutex lock;
+    struct SculptShared *e[HAIR_SCULPT_KEPT];
+    uint64_t used[HAIR_SCULPT_KEPT], clock;
+} SculptCache;
+
+void hair_sculpt_release(struct SculptShared *held) {
+    if (!held || atomic_fetch_sub(&held->refs, 1) != 1) return;
+    hair_sculpt_free(&held->s);
+    kly_free(held);
+}
+
+static SculptCache *sculpt_cache(const CharBase *b) {
+    CharBase *mb = (CharBase *)(uintptr_t)b;
+    SculptCache *c = atomic_load(&mb->sculpts);
+    if (c) return c;
+    SculptCache *made = KLY_NEW(SculptCache);
+    kly_mutex_init(&made->lock);
+    SculptCache *none = NULL;
+    if (!atomic_compare_exchange_strong(&mb->sculpts, &none, made)) {
+        kly_mutex_destroy(&made->lock);
+        kly_free(made);
+        made = none;
+    }
+    return made;
+}
+
+void char_sculpt_cache_free(CharBase *b) {
+    SculptCache *c = atomic_exchange(&b->sculpts, NULL);
+    if (!c) return;
+    for (int i = 0; i < HAIR_SCULPT_KEPT; ++i) hair_sculpt_release(c->e[i]);
+    kly_mutex_destroy(&c->lock);
+    kly_free(c);
+}
+
+/* The entry with key k, held once more for the caller (NULL: none);
+ * under the lock. */
+static struct SculptShared *sculpt_find(SculptCache *c, const uint32_t *k) {
+    for (int i = 0; i < HAIR_SCULPT_KEPT; ++i)
+        if (c->e[i] && !memcmp(c->e[i]->key, k, sizeof c->e[i]->key)) {
+            atomic_fetch_add(&c->e[i]->refs, 1);
+            c->used[i] = ++c->clock;
+            return c->e[i];
+        }
+    return NULL;
+}
+
+#ifndef NDEBUG
+static bool sc_vec_same(const void *a, const void *b, uint32_t na, uint32_t nb, size_t sz) { return na == nb && (!na || !memcmp(a, b, sz * na)); }
+#define SC_SAME(x, y) sc_vec_same((x).data, (y).data, (x).len, (y).len, sizeof *(x).data)
+/* Whether two builds are the same: the mass, its roots, the locks, the
+ * fall line, and the field at every mass vertex. */
+static bool sculpt_same(const HairSculpt *x, const HairSculpt *y) {
+    const CharPart *a = &x->mass, *b = &y->mass;
+    bool same = SC_SAME(a->p, b->p) && SC_SAME(a->n, b->n) && SC_SAME(a->uv, b->uv) && SC_SAME(a->tri, b->tri) && SC_SAME(a->col, b->col) &&
+                SC_SAME(a->dir, b->dir) && SC_SAME(a->tri_lod[0], b->tri_lod[0]) && SC_SAME(a->tri_lod[1], b->tri_lod[1]) &&
+                SC_SAME(a->skin, b->skin) && SC_SAME(x->mass_root, y->mass_root) && SC_SAME(x->locks, y->locks) &&
+                SC_SAME(x->tips, y->tips) && SC_SAME(x->hanging, y->hanging) && SC_SAME(x->designed, y->designed) &&
+                !memcmp(&x->fall_y, &y->fall_y, sizeof x->fall_y) && (x->field_base != NULL) == (y->field_base != NULL);
+    for (uint32_t i = 0; same && i < a->p.len; ++i) {
+        float fx = hair_sculpt_field(x, a->p.data[i]), fy = hair_sculpt_field(y, a->p.data[i]);
+        same = !memcmp(&fx, &fy, sizeof fx);
+    }
+    return same;
+}
+#endif
+
+const HairSculpt *hair_sculpt_get(const CharBase *b, const KlyCharHair *h, KlyJobSystem *jobs, struct SculptShared **held) {
+    uint32_t k[SCULPT_KEY_N];
+    sculpt_key(h, k);
+    SculptCache *c = sculpt_cache(b);
+    kly_mutex_lock(&c->lock);
+    struct SculptShared *e = sculpt_find(c, k);
+    kly_mutex_unlock(&c->lock);
+    if (e) {
+#ifndef NDEBUG
+        /* (a kept one is what building it gives) */
+        HairSculpt t = { 0 };
+        hair_sculpt_build(b, h, jobs, &t);
+        KLY_ASSERT(sculpt_same(&t, &e->s));
+        hair_sculpt_free(&t);
+#endif
+        *held = e;
+        return &e->s;
+    }
+    /* made outside the lock (a bake on another thread making the same
+     * meanwhile: whichever is kept first is taken) */
+    struct SculptShared *made = KLY_NEW(struct SculptShared);
+    hair_sculpt_build(b, h, jobs, &made->s);
+    memcpy(made->key, k, sizeof k);
+    atomic_store(&made->refs, 1);
+    kly_mutex_lock(&c->lock);
+    e = sculpt_find(c, k);
+    if (!e) {
+        /* kept in a free place, else in the least recently used one's */
+        int at = 0;
+        for (int i = 0; i < HAIR_SCULPT_KEPT; ++i) {
+            if (!c->e[i]) {
+                at = i;
+                break;
+            }
+            if (c->used[i] < c->used[at]) at = i;
+        }
+        struct SculptShared *old = c->e[at];
+        atomic_fetch_add(&made->refs, 1);
+        c->e[at] = made, c->used[at] = ++c->clock;
+        kly_mutex_unlock(&c->lock);
+        hair_sculpt_release(old);
+        *held = made;
+        return &made->s;
+    }
+    kly_mutex_unlock(&c->lock);
+    hair_sculpt_release(made);
+    *held = e;
+    return &e->s;
+}
+
 bool hair_sculpt_build(const CharBase *b, const KlyCharHair *h, KlyJobSystem *jobs, HairSculpt *out) {
     const ScalpGrid *g = out->grid_base == b ? out->grid : NULL;
     out->grid = NULL;

@@ -58,6 +58,7 @@ void char_base_derived_free(CharBase *b) {
     char_shoe_template_free(b);
     kly_free(atomic_exchange(&b->helper_body, NULL));
     char_sculpt_scalp_free(b);
+    char_sculpt_cache_free(b);
 }
 
 /* The nearest body vertex to p: the least squared distance, the first by
