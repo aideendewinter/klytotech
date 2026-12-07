@@ -394,6 +394,7 @@ struct KlyCharBaker {
     U32Vec tan_idx;
     KlyVec(KlyVec2) tan_uv;
     KlyVec(TanTri) tan_tri;
+    U32Vec tan_vstart, tan_vlist; /* each vertex's triangles (not skipped), ascending */
     uint32_t fk_gen, rk_gen;
     bool head_still;
     /* the wear library and the items read from it (wcache: every item worn
@@ -899,6 +900,8 @@ void kly_char_baker_destroy(KlyCharBaker *bk) {
     kly_vec_free(&bk->tan_idx);
     kly_vec_free(&bk->tan_uv);
     kly_vec_free(&bk->tan_tri);
+    kly_vec_free(&bk->tan_vstart);
+    kly_vec_free(&bk->tan_vlist);
     kly_free(bk->live_prev);
     kly_vec_free(&bk->morph_target);
     kly_vec_free(&bk->o_pos);
@@ -1389,15 +1392,69 @@ static void body_normals(KlyCharBaker *bk) {
     }
 }
 
+/* The tangents in blocks on the workers: each triangle's terms, then each
+ * vertex's sums over its triangles in triangle order (the order a sum
+ * over the triangles adds them in: the same bytes), then its tangent. */
+#define TAN_BLOCK 4096
+typedef struct TanJob {
+    KlyCharBaker *bk;
+    uint32_t nv, nt;
+    KlyVec3 *sd; /* per triangle: its two terms */
+} TanJob;
+static void tan_tri_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    TanJob *j = ctx;
+    KlyCharBaker *bk = j->bk;
+    KLY_UNUSED(chunk);
+    for (uint32_t it = begin; it < end; ++it) {
+        uint32_t k1 = (it + 1) * TAN_BLOCK < j->nt ? (it + 1) * TAN_BLOCK : j->nt;
+        for (uint32_t k = it * TAN_BLOCK; k < k1; ++k) {
+            const TanTri *tt = &bk->tan_tri.data[k];
+            if (tt->skip) continue;
+            const uint32_t *ti = &bk->o_idx.data[3 * k];
+            KlyVec3 e1 = kly_v3_sub(bk->o_pos.data[ti[1]], bk->o_pos.data[ti[0]]), e2 = kly_v3_sub(bk->o_pos.data[ti[2]], bk->o_pos.data[ti[0]]);
+            KlyVec2 u1 = tt->u1, u2 = tt->u2;
+            float r = tt->r;
+            j->sd[2 * k] = kly_v3_scale(kly_v3_sub(kly_v3_scale(e1, u2.y), kly_v3_scale(e2, u1.y)), r);
+            j->sd[2 * k + 1] = kly_v3_scale(kly_v3_sub(kly_v3_scale(e2, u1.x), kly_v3_scale(e1, u2.x)), r);
+        }
+    }
+}
+static void tan_vert_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    TanJob *j = ctx;
+    KlyCharBaker *bk = j->bk;
+    KLY_UNUSED(chunk);
+    const uint32_t *vs = bk->tan_vstart.data, *vl = bk->tan_vlist.data;
+    for (uint32_t it = begin; it < end; ++it) {
+        uint32_t v1 = (it + 1) * TAN_BLOCK < j->nv ? (it + 1) * TAN_BLOCK : j->nv;
+        for (uint32_t v = it * TAN_BLOCK; v < v1; ++v) {
+            KlyVec3 t1 = kly_v3(0, 0, 0), t2 = kly_v3(0, 0, 0);
+            for (uint32_t i = vs[v]; i < vs[v + 1]; ++i) t1 = kly_v3_add(t1, j->sd[2 * vl[i]]), t2 = kly_v3_add(t2, j->sd[2 * vl[i] + 1]);
+            KlyVec3 n = bk->o_nrm.data[v];
+            KlyVec3 t = kly_v3_sub(t1, kly_v3_scale(n, kly_v3_dot(n, t1)));
+            if (kly_v3_len2(t) < 1e-20f) t = cm_perp(n);
+            t = kly_v3_norm(t);
+            float w = kly_v3_dot(kly_v3_cross(n, t), t2) < 0 ? -1.0f : 1.0f;
+            bk->o_tan.data[v] = kly_v4(t.x, t.y, t.z, w);
+            /* the hair cap's and facial hair's strands run along their
+             * growth direction, not the atlas's v: the bitangent (the hair
+             * shader's strand, n x t) is the direction in the tangent plane */
+            if (v >= bk->o_dir.len) continue;
+            KlyVec3 g = bk->o_dir.data[v];
+            if (g.x == 0 && g.y == 0 && g.z == 0) continue;
+            g = kly_v3_sub(g, kly_v3_scale(n, kly_v3_dot(n, g)));
+            if (kly_v3_len2(g) < 1e-8f) continue;
+            KlyVec3 tg = kly_v3_norm(kly_v3_cross(kly_v3_norm(g), n));
+            bk->o_tan.data[v] = kly_v4(tg.x, tg.y, tg.z, 1.0f);
+        }
+    }
+}
+
 static void compute_tangents(KlyCharBaker *bk) {
     uint32_t nv = bk->o_pos.len, ni = bk->o_nidx, nt = ni / 3;
     kly_vec_resize(&bk->o_tan, nv);
-    /* the sums in buffers kept between bakes */
-    kly_vec_resize(&bk->tan_sum, 2 * nv + 1);
-    memset(bk->tan_sum.data, 0, sizeof(KlyVec3) * (2 * nv + 1));
-    KlyVec3 *t1 = bk->tan_sum.data, *t2 = t1 + nv;
-    /* each triangle's UV terms, kept while the indices and UVs are the
-     * last bake's (a skeletal slider: every position moves, no UV) */
+    /* each triangle's UV terms and each vertex's triangles, kept while the
+     * indices and UVs are the last bake's (a skeletal slider: every
+     * position moves, no UV) */
     bool same = bk->tan_idx.len == ni && bk->tan_uv.len == nv && (!ni || !memcmp(bk->tan_idx.data, bk->o_idx.data, sizeof(uint32_t) * ni)) &&
                 (!nv || !memcmp(bk->tan_uv.data, bk->o_uv.data, sizeof(KlyVec2) * nv));
     if (!same) {
@@ -1416,41 +1473,28 @@ static void compute_tangents(KlyCharBaker *bk) {
             tt->skip = fabsf(det) < 1e-12f;
             tt->r = tt->skip ? 0.0f : 1.0f / det;
         }
+        /* each vertex's corners in triangle order (a triangle with a
+         * vertex twice: twice) */
+        kly_vec_resize(&bk->tan_vstart, nv + 1);
+        uint32_t *vs = bk->tan_vstart.data;
+        memset(vs, 0, sizeof(uint32_t) * (nv + 1));
+        for (uint32_t k = 0; k < nt; ++k)
+            if (!bk->tan_tri.data[k].skip)
+                for (int c = 0; c < 3; ++c) vs[bk->o_idx.data[3 * k + c] + 1]++;
+        for (uint32_t v = 0; v < nv; ++v) vs[v + 1] += vs[v];
+        kly_vec_resize(&bk->tan_vlist, vs[nv]);
+        uint32_t *fill = kly_alloc(sizeof(uint32_t) * (nv ? nv : 1));
+        memcpy(fill, vs, sizeof(uint32_t) * nv);
+        for (uint32_t k = 0; k < nt; ++k)
+            if (!bk->tan_tri.data[k].skip)
+                for (int c = 0; c < 3; ++c) bk->tan_vlist.data[fill[bk->o_idx.data[3 * k + c]]++] = k;
+        kly_free(fill);
     }
-    for (uint32_t k = 0; k < nt; ++k) {
-        const TanTri *tt = &bk->tan_tri.data[k];
-        if (tt->skip) continue;
-        const uint32_t *ti = &bk->o_idx.data[3 * k];
-        KlyVec3 e1 = kly_v3_sub(bk->o_pos.data[ti[1]], bk->o_pos.data[ti[0]]), e2 = kly_v3_sub(bk->o_pos.data[ti[2]], bk->o_pos.data[ti[0]]);
-        KlyVec2 u1 = tt->u1, u2 = tt->u2;
-        float r = tt->r;
-        KlyVec3 sd = kly_v3_scale(kly_v3_sub(kly_v3_scale(e1, u2.y), kly_v3_scale(e2, u1.y)), r);
-        KlyVec3 td = kly_v3_scale(kly_v3_sub(kly_v3_scale(e2, u1.x), kly_v3_scale(e1, u2.x)), r);
-        for (int c = 0; c < 3; ++c) {
-            uint32_t v = ti[c];
-            t1[v] = kly_v3_add(t1[v], sd);
-            t2[v] = kly_v3_add(t2[v], td);
-        }
-    }
-    for (uint32_t v = 0; v < nv; ++v) {
-        KlyVec3 n = bk->o_nrm.data[v];
-        KlyVec3 t = kly_v3_sub(t1[v], kly_v3_scale(n, kly_v3_dot(n, t1[v])));
-        if (kly_v3_len2(t) < 1e-20f) t = cm_perp(n);
-        t = kly_v3_norm(t);
-        float w = kly_v3_dot(kly_v3_cross(n, t), t2[v]) < 0 ? -1.0f : 1.0f;
-        bk->o_tan.data[v] = kly_v4(t.x, t.y, t.z, w);
-    }
-    /* the hair cap's and facial hair's strands run along their growth
-     * direction, not the atlas's v: the bitangent (the hair shader's
-     * strand, n x t) is the direction in the tangent plane */
-    for (uint32_t v = 0; v < nv && v < bk->o_dir.len; ++v) {
-        KlyVec3 g = bk->o_dir.data[v], n = bk->o_nrm.data[v];
-        if (g.x == 0 && g.y == 0 && g.z == 0) continue;
-        g = kly_v3_sub(g, kly_v3_scale(n, kly_v3_dot(n, g)));
-        if (kly_v3_len2(g) < 1e-8f) continue;
-        KlyVec3 t = kly_v3_norm(kly_v3_cross(kly_v3_norm(g), n));
-        bk->o_tan.data[v] = kly_v4(t.x, t.y, t.z, 1.0f);
-    }
+    /* the terms (in the buffer kept between bakes), then the vertices */
+    kly_vec_resize(&bk->tan_sum, 2 * nt + 1);
+    TanJob j = { bk, nv, nt, bk->tan_sum.data };
+    kly_job_parallel_for(bk->jobs, (nt + TAN_BLOCK - 1) / TAN_BLOCK, 1, tan_tri_chunk, &j);
+    kly_job_parallel_for(bk->jobs, (nv + TAN_BLOCK - 1) / TAN_BLOCK, 1, tan_vert_chunk, &j);
 }
 
 static void tangents_job(void *arg) { compute_tangents(arg); }
