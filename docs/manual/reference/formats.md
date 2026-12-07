@@ -783,7 +783,8 @@ A part with settings and bones of its own adds, for example,
 | `param NAME min= max= default=` | A setting the Character panel shows as a slider (at most 4). |
 | `joints NAME...` | What the mesh's `JOINTS_0` indexes: standard joints and the part's own bones. |
 | `bone NAME parent= chain=` | A bone of the part's own (at most 16), its parent a standard joint or an earlier bone. Bones with the same `chain` swing as a chain, like long hair. |
-| `override JOINT` | A standard joint the part moves (goat legs move the foot). It keeps its name, so clips still play. |
+| `override JOINT` | A standard joint the part moves (goat legs move the foot to the fetlock and the toe to the hoof). It keeps its name, so clips still play. |
+| `color R G B` | Optional: the default of the part's own colour (sRGB, 0 to 1), for `material=#true` or the triangles from `extras.ownFrom` on. |
 
 The glb holds a mesh named `part`: one indexed triangle primitive with
 `POSITION` (metres, +Y up, +Z front, the body's left at +X), optionally
@@ -791,7 +792,10 @@ The glb holds a mesh named `part`: one indexed triangle primitive with
 that moves the part, named in the mesh's `extras.targetNames` (its shape
 at the setting's value 1). With bones or overrides it also holds a mesh
 named `bones`: a points primitive with each bone's head and tail, then
-each override's, in the `.kpart`'s order.
+each override's, in the `.kpart`'s order. The mesh's `extras.ownFrom`
+(a triangle index) draws the triangles from there on in the part's own
+colour and the rest as the part is drawn: goat legs in the skin, their
+hooves dark horn.
 
 The optional `_BODY` attribute (an unsigned integer per vertex) names the
 body vertex a vertex is: its index plus one, or 0 for none. An addon,

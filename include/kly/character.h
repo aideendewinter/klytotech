@@ -471,6 +471,8 @@ typedef struct KlyCharPartDesc {
     uint8_t kind;     /* KlyCharPartKind */
     uint8_t mirror;   /* built on both sides (ears) */
     uint8_t material; /* 0: drawn with the skin; else its own material (KlyCharPart.color) */
+    uint8_t has_color; /* the part file gives its own material's default colour */
+    KlyVec3 color;     /* (sRGB) that colour */
     uint32_t ring_count, conflict_count, param_count;
     char rings[KLY_CHAR_PART_RINGS_MAX][KLY_CHAR_RING_NAME_MAX];
     /* part and wear ids this part can't be worn with (either side may list

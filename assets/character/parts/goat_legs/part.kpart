@@ -9,6 +9,7 @@ ring "knee_l"
 conflict "shoes02"
 conflict "shoes03"
 conflict "garment_shoes"
+color 0.12 0.1 0.1
 joints "LeftUpLeg" "LeftLeg" "LeftFoot" "LeftToeBase"
 override "LeftFoot"
 override "LeftToeBase"
