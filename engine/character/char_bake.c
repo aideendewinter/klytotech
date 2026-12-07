@@ -2341,24 +2341,35 @@ static uint8_t tube_sec_class(const KlyCharBaker *bk, const Tube *t, uint32_t f)
     return cl;
 }
 
-/* The frame's quad lists (bk->secq) of the chains' correctives. */
-static void tube_sec_lists(KlyCharBaker *bk, const BendChain *chain) {
+/* The frame's quad lists (bk->secq) of a chain's correctives (made
+ * once; its samples share their joints, so their list is the first's). */
+static void tube_sec_lists(KlyCharBaker *bk, const BendChain *ch) {
     const CharBase *b = bk->b;
-    for (int i = 0; i < BEND_CHAINS; ++i)
-        for (uint32_t k = 0; k < chain[i].n; ++k) {
-            uint32_t c = chain[i].c[k];
-            if (bk->secq[c]) continue;
-            Tube t;
-            tube_init(bk, c, &t);
-            uint32_t n = 0;
-            for (uint32_t f = 0; f < b->nf; ++f) n += tube_sec_class(bk, &t, f) != 0;
-            bk->secq[c] = kly_alloc(sizeof(uint32_t) * (n ? n : 1)), bk->seccl[c] = kly_alloc(n ? n : 1);
-            bk->secn[c] = 0;
-            for (uint32_t f = 0; f < b->nf; ++f) {
-                uint8_t cl = tube_sec_class(bk, &t, f);
-                if (cl) bk->secq[c][bk->secn[c]] = f, bk->seccl[c][bk->secn[c]++] = cl;
-            }
+    for (uint32_t k = 0; k < ch->n; ++k) {
+        uint32_t c = ch->c[k];
+        if (bk->secq[c]) continue;
+        Tube t;
+        tube_init(bk, c, &t);
+        int32_t from = -1;
+        for (uint32_t m = 0; m < k && from < 0; ++m) {
+            CharBend o;
+            char_bend(ch->c[m], &o);
+            if (o.a == t.bd.a && o.j == t.bd.j && o.through == t.bd.through && bk->secq[ch->c[m]]) from = (int32_t)ch->c[m];
         }
+        if (from >= 0) {
+            uint32_t n = bk->secn[from];
+            bk->secq[c] = kly_alloc(sizeof(uint32_t) * (n ? n : 1)), bk->seccl[c] = kly_alloc(n ? n : 1);
+            memcpy(bk->secq[c], bk->secq[from], sizeof(uint32_t) * n), memcpy(bk->seccl[c], bk->seccl[from], n);
+            bk->secn[c] = n;
+            continue;
+        }
+        uint32_t *q = kly_alloc(sizeof(uint32_t) * (b->nf ? b->nf : 1)), n = 0;
+        uint8_t *cl = kly_alloc(b->nf ? b->nf : 1);
+        for (uint32_t f = 0; f < b->nf; ++f)
+            if ((cl[n] = tube_sec_class(bk, &t, f)) != 0) q[n++] = f;
+        bk->secq[c] = kly_realloc(q, sizeof(uint32_t) * (n ? n : 1)), bk->seccl[c] = kly_realloc(cl, n ? n : 1);
+        bk->secn[c] = n;
+    }
 }
 
 static void tube_sec_init(const KlyCharBaker *bk, const Tube *t, TubeSec *sc) {
@@ -3017,6 +3028,8 @@ static uint64_t bend_chain_key(const KlyCharBaker *bk, int i, bool quick) {
  * the right take the left's shapes), or, quick, at the table's blend. */
 static void bend_chain_run(KlyCharBaker *bk, int i, bool quick) {
     BendChain *ch = &bk->bchain[i];
+    /* (its sections' quads listed the first time, on its worker) */
+    tube_sec_lists(bk->bview, ch);
     const KlyCharBaker *fb = bk->bview;
     /* (the right's made in full from the left's shapes once those are
      * fitted; an interactive bake keeps a fitted chain whose inputs are
@@ -3123,7 +3136,6 @@ static void bend_chains(KlyCharBaker *bk, bool quick) {
 static void bend_chains_begin(KlyCharBaker *bk) {
     bend_chain_layout(bk);
     bend_frame(bk);
-    tube_sec_lists(bk->bview, bk->bchain);
 }
 
 /* (the bake's: started once the body's rest, scale and joints are made,
