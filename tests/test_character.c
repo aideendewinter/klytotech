@@ -3330,26 +3330,6 @@ static float crease_diff(const KlyCharBake *a, const KlyVec3 *pa, const KlyVec3 
     return worst;
 }
 
-/* The mean of those distances (crease_diff's vertices). */
-static float crease_mean(const KlyCharBake *a, const KlyVec3 *pa, const KlyVec3 *pb) {
-    KlyVec3 hips = a->joints_desc[J_HIPS].position, knee = a->joints_desc[J_LEG_L].position, arm = a->joints_desc[J_ARM_L].position;
-    double sum = 0;
-    uint32_t n = 0;
-    for (uint32_t s = 0; s < a->submesh_count; ++s) {
-        if (strncmp(a->materials[a->submeshes[s].material].name, "garment.", 8)) continue;
-        for (uint32_t i = a->submeshes[s].first_index; i < a->submeshes[s].first_index + a->submeshes[s].index_count; ++i) {
-            uint32_t v = a->indices[i];
-            KlyVec3 q = pa[v];
-            bool crotch = fabsf(q.x) < 0.06f && q.y < hips.y && q.y > knee.y;
-            bool pit = fabsf(fabsf(q.x) - fabsf(arm.x)) < 0.07f && q.y < arm.y + 0.02f && q.y > arm.y - 0.14f;
-            if (!crotch && !pit) continue;
-            sum += kly_v3_dist(pa[v], pb[v]);
-            n++;
-        }
-    }
-    return n ? (float)(sum / n) : 0.0f;
-}
-
 KLY_TEST(character_live_morph_creases_combined) {
     KlyCharBakeOptions o = bake_opts(false);
     float worst = 0, worst_single = 0;
@@ -3455,96 +3435,106 @@ KLY_TEST(character_live_morph_creases_combined) {
     KLY_EXPECT(worst < 0.0005f);
 }
 
-/* An interactive bake (a skeletal slider) leaves the live shapes' crease
- * push-out to its refinement; meanwhile it carries over the last refined
- * one, so a live shape slider moved before the refinement lands doesn't
- * sink the garments into the creases: against a re-bake of the final
- * description (crotch and armpits), a baker that was refined before stays
- * about as close as a full bake moved by the same weights (which has the
- * push-out of each shape, off only by how they combine), one that never
- * was refined sinks further (the behaviour without the carry). The
- * refinement then lands the full bake's bytes as always. */
-KLY_TEST(character_interactive_bakes_carry_the_crease_push) {
+/* A morph's deltas (what an interactive bake keeps or drops). */
+static uint64_t morph_delta_hash(const KlyCharMorph *m) {
+    uint64_t h = kly_hash_combine(m->count, 0x6d64);
+    if (!m->count) return h;
+    h = kly_hash_combine(h, kly_hash_bytes(m->indices, sizeof(uint32_t) * m->count, 1));
+    h = kly_hash_combine(h, kly_hash_bytes(m->positions, sizeof(KlyVec3) * m->count, 2));
+    if (m->normals) h = kly_hash_combine(h, kly_hash_bytes(m->normals, sizeof(KlyVec3) * m->count, 3));
+    return h;
+}
+
+/* What the simulation reads of a bake's morphs: the names and weights of
+ * those moving the hair rig or the colliders, with their deltas. */
+static uint64_t morph_sim_hash(const KlyCharBake *b) {
+    uint64_t h = 0x73696d;
+    for (uint32_t i = 0; i < b->morph_count; ++i) {
+        const KlyCharMorph *m = &b->morphs[i];
+        if (!m->joint_deltas && !m->collider_deltas) continue;
+        h = kly_hash_combine(h, i);
+        h = kly_hash_combine(h, kly_hash_bytes(m->name, strlen(m->name), 4));
+        h = kly_hash_combine(h, kly_hash_bytes(&m->weight, sizeof(float), 5));
+        if (m->joint_deltas) {
+            h = kly_hash_combine(h, kly_hash_bytes(m->joint_deltas, sizeof(KlyVec3) * b->joint_count, 6));
+            h = kly_hash_combine(h, kly_hash_bytes(m->tail_deltas, sizeof(KlyVec3) * b->joint_count, 7));
+        }
+        if (m->collider_deltas) h = kly_hash_combine(h, kly_hash_bytes(m->collider_deltas, sizeof(KlyCharCollider) * b->collider_count, 8));
+    }
+    return h;
+}
+
+/* An interactive bake (a skeletal slider) builds no morph targets: while
+ * the output vertex layout is the last bake's it keeps that bake's
+ * expressions, correctives and live shapes (their deltas made on the body
+ * before), after a layout change (a garment added) it has them without
+ * deltas. Either way the morphs' names, kinds and weights and the live
+ * shapes' rig and collider deltas are a full bake's of the same
+ * description (all the simulation reads), and the refinement lands the
+ * full bake's bytes. */
+KLY_TEST(character_interactive_bakes_keep_the_last_morphs) {
     const KlyCharBase *base = shared_base();
     KlyCharBakeOptions o = bake_opts(false), oi = o;
     oi.interactive = true;
     KlyCharacter c;
     kly_char_init(&c);
-    c.hair.style = KLY_CHAR_HAIR_BALD;
+    c.hair.style = KLY_CHAR_HAIR_LONG;
+    c.hair.length = 1.0f;
     c.live_morphs = true;
-    c.shape.fat_thighs = 0.3f, c.shape.fat = 0.3f;
+    c.shape.fat_thighs = 0.3f, c.shape.nose_width = 0.4f;
     kly_char_add_garment(&c, KLY_CHAR_GARMENT_TSHIRT, kly_v3(0.4f, 0.5f, 0.6f));
     kly_char_add_garment(&c, KLY_CHAR_GARMENT_PANTS, kly_v3(0.2f, 0.2f, 0.3f));
-    KlyCharBaker *carried = kly_char_baker_create(base), *bare = kly_char_baker_create(base), *ref = kly_char_baker_create(base);
-    KlyCharBaker *full = kly_char_baker_create(base);
-    kly_char_baker_update(carried, &c, &o); /* a full bake (or a landed refinement) before */
-    /* the skeletal slider: interactive on both */
-    kly_char_set(&c, (uint32_t)kly_char_param_find("hip_width"), 0.3f, &o.gates);
-    kly_char_baker_update(carried, &c, &oi);
-    kly_char_baker_update(bare, &c, &oi);
-    kly_char_baker_update(full, &c, &o);
-    KLY_EXPECT(kly_char_baker_pending(carried) && kly_char_baker_pending(bare));
-    /* then live shapes, before the refinement lands (weights only) */
-    kly_char_set(&c, (uint32_t)kly_char_param_find("fat_thighs"), 1.0f, &o.gates);
-    kly_char_set(&c, (uint32_t)kly_char_param_find("fat_abdomen"), 0.9f, &o.gates);
-    KLY_EXPECT_EQ_INT(kly_char_baker_update(carried, &c, &oi) & ~(uint32_t)KLY_CHAR_DIRTY_CREASES, KLY_CHAR_DIRTY_MORPH_WEIGHTS);
-    KLY_EXPECT_EQ_INT(kly_char_baker_update(bare, &c, &oi) & ~(uint32_t)KLY_CHAR_DIRTY_CREASES, KLY_CHAR_DIRTY_MORPH_WEIGHTS);
-    KLY_EXPECT_EQ_INT(kly_char_baker_update(full, &c, &o) & ~(uint32_t)KLY_CHAR_DIRTY_CREASES, KLY_CHAR_DIRTY_MORPH_WEIGHTS);
-    /* the re-bake of that */
-    c.live_morphs = false;
-    kly_char_baker_update(ref, &c, &o);
-    c.live_morphs = true;
-    const KlyCharBake *r = kly_char_baker_result(ref), *a = kly_char_baker_result(carried), *b = kly_char_baker_result(bare);
-    const KlyCharBake *fb = kly_char_baker_result(full);
-    KLY_REQUIRE(r->vertex_count == a->vertex_count && r->vertex_count == b->vertex_count && r->vertex_count == fb->vertex_count);
-    KlyVec3 *pa = kly_alloc(sizeof(KlyVec3) * a->vertex_count), *pb = kly_alloc(sizeof(KlyVec3) * b->vertex_count);
-    KlyVec3 *pf = kly_alloc(sizeof(KlyVec3) * fb->vertex_count);
-    /* the morphs alone (explicit weights: without the crease re-push of the weight edit) */
-    float *mw = kly_alloc(sizeof(float) * (a->morph_count + b->morph_count + fb->morph_count + 1));
-    for (uint32_t i = 0; i < a->morph_count; ++i) mw[i] = a->morphs[i].weight;
-    kly_char_bake_apply_morphs(a, mw, pa);
-    for (uint32_t i = 0; i < b->morph_count; ++i) mw[i] = b->morphs[i].weight;
-    kly_char_bake_apply_morphs(b, mw, pb);
-    for (uint32_t i = 0; i < fb->morph_count; ++i) mw[i] = fb->morphs[i].weight;
-    kly_char_bake_apply_morphs(fb, mw, pf);
-    uint32_t ca = 0, cb = 0, cf = 0;
-    float da = crease_diff(r, r->positions, pa, &ca), db = crease_diff(r, r->positions, pb, &cb), df = crease_diff(r, r->positions, pf, &cf);
-    float ma = crease_mean(r, r->positions, pa), mb = crease_mean(r, r->positions, pb), mf = crease_mean(r, r->positions, pf);
-    /* and with it (what is drawn): the re-bake's either way */
-    kly_char_bake_apply_morphs(a, NULL, pa);
-    kly_char_bake_apply_morphs(b, NULL, pb);
-    uint32_t cr = 0;
-    float dra = crease_diff(r, r->positions, pa, &cr), drb = crease_diff(r, r->positions, pb, &cr);
-    fprintf(stderr, "    note: with the weight edit's crease re-push: %.2f mm (carried), %.2f mm (not)\n", (double)dra * 1e3, (double)drb * 1e3);
-    KLY_EXPECT(dra < 0.001f && drb < 0.001f);
-    kly_free(mw);
-    fprintf(stderr, "    note: interactive bake, live shapes moved before its refinement: %.3f mm on average from a re-bake in the creases "
-                    "(%.2f at worst) with the last refined push carried over, %.3f (%.2f) without (a full bake moved alike: %.3f (%.2f))\n",
-            (double)ma * 1e3, (double)da * 1e3, (double)mb * 1e3, (double)db * 1e3, (double)mf * 1e3, (double)df * 1e3);
-    KLY_EXPECT(ca > 0 && ca == cb && ca == cf);
-    /* (the carry takes back at least two fifths of what a full bake has
-     * over the bare one, on average over the creases' garment vertices:
-     * the full bake's crease pushes follow the rest body's push-out step
-     * for step, the carried ones are the last refinement's, made at the
-     * weights before. Measured on the MakeHuman body: 0.127 mm carried,
-     * 0.205 bare, 0.055 full, so the carry takes back 52%. The worst
-     * vertex is no gauge of it: one at the middle of the crotch seam is
-     * 12 to 14 mm off in all three, the full bake's the most, until the
-     * weight edit's crease re-push above takes every one to 0.14 mm.) */
-    KLY_EXPECT(ma < mb && mb - ma > 0.4f * (mb - mf));
-    /* refined: the full bake's bytes */
-    KLY_EXPECT_EQ_INT(kly_char_baker_refine(carried, true), KLY_CHAR_DIRTY_MORPHS);
-    KlyCharBaker *fresh = kly_char_baker_create(base);
-    kly_char_baker_update(fresh, &c, &o);
-    KLY_EXPECT_EQ_U64(kly_char_bake_hash(kly_char_baker_result(carried)), kly_char_bake_hash(kly_char_baker_result(fresh)));
-    kly_char_baker_destroy(fresh);
-    kly_free(pa);
-    kly_free(pb);
-    kly_free(pf);
-    kly_char_baker_destroy(full);
-    kly_char_baker_destroy(carried);
-    kly_char_baker_destroy(bare);
-    kly_char_baker_destroy(ref);
+    KlyCharBaker *bk = kly_char_baker_create(base);
+    kly_char_baker_update(bk, &c, &o);
+    const KlyCharBake *r = kly_char_baker_result(bk);
+    uint32_t n0 = r->morph_count, kept = 0, emptied = 0, expressions = 0;
+    uint64_t *before = kly_alloc(sizeof(uint64_t) * (n0 + 1));
+    for (uint32_t i = 0; i < n0; ++i) before[i] = morph_delta_hash(&r->morphs[i]);
+    for (int step = 0; step < 2; ++step) {
+        /* step 0: a skeletal slider (the same layout); 1: with a garment
+         * added (another layout) */
+        kly_char_set(&c, (uint32_t)kly_char_param_find("hip_width"), step ? -0.2f : 0.3f, &o.gates);
+        if (step) kly_char_add_garment(&c, KLY_CHAR_GARMENT_SHOES, kly_v3(0.3f, 0.2f, 0.1f));
+        kly_char_baker_update(bk, &c, &oi);
+        KLY_EXPECT(kly_char_baker_pending(bk));
+        r = kly_char_baker_result(bk);
+        KlyCharBaker *f = kly_char_baker_create(base);
+        kly_char_baker_update(f, &c, &o);
+        const KlyCharBake *fr = kly_char_baker_result(f);
+        KLY_EXPECT_EQ_U64(morph_sim_hash(r), morph_sim_hash(fr));
+        /* the morph targets (expressions first, then their correctives and
+         * the live shapes): a full bake's names, kinds and weights */
+        for (uint32_t i = 0; i < r->morph_count && i < fr->morph_count; ++i) {
+            const KlyCharMorph *m = &r->morphs[i];
+            if (m->kind != KLY_CHAR_MORPH_EXPRESSION) continue;
+            KLY_EXPECT_STR(m->name, fr->morphs[i].name);
+            KLY_EXPECT(m->weight == fr->morphs[i].weight);
+            expressions++;
+            if (step == 0) {
+                KLY_EXPECT(i < n0 && morph_delta_hash(m) == before[i]);
+                kept += m->count > 0;
+            } else {
+                KLY_EXPECT_EQ_INT(m->count, 0);
+                emptied += fr->morphs[i].count > 0;
+            }
+        }
+        for (uint32_t i = 0; i < r->morph_count; ++i)
+            if (r->morphs[i].kind == KLY_CHAR_MORPH_SHAPE && r->morphs[i].joint_deltas) {
+                int32_t at = -1;
+                for (uint32_t k = 0; k < fr->morph_count && at < 0; ++k)
+                    if (!strcmp(fr->morphs[k].name, r->morphs[i].name)) at = (int32_t)k;
+                KLY_EXPECT(at >= 0 && fr->morphs[at].weight == r->morphs[i].weight);
+            }
+        /* refined: the full bake's bytes */
+        KLY_EXPECT_EQ_INT(kly_char_baker_refine(bk, true), KLY_CHAR_DIRTY_MORPHS);
+        KLY_EXPECT(!kly_char_baker_pending(bk));
+        KLY_EXPECT_EQ_U64(kly_char_bake_hash(kly_char_baker_result(bk)), kly_char_bake_hash(fr));
+        kly_char_baker_destroy(f);
+    }
+    KLY_EXPECT(expressions > 0);
+    KLY_EXPECT(kept > 0 && emptied > 0);
+    kly_free(before);
+    kly_char_baker_destroy(bk);
     kly_char_fini(&c);
 }
 
