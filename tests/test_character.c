@@ -1457,6 +1457,101 @@ KLY_TEST_SLOW(character_clothing_fits_every_body) {
     kly_char_baker_destroy(bk);
 }
 
+static const KlySubmesh *bake_submesh(const KlyCharBake *r, const char *material) {
+    int32_t m = kly_char_bake_find_material(r, material);
+    for (uint32_t s = 0; m >= 0 && s < r->submesh_count; ++s)
+        if ((int32_t)r->submeshes[s].material == m) return &r->submeshes[s];
+    return NULL;
+}
+
+/* Crossings of the ray from p straight down with a submesh's triangles. */
+static uint32_t crossings_down(const KlyCharBake *r, const KlySubmesh *sm, KlyVec3 p) {
+    uint32_t n = 0;
+    for (uint32_t t = 0; t + 2 < sm->index_count; t += 3) {
+        const uint32_t *ix = r->indices + sm->first_index + t;
+        KlyVec3 a = r->positions[ix[0]], b = r->positions[ix[1]], c = r->positions[ix[2]];
+        float d = (b.x - a.x) * (c.z - a.z) - (c.x - a.x) * (b.z - a.z);
+        if (fabsf(d) < 1e-14f) continue;
+        float u = ((p.x - a.x) * (c.z - a.z) - (c.x - a.x) * (p.z - a.z)) / d;
+        float v = ((b.x - a.x) * (p.z - a.z) - (p.x - a.x) * (b.z - a.z)) / d;
+        if (u < 0 || v < 0 || u + v > 1) continue;
+        n += a.y + u * (b.y - a.y) + v * (c.y - a.y) < p.y;
+    }
+    return n;
+}
+
+/* Triangles of a submesh whose winding disagrees with their vertices'
+ * normals (a fold turned inside out). */
+static uint32_t flipped_triangles(const KlyCharBake *r, const KlySubmesh *sm) {
+    uint32_t n = 0;
+    for (uint32_t t = 0; t + 2 < sm->index_count; t += 3) {
+        const uint32_t *ix = r->indices + sm->first_index + t;
+        KlyVec3 a = r->positions[ix[0]];
+        KlyVec3 f = kly_v3_cross(kly_v3_sub(r->positions[ix[1]], a), kly_v3_sub(r->positions[ix[2]], a));
+        if (kly_v3_len2(f) < 1e-16f) continue;
+        n += kly_v3_dot(f, kly_v3_add(kly_v3_add(r->normals[ix[0]], r->normals[ix[1]]), r->normals[ix[2]])) < 0;
+    }
+    return n;
+}
+
+/* Shoes, made over each body's feet: on every gallery body (shoes added
+ * where it has none) no triangle of theirs turned over, at any level of
+ * detail, and no skin drawn below the cuff outside them (the foot's skin
+ * under them isn't drawn); a leg cut above the ankle has no shoe. */
+KLY_TEST_SLOW(character_shoes_fit_every_gallery_foot) {
+    KlyCharBaker *bk = kly_char_baker_create(shared_base());
+    KlyCharBakeOptions o = bake_opts(false);
+    o.gates.young_ages = true;
+    o.gates.cover = KLY_CHAR_COVER_UNDERWEAR;
+    uint32_t per_foot = 0;
+    for (int g = 0; g < GALLERY_COUNT; ++g) {
+        KlyCharacter c;
+        gallery_character(g, &c);
+        bool has = false;
+        for (uint32_t i = 0; i < c.garments.len; ++i) has = has || c.garments.data[i].kind == KLY_CHAR_GARMENT_SHOES;
+        if (!has) kly_char_add_garment(&c, KLY_CHAR_GARMENT_SHOES, kly_v3(0.3f, 0.2f, 0.1f));
+        kly_char_sanitize(&c, &o.gates);
+        kly_char_baker_update(bk, &c, &o);
+        const KlyCharBake *r = kly_char_baker_result(bk);
+        check_bake(r);
+        const KlySubmesh *shoe = bake_submesh(r, "garment.shoes"), *skin = bake_submesh(r, "skin");
+        KLY_REQUIRE(shoe && skin);
+        /* one shoe per foot there is, each the same mesh */
+        uint32_t feet = 2u - (c.limbs[KLY_CHAR_LEG_LEFT].cut != KLY_CHAR_LIMB_FULL) - (c.limbs[KLY_CHAR_LEG_RIGHT].cut != KLY_CHAR_LIMB_FULL);
+        KLY_REQUIRE(feet > 0);
+        if (!per_foot) per_foot = shoe->index_count / feet;
+        KLY_EXPECT(per_foot > 0 && shoe->index_count == feet * per_foot);
+        uint32_t flipped = flipped_triangles(r, shoe);
+        for (uint32_t l = 0; l < r->lod_submesh_count; ++l)
+            if (r->lod_submeshes[l].submesh.material == shoe->material) flipped += flipped_triangles(r, &r->lod_submeshes[l].submesh);
+        /* the skin drawn lower than the cuff (the shoe's top, less 4 mm on
+         * an adult's scale) and over a shoe: inside it */
+        float top = -1e9f, scale = r->bounds.max.y / 1.72f;
+        for (uint32_t i = 0; i < shoe->index_count; ++i) top = fmaxf(top, r->positions[r->indices[shoe->first_index + i]].y);
+        uint8_t *seen = kly_calloc(r->vertex_count, 1);
+        uint32_t tested = 0, out = 0;
+        for (uint32_t i = 0; i < skin->index_count; ++i) {
+            uint32_t v = r->indices[skin->first_index + i];
+            if (seen[v]) continue;
+            seen[v] = 1;
+            KlyVec3 p = r->positions[v];
+            if (p.y > top - 0.004f * scale) continue;
+            tested++;
+            if (crossings_down(r, shoe, p) % 2 == 0) {
+                if (out < 4) fprintf(stderr, "    gallery %d: skin at (%.3f, %.3f, %.3f) outside the shoe\n", g, p.x, p.y, p.z);
+                out++;
+            }
+        }
+        kly_free(seen);
+        fprintf(stderr, "    note: gallery %d: %u shoe triangles, %u turned over; %u skin vertices below the cuff, %u outside\n", g,
+                shoe->index_count / 3, flipped, tested, out);
+        KLY_EXPECT_EQ_U64(flipped, 0);
+        KLY_EXPECT_EQ_U64(out, 0);
+        kly_char_fini(&c);
+    }
+    kly_char_baker_destroy(bk);
+}
+
 /* Welds by position and checks that every edge has exactly two triangles. */
 static uint32_t open_edges(const KlyCharBake *r, uint32_t first_sub, uint32_t nsub, const int32_t *mats, int nm) {
     KlyMap weld = { 0 }, edges = { 0 };

@@ -77,8 +77,9 @@ static void cloth_coarse(const void *ctxp, KlyVec3 p, float *out) {
 typedef struct ClothAt {
     KlyVec3 p;
     float along, around, hem, seam, waist, front;
-    bool foot, sole, flare;
+    bool shoe, sole, flare; /* the shoe's own chart, its sole (or the sole's edge round the upper) */
     float dab, broad; /* the painterly variation there */
+    float flex;       /* the shoe's creases over the ball */
 } ClothAt;
 
 static float ang_dist(float a, float b) {
@@ -166,23 +167,23 @@ static void paint_fabric(const ClothCtx *cx, int gi, const ClothAt *at, float tx
         float cell = cm_cells3(kly_v3_scale(p, 420.0f), seed ^ 0xc16u, &ch);
         float grain = cm_smoothstep(0.0f, 0.5f, cell) * cm_smoothstep(0.0018f, 0.0008f, tx);
         h += 0.00003f * grain;
-        /* creases over the toes, lighter scuffs at the toe and heel, a
-         * darker sole */
+        /* a shoe's creases across the ball, lighter scuffs, a sole (dark
+         * under a dark shoe, pale under a light one) */
         float crease = 0;
-        if (at->foot) {
-            float s = cm_sin(p.z * 2.0f * KLY_PI / 0.012f + 2.0f * cm_noise3(kly_v3_scale(p, 60.0f), seed ^ 0xc17u));
-            crease = cm_pos(s) * cm_pos(s) * cm_smoothstep(0.03f, 0.05f, p.z - cx->bd->joint[J_FOOT_L].z) * cm_smoothstep(0.012f, 0.03f, p.y);
+        if (at->shoe && at->flex > 0) {
+            float s = cm_sin(at->along * 2.0f * KLY_PI / 0.012f + 2.0f * cm_noise3(kly_v3_scale(p, 60.0f), seed ^ 0xc17u));
+            crease = cm_pos(s) * cm_pos(s) * at->flex;
             h -= 0.00008f * crease;
         }
         float scuff = cm_pos(cm_fbm3(kly_v3_scale(p, 40.0f), seed ^ 0xc18u, 3)) * 0.4f;
         col = kly_v3_scale(col, (1.0f - 0.15f * crease) * (1.0f + 0.25f * scuff) * (0.94f + 0.06f * grain));
         rough = 0.42f + 0.25f * scuff;
         if (at->sole) {
-            col = kly_v3_scale(kly_v3_lerp(col, kly_v3(0.05f, 0.04f, 0.035f), 0.75f), 1.0f);
+            col = kly_v3_lerp(col, lum > 0.45f ? kly_v3(0.70f, 0.68f, 0.64f) : kly_v3(0.05f, 0.04f, 0.035f), 0.8f);
             rough = 0.7f;
         }
         thread = kly_v3_scale(base, 0.45f);
-        hem_w = 0.0f;
+        hem_w = at->shoe ? 0.012f : 0.0f; /* a shoe's collar round the cuff */
         break;
     }
     case KLY_CHAR_FABRIC_LINEN:
@@ -252,11 +253,109 @@ static void paint_fabric(const ClothCtx *cx, int gi, const ClothAt *at, float tx
     o->ao = cm_saturate(ao);
 }
 
+/* Distance from p to segment ab (2D). */
+static float seg_dist(float px, float py, float ax, float ay, float bx, float by) {
+    float ex = bx - ax, ey = by - ay, ee = ex * ex + ey * ey;
+    float t = ee > 0 ? cm_saturate(((px - ax) * ex + (py - ay) * ey) / ee) : 0.0f;
+    float dx = px - ax - ex * t, dy = py - ay - ey * t;
+    return sqrtf(dx * dx + dy * dy);
+}
+
+/* A shoe on its own chart (CHAR_UV_SHOE; which: 0 the upper, 1 the sole;
+ * r across it, 0 the top's middle and 1 the welt, t heel to toe): the
+ * leather with the sole's edge round the welt and a stitched seam above
+ * it, a padded collar round the cuff, a seam down the back of the heel
+ * and round the toe cap, creases over the ball, and laces up the throat.
+ * Lengths are nominal (the template's foot): about 12 cm from the top to
+ * the welt, 40 cm heel to toe round the profile. */
+#define SHOE_AROUND 0.12f
+#define SHOE_ALONG 0.40f
+static void paint_shoe(const ClothCtx *cx, int gi, int which, float r, float t, float tx, PaintTexel *o) {
+    float around = r * SHOE_AROUND, along = t * SHOE_ALONG;
+    ClothAt at = { kly_v3(around, 0.0f, along), along, around, -1, -1, -1, -1, true, which == 1, false, 0, 0, 0 };
+    float tb = CHAR_SHOE_T_CUFF[0], tf = CHAR_SHOE_T_CUFF[1];
+    if (which == 0) {
+        at.sole = r > CHAR_SHOE_R_BAND;
+        /* the welt's seam just above the sole's edge, the heel's down its back */
+        at.seam = at.sole ? -1 : (CHAR_SHOE_R_BAND - r) * SHOE_AROUND;
+        if (t < tb) at.seam = fminf(at.seam, around);
+        /* the collar round the cuff's opening */
+        float dt = t < tb ? tb - t : t > tf ? t - tf : 0.0f;
+        at.hem = sqrtf(around * around + dt * SHOE_ALONG * dt * SHOE_ALONG);
+        at.flex = cm_smoothstep(0.07f, 0.0f, fabsf(t - CHAR_SHOE_T_BALL)) * cm_smoothstep(0.8f, 0.35f, r);
+    }
+    float fields[PAINT_COARSE_VALUES];
+    cloth_coarse(cx, at.p, fields);
+    at.dab = fields[0], at.broad = fields[1];
+    paint_fabric(cx, gi, &at, tx, o);
+    if (which) return;
+    KlyVec3 base = cx->col[gi];
+    float lum = 0.2126f * base.x + 0.7152f * base.y + 0.0722f * base.z;
+    KlyVec3 thread = lum < 0.18f ? kly_v3_add(kly_v3_scale(base, 1.35f), kly_v3(0.025f, 0.025f, 0.025f)) : kly_v3_scale(base, 0.45f);
+    /* the toe cap's seam, curving back down the sides */
+    if (r < CHAR_SHOE_R_BAND) {
+        float d = fabsf(t - (0.885f - 0.06f * r * r)) * SHOE_ALONG;
+        float g = line(d, 0.0016f, tx);
+        o->h -= 0.00006f * g;
+        o->ao -= 0.25f * g;
+        o->col = kly_v3_scale(o->col, 1.0f - 0.35f * g);
+        float st = line(fabsf(d - 0.004f), 0.0011f, tx) * (t < 0.885f - 0.06f * r * r ? 1.0f : 0.0f);
+        float dash = cm_smoothstep(-0.2f, 0.3f, cm_sin(around * 2.0f * KLY_PI / 0.0065f));
+        o->col = kly_v3_lerp(o->col, thread, 0.85f * st * dash);
+    }
+    /* laces up the throat: the tongue between two rows of eyelets, the lace
+     * crossing from one to the next */
+    float l0 = tf + 0.012f, l1 = tf + 0.17f;
+    if (t > l0 - 0.02f && t < l1 + 0.02f && r < 0.3f) {
+        float re = 0.15f, stepl = 0.03f;
+        float tongue = cm_smoothstep(re * SHOE_AROUND - 0.002f, re * SHOE_AROUND - 0.006f, around) * cm_smoothstep(l0 - 0.01f, l0, t) * cm_smoothstep(l1 + 0.01f, l1, t);
+        o->col = kly_v3_scale(o->col, 1.0f - 0.18f * tongue);
+        o->h -= 0.0002f * tongue;
+        /* the facing's edge, stitched */
+        float fe = fabsf(around - (re + 0.06f) * SHOE_AROUND) * (t > l0 - 0.01f && t < l1 + 0.01f ? 1.0f : 1e3f);
+        float fg = line(fe, 0.0012f, tx);
+        o->col = kly_v3_scale(o->col, 1.0f - 0.3f * fg);
+        o->h -= 0.00008f * fg;
+        float lace = 0, ring = 0, hole = 0;
+        for (int k = 0; l0 + stepl * (float)k <= l1 + 1e-4f; ++k) {
+            float tk = l0 + stepl * (float)k, tn = tk + stepl;
+            float dx = (r - re) * SHOE_AROUND, dy = (t - tk) * SHOE_ALONG, de = sqrtf(dx * dx + dy * dy);
+            ring = fmaxf(ring, line(fabsf(de - 0.0022f), 0.0007f, tx));
+            hole = fmaxf(hole, cm_smoothstep(0.0018f, 0.0012f, de));
+            if (tn > l1 + 1e-4f) continue;
+            float mx = 0.0f, my = 0.5f * (tk + tn) * SHOE_ALONG;
+            float dl = fminf(seg_dist(around, along, re * SHOE_AROUND, tk * SHOE_ALONG, mx, my), seg_dist(around, along, mx, my, re * SHOE_AROUND, tn * SHOE_ALONG));
+            lace = fmaxf(lace, cm_smoothstep(0.0016f, 0.0010f, dl));
+        }
+        KlyVec3 lacecol = lum > 0.45f ? kly_v3_scale(base, 0.92f) : kly_v3(0.62f, 0.60f, 0.56f);
+        o->col = kly_v3_lerp(o->col, kly_v3(0.02f, 0.02f, 0.02f), 0.85f * hole);
+        o->col = kly_v3_lerp(o->col, kly_v3(0.35f, 0.33f, 0.30f), 0.8f * ring * (1.0f - hole));
+        o->col = kly_v3_lerp(o->col, lacecol, lace);
+        o->h += 0.0003f * lace - 0.0001f * hole;
+        o->rough = cm_lerp(o->rough, 0.85f, lace);
+        o->ao -= 0.3f * hole;
+    }
+    o->ao = cm_saturate(o->ao);
+}
+
 static bool cloth_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *o) {
     const ClothCtx *cx = ctxp;
     const CharRest *bd = cx->bd;
     float u = ((float)x + 0.5f) / (float)cx->size, v = ((float)y + 0.5f) / (float)cx->size;
     float tx = 1.0f / (float)cx->size * 1.2f; /* about a texel's size on the body (metres per atlas unit ~1.2) */
+    /* shoes: their chart */
+    for (int k = 0; k < 2; ++k) {
+        const float *r = CHAR_UV_SHOE[k];
+        if (u < r[0] || u > r[2] || v < r[1] || v > r[3]) continue;
+        for (int i = 0; i < cx->n; ++i) {
+            if (cx->kind[i] != KLY_CHAR_GARMENT_SHOES) continue;
+            float rs = (u - r[0]) / (r[2] - r[0]), ts = (v - r[1]) / (r[3] - r[1]);
+            float txs = fmaxf(SHOE_AROUND / (r[2] - r[0]), SHOE_ALONG / (r[3] - r[1])) / (float)cx->size;
+            paint_shoe(cx, i, k, rs, ts, txs, o);
+            return true;
+        }
+        return false;
+    }
     /* flares: their strips */
     for (int k = 0; k < 2; ++k) {
         const float *r = CHAR_UV_FLARE[k];
@@ -295,6 +394,7 @@ static bool cloth_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *o)
     int pick = -1;
     float pf = -0.12f;
     for (int i = 0; i < cx->n; ++i) {
+        if (cx->kind[i] == KLY_CHAR_GARMENT_SHOES) continue; /* (its own chart) */
         float f = char_garment_field(bd, (KlyCharGarmentKind)cx->kind[i], part, p);
         bool band = (cx->kind[i] == KLY_CHAR_GARMENT_SKIRT || cx->kind[i] == KLY_CHAR_GARMENT_COAT) && p.y < bd->joint[J_HIPS].y;
         if (f > (band ? -3.0f * tx : 0.0f)) {
@@ -334,12 +434,6 @@ static bool cloth_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *o)
             float out = p.x >= 0 ? 0.5f * KLY_PI : -0.5f * KLY_PI;
             at.seam = fminf(ang_dist(a, out), ang_dist(a, -out)) * 0.06f;
             at.hem = f;
-            at.foot = foot;
-            at.sole = foot && p.y < 0.014f;
-            if (kind == KLY_CHAR_GARMENT_SHOES) {
-                at.hem = foot ? -1 : f;
-                at.seam = foot ? fabsf(p.y - 0.02f) : -1; /* the welt round the sole */
-            }
         } else {
             float a = cm_atan2(p.x, p.z + 0.012f);
             at.around = a * 0.14f;

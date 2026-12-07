@@ -3001,13 +3001,32 @@ static void live_push_listed(KlyCharBaker *bk, const float *w, const uint32_t *g
         cp->material = follow_attach(bk, g)->material;
     }
     uint32_t *cpart = kly_alloc(sizeof(uint32_t) * (n ? n : 1)), *cidx = kly_alloc(sizeof(uint32_t) * (n ? n : 1));
+    /* (each garment's listed vertices evaluated together: a shoe is made
+     * once for all of them) */
+    KlyVec3 *at = kly_alloc(sizeof(KlyVec3) * (n ? n : 1));
+    {
+        uint32_t *gi = kly_alloc(sizeof(uint32_t) * (n ? n : 1)), *gk = kly_alloc(sizeof(uint32_t) * (n ? n : 1));
+        KlyVec3 *gp = kly_alloc(sizeof(KlyVec3) * (n ? n : 1));
+        for (int g = 0; g < FOLLOW_COUNT; ++g) {
+            uint32_t m = 0;
+            for (uint32_t k = 0; k < n; ++k)
+                if (garment[k] == (uint32_t)g) gi[m] = index[k], gk[m++] = k;
+            if (!m) continue;
+            attach_eval_points(follow_attach(bk, g), &ps, gi, m, gp);
+            for (uint32_t i = 0; i < m; ++i) at[gk[i]] = gp[i];
+        }
+        kly_free(gi);
+        kly_free(gk);
+        kly_free(gp);
+    }
     for (uint32_t k = 0; k < n; ++k) {
         uint32_t g = garment[k];
         CharPart *cp = &parts.data[garment_of[g]];
         cpart[k] = (uint32_t)garment_of[g], cidx[k] = cp->p.len;
-        kly_vec_push(&cp->p, attach_eval_point(follow_attach(bk, (int)g), &ps, index[k]));
+        kly_vec_push(&cp->p, at[k]);
         kly_vec_push(&cp->bind, follow_attach(bk, (int)g)->bind.data[index[k]]);
     }
+    kly_free(at);
     attach_push_listed(&parts, &ps, bk->face_removed, cpart, cidx, n, out, jobs);
     /* and under the worn clothes over their garment (each vertex's alone) */
     KlyVec3 *up = kly_alloc(sizeof(KlyVec3) * (n ? n : 1));
@@ -4619,6 +4638,9 @@ static void garment_uncover(const CharAttach *a, const uint8_t *worn, CharPart *
         for (int k = 0; k < 3; ++k) p->tri.data[3 * n + (uint32_t)k] = p->tri.data[3 * t + (uint32_t)k];
         n++;
     }
+    /* (its coarser levels: none, the full detail drawn instead) */
+    if (3 * n != p->tri.len)
+        for (int l = 0; l < 2; ++l) kly_vec_clear(&p->tri_lod[l]);
     kly_vec_resize(&p->tri, 3 * n);
 }
 
@@ -6377,6 +6399,8 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
             bk->follow_part[g] = bk->garment_part[g];
             attach_eval(ga, &ps, gp);
             if (worn) garment_uncover(ga, worn, gp);
+            /* the skin under a shoe isn't drawn */
+            char_shoe_feet(ga, bk->face_removed, gp, bk->face_drawn);
         }
     kly_free(worn);
     if (c.accessories.glasses != KLY_CHAR_GLASSES_NONE) rigid_gen_add(bk, &ps, RG_GLASSES, 0, 0, c.accessories.glasses, 0);
@@ -6497,14 +6521,15 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         kly_vec_push(&bk->o_sub, sm);
         nmat++;
     }
-    /* the sculpted hair's levels of detail: each part's coarser triangles
-     * (or its own where it has none), after the submeshes' indices; the
-     * small locks have none at level 2 (left out there) */
+    /* the sculpted hair's and the shoes' levels of detail: each part's
+     * coarser triangles (or its own where it has none), after the
+     * submeshes' indices; the small locks have none at level 2 (left out
+     * there) */
     bk->o_nidx = total_idx;
     kly_vec_clear(&bk->o_lod);
-    static const int lod_mat[3] = { MAT_HAIR_LOCKS, MAT_HAIR_CARDS, MAT_HAIR_TIPS };
+    static const int lod_mat[4] = { MAT_HAIR_LOCKS, MAT_HAIR_CARDS, MAT_HAIR_TIPS, MAT_GARMENT + KLY_CHAR_GARMENT_SHOES };
     for (uint32_t level = 1; level <= 2; ++level)
-        for (int k = 0; k < 3; ++k) {
+        for (int k = 0; k < 4; ++k) {
             int m = lod_mat[k];
             if (!mat_n[m] || (m == MAT_HAIR_TIPS && level == 2)) continue;
             bool any = false;
