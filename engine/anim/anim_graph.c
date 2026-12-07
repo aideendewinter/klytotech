@@ -418,7 +418,7 @@ bool kly_anim_graph_finish(KlyAnimGraph *g, KlyStrBuf *err) {
 /* ---- blend tree weights ---- */
 
 static float signed_angle(KlyVec2 a, KlyVec2 b) {
-    return atan2f(a.x * b.y - a.y * b.x, a.x * b.x + a.y * b.y);
+    return kly_datan2f(a.x * b.y - a.y * b.x, a.x * b.x + a.y * b.y);
 }
 
 static float len2(KlyVec2 a) { return a.x * a.x + a.y * a.y; }
@@ -470,12 +470,12 @@ static void weights_2d_simple(const KlyAnimBlendChild *c, uint32_t n, KlyVec2 p,
     }
     /* angular neighbours of the input: the closest direction counter-
      * clockwise (a) and clockwise (b), by signed angle from the input */
-    float pa = atan2f(p.y, p.x);
+    float pa = kly_datan2f(p.y, p.x);
     int32_t ia = -1, ib = -1;
     float best_a = 1e9f, best_b = 1e9f;
     for (uint32_t i = 0; i < n; i++) {
         if ((int32_t)i == center) continue;
-        float d = atan2f(c[i].pos.y, c[i].pos.x) - pa;
+        float d = kly_datan2f(c[i].pos.y, c[i].pos.x) - pa;
         while (d > KLY_PI) d -= 2.0f * KLY_PI;
         while (d <= -KLY_PI) d += 2.0f * KLY_PI;
         if (d >= 0.0f && d < best_a) best_a = d, ia = (int32_t)i;

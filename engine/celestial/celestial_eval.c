@@ -30,7 +30,7 @@ static KlyVec3 f3(V3 a) { return kly_v3((float)a.x, (float)a.y, (float)a.z); }
 static V3 d3(KlyVec3 a) { return v3(a.x, a.y, a.z); }
 /* Rotates v about the unit axis k by angle a (Rodrigues). */
 static V3 rot(V3 v, V3 k, double a) {
-    double c = cos(a), s = sin(a);
+    double c = kly_dcos(a), s = kly_dsin(a);
     return add(add(scl(v, c), scl(cross(k, v), s)), scl(k, dot(k, v) * (1.0 - c)));
 }
 static double wrap360(double a) {
@@ -48,8 +48,8 @@ typedef struct Frame {
 static Frame frame(const KlyCelestialDesc *d) {
     double h = (double)d->heading * DEG;
     Frame f;
-    f.east = v3(cos(h), 0, -sin(h));
-    f.south = v3(sin(h), 0, cos(h));
+    f.east = v3(kly_dcos(h), 0, -kly_dsin(h));
+    f.south = v3(kly_dsin(h), 0, kly_dcos(h));
     f.north = scl(f.south, -1.0);
     f.up = v3(0, 1, 0);
     return f;
@@ -60,7 +60,7 @@ static V3 enu(const Frame *f, double e, double n, double u) { return add(add(scl
 /* An equatorial unit vector (x towards RA 0, z the pole) seen at a local
  * sidereal time and latitude, in the world. */
 static V3 equatorial_to_world(const Frame *f, V3 q, double lst, double lat) {
-    double sl = sin(lst), cl = cos(lst), sp = sin(lat), cp = cos(lat);
+    double sl = kly_dsin(lst), cl = kly_dcos(lst), sp = kly_dsin(lat), cp = kly_dcos(lat);
     double e = -sl * q.x + cl * q.y;
     double n = cp * q.z - sp * (cl * q.x + sl * q.y);
     double u = sp * q.z + cp * (cl * q.x + sl * q.y);
@@ -68,8 +68,8 @@ static V3 equatorial_to_world(const Frame *f, V3 q, double lst, double lat) {
 }
 
 static V3 ecliptic_to_equatorial(double lambda, double beta, double eps) {
-    double cb = cos(beta), x = cb * cos(lambda), y = cb * sin(lambda), z = sin(beta);
-    return v3(x, y * cos(eps) - z * sin(eps), y * sin(eps) + z * cos(eps));
+    double cb = kly_dcos(beta), x = cb * kly_dcos(lambda), y = cb * kly_dsin(lambda), z = kly_dsin(beta);
+    return v3(x, y * kly_dcos(eps) - z * kly_dsin(eps), y * kly_dsin(eps) + z * kly_dcos(eps));
 }
 
 /* ---- colour ---- */
@@ -77,7 +77,7 @@ static V3 ecliptic_to_equatorial(double lambda, double beta, double eps) {
 /* CIE 1931 colour matching, the multi-lobe fit of Wyman, Sloan and Shirley (2013). */
 static double lobe(double x, double mu, double s1, double s2) {
     double t = (x - mu) / (x < mu ? s1 : s2);
-    return exp(-0.5 * t * t);
+    return kly_dexp(-0.5 * t * t);
 }
 
 static V3 blackbody_xyz(double kelvin) {
@@ -85,7 +85,7 @@ static V3 blackbody_xyz(double kelvin) {
     for (int i = 0; i < 48; ++i) {
         double nm = 380.0 + (double)i * (400.0 / 47.0);
         double l = nm * 1e-9;
-        double planck = 1.0 / (pow(l, 5.0) * (exp(1.4387769e-2 / (l * kelvin)) - 1.0));
+        double planck = 1.0 / (kly_dpow(l, 5.0) * (kly_dexp(1.4387769e-2 / (l * kelvin)) - 1.0));
         double x = 1.056 * lobe(nm, 599.8, 37.9, 31.0) + 0.362 * lobe(nm, 442.0, 16.0, 26.7) - 0.065 * lobe(nm, 501.1, 20.4, 26.2);
         double y = 0.821 * lobe(nm, 568.8, 46.9, 40.5) + 0.286 * lobe(nm, 530.9, 16.3, 31.1);
         double z = 1.217 * lobe(nm, 437.0, 11.8, 36.0) + 0.681 * lobe(nm, 459.0, 26.0, 13.8);
@@ -205,7 +205,7 @@ static KlyVec3 moon_color(const KlyCelestialMoon *m, double phase) {
 }
 
 /* Light reflected by a Lambertian sphere at phase angle alpha (0 = full), 1 at full. */
-static double lambert_phase(double alpha) { return ((KLY_PI - alpha) * cos(alpha) + sin(alpha)) / KLY_PI; }
+static double lambert_phase(double alpha) { return ((KLY_PI - alpha) * kly_dcos(alpha) + kly_dsin(alpha)) / KLY_PI; }
 
 /* ---- the plane's seasons and arc ---- */
 
@@ -284,10 +284,10 @@ typedef struct Arc {
 static Arc plane_arc(const Frame *f, const SeasonAt *sa) {
     Arc arc;
     double y = sa->yaw * DEG;
-    arc.rise = add(scl(f->east, cos(y)), scl(f->south, sin(y)));
-    arc.side = add(scl(f->east, -sin(y)), scl(f->south, cos(y)));
+    arc.rise = add(scl(f->east, kly_dcos(y)), scl(f->south, kly_dsin(y)));
+    arc.side = add(scl(f->east, -kly_dsin(y)), scl(f->south, kly_dcos(y)));
     arc.elevation = clampd(sa->elevation, 0.5, 179.5) * DEG;
-    arc.top = add(scl(arc.side, cos(arc.elevation)), scl(f->up, sin(arc.elevation)));
+    arc.top = add(scl(arc.side, kly_dcos(arc.elevation)), scl(f->up, kly_dsin(arc.elevation)));
     return arc;
 }
 
@@ -295,7 +295,7 @@ static Arc plane_arc(const Frame *f, const SeasonAt *sa) {
  * theta from its culmination (-pi/2 rising, +pi/2 setting). */
 static V3 arc_point(const Arc *a, double tilt, double theta) {
     V3 top = tilt != 0 ? rot(a->top, a->rise, tilt) : a->top;
-    return norm(sub(scl(top, cos(theta)), scl(a->rise, sin(theta))));
+    return norm(sub(scl(top, kly_dcos(theta)), scl(a->rise, kly_dsin(theta))));
 }
 
 /* ---- bodies ---- */
@@ -310,7 +310,7 @@ static KlyCelestialBody *push(KlyCelestialState *s) {
 static void set_dir(KlyCelestialBody *b, V3 dir) {
     dir = norm(dir);
     b->direction = f3(dir);
-    b->elevation = (float)(asin(clampd(dir.y, -1.0, 1.0)) / DEG);
+    b->elevation = (float)(kly_dasin(clampd(dir.y, -1.0, 1.0)) / DEG);
 }
 
 static void sun_look(KlyCelestialBody *b, const KlyCelestialLook *l, double size, double dist_scale) {
@@ -357,7 +357,7 @@ static void lattice_suns(const KlyCelestialDesc *d, const Arc *arc, double ldays
     uint32_t want = L->visible ? KLY_MIN(L->visible, 16u) : 5u;
     V3 u = scl(arc->rise, -1.0); /* the way they travel */
     V3 v = arc->side;
-    double lateral = H / tan(arc->elevation);
+    double lateral = H / kly_dtan(arc->elevation);
     V3 home = v3(d->home_x, 0, d->home_z);
     V3 P = sub(v3(obs.x, 0, obs.z), home);
     double alt = obs.y;
@@ -382,7 +382,7 @@ static void lattice_suns(const KlyCelestialDesc *d, const Arc *arc, double ldays
                     look = L->companion;
                     double cd = L->companion.angular_diameter > 0 ? L->companion.angular_diameter : 0.6 * L->look.angular_diameter;
                     sz *= L->look.angular_diameter > 0 ? cd / L->look.angular_diameter : 0.6;
-                    offset = -H * tan((double)L->companion_offset * DEG);
+                    offset = -H * kly_dtan((double)L->companion_offset * DEG);
                     if (look.limb_darkening == 0) look.limb_darkening = L->look.limb_darkening;
                 } else {
                     double tlo = L->temperature_min, thi = L->temperature_max;
@@ -421,7 +421,7 @@ static void lattice_suns(const KlyCelestialDesc *d, const Arc *arc, double ldays
 /* Earth's Sun: ecliptic longitude, right ascension and declination (radians). */
 static void earth_sun(double n, double *lambda, double *ra, double *dec, double *eps) {
     double L = wrap360(280.460 + 0.9856474 * n), g = wrap360(357.528 + 0.9856003 * n) * DEG;
-    double lam = (L + 1.915 * sin(g) + 0.020 * sin(2.0 * g)) * DEG;
+    double lam = (L + 1.915 * kly_dsin(g) + 0.020 * kly_dsin(2.0 * g)) * DEG;
     double e = (23.439 - 0.0000004 * n) * DEG;
     *lambda = lam;
     *eps = e;
@@ -433,13 +433,13 @@ static void earth_sun(double n, double *lambda, double *ra, double *dec, double 
  * parallax (radians). */
 static void earth_moon(double n, double *lambda, double *beta, double *parallax) {
     double T = n / 36525.0;
-    double l = 218.32 + 481267.881 * T + 6.29 * sin((135.0 + 477198.87 * T) * DEG) - 1.27 * sin((259.3 - 413335.36 * T) * DEG) +
-               0.66 * sin((235.7 + 890534.22 * T) * DEG) + 0.21 * sin((269.9 + 954397.74 * T) * DEG) -
-               0.19 * sin((357.5 + 35999.05 * T) * DEG) - 0.11 * sin((186.5 + 966404.03 * T) * DEG);
-    double b = 5.13 * sin((93.3 + 483202.02 * T) * DEG) + 0.28 * sin((228.2 + 960400.89 * T) * DEG) -
-               0.28 * sin((318.3 + 6003.15 * T) * DEG) - 0.17 * sin((217.6 - 407332.21 * T) * DEG);
-    double p = 0.9508 + 0.0518 * cos((135.0 + 477198.87 * T) * DEG) + 0.0095 * cos((259.3 - 413335.36 * T) * DEG) +
-               0.0078 * cos((235.7 + 890534.22 * T) * DEG) + 0.0028 * cos((269.9 + 954397.74 * T) * DEG);
+    double l = 218.32 + 481267.881 * T + 6.29 * kly_dsin((135.0 + 477198.87 * T) * DEG) - 1.27 * kly_dsin((259.3 - 413335.36 * T) * DEG) +
+               0.66 * kly_dsin((235.7 + 890534.22 * T) * DEG) + 0.21 * kly_dsin((269.9 + 954397.74 * T) * DEG) -
+               0.19 * kly_dsin((357.5 + 35999.05 * T) * DEG) - 0.11 * kly_dsin((186.5 + 966404.03 * T) * DEG);
+    double b = 5.13 * kly_dsin((93.3 + 483202.02 * T) * DEG) + 0.28 * kly_dsin((228.2 + 960400.89 * T) * DEG) -
+               0.28 * kly_dsin((318.3 + 6003.15 * T) * DEG) - 0.17 * kly_dsin((217.6 - 407332.21 * T) * DEG);
+    double p = 0.9508 + 0.0518 * kly_dcos((135.0 + 477198.87 * T) * DEG) + 0.0095 * kly_dcos((259.3 - 413335.36 * T) * DEG) +
+               0.0078 * kly_dcos((235.7 + 890534.22 * T) * DEG) + 0.0028 * kly_dcos((269.9 + 954397.74 * T) * DEG);
     *lambda = wrap360(l) * DEG;
     *beta = b * DEG;
     *parallax = p * DEG;
@@ -470,8 +470,8 @@ static void star_rows(KlyCelestialState *s, V3 cx, V3 cy, V3 cz) {
 static void plane_stars(const KlyCelestialDesc *d, const Frame *f, double days, double years, KlyCelestialState *s) {
     const KlyCelestialStars *st = &d->stars;
     double az = (double)st->axis_azimuth * DEG, el = (double)st->axis_elevation * DEG;
-    V3 h = add(scl(f->east, cos(az)), scl(f->south, sin(az)));
-    V3 axis = norm(add(scl(h, cos(el)), scl(f->up, sin(el))));
+    V3 h = add(scl(f->east, kly_dcos(az)), scl(f->south, kly_dsin(az)));
+    V3 axis = norm(add(scl(h, kly_dcos(el)), scl(f->up, kly_dsin(el))));
     double turns = 0;
     if (st->rotation_period < 0) turns += days;
     else if (st->rotation_period > 0) turns += days / (double)st->rotation_period;
@@ -551,12 +551,12 @@ void kly_celestial_eval(const KlyCelestialDesc *d, double time, KlyDVec3 observe
         earth_sun(n, &lambda_sun, &ra, &dec, &eps);
         double gmst = wrap360(280.46061837 + 360.98564736629 * n);
         lst = (gmst + d->longitude) * DEG;
-        primary = equatorial_to_world(&f, v3(cos(dec) * cos(ra), cos(dec) * sin(ra), sin(dec)), lst, lat);
+        primary = equatorial_to_world(&f, v3(kly_dcos(dec) * kly_dcos(ra), kly_dcos(dec) * kly_dsin(ra), kly_dsin(dec)), lst, lat);
     } else {
         eps = (double)d->axial_tilt * DEG;
         lambda_sun = (280.0 + 360.0 * (years - floor(years))) * DEG;
         V3 q = ecliptic_to_equatorial(lambda_sun, 0, eps);
-        double ra = atan2(q.y, q.x);
+        double ra = kly_datan2(q.y, q.x);
         lst = ra + TAU * (frac - noon_of(d)) + d->longitude * DEG;
         primary = equatorial_to_world(&f, q, lst, lat);
     }
@@ -594,7 +594,7 @@ void kly_celestial_eval(const KlyCelestialDesc *d, double time, KlyDVec3 observe
     sort_bodies(s->bodies, s->body_count);
     s->sun_count = s->body_count;
     if (s->sun_count) primary_color = s->bodies[0].color;
-    s->sun_elevation = s->sun_count ? s->bodies[0].elevation : (float)(asin(clampd(primary.y, -1, 1)) / DEG);
+    s->sun_elevation = s->sun_count ? s->bodies[0].elevation : (float)(kly_dasin(clampd(primary.y, -1, 1)) / DEG);
 
     /* ---- moons ---- */
     double moonlight = d->moonlight > 0 ? d->moonlight : 0.02;
@@ -613,7 +613,7 @@ void kly_celestial_eval(const KlyCelestialDesc *d, double time, KlyDVec3 observe
         bool vanished = chance(cs, 0x7a1u, c.index, m->vanish_chance);
         double sign = b->retrograde ? -1.0 : 1.0;
         double tilt = (double)m->inclination * DEG;
-        if (m->node_period > 0) tilt *= sin(TAU * days / (double)m->node_period);
+        if (m->node_period > 0) tilt *= kly_dsin(TAU * days / (double)m->node_period);
         double diam = m->angular_diameter > 0 ? m->angular_diameter : 0.52;
         double albedo = m->albedo > 0 ? m->albedo : 0.12;
         double phase = c.phase;
@@ -625,13 +625,13 @@ void kly_celestial_eval(const KlyCelestialDesc *d, double time, KlyDVec3 observe
         if (earth && m->earth) {
             double n = time / 86400.0 - 0.5, lam, bet, par;
             earth_moon(n, &lam, &bet, &par);
-            V3 q = scl(ecliptic_to_equatorial(lam, bet, eps), 1.0 / sin(par)); /* in Earth radii */
-            V3 o = v3(cos(lat) * cos(lst), cos(lat) * sin(lst), sin(lat)); /* topocentric: from the surface */
+            V3 q = scl(ecliptic_to_equatorial(lam, bet, eps), 1.0 / kly_dsin(par)); /* in Earth radii */
+            V3 o = v3(kly_dcos(lat) * kly_dcos(lst), kly_dcos(lat) * kly_dsin(lst), kly_dsin(lat)); /* topocentric: from the surface */
             dir = equatorial_to_world(&f, norm(sub(q, o)), lst, lat);
             phase = wrap360((lam - lambda_sun) / DEG) / 360.0;
         } else if (orbit) {
             double hd = (double)m->heading * DEG;
-            V3 hdir = add(scl(f.east, cos(hd)), scl(f.south, sin(hd)));
+            V3 hdir = add(scl(f.east, kly_dcos(hd)), scl(f.south, kly_dsin(hd)));
             V3 side = cross(f.up, hdir);
             double phi = sign * TAU * phase;
             double r = m->radius > 0 ? m->radius : 1.0e6;
@@ -640,10 +640,10 @@ void kly_celestial_eval(const KlyCelestialDesc *d, double time, KlyDVec3 observe
             if (m->orbit == KLY_ORBIT_THROUGH) {
                 /* rises in the hdir side's east analogue: up at phase 0.25 */
                 V3 up = rot(f.up, hdir, tilt);
-                pos = add(cen, add(scl(hdir, -cos(phi) * r), scl(up, sin(phi) * r)));
+                pos = add(cen, add(scl(hdir, -kly_dcos(phi) * r), scl(up, kly_dsin(phi) * r)));
             } else {
                 V3 a = rot(hdir, side, 0), bb = rot(side, hdir, tilt);
-                pos = add(cen, add(scl(a, cos(phi) * r), scl(bb, sin(phi) * r)));
+                pos = add(cen, add(scl(a, kly_dcos(phi) * r), scl(bb, kly_dsin(phi) * r)));
             }
             V3 rel = sub(pos, obs);
             double dist = len(rel);
@@ -659,7 +659,7 @@ void kly_celestial_eval(const KlyCelestialDesc *d, double time, KlyDVec3 observe
         } else {
             double lam = lambda_sun + sign * TAU * phase;
             double node = m->node_period > 0 ? TAU * days / (double)m->node_period : 0;
-            double bet = (double)m->inclination * DEG * sin(lam - node);
+            double bet = (double)m->inclination * DEG * kly_dsin(lam - node);
             dir = equatorial_to_world(&f, ecliptic_to_equatorial(lam, bet, eps), lst, lat);
         }
         set_dir(b, dir);
@@ -676,10 +676,10 @@ void kly_celestial_eval(const KlyCelestialDesc *d, double time, KlyDVec3 observe
         b->color = kly_v3_scale(moon_color(m, phase), (float)albedo);
         double seen = diam * size_scale / 0.52;
         double strength = orbit ? lt[0].strength : 1.0;
-        double l = moonlight * (albedo / 0.12) * seen * seen * lambert_phase(acos(-cpsi)) * strength;
+        double l = moonlight * (albedo / 0.12) * seen * seen * lambert_phase(kly_dacos(-cpsi)) * strength;
         if (orbit && lt[1].strength > 0) {
             double c2 = clampd(dot(norm(dir), norm(lt[1].dir)), -1.0, 1.0);
-            l += moonlight * (albedo / 0.12) * seen * seen * lambert_phase(acos(-c2)) * lt[1].strength;
+            l += moonlight * (albedo / 0.12) * seen * seen * lambert_phase(kly_dacos(-c2)) * lt[1].strength;
         }
         b->light = (float)l;
         bool hidden = vanished;
