@@ -731,7 +731,8 @@ typedef struct CharPose {
  * body (CHAR_SHOE_NV vertices per foot, left foot first), placed by each
  * bake over that body's foot. skin: per foot, the body vertices whose
  * shell it closes round; hide: per foot, the body faces under it (not
- * drawn while it is); off: the shell's offset (scaled by the body's). */
+ * drawn while it is); off: the upper's offset off the skin (scaled by
+ * the body's; CHAR_SHOE_UPPER). */
 typedef struct CharShoe {
     U32Vec skin[2], hide[2];
     float off;
@@ -817,11 +818,23 @@ void attach_eval_points(const CharAttach *a, const CharPose *ps, const uint32_t 
 void attach_bind_skip(const CharBase *b, CharAttach *a, uint32_t part_mask, const uint8_t *skip);
 /* Shoes (char_shoe.c). The mesh per foot: CHAR_SHOE_NV vertices. */
 #define CHAR_SHOE_NV 1541
+/* A shoe's upper stands this far off the skin, the outermost layer on the
+ * foot whatever else is worn; its sole is this deep below the foot's
+ * lowest skin (template metres, scaled by the body's). A bake that draws
+ * a shoe lifts the body so the soles stand on the floor (char_bake.c). */
+#define CHAR_SHOE_UPPER 0.014f
+#define CHAR_SHOE_SOLE 0.012f
 bool char_shoe_is(const CharAttach *a);
 /* The shoe's mesh over the template (positions, UVs, triangles, levels
  * of detail, bindings, the skin it closes round and the faces it hides),
  * its shell offset off (template metres). */
 void char_shoe_make(const CharBase *b, float off, CharAttach *out);
+/* The feet (bit 0 left, bit 1 right) whose shoe a limb difference
+ * leaves (face_removed: none of the skin it hides removed). */
+unsigned char_shoe_kept(const CharAttach *a, const uint8_t *face_removed);
+/* The lowest height (y) of the skin shoe a closes round on those feet,
+ * the body at positions p (1e9 without any). */
+float char_shoe_low(const CharAttach *a, unsigned feet, const KlyVec3 *p);
 /* Its vertices over the body evaluated (P: the attachment's vertex
  * count; skin NULL: positions only). */
 void char_shoe_eval(const CharAttach *a, const CharPose *ps, KlyVec3 *P, CharSkinW *skin);
@@ -836,8 +849,9 @@ void char_shoe_feet(const CharAttach *a, const uint8_t *face_removed, CharPart *
 /* Places on the shoe's own chart of the clothes atlas (CHAR_UV_SHOE):
  * the section's share heel to toe (sections spaced on every body as on
  * the template, so the same rows) of the cuff's back and front, the
- * ball's, and the welt band's share of the side (1 at the welt). */
-extern const float CHAR_SHOE_T_CUFF[2], CHAR_SHOE_T_BALL, CHAR_SHOE_R_BAND;
+ * ball's and the toe cap seam's (over the top), and the welt band's
+ * share of the side (1 at the welt). */
+extern const float CHAR_SHOE_T_CUFF[2], CHAR_SHOE_T_BALL, CHAR_SHOE_T_TOECAP, CHAR_SHOE_R_BAND;
 /* Whether p is at least gap outside every triangle around welded vertex a
  * (what the push-out checks first for a shell vertex). */
 bool attach_ring_clear(const CharBase *b, const CharPose *ps, uint32_t a, KlyVec3 p, float gap);

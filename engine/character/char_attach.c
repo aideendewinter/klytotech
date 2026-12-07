@@ -1612,14 +1612,15 @@ bool attach_garment(const CharBase *b, KlyCharGarmentKind kind, uint32_t rank, C
     /* the shell reads the body's field (built when a base is loaded) */
     if (!b->field0) return false;
     out->material = (uint8_t)(MAT_GARMENT + kind);
-    float off = 0.0035f + 0.0035f * (float)rank + (kind == KLY_CHAR_GARMENT_COAT ? 0.008f : 0.0f) +
-                (kind == KLY_CHAR_GARMENT_SHOES ? 0.003f : 0.0f);
+    float off = 0.0035f + 0.0035f * (float)rank + (kind == KLY_CHAR_GARMENT_COAT ? 0.008f : 0.0f);
     out->min_gap = off * 0.6f;
-    /* shoes: a mesh of their own (char_shoe.c), whose fit already keeps it
-     * off the foot by its offset: a smaller clearance for the push, which
-     * moves single vertices (and so folds the leather) where the nearest
-     * skin is beside a vertex rather than under it */
+    /* shoes: a mesh of their own (char_shoe.c), the outermost layer on the
+     * foot at one offset whatever else is worn, whose fit already keeps it
+     * off the foot: a smaller clearance for the push, which moves single
+     * vertices (and so folds the leather) where the nearest skin is beside
+     * a vertex rather than under it */
     if (kind == KLY_CHAR_GARMENT_SHOES) {
+        off = CHAR_SHOE_UPPER;
         out->min_gap = off * 0.35f;
         char_shoe_make(b, off, out);
         return out->p.len > 0;
