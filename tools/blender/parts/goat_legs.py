@@ -25,13 +25,14 @@ import partlib as P
 COPIED = 3     # the body's own edge loops past the seam
 ANKLE_ROW = 12 # the ankle's loop: this many edge loops past the knee's
 FADE = 0.12    # from the copied rows to the ankle triangle, over this far down the leg
-ROWS = 48
-BLEND = 8      # rows from the last copied loop's shape to the leg's section
-TILT = 16      # rows over which the sections turn level
+ROWS = 60
+BLEND = 14     # rows from the last copied loop's shape to the leg's section
+TILT = 22      # rows over which the sections turn level
 # the path's (height, depth from the knee's centre) and the section's half
 # width, half depth to the front and to the back (level sections)
 PROFILE = [
-    (0.355, -0.014, 0.046, 0.038, 0.064),   # the calf at its fullest, high
+    (0.370, -0.004, 0.048, 0.044, 0.062),   # (the turn back from the shin, eased)
+    (0.350, -0.017, 0.046, 0.037, 0.064),   # the calf at its fullest, high
     (0.325, -0.039, 0.039, 0.031, 0.055),
     (0.295, -0.068, 0.029, 0.025, 0.038),   # the calf thins to the tendon
     (0.272, -0.091, 0.022, 0.021, 0.031),   # the hock: its point at the back
@@ -117,10 +118,12 @@ def build(g, out_dir, script="goat_legs"):
     b0 = t0.cross(n0)
 
     def doubled(r):
-        out = []
-        for i in range(len(r)):
+        # each edge's midpoint on the loop's curve (four-point rule), not
+        # on the chord: no grooves running down the leg from the midpoints
+        out, n = [], len(r)
+        for i in range(n):
             out.append(r[i])
-            out.append(0.5 * (r[i] + r[(i + 1) % len(r)]))
+            out.append((r[i] + r[(i + 1) % n]) * (9.0 / 16.0) - (r[i - 1] + r[(i + 2) % n]) * (1.0 / 16.0))
         return out
 
     mids = doubled(last)
@@ -263,5 +266,5 @@ def build(g, out_dir, script="goat_legs"):
     })
     print("goat_legs: a0 f0 k0 %.3f %.3f %.3f" % (a0, f0, k0))
     print("goat_legs: c3 %.3f, hock %.3f, fetlock %.3f, coronet %.3f %.3f, heel %.3f" %
-          (c3.y, PROFILE[3][0], fet.y, coronet.y, coronet.z, hoof(HOOF[-1][0], HOOF[-1][1] - HOOF[-1][4]).y))
+          (c3.y, min(PROFILE, key=lambda q: q[1])[0], fet.y, coronet.y, coronet.z, hoof(HOOF[-1][0], HOOF[-1][1] - HOOF[-1][4]).y))
     return len(pos), len(tris)

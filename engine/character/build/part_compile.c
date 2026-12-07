@@ -903,10 +903,9 @@ static bool compile_part(const CharBase *b, const Body *body, const char *dir, c
     if (ok) {
         f->ntri = nidx / 3;
         /* (extras.ownFrom: the triangles from there on in the part's own colour) */
-        f->own_from = f->ntri;
         uint32_t of = 0;
-        if (own && (!js_u32(own, &of) || of >= f->ntri)) ok = fail(e, "%s: %s", dir_id, "extras.ownFrom: a triangle index");
-        else if (own) f->own_from = of;
+        if (own && (!js_u32(own, &of) || of == 0 || of >= f->ntri)) ok = fail(e, "%s: %s", dir_id, "extras.ownFrom: a triangle index above 0");
+        else if (own) f->own_n = f->ntri - of;
         f->tri = kly_alloc(sizeof(uint32_t) * nidx);
         for (uint32_t i = 0; i < nidx; ++i) f->tri[i] = (uint32_t)idx[i];
         if (ok) ok = check_closed(b, f, removed, body_of, pos, e);

@@ -616,8 +616,8 @@ typedef struct CharPartFile {
     uint32_t *weld;        /* nv, NULL: no copies; each vertex's first copy (the same bindings
                             * and skin: a vertex split at the body's UV seam), set on loading */
     uint32_t *tri;         /* 3 * ntri, counter-clockwise from outside */
-    uint32_t own_from;     /* the triangles from this one on are drawn in the part's own colour
-                            * (a hoof on a leg in the skin); ntri: none (TOWN chunk) */
+    uint32_t own_n;        /* the last own_n triangles are drawn in the part's own colour (a
+                            * hoof on a leg in the skin); 0: none (TOWN chunk) */
     CharSkinW *skin;       /* nv (NULL: from the bindings); joints from J_COUNT: the part's bones */
     CharPartBone *bone;
     CharPartJovr *jovr;

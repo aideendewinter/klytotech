@@ -5138,9 +5138,9 @@ static void part_instances(KlyCharBaker *bk) {
                 p->tri.data[3 * t + 1] = side ? q[2] : q[1];
                 p->tri.data[3 * t + 2] = side ? q[1] : q[2];
             }
-            if (f->own_from < f->ntri) {
+            if (f->own_n) {
                 p->own_mat = (uint8_t)(MAT_PART + (int)s);
-                p->own_idx = 3 * (f->ntri - f->own_from);
+                p->own_idx = 3 * f->own_n;
             }
             part_normals(p);
             /* a vertex on the body's own surface (bound to a body triangle

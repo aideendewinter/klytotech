@@ -129,7 +129,7 @@ The runtime's library (`char_library.c`) reads only the header and `META`; `kly_
 | `BONE` | Optional. `u32 n` (at most 16); per bone its name (string, under 24 bytes, not a standard joint's), `i16 parent` (a `J_*` joint, or `J_COUNT` plus an earlier bone), its head and tail as bindings, and `u8 chain` (a verlet chain id, or `0xff`). A chain's bones follow one another, each the next one's parent, at most 8. |
 | `JOVR` | Optional. Joint overrides: `u32 n`; per override the `u16 J_*` index and its new head and tail as bindings. |
 | `TGTS` | Optional. The parameters' targets: `u8 count`; per target `u8` parameter index, `u32 n`, then `n` times `u32` part vertex (ascending, none a seam alias) and `f32×3` delta at parameter value 1, in the vertex's binding frame. |
-| `TOWN` | Optional. `u32 first`, below `TRIS`'s count: the triangles from `first` on are drawn in the part's own colour (`part.<id>`), the rest as the part is (the glb's `extras.ownFrom`). |
+| `TOWN` | Optional. `u32 first`, above 0 and below `TRIS`'s count: the triangles from `first` on are drawn in the part's own colour (`part.<id>`), the rest as the part is (the glb's `extras.ownFrom`). |
 
 A binding is `u32 a, b, c` (body vertices), `f32 u, v` (the weights of `b` and `c`; `a` has `1 - u - v`), then `f32×3` offset along the triangle's normal, its first edge (`a` to `b`) and their cross product, in template metres. The triangle may be one the part removes, or any three body vertices (an anchor). Chunks come in the order above; unknown chunks are skipped.
 
