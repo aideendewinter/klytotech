@@ -11,8 +11,8 @@ KlyQuat kly_quat_slerp(KlyQuat a, KlyQuat b, float t) {
                       a.w + (b.w - a.w) * t };
         return kly_quat_norm(r);
     }
-    float th = acosf(d), s = sinf(th);
-    float wa = sinf((1 - t) * th) / s, wb = sinf(t * th) / s;
+    float th = kly_dacosf(d), s = kly_dsinf(th);
+    float wa = kly_dsinf((1 - t) * th) / s, wb = kly_dsinf(t * th) / s;
     return (KlyQuat){ a.x * wa + b.x * wb, a.y * wa + b.y * wb, a.z * wa + b.z * wb,
                       a.w * wa + b.w * wb };
 }
@@ -148,7 +148,7 @@ KlyMat4 kly_mat4_inverse_rigid(KlyMat4 m) {
 }
 
 KlyMat4 kly_mat4_perspective(float fovy, float aspect, float n, float f) {
-    float t = 1.0f / tanf(fovy * 0.5f);
+    float t = 1.0f / tanf(fovy * 0.5f); // determinism: projection, read by rendering only
     KlyMat4 r = { { 0 } };
     r.m[0] = t / aspect;
     r.m[5] = -t; /* Vulkan clip space has +Y down */

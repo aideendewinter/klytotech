@@ -915,7 +915,7 @@ static KlyEntity find_camera_rig(KlyRuntime *rt, KlyEntity start, const KlyPlaye
 static float heading_deg(KlyQuat r) {
     KlyVec3 f = kly_quat_rotate(kly_quat_norm(r), kly_v3(0, 0, -1));
     if (f.x * f.x + f.z * f.z < 1e-8f) return 0.0f;
-    return atan2f(-f.x, -f.z) / KLY_DEG2RAD;
+    return kly_datan2f(-f.x, -f.z) / KLY_DEG2RAD;
 }
 
 static KlyEntity camera_entity(KlyRuntime *rt, uint64_t guid, const char *name, KlyEntity zone, KlyVec3 pos) {

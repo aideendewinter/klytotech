@@ -78,7 +78,7 @@ void kly_wind_default(KlyWindDesc *out) {
 KlyVec3 kly_wind_mean(const KlyWindDesc *w) {
     double a = (double)w->direction * (TWO_PI / 360.0);
     double s = w->speed > 0 ? w->speed : 0.0;
-    return kly_v3((float)(cos(a) * s), 0.0f, (float)(sin(a) * s));
+    return kly_v3((float)(kly_dcos(a) * s), 0.0f, (float)(kly_dsin(a) * s));
 }
 
 /* The weather's speed and direction (radians) at `time`. */
@@ -95,20 +95,20 @@ static void weather(const KlyWindDesc *w, double time, double *speed, double *di
 KlyVec3 kly_wind_weather(const KlyWindDesc *w, double time) {
     double s, a;
     weather(w, time, &s, &a);
-    return kly_v3((float)(cos(a) * s), 0.0f, (float)(sin(a) * s));
+    return kly_v3((float)(kly_dcos(a) * s), 0.0f, (float)(kly_dsin(a) * s));
 }
 
 KlyVec3 kly_wind_at(const KlyWindDesc *w, double time, double x, double z) {
     double s, a;
     weather(w, time, &s, &a);
-    double dx = cos(a), dz = sin(a);
+    double dx = kly_dcos(a), dz = kly_dsin(a);
     double g = KLY_CLAMP(w->gusts, 0.0f, 1.0f);
     if (g > 0 && s > 0) {
         /* gust fronts travel with the mean wind and change as they go */
         double mean = w->speed > 0.5f ? w->speed : 0.5;
         double size = w->gust_size > 1.0f ? w->gust_size : 40.0;
         double ma = (double)w->direction * (TWO_PI / 360.0);
-        double mx = cos(ma), mz = sin(ma);
+        double mx = kly_dcos(ma), mz = kly_dsin(ma);
         double along = (x * mx + z * mz - mean * time) / size, across = (z * mx - x * mz) / (size * 1.6);
         double evolve = time * mean / (size * 4.0);
         double n = noise3(w->seed ^ 0x6057u, along, across, evolve) * 0.7 +
@@ -296,12 +296,12 @@ void kly_ocean_waves(const KlyOceanDesc *o, const KlyWindDesc *w, KlyWaveSet *ou
     double len = peak;
     for (uint32_t i = 0; i < n; ++i) {
         /* each shorter wave a little flatter than a constant steepness would make it */
-        raw[i] = len * pow(len / peak, 0.25);
+        raw[i] = len * kly_dpow(len / peak, 0.25);
         sum += raw[i] * raw[i];
         double a = (base + spread * (unit_hash(o->seed, i, 1) * 2.0 - 1.0) * (i == 0 ? 0.25 : 1.0)) * (TWO_PI / 360.0);
         KlyWave *wv = &out->waves[i];
-        wv->dir_x = (float)cos(a);
-        wv->dir_z = (float)sin(a);
+        wv->dir_x = (float)kly_dcos(a);
+        wv->dir_z = (float)kly_dsin(a);
         wv->k = (float)(TWO_PI / len);
         wv->omega = (float)sqrt(g * TWO_PI / len);
         wv->phase = (float)(unit_hash(o->seed, i, 2) * TWO_PI);
@@ -333,7 +333,7 @@ static void undisplace(const KlyWaveSet *ws, double time, double x, double z, do
         double dx = 0, dz = 0;
         for (uint32_t i = 0; i < ws->count; ++i) {
             const KlyWave *w = &ws->waves[i];
-            double c = cos(theta(w, time, px, pz)) * (double)w->steepness * (double)w->amplitude;
+            double c = kly_dcos(theta(w, time, px, pz)) * (double)w->steepness * (double)w->amplitude;
             dx += c * w->dir_x;
             dz += c * w->dir_z;
         }
@@ -349,7 +349,7 @@ float kly_waves_height(const KlyWaveSet *ws, double time, double x, double z) {
     double x0, z0;
     undisplace(ws, time, x, z, &x0, &z0);
     double h = 0;
-    for (uint32_t i = 0; i < ws->count; ++i) h += (double)ws->waves[i].amplitude * sin(theta(&ws->waves[i], time, x0, z0));
+    for (uint32_t i = 0; i < ws->count; ++i) h += (double)ws->waves[i].amplitude * kly_dsin(theta(&ws->waves[i], time, x0, z0));
     return (float)h;
 }
 
@@ -361,7 +361,7 @@ void kly_waves_sample(const KlyWaveSet *ws, double time, double x, double z, Kly
     double h = 0, nx = 0, ny = 1, nz = 0, vx = 0, vy = 0, vz = 0;
     for (uint32_t i = 0; i < ws->count; ++i) {
         const KlyWave *w = &ws->waves[i];
-        double th = theta(w, time, x0, z0), s = sin(th), c = cos(th);
+        double th = theta(w, time, x0, z0), s = kly_dsin(th), c = kly_dcos(th);
         double a = w->amplitude, q = w->steepness, wa = (double)w->k * a, om = w->omega;
         h += a * s;
         nx -= w->dir_x * wa * c;

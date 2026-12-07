@@ -89,7 +89,7 @@ typedef struct ShoeFit {
     float lift[2];         /* the top raised to the cuff at its back and front */
     float cxh[SB], cy[SB], wl[SB], wr[SB];
     float R[SB][SA];
-    float T[SB][SA], need[SB][SA]; /* scratch */
+    float T[SB][SA], U[SB][SA], need[SB][SA]; /* scratch */
 } ShoeFit;
 
 static float tab(const ShoeFit *f, const float *v, float s) {
@@ -113,16 +113,35 @@ static void fit_centre(const ShoeFit *f, float s, float *cx, float *cy) {
     *cy = tab(f, f->cy, s);
 }
 
-static float fit_R(const ShoeFit *f, float s, float th) {
+/* Where fit_R reads R at (s, th): rows k, k + 1 (u between them) and
+ * columns a0, a1 (v between them). */
+typedef struct FitAt {
+    int k, a0, a1;
+    float u, v;
+} FitAt;
+
+static FitAt fit_at(const ShoeFit *f, float s, float th) {
+    FitAt q;
     float u = cm_clamp((s - f->s0) / f->step - 0.5f, 0.0f, (float)(SB - 1));
-    int k = KLY_MIN((int)u, SB - 2);
-    u -= (float)k;
+    q.k = KLY_MIN((int)u, SB - 2);
+    q.u = u - (float)q.k;
     float w = (th + KLY_PI) * ((float)SA / (2.0f * KLY_PI)) - 0.5f;
     w -= floorf(w / (float)SA) * (float)SA;
-    int a0 = KLY_MIN((int)w, SA - 1), a1 = (a0 + 1) % SA;
-    float v = w - (float)a0;
+    q.a0 = KLY_MIN((int)w, SA - 1), q.a1 = (q.a0 + 1) % SA;
+    q.v = w - (float)q.a0;
+    return q;
+}
+
+static float fit_R_at(const ShoeFit *f, const FitAt *q) {
+    int k = q->k, a0 = q->a0, a1 = q->a1;
+    float u = q->u, v = q->v;
     float r0 = f->R[k][a0] + (f->R[k][a1] - f->R[k][a0]) * v, r1 = f->R[k + 1][a0] + (f->R[k + 1][a1] - f->R[k + 1][a0]) * v;
     return r0 + (r1 - r0) * u;
+}
+
+static float fit_R(const ShoeFit *f, float s, float th) {
+    FitAt q = fit_at(f, s, th);
+    return fit_R_at(f, &q);
 }
 
 /* The caps: the sections' scale about the point they close towards, a
@@ -135,7 +154,7 @@ static float fit_g(const ShoeFit *f, float s) {
     if (s > f->tcap) t = (s - f->tcap) / (f->end - f->tcap);
     else if (s < f->hcap) t = (f->hcap - s) / (f->hcap - f->beg);
     t = cm_saturate(t);
-    if (s > f->tcap) return cbrtf(fmaxf(1.0f - t * t * t, 0.0f));
+    if (s > f->tcap) return cm_cbrt(fmaxf(1.0f - t * t * t, 0.0f));
     return sqrtf(fmaxf(1.0f - t * t, 0.0f));
 }
 
@@ -188,9 +207,147 @@ typedef struct ShoePts {
     uint32_t n;
 } ShoePts;
 
+/* A shell point below the cuff (in) as the hull sees it: its bin k
+ * along the foot, its distance h from the bin's centre (bcx, bcy) and
+ * bin ha round it; as the growth sees it, its distance r from its
+ * section's centre with the caps undone, its bin a round that and where
+ * fit_R reads the hull there. */
+typedef struct ShoeBin {
+    FitAt at;
+    float h, r;
+    int k, ha, a;
+    bool in;
+} ShoeBin;
+
+typedef struct BinJob {
+    const ShoeFit *f;
+    const ShoePts *pt;
+    const float *bcx, *bcy;
+    ShoeBin *bin;
+} BinJob;
+
+/* Shell points begin .. end binned: each its own. */
+static void bin_job(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    KLY_UNUSED(chunk);
+    const BinJob *j = ctx;
+    const ShoeFit *f = j->f;
+    const ShoePts *pt = j->pt;
+    for (uint32_t i = begin; i < end; ++i) {
+        ShoeBin *q = &j->bin[i];
+        q->in = !(pt->y[i] > f->yc);
+        if (!q->in) continue;
+        float s = pt->s[i];
+        q->k = fit_bin(f, s);
+        float hx = pt->x[i] - j->bcx[q->k], hy = pt->y[i] - j->bcy[q->k];
+        q->ha = fit_abin(cm_atan2(hy, hx));
+        q->h = sqrtf(hx * hx + hy * hy);
+        float g = fmaxf(fit_g(f, s), 0.05f), cx, cy;
+        fit_centre(f, s, &cx, &cy);
+        float py = fit_py(f, s), x = cx + (pt->x[i] - cx) / g, y = py + (pt->y[i] - py) / g;
+        float dx = x - cx, dy = y - cy, th = cm_atan2(dy, dx);
+        q->r = sqrtf(dx * dx + dy * dy);
+        q->a = fit_abin(th);
+        q->at = fit_at(f, s, th);
+    }
+}
+
+/* Row k of the hull widened round each bin (more over the toes; tz: how
+ * far over them each row is), into T. */
+static void row_widen(ShoeFit *f, const float *tz, int k) {
+    int r = 1 + (int)(2.0f * tz[k] + 0.5f);
+    for (int a = 0; a < SA; ++a) {
+        float m = f->R[k][a];
+        for (int d2 = -r; d2 <= r; ++d2) m = fmaxf(m, f->R[k][(a + d2 + SA) % SA]);
+        f->T[k][a] = m;
+    }
+}
+
+/* The hull's rows, each its own: rowok, whether each row has bins
+ * enough; bc, bs: the bins' directions. */
+typedef struct RowsJob {
+    ShoeFit *f;
+    const float *tz;
+    bool *rowok;
+    float bc[SA], bs[SA];
+} RowsJob;
+
+/* Rows begin .. end: their empty bins filled between the nearest filled
+ * ones round the row, then widened round each bin. */
+static void rows_fill_job(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    KLY_UNUSED(chunk);
+    const RowsJob *j = ctx;
+    ShoeFit *f = j->f;
+    for (int k = (int)begin; k < (int)end; ++k) {
+        float *row = f->R[k];
+        int first = -1, nf = 0;
+        for (int a = 0; a < SA; ++a)
+            if (row[a] >= 0) nf++, first = first < 0 ? a : first;
+        j->rowok[k] = nf >= 3;
+        if (!j->rowok[k]) continue;
+        /* (each bin's nearest filled one each way round, and how far) */
+        int pa[SA], qa[SA], dp[SA], dq[SA];
+        for (int i = 0, p = first; i < SA; ++i) {
+            int a = (first + i) % SA;
+            if (row[a] >= 0) p = a;
+            pa[a] = p, dp[a] = (a - p + SA) % SA;
+        }
+        for (int i = 0, q = first; i < SA; ++i) {
+            int a = (first - i + SA) % SA;
+            if (row[a] >= 0) q = a;
+            qa[a] = q, dq[a] = (q - a + SA) % SA;
+        }
+        float out[SA];
+        for (int a = 0; a < SA; ++a) {
+            if (row[a] >= 0) {
+                out[a] = row[a];
+                continue;
+            }
+            int p = pa[a], q = qa[a];
+            out[a] = row[p] + (row[q] - row[p]) * (float)dp[a] / (float)(dp[a] + dq[a]);
+        }
+        memcpy(row, out, sizeof out);
+        row_widen(f, j->tz, k);
+    }
+}
+
+/* Rows begin .. end: widened along the foot over the toes (from T), made
+ * convex round each section over them, then smoothed round it. */
+static void rows_shape_job(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    KLY_UNUSED(chunk);
+    const RowsJob *j = ctx;
+    ShoeFit *f = j->f;
+    const float *tz = j->tz, *bc = j->bc, *bs = j->bs;
+    for (int k = (int)begin; k < (int)end; ++k) {
+        int r = (int)(tz[k] * 0.01f * f->F / f->step + 0.5f);
+        for (int a = 0; a < SA; ++a) {
+            float m = f->T[k][a];
+            for (int k2 = KLY_MAX(0, k - r); k2 <= KLY_MIN(SB - 1, k + r); ++k2) m = fmaxf(m, f->T[k2][a]);
+            f->R[k][a] = m;
+        }
+        if (tz[k] > 0) {
+            float out[SA], px[SA], py[SA];
+            for (int a = 0; a < SA; ++a) px[a] = f->R[k][a] * bc[a], py[a] = f->R[k][a] * bs[a];
+            for (int a = 0; a < SA; ++a) {
+                float best = f->R[k][a], dx = bc[a], dy = bs[a];
+                for (int d2 = 1; d2 <= 10; ++d2) {
+                    int a1 = (a + SA - d2) % SA, a2 = (a + d2) % SA;
+                    float x1 = px[a1], y1 = py[a1], x2 = px[a2], y2 = py[a2];
+                    float den = dx * (y2 - y1) - dy * (x2 - x1);
+                    if (den > 1e-9f) best = fmaxf(best, (x1 * y2 - y1 * x2) / den);
+                }
+                out[a] = cm_lerp(f->R[k][a], best, tz[k]);
+            }
+            memcpy(f->R[k], out, sizeof out);
+        }
+        smooth_a(f->R[k], 3, cm_lerp(0.4f, 1.0f, tz[k]));
+    }
+}
+
 /* The fit for one foot (side sd) over shell points pt; false when the
- * foot has too few of them. */
-static bool fit_make(ShoeFit *f, const CharPose *ps, int sd, float len, float len0, KlyVec3 heel, KlyVec3 ax, KlyVec3 lat,
+ * foot has too few of them. Its passes over the shell points and the
+ * hull's rows split across js's workers (NULL: none), each point and
+ * row its own. */
+static bool fit_make(ShoeFit *f, KlyJobSystem *js, const CharPose *ps, int sd, float len, float len0, KlyVec3 heel, KlyVec3 ax, KlyVec3 lat,
                      const ShoePts *pt) {
     memset(f, 0, sizeof *f);
     int lo = sd ? J_LEG_OFFSET : 0;
@@ -265,68 +422,44 @@ static bool fit_make(ShoeFit *f, const CharPose *ps, int sd, float len, float le
     }
     smooth_s(f->cxh, 1, 6, NULL);
     smooth_s(f->cy, 1, 6, NULL);
+    /* the caps */
+    f->beg = f->s0 - 0.004f * F;
+    f->end = f->s1 + 0.004f * F;
+    f->tcap = f->s1 - 0.035f * F;
+    f->hcap = fminf(f->s0 + 0.025f * F, fit_sb(f));
+    /* the shell points binned */
+    float bcx[SB], bcy[SB]; /* (the bins' centres) */
+    for (int k = 0; k < SB; ++k) fit_centre(f, fit_bin_s(f, k), &bcx[k], &bcy[k]);
+    ShoeBin *bin = kly_alloc(sizeof(ShoeBin) * (pt->n + 1));
+    BinJob bj = { f, pt, bcx, bcy, bin };
+    kly_job_parallel_for(js, pt->n, 128, bin_job, &bj);
     /* the hull round each bin's centre */
     for (int k = 0; k < SB; ++k)
         for (int a = 0; a < SA; ++a) f->R[k][a] = -1.0f;
-    for (uint32_t i = 0; i < pt->n; ++i) {
-        if (pt->y[i] > f->yc) continue;
-        int k = fit_bin(f, pt->s[i]);
-        float cx, cy;
-        fit_centre(f, fit_bin_s(f, k), &cx, &cy);
-        float dx = pt->x[i] - cx, dy = pt->y[i] - cy;
-        int a = fit_abin(cm_atan2(dy, dx));
-        f->R[k][a] = fmaxf(f->R[k][a], sqrtf(dx * dx + dy * dy));
-    }
-    /* empty bins: between the nearest filled ones round the row; an
-     * empty row: the one before it (or after) */
-    bool rowok[SB];
-    for (int k = 0; k < SB; ++k) {
-        float *row = f->R[k];
-        int first = -1, nf = 0;
-        for (int a = 0; a < SA; ++a)
-            if (row[a] >= 0) nf++, first = first < 0 ? a : first;
-        rowok[k] = nf >= 3;
-        if (!rowok[k]) continue;
-        float out[SA];
-        for (int a = 0; a < SA; ++a) {
-            if (row[a] >= 0) {
-                out[a] = row[a];
-                continue;
-            }
-            int p = a, q = a, dp = 0, dq = 0;
-            while (row[p] < 0) p = (p + SA - 1) % SA, dp++;
-            while (row[q] < 0) q = (q + 1) % SA, dq++;
-            out[a] = row[p] + (row[q] - row[p]) * (float)dp / (float)(dp + dq);
-        }
-        memcpy(row, out, sizeof out);
-    }
-    for (int k = 1; k < SB; ++k)
-        if (!rowok[k] && rowok[k - 1]) memcpy(f->R[k], f->R[k - 1], sizeof f->R[k]), rowok[k] = true;
-    for (int k = SB - 2; k >= 0; --k)
-        if (!rowok[k] && rowok[k + 1]) memcpy(f->R[k], f->R[k + 1], sizeof f->R[k]), rowok[k] = true;
-    if (!rowok[0]) return false;
-    /* widened: round each bin (more over the toes) and along the foot
-     * over the toes (a centre's centimetre each way: their steps) */
+    for (uint32_t i = 0; i < pt->n; ++i)
+        if (bin[i].in) f->R[bin[i].k][bin[i].ha] = fmaxf(f->R[bin[i].k][bin[i].ha], bin[i].h);
+    /* empty bins: between the nearest filled ones round the row (and
+     * the row widened round each bin, below); an empty row: the one
+     * before it (or after) */
     float tz[SB];
     for (int k = 0; k < SB; ++k) tz[k] = fit_tz(f, fit_bin_s(f, k));
+    bool rowok[SB];
+    RowsJob rj = { f, tz, rowok, { 0 }, { 0 } };
+    kly_job_parallel_for(js, SB, 8, rows_fill_job, &rj);
+    for (int k = 1; k < SB; ++k)
+        if (!rowok[k] && rowok[k - 1]) memcpy(f->R[k], f->R[k - 1], sizeof f->R[k]), row_widen(f, tz, k), rowok[k] = true;
+    for (int k = SB - 2; k >= 0; --k)
+        if (!rowok[k] && rowok[k + 1]) memcpy(f->R[k], f->R[k + 1], sizeof f->R[k]), row_widen(f, tz, k), rowok[k] = true;
+    if (!rowok[0]) {
+        kly_free(bin);
+        return false;
+    }
+    /* widened: round each bin (more over the toes) and along the foot
+     * over the toes (a centre's centimetre each way: their steps); over
+     * the toes convex round each section (no dip between the toes); then
+     * smoothed round each section and along the foot (more over the toes;
+     * little near the cuff, whose opening would spread) */
     {
-        float(*T)[SA] = f->T;
-        for (int k = 0; k < SB; ++k) {
-            int r = 1 + (int)(2.0f * tz[k] + 0.5f);
-            for (int a = 0; a < SA; ++a) {
-                float m = f->R[k][a];
-                for (int d2 = -r; d2 <= r; ++d2) m = fmaxf(m, f->R[k][(a + d2 + SA) % SA]);
-                T[k][a] = m;
-            }
-        }
-        for (int k = 0; k < SB; ++k) {
-            int r = (int)(tz[k] * 0.01f * F / f->step + 0.5f);
-            for (int a = 0; a < SA; ++a) {
-                float m = T[k][a];
-                for (int k2 = KLY_MAX(0, k - r); k2 <= KLY_MIN(SB - 1, k + r); ++k2) m = fmaxf(m, T[k2][a]);
-                f->R[k][a] = m;
-            }
-        }
         float L0[SB], L1[SB];
         for (int k = 0; k < SB; ++k) {
             int r = (int)((0.003f + 0.007f * tz[k]) * F / f->step + 0.5f);
@@ -336,75 +469,63 @@ static bool fit_make(ShoeFit *f, const CharPose *ps, int sd, float len, float le
         memcpy(f->wl, L0, sizeof L0);
         memcpy(f->wr, L1, sizeof L1);
     }
-    /* over the toes convex round each section (no dip between the toes) */
-    for (int k = 0; k < SB; ++k) {
-        if (!(tz[k] > 0)) continue;
-        float out[SA];
-        for (int a = 0; a < SA; ++a) {
-            float th = -KLY_PI + ((float)a + 0.5f) * (2.0f * KLY_PI / (float)SA), best = f->R[k][a];
-            float dx = cm_cos(th), dy = cm_sin(th);
-            for (int d2 = 1; d2 <= 10; ++d2) {
-                int a1 = (a + SA - d2) % SA, a2 = (a + d2) % SA;
-                float t1 = -KLY_PI + ((float)a1 + 0.5f) * (2.0f * KLY_PI / (float)SA), t2 = -KLY_PI + ((float)a2 + 0.5f) * (2.0f * KLY_PI / (float)SA);
-                float x1 = f->R[k][a1] * cm_cos(t1), y1 = f->R[k][a1] * cm_sin(t1), x2 = f->R[k][a2] * cm_cos(t2), y2 = f->R[k][a2] * cm_sin(t2);
-                float den = dx * (y2 - y1) - dy * (x2 - x1);
-                if (den > 1e-9f) best = fmaxf(best, (x1 * y2 - y1 * x2) / den);
-            }
-            out[a] = cm_lerp(f->R[k][a], best, tz[k]);
-        }
-        memcpy(f->R[k], out, sizeof out);
+    for (int a = 0; a < SA; ++a) {
+        float th = -KLY_PI + ((float)a + 0.5f) * (2.0f * KLY_PI / (float)SA);
+        rj.bc[a] = cm_cos(th), rj.bs[a] = cm_sin(th);
     }
-    /* smoothed round each section and along the foot (more over the
-     * toes; little near the cuff, whose opening would spread) */
+    kly_job_parallel_for(js, SB, 8, rows_shape_job, &rj);
     float mu[SB];
-    for (int k = 0; k < SB; ++k) {
-        smooth_a(f->R[k], 3, cm_lerp(0.4f, 1.0f, tz[k]));
-        mu[k] = cm_lerp(0.3f, 1.0f, tz[k]);
-    }
+    for (int k = 0; k < SB; ++k) mu[k] = cm_lerp(0.3f, 1.0f, tz[k]);
     float sl = 0.012f * F / f->step;
     int passes = KLY_MIN((int)(2.0f * sl * sl), 200);
     for (int a = 0; a < SA; ++a) smooth_s(&f->R[0][a], SA, passes, mu);
     smooth_s(f->wl, 1, passes, mu);
     smooth_s(f->wr, 1, passes, mu);
-    /* the caps */
-    f->beg = f->s0 - 0.004f * F;
-    f->end = f->s1 + 0.004f * F;
-    f->tcap = f->s1 - 0.035f * F;
-    f->hcap = fminf(f->s0 + 0.025f * F, fit_sb(f));
     /* grown wherever a shell point is still outside (twice: what the
      * first growth's smoothing left) */
     float(*need)[SA] = f->need;
     for (int it = 0; it < 3; ++it) {
-        bool any = false;
+        bool any = false, hot[SB] = { false }; /* (rows with some need) */
         for (int k = 0; k < SB; ++k)
             for (int a = 0; a < SA; ++a) need[k][a] = 1.0f;
         for (uint32_t i = 0; i < pt->n; ++i) {
-            if (pt->y[i] > f->yc) continue;
-            float s = pt->s[i], g = fmaxf(fit_g(f, s), 0.05f), cx, cy;
-            fit_centre(f, s, &cx, &cy);
-            float py = fit_py(f, s), x = cx + (pt->x[i] - cx) / g, y = py + (pt->y[i] - py) / g;
-            float dx = x - cx, dy = y - cy, th = cm_atan2(dy, dx), r = sqrtf(dx * dx + dy * dy);
-            float Rm = fit_R(f, s, th);
+            if (!bin[i].in) continue;
+            float r = bin[i].r, Rm = fit_R_at(f, &bin[i].at);
             if (r > Rm * 1.0001f && Rm > 0) {
-                int k = fit_bin(f, s), a = fit_abin(th);
-                need[k][a] = fmaxf(need[k][a], r / Rm * 1.002f);
-                any = true;
+                need[bin[i].k][bin[i].a] = fmaxf(need[bin[i].k][bin[i].a], r / Rm * 1.002f);
+                any = true, hot[bin[i].k] = true;
             }
         }
         if (!any) break;
-        float(*T)[SA] = f->T;
+        /* (the most of each bin's 5 x 5 round it: round the section,
+         * then along the foot; 1 away from any need) */
+        float(*T)[SA] = f->T, (*U)[SA] = f->U;
         for (int k = 0; k < SB; ++k)
             for (int a = 0; a < SA; ++a) {
                 float m = 1.0f;
-                for (int k2 = KLY_MAX(0, k - 2); k2 <= KLY_MIN(SB - 1, k + 2); ++k2)
-                    for (int d2 = -2; d2 <= 2; ++d2) m = fmaxf(m, need[k2][(a + d2 + SA) % SA]);
+                if (hot[k])
+                    for (int d2 = -2; d2 <= 2; ++d2) m = fmaxf(m, need[k][(a + d2 + SA) % SA]);
+                U[k][a] = m;
+            }
+        for (int k = 0; k < SB; ++k) {
+            bool near = false;
+            for (int k2 = KLY_MAX(0, k - 2); k2 <= KLY_MIN(SB - 1, k + 2); ++k2) near = near || hot[k2];
+            if (!near) {
+                for (int a = 0; a < SA; ++a) T[k][a] = 1.0f;
+                continue;
+            }
+            for (int a = 0; a < SA; ++a) {
+                float m = 1.0f;
+                for (int k2 = KLY_MAX(0, k - 2); k2 <= KLY_MIN(SB - 1, k + 2); ++k2) m = fmaxf(m, U[k2][a]);
                 T[k][a] = m;
             }
+        }
         for (int k = 0; k < SB; ++k) smooth_a(T[k], 2, 1.0f);
         for (int a = 0; a < SA; ++a) smooth_s(&T[0][a], SA, 2, NULL);
         for (int k = 0; k < SB; ++k)
             for (int a = 0; a < SA; ++a) f->R[k][a] *= fmaxf(T[k][a], 1.0f);
     }
+    kly_free(bin);
     /* the top lifted to the cuff at its back and front */
     for (int e = 0; e < 2; ++e) {
         float s = e ? fit_sf(f) : fit_sb(f), cx, cy;
@@ -508,49 +629,6 @@ static KlyVec3 sh_world(const ShoeFit *f, float s, float x, float y) {
     return kly_v3_add(kly_v3_add(f->heel, kly_v3_scale(f->ax, s)), kly_v3_add(kly_v3_scale(f->lat, x), kly_v3(0, y - f->heel.y, 0)));
 }
 
-/* A foot's vertices (out: its CHAR_SHOE_NV) over the fit. */
-static void sh_place(const ShoeFit *f, KlyVec3 *out) {
-    float S[SH_N + 1];
-    sh_spread(f, f->beg, fit_sb(f), 0, SH_IB, S);
-    for (int k = 0; k <= SH_NC; ++k) {
-        float c = cm_cos(KLY_PI * (float)k / (float)SH_NC);
-        S[SH_IB + k] = f->sc - f->as * (0.7f * c + 0.3f * (1.0f - 2.0f * (float)k / (float)SH_NC));
-    }
-    sh_spread(f, fit_sf(f), f->end, SH_IF, SH_N, S);
-    for (int i = 0; i <= SH_N; ++i) {
-        float s = S[i], g = fit_g(f, s), cx, cy;
-        if (i == 0 || i == SH_N) g = 0.0f;
-        fit_centre(f, s, &cx, &cy);
-        float wl = tab(f, f->wl, s), wr = tab(f, f->wr, s);
-        wl = fminf(wl, cx - 0.004f * f->F), wr = fmaxf(wr, cx + 0.004f * f->F);
-        wl = sh_welt(f, s, cx, cy, wl, -1.0f), wr = sh_welt(f, s, cx, cy, wr, 1.0f);
-        bool open = i > SH_IB && i < SH_IF;
-        float tl = cm_atan2(f->ys - cy, wl - cx) + 2.0f * KLY_PI, tr = cm_atan2(f->ys - cy, wr - cx);
-        float el = 0.5f * KLY_PI, er = 0.5f * KLY_PI, dl = 0, dr = 0;
-        if (open) {
-            float u = (s - f->sc) / f->as, hw = f->ac * sqrtf(fmaxf(1.0f - u * u, 0.0f));
-            float xl = f->xc - hw, xr = f->xc + hw;
-            el = cm_atan2(f->yc - cy, xl - cx), er = cm_atan2(f->yc - cy, xr - cx);
-            dl = sqrtf((xl - cx) * (xl - cx) + (f->yc - cy) * (f->yc - cy)) - fit_R(f, s, el);
-            dr = sqrtf((xr - cx) * (xr - cx) + (f->yc - cy) * (f->yc - cy)) - fit_R(f, s, er);
-        } else {
-            float lift = i <= SH_IB ? f->lift[0] * (1.0f - cm_smoothstep(0.0f, 0.02f * f->F, fit_sb(f) - s))
-                                    : f->lift[1] * (1.0f - cm_smoothstep(0.0f, 0.02f * f->F, s - fit_sf(f)));
-            dl = dr = lift;
-        }
-        float lx[SH_HALF + 1], ly[SH_HALF + 1], rx[SH_HALF + 1], ry[SH_HALF + 1];
-        sh_side(f, s, g, cx, cy, wl, tl, el, dl, lx, ly);
-        sh_side(f, s, g, cx, cy, wr, tr, er, dr, rx, ry);
-        for (int j = 0; j <= SH_HALF; ++j) {
-            out[sh_up(i, j, false)] = sh_world(f, s, lx[j], ly[j]);
-            if (j < SH_HALF || open) out[sh_up(i, SH_M - j, true)] = sh_world(f, s, rx[j], ry[j]);
-        }
-        float al = cx + g * (wl - cx), ar = cx + g * (wr - cx);
-        float sy = fit_py(f, s) + g * (f->ys - fit_py(f, s));
-        for (int k = 0; k <= SH_K; ++k) out[sh_sole(i, k)] = sh_world(f, s, cm_lerp(al, ar, (float)k / (float)SH_K), sy);
-    }
-}
-
 /* ---- skinning ---- */
 
 typedef struct SkinMix {
@@ -629,46 +707,131 @@ static uint32_t fit_inputs(const CharAttach *a, const CharPose *ps, int sd, floa
     return n;
 }
 
+/* A foot's placing and skinning: the fit f, its sections at S along
+ * the foot, its vertices (out) and their skin weights (skin, NULL: none)
+ * over the shell points pt, cuff those near the cuff, in order. */
+typedef struct FootJob {
+    const CharBase *b;
+    const ShoeFit *f;
+    const ShoePts *pt;
+    const uint32_t *cuff;
+    uint32_t ncuff;
+    int sd;
+    float S[SH_N + 1];
+    KlyVec3 *out;
+    CharSkinW *skin;
+} FootJob;
+
+/* Vertex i's skin weights: the foot, the toe past the ball, the leg
+ * skin's own weights at the cuff (its nearest shell point's there). */
+static void skin_vertex(const FootJob *j, uint32_t i) {
+    const CharBase *b = j->b;
+    const ShoeFit *f = j->f;
+    const ShoePts *pt = j->pt;
+    const KlyVec3 *out = j->out;
+    int lo = j->sd ? J_LEG_OFFSET : 0;
+    uint16_t jf = (uint16_t)(J_FOOT_L + lo), jt = (uint16_t)(J_TOE_L + lo);
+    KlyVec3 r = kly_v3_sub(out[i], f->heel);
+    float s = kly_v3_dot(r, f->ax), x = kly_v3_dot(r, f->lat), y = out[i].y;
+    float wt = cm_smoothstep(f->sball - 0.01f * f->F, f->sball + 0.04f * f->F, s);
+    float wl = cm_smoothstep(f->ya, f->yc, y) * (1.0f - wt);
+    SkinMix m = { { 0 }, { 0 }, 0 };
+    mix_add(&m, jf, (1.0f - wl) * (1.0f - wt));
+    mix_add(&m, jt, (1.0f - wl) * wt);
+    if (wl > 0) {
+        uint32_t best = UINT32_MAX;
+        float bd = 1e30f;
+        for (uint32_t c = 0; c < j->ncuff; ++c) {
+            uint32_t k = j->cuff[c];
+            float dd = (pt->s[k] - s) * (pt->s[k] - s) + (pt->x[k] - x) * (pt->x[k] - x);
+            if (dd < bd) bd = dd, best = pt->v[k];
+        }
+        if (best == UINT32_MAX) mix_add(&m, (uint16_t)(J_LEG_L + lo), wl);
+        else
+            for (int k = 0; k < 4; ++k) mix_add(&m, b->sj[best][k], wl * b->sw[best][k]);
+    }
+    mix_out(&m, &j->skin[i]);
+}
+
+/* Sections begin .. end placed, then their vertices skinned: each
+ * section its own. */
+static void place_job(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    KLY_UNUSED(chunk);
+    const FootJob *pj = ctx;
+    const ShoeFit *f = pj->f;
+    KlyVec3 *out = pj->out;
+    for (int i = (int)begin; i < (int)end; ++i) {
+        float s = pj->S[i], g = fit_g(f, s), cx, cy;
+        if (i == 0 || i == SH_N) g = 0.0f;
+        fit_centre(f, s, &cx, &cy);
+        float wl = tab(f, f->wl, s), wr = tab(f, f->wr, s);
+        wl = fminf(wl, cx - 0.004f * f->F), wr = fmaxf(wr, cx + 0.004f * f->F);
+        wl = sh_welt(f, s, cx, cy, wl, -1.0f), wr = sh_welt(f, s, cx, cy, wr, 1.0f);
+        bool open = i > SH_IB && i < SH_IF;
+        float tl = cm_atan2(f->ys - cy, wl - cx) + 2.0f * KLY_PI, tr = cm_atan2(f->ys - cy, wr - cx);
+        float el = 0.5f * KLY_PI, er = 0.5f * KLY_PI, dl = 0, dr = 0;
+        if (open) {
+            float u = (s - f->sc) / f->as, hw = f->ac * sqrtf(fmaxf(1.0f - u * u, 0.0f));
+            float xl = f->xc - hw, xr = f->xc + hw;
+            el = cm_atan2(f->yc - cy, xl - cx), er = cm_atan2(f->yc - cy, xr - cx);
+            dl = sqrtf((xl - cx) * (xl - cx) + (f->yc - cy) * (f->yc - cy)) - fit_R(f, s, el);
+            dr = sqrtf((xr - cx) * (xr - cx) + (f->yc - cy) * (f->yc - cy)) - fit_R(f, s, er);
+        } else {
+            float lift = i <= SH_IB ? f->lift[0] * (1.0f - cm_smoothstep(0.0f, 0.02f * f->F, fit_sb(f) - s))
+                                    : f->lift[1] * (1.0f - cm_smoothstep(0.0f, 0.02f * f->F, s - fit_sf(f)));
+            dl = dr = lift;
+        }
+        float lx[SH_HALF + 1], ly[SH_HALF + 1], rx[SH_HALF + 1], ry[SH_HALF + 1];
+        sh_side(f, s, g, cx, cy, wl, tl, el, dl, lx, ly);
+        sh_side(f, s, g, cx, cy, wr, tr, er, dr, rx, ry);
+        uint32_t vs[2 * (SH_HALF + 1) + SH_K + 1], nv = 0;
+        for (int j = 0; j <= SH_HALF; ++j) {
+            out[vs[nv++] = sh_up(i, j, false)] = sh_world(f, s, lx[j], ly[j]);
+            if (j < SH_HALF || open) out[vs[nv++] = sh_up(i, SH_M - j, true)] = sh_world(f, s, rx[j], ry[j]);
+        }
+        float al = cx + g * (wl - cx), ar = cx + g * (wr - cx);
+        float sy = fit_py(f, s) + g * (f->ys - fit_py(f, s));
+        for (int k = 0; k <= SH_K; ++k) out[vs[nv++] = sh_sole(i, k)] = sh_world(f, s, cm_lerp(al, ar, (float)k / (float)SH_K), sy);
+        if (pj->skin)
+            for (uint32_t q = 0; q < nv; ++q) skin_vertex(pj, vs[q]);
+    }
+}
+
+/* A foot's vertices (j->out: its CHAR_SHOE_NV) over the fit j->f, and
+ * their skin weights, its sections split across js's workers (NULL:
+ * none). */
+static void sh_place(KlyJobSystem *js, FootJob *j) {
+    const ShoeFit *f = j->f;
+    float *S = j->S;
+    sh_spread(f, f->beg, fit_sb(f), 0, SH_IB, S);
+    for (int k = 0; k <= SH_NC; ++k) {
+        float c = cm_cos(KLY_PI * (float)k / (float)SH_NC);
+        S[SH_IB + k] = f->sc - f->as * (0.7f * c + 0.3f * (1.0f - 2.0f * (float)k / (float)SH_NC));
+    }
+    sh_spread(f, fit_sf(f), f->end, SH_IF, SH_N, S);
+    kly_job_parallel_for(js, SH_N + 1, 6, place_job, j);
+}
+
 /* Foot sd fitted afresh: its vertices into out (left as they are when
  * the fit can't be made: false), and their skin weights (NULL: none). */
 static bool foot_fit(const CharAttach *a, const CharPose *ps, int sd, KlyVec3 *out, CharSkinW *skin) {
-    const CharBase *b = ps->base;
     KlyVec3 heel = ps->land[sd ? L_HEEL_R : L_HEEL_L], tip = ps->land[sd ? L_TOETIP_R : L_TOETIP_L];
     KlyVec3 d = kly_v3(tip.x - heel.x, 0, tip.z - heel.z);
     if (!(kly_v3_len2(d) > 1e-8f)) return false;
     KlyVec3 ax = kly_v3_norm(d), lat = kly_v3_cross(kly_v3(0, 1, 0), ax);
+    KlyJobSystem *js = ps->shoe ? ps->shoe->jobs : NULL;
     ShoeFit *f = kly_alloc(sizeof(ShoeFit));
     ShoePts pt;
     pts_make(a, ps, sd, heel, ax, lat, &pt);
-    bool ok = fit_make(f, ps, sd, kly_v3_len(d), a->shoe.len0[sd], heel, ax, lat, &pt);
-    if (ok) sh_place(f, out);
-    if (ok && skin) {
-        /* the foot, the toe past the ball, the leg skin's own weights
-         * at the cuff (its nearest shell point's there) */
-        int lo = sd ? J_LEG_OFFSET : 0;
-        uint16_t jf = (uint16_t)(J_FOOT_L + lo), jt = (uint16_t)(J_TOE_L + lo);
-        for (uint32_t i = 0; i < SH_NV; ++i) {
-            KlyVec3 r = kly_v3_sub(out[i], f->heel);
-            float s = kly_v3_dot(r, f->ax), x = kly_v3_dot(r, f->lat), y = out[i].y;
-            float wt = cm_smoothstep(f->sball - 0.01f * f->F, f->sball + 0.04f * f->F, s);
-            float wl = cm_smoothstep(f->ya, f->yc, y) * (1.0f - wt);
-            SkinMix m = { { 0 }, { 0 }, 0 };
-            mix_add(&m, jf, (1.0f - wl) * (1.0f - wt));
-            mix_add(&m, jt, (1.0f - wl) * wt);
-            if (wl > 0) {
-                uint32_t best = UINT32_MAX;
-                float bd = 1e30f;
-                for (uint32_t k = 0; k < pt.n; ++k) {
-                    if (fabsf(pt.y[k] - f->yc) > 0.015f * f->F) continue;
-                    float dd = (pt.s[k] - s) * (pt.s[k] - s) + (pt.x[k] - x) * (pt.x[k] - x);
-                    if (dd < bd) bd = dd, best = pt.v[k];
-                }
-                if (best == UINT32_MAX) mix_add(&m, (uint16_t)(J_LEG_L + lo), wl);
-                else
-                    for (int k = 0; k < 4; ++k) mix_add(&m, b->sj[best][k], wl * b->sw[best][k]);
-            }
-            mix_out(&m, &skin[i]);
-        }
+    bool ok = fit_make(f, js, ps, sd, kly_v3_len(d), a->shoe.len0[sd], heel, ax, lat, &pt);
+    if (ok) {
+        /* (the shell points near the cuff, for the skin weights there) */
+        uint32_t *cuff = kly_alloc(sizeof(uint32_t) * (pt.n + 1)), ncuff = 0;
+        for (uint32_t k = 0; k < pt.n; ++k)
+            if (!(fabsf(pt.y[k] - f->yc) > 0.015f * f->F)) cuff[ncuff++] = k;
+        FootJob j = { ps->base, f, &pt, cuff, ncuff, sd, { 0 }, out, skin };
+        sh_place(js, &j);
+        kly_free(cuff);
     }
     pts_free(&pt);
     kly_free(f);

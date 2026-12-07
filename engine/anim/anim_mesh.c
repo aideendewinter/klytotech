@@ -16,7 +16,7 @@ KlyQuat kly_quat_nlerp(KlyQuat a, KlyQuat b, float t) {
 }
 
 static KlyQuat axis_q(int axis, float a) {
-    float s = sinf(a * 0.5f), c = cosf(a * 0.5f);
+    float s = kly_dsinf(a * 0.5f), c = kly_dcosf(a * 0.5f);
     KlyQuat q = { 0, 0, 0, c };
     if (axis == 0) q.x = s;
     else if (axis == 1) q.y = s;
@@ -58,13 +58,13 @@ KlyVec3 kly_quat_to_euler(KlyQuat q, KlyRotationMode order) {
     float ang[3];
     float sj = -sign * m[k][i];
     sj = sj > 1 ? 1 : sj < -1 ? -1 : sj;
-    ang[j] = asinf(sj);
+    ang[j] = kly_dasinf(sj);
     if (fabsf(sj) < 0.9999999f) {
-        ang[i] = atan2f(sign * m[k][j], m[k][k]);
-        ang[k] = atan2f(sign * m[j][i], m[i][i]);
+        ang[i] = kly_datan2f(sign * m[k][j], m[k][k]);
+        ang[k] = kly_datan2f(sign * m[j][i], m[i][i]);
     } else { /* gimbal lock: put everything into the first axis */
         ang[k] = 0.0f;
-        ang[i] = atan2f(-sign * m[j][k], m[j][j]);
+        ang[i] = kly_datan2f(-sign * m[j][k], m[j][j]);
     }
     return kly_v3(ang[0], ang[1], ang[2]);
 }

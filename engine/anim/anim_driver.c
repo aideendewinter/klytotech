@@ -298,20 +298,20 @@ bool kly_expr_compile(const char *src, const char *const *var_names, uint32_t va
 
 static double call(uint32_t f, const double *a) {
     switch (f) {
-    case F_SIN: return sin(a[0]);
-    case F_COS: return cos(a[0]);
-    case F_TAN: return tan(a[0]);
-    case F_ASIN: return asin(a[0] < -1 ? -1 : a[0] > 1 ? 1 : a[0]);
-    case F_ACOS: return acos(a[0] < -1 ? -1 : a[0] > 1 ? 1 : a[0]);
-    case F_ATAN: return atan(a[0]);
-    case F_ATAN2: return atan2(a[0], a[1]);
+    case F_SIN: return kly_dsin(a[0]);
+    case F_COS: return kly_dcos(a[0]);
+    case F_TAN: return kly_dtan(a[0]);
+    case F_ASIN: return kly_dasin(a[0] < -1 ? -1 : a[0] > 1 ? 1 : a[0]);
+    case F_ACOS: return kly_dacos(a[0] < -1 ? -1 : a[0] > 1 ? 1 : a[0]);
+    case F_ATAN: return kly_datan(a[0]);
+    case F_ATAN2: return kly_datan2(a[0], a[1]);
     case F_SQRT: return a[0] > 0 ? sqrt(a[0]) : 0.0;
     case F_ABS: return fabs(a[0]);
     case F_MIN: return a[0] < a[1] ? a[0] : a[1];
     case F_MAX: return a[0] > a[1] ? a[0] : a[1];
-    case F_POW: return pow(a[0], a[1]);
-    case F_EXP: return exp(a[0]);
-    case F_LOG: return a[0] > 0 ? log(a[0]) : 0.0;
+    case F_POW: return kly_dpow(a[0], a[1]);
+    case F_EXP: return kly_dexp(a[0]);
+    case F_LOG: return a[0] > 0 ? kly_dlog(a[0]) : 0.0;
     case F_FLOOR: return floor(a[0]);
     case F_CEIL: return ceil(a[0]);
     case F_ROUND: return floor(a[0] + 0.5);
@@ -356,7 +356,7 @@ double kly_expr_eval(const KlyExpr *e, const double *vars) {
             case OP_MUL: r = a * b; break;
             case OP_DIV: r = b != 0.0 ? a / b : 0.0; break;
             case OP_MOD: r = b != 0.0 ? a - b * floor(a / b) : 0.0; break; /* Python's sign rule */
-            case OP_POW: r = pow(a, b); break;
+            case OP_POW: r = kly_dpow(a, b); break;
             case OP_LT: r = a < b; break;
             case OP_LE: r = a <= b; break;
             case OP_GT: r = a > b; break;
@@ -493,7 +493,7 @@ bool kly_driver_eval(const KlyDriver *d, KlyRig *rig, const KlyPose *pose, const
             } else {
                 KlyQuat qa = kly_quat_from_mat4(ma), qb = kly_quat_from_mat4(mb);
                 float dot = fabsf(kly_quat_dot(qa, qb));
-                vals[i] = 2.0 * acos(dot > 1 ? 1 : dot);
+                vals[i] = 2.0 * kly_dacos(dot > 1 ? 1 : dot);
             }
             break;
         }

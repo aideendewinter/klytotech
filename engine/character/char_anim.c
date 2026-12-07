@@ -801,7 +801,7 @@ static void detect_contacts(const KlyVec3 *pos, const float *times, uint32_t n, 
 /* The angle between two rotations. */
 static float quat_angle(KlyQuat a, KlyQuat b) {
     float d = fabsf(kly_quat_dot(a, b));
-    return 2.0f * acosf(d < 1.0f ? d : 1.0f);
+    return 2.0f * cm_acos(d < 1.0f ? d : 1.0f);
 }
 
 /* Contact samples of a hand kept only where its pose holds: turning slower
