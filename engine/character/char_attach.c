@@ -1578,19 +1578,20 @@ static void flare(const CharField *fd, CharAttach *a, int which, float y0, float
 }
 
 #define SHOE_BINS 48
-/* A shoe's toe box, one closed shape over the front of the foot that no
- * toe shows through: sections across the foot from s0 (step apart), each
- * from the section's lateral extent (ext[0] .. ext[1]: the plan view's
- * outline, so the gaps between the toes are bridged) and top (ext[2]: the
- * highest skin across the whole section) down to the flat sole, the
- * extents widened over a toe's length and smoothed along the foot, then
- * grown where any skin of the section would still poke out (grow); the
- * cap's end rounding from sc to s_end. Each section a rounded box: a
- * superellipse of power 3 above its middle, 8 below (a flat sole with a
- * rounded edge). */
+/* A shoe's form, one closed shape over the foot from heel to toe that
+ * neither the toes nor the skin's rings show through: sections across
+ * the foot from s0 (step apart), each from the section's lateral extent
+ * (ext[0] .. ext[1]: the plan view's outline, so the gaps between the
+ * toes are bridged) and top (ext[2]: the highest skin across the whole
+ * section) down to the flat sole, the extents widened over a toe's
+ * length and smoothed along the foot, then grown where any skin of the
+ * section would still poke out (grow); the heel rounding from sb back to
+ * s_beg, the cap's end from sc to s_end. Each section a rounded box: an
+ * ellipse above its middle, a superellipse of power 8 below (a flat sole
+ * with a rounded edge). */
 typedef struct {
     KlyVec3 heel, ax, lat;
-    float s0, s1, step, sole, sc, s_end;
+    float s0, s1, step, sole, sc, s_end, sb, s_beg;
     float ext[3][SHOE_BINS], grow[SHOE_BINS];
 } ShoeBox;
 
@@ -1607,6 +1608,9 @@ static ShoeSec shoe_sec(const ShoeBox *bx, float s) {
     if (s > bx->sc) {
         float t = cm_saturate((s - bx->sc) / (bx->s_end - bx->sc));
         g = fmaxf(sqrtf(fmaxf(1.0f - t * t, 0.0f)), 0.2f);
+    } else if (s < bx->sb) {
+        float t = cm_saturate((bx->sb - s) / (bx->sb - bx->s_beg));
+        g = fmaxf(sqrtf(fmaxf(1.0f - t * t, 0.0f)), 0.2f);
     }
     ShoeSec q;
     q.cx = 0.5f * (e[0] + e[1]);
@@ -1617,7 +1621,7 @@ static ShoeSec shoe_sec(const ShoeBox *bx, float s) {
     return q;
 }
 
-static float shoe_pw(float y) { return y < 0 ? 8.0f : 2.5f; }
+static float shoe_pw(float y) { return y < 0 ? 8.0f : 2.0f; }
 
 /* Point q's place: along the foot (s), its angle round the section (th)
  * and how far out of the box it lies (its superellipse radius, 1 on it). */
@@ -1653,20 +1657,20 @@ static void shoe_smooth(float *v, int iters) {
 }
 
 /* The box over points q (one foot's shell: the skin out by the shoe's
- * offset), in the foot's frame from its heel, toe tip and ball, lengths
- * scaled by S. */
-static bool shoe_box_make(ShoeBox *bx, const KlyVec3 *q, uint32_t n, KlyVec3 heel, KlyVec3 tip, KlyVec3 ball, float S) {
+ * offset), in the foot's frame from its heel and toe tip, lengths scaled
+ * by S. */
+static bool shoe_box_make(ShoeBox *bx, const KlyVec3 *q, uint32_t n, KlyVec3 heel, KlyVec3 tip, float S) {
     memset(bx, 0, sizeof *bx);
     bx->heel = heel;
     bx->ax = kly_v3_norm(kly_v3(tip.x - heel.x, 0, tip.z - heel.z));
     bx->lat = kly_v3_cross(kly_v3(0, 1, 0), bx->ax);
-    float s_ball = kly_v3_dot(kly_v3_sub(ball, heel), bx->ax);
-    bx->s0 = s_ball - 0.05f * S;
-    bx->s1 = -1e9f, bx->sole = 1e9f;
+    bx->s0 = 1e9f, bx->s1 = -1e9f, bx->sole = 1e9f;
     for (uint32_t i = 0; i < n; ++i) {
+        float s = kly_v3_dot(kly_v3_sub(q[i], heel), bx->ax);
         bx->sole = fminf(bx->sole, q[i].y);
-        bx->s1 = fmaxf(bx->s1, kly_v3_dot(kly_v3_sub(q[i], heel), bx->ax));
+        bx->s0 = fminf(bx->s0, s), bx->s1 = fmaxf(bx->s1, s);
     }
+    bx->s0 -= 1e-4f * S;
     bx->step = (bx->s1 + 1e-4f * S - bx->s0) / (float)SHOE_BINS;
     if (!(bx->step > 0)) return false;
     bool ok[SHOE_BINS];
@@ -1703,9 +1707,11 @@ static bool shoe_box_make(ShoeBox *bx, const KlyVec3 *q, uint32_t n, KlyVec3 hee
     int smooth = KLY_MIN((int)(2.0f * sl * sl), 400);
     for (int c = 0; c < 3; ++c) shoe_smooth(bx->ext[c], smooth);
     /* the cap's end rounded over its last 3.5 cm (seen from above and
-     * from the side) */
+     * from the side), the heel's over its first 2.5 cm */
     bx->sc = bx->s1 - 0.035f * S;
     bx->s_end = bx->s1 + 0.004f * S;
+    bx->sb = bx->s0 + 0.025f * S;
+    bx->s_beg = bx->s0 - 0.004f * S;
     /* grown where the skin would show through, smoothly along the foot */
     float need[SHOE_BINS];
     for (int k = 0; k < SHOE_BINS; ++k) need[k] = 1.0f;
@@ -1728,22 +1734,103 @@ static KlyVec3 shoe_shell(const CharPose *ps, const ShoeVert *sv) {
     return kly_v3_add(ps->p[sv->v], kly_v3_scale(ps->n[sv->v], sv->off * ps->scale));
 }
 
-/* Each foot's toe box made again on the body evaluated (out: the shoe's
+static int shoe_edge_cmp(const void *x, const void *y) {
+    uint64_t a = *(const uint64_t *)x, b = *(const uint64_t *)y;
+    return a < b ? -1 : a > b;
+}
+
+/* The whole shoe smoothed in place (P: its part's positions; sole: the
+ * vertices on the flat sole): Taubin's shrink-free smoothing, a pass
+ * towards the neighbours' mean and one back past it, over every vertex
+ * (welded ones as one), so the foot skin's rings don't show through the
+ * upper as ripples. The sole's vertices keep their height (the sole stays
+ * flat), the cuff's (the open edge) are smoothed along the edge alone and
+ * keep their height (a clean line), and every vertex stays outside the
+ * skin by the garment's gap. */
+static void shoe_smooth_all(const CharAttach *a, const CharPose *ps, KlyVec3 *P, const uint8_t *sole) {
+    uint32_t nv = a->p.len, nt = a->tri.len / 3;
+    if (!nv || !nt || a->weld.len != nv) return;
+    /* the open edge: edges of one triangle */
+    uint64_t *e = kly_alloc(sizeof(uint64_t) * 3 * nt);
+    for (uint32_t t = 0; t < nt; ++t)
+        for (int k = 0; k < 3; ++k) {
+            uint32_t u = a->weld.data[a->tri.data[3 * t + k]], v = a->weld.data[a->tri.data[3 * t + (k + 1) % 3]];
+            e[3 * t + k] = u < v ? ((uint64_t)u << 32 | v) : ((uint64_t)v << 32 | u);
+        }
+    qsort(e, 3 * (size_t)nt, sizeof(uint64_t), shoe_edge_cmp);
+    uint8_t *cuff = kly_calloc(nv, 1);
+    KlyVec3 *sum = kly_alloc(sizeof(KlyVec3) * nv), *esum = kly_alloc(sizeof(KlyVec3) * nv);
+    uint32_t *cnt = kly_alloc(sizeof(uint32_t) * nv), *ecnt = kly_alloc(sizeof(uint32_t) * nv);
+    uint32_t ne = 0;
+    for (uint32_t i = 0; i < 3 * nt;) {
+        uint32_t j = i;
+        while (j < 3 * nt && e[j] == e[i]) j++;
+        if (j - i == 1) cuff[e[i] >> 32] = cuff[e[i] & 0xffffffffu] = 1;
+        e[ne++] = e[i];
+        i = j;
+    }
+    float S = ps->scale, gap = a->min_gap * S;
+    for (int it = 0; it < 160; ++it) {
+        float lam = (it & 1) ? -0.53f : 0.5f;
+        for (uint32_t i = 0; i < nv; ++i) sum[i] = esum[i] = kly_v3(0, 0, 0), cnt[i] = ecnt[i] = 0;
+        for (uint32_t k = 0; k < ne; ++k) {
+            uint32_t u = (uint32_t)(e[k] >> 32), v = (uint32_t)(e[k] & 0xffffffffu);
+            sum[u] = kly_v3_add(sum[u], P[v]), cnt[u]++;
+            sum[v] = kly_v3_add(sum[v], P[u]), cnt[v]++;
+            if (cuff[u] && cuff[v]) esum[u] = kly_v3_add(esum[u], P[v]), ecnt[u]++, esum[v] = kly_v3_add(esum[v], P[u]), ecnt[v]++;
+        }
+        for (uint32_t i = 0; i < nv; ++i) {
+            if (a->weld.data[i] != i) continue;
+            KlyVec3 m;
+            if (cuff[i]) {
+                if (ecnt[i] < 2) continue;
+                m = kly_v3_scale(esum[i], 1.0f / (float)ecnt[i]);
+            } else {
+                if (!cnt[i]) continue;
+                m = kly_v3_scale(sum[i], 1.0f / (float)cnt[i]);
+            }
+            KlyVec3 d = kly_v3_scale(kly_v3_sub(m, P[i]), lam);
+            if (cuff[i] || sole[i]) d.y = 0;
+            sum[i] = kly_v3_add(P[i], d);
+        }
+        for (uint32_t i = 0; i < nv; ++i) {
+            if (a->weld.data[i] != i || (cuff[i] ? ecnt[i] < 2 : !cnt[i])) continue;
+            KlyVec3 p = sum[i];
+            const CharBind *bi = &a->bind.data[i];
+            if (bi->kind == 0) {
+                KlyVec3 sk = ps->p[bi->a], sn = ps->n[bi->a];
+                float h = kly_v3_dot(kly_v3_sub(p, sk), sn);
+                if (h < gap) p = kly_v3_add(p, kly_v3_scale(sn, gap - h));
+                if (sole[i]) p.y = P[i].y;
+            }
+            P[i] = p;
+        }
+    }
+    kly_free(e);
+    kly_free(cuff);
+    kly_free(sum);
+    kly_free(esum);
+    kly_free(cnt);
+    kly_free(ecnt);
+}
+
+/* Each foot's form made again on the body evaluated (out: the shoe's
  * part as attach_eval made it): its vertices placed on it at their place
- * along it (their share of the box's length) and angle round it, so the
- * box is the same closed shape over any body's toes; the lowest skin on
- * the flat sole. */
+ * along it (their share of the form's length) and angle round it, so it
+ * is the same closed shape over any body's foot; the lowest on the flat
+ * sole; then the whole shoe smoothed (shoe_smooth_all). */
 static void shoe_refit(const CharAttach *a, const CharPose *ps, CharPart *out, uint32_t first) {
     uint32_t n = a->shoe.len;
     KlyVec3 *q = kly_alloc(sizeof(KlyVec3) * (n ? n : 1)), *sum = kly_alloc(sizeof(KlyVec3) * (a->p.len + 1));
     uint32_t *cnt = kly_alloc(sizeof(uint32_t) * (a->p.len + 1));
+    uint8_t *sole = kly_calloc(a->p.len + 1, 1);
     for (int sd = 0; sd < 2; ++sd) {
         uint32_t m = 0;
         for (uint32_t k = 0; k < n; ++k)
             if (a->shoe.data[k].side == (uint32_t)sd) q[m++] = shoe_shell(ps, &a->shoe.data[k]);
         ShoeBox bx;
         KlyVec3 heel = ps->land[sd ? L_HEEL_R : L_HEEL_L], tip = ps->land[sd ? L_TOETIP_R : L_TOETIP_L];
-        if (!m || !shoe_box_make(&bx, q, m, heel, tip, ps->joint[sd ? J_TOE_R : J_TOE_L], ps->scale)) continue;
+        if (!m || !shoe_box_make(&bx, q, m, heel, tip, ps->scale)) continue;
         float flat = bx.sole + 0.004f * ps->scale;
         for (uint32_t k = 0, j = 0; k < n; ++k) {
             const ShoeVert *sv = &a->shoe.data[k];
@@ -1783,27 +1870,30 @@ static void shoe_refit(const CharAttach *a, const CharPose *ps, CharPart *out, u
         }
         for (uint32_t k = 0; k < n; ++k) {
             const ShoeVert *sv = &a->shoe.data[k];
-            if (sv->side == (uint32_t)sd && P[sv->idx].y < flat) P[sv->idx].y = bx.sole;
+            if (sv->side == (uint32_t)sd && P[sv->idx].y < flat) P[sv->idx].y = bx.sole, sole[sv->idx] = 1;
         }
     }
+    shoe_smooth_all(a, ps, out->p.data + first, sole);
     if (a->weld.len == a->p.len)
         for (uint32_t i = 0; i < a->p.len; ++i)
             if (a->weld.data[i] != i) out->p.data[first + i] = out->p.data[first + a->weld.data[i]];
     kly_free(q);
     kly_free(sum);
     kly_free(cnt);
+    kly_free(sole);
 }
 
-/* A shoe bridges the toes (shoe_box_make): each foot vertex of the
- * shell from just behind the ball on goes onto the box at its place
- * along the foot and its angle round the section, then relaxed over the
- * box (each to its neighbours' mean put back on the box; the cap's last
- * centimetre only round its section, so its end keeps its vertices), so
- * the skin between the toes spreads over the cap instead of folding on
- * it; the angle and place it ends at are kept
- * (CharAttach.shoe) for each bake to put it on the box made over that
- * body (shoe_refit). Moved vertices bind to the nearest foot triangle
- * (their skinning). */
+/* A shoe is its form (shoe_box_make) with the shell's cuff: each foot
+ * vertex of the shell goes onto the form at its place along the foot and
+ * its angle round the section, fully from four rings in from the edge of
+ * the foot's part (the leg's shell, the cuff, stays as it is), then
+ * relaxed over the form (each to its neighbours' mean put back on it;
+ * the last centimetre at each end only round its section, so the ends
+ * keep their vertices), so the skin between the toes spreads over the
+ * cap instead of folding on it; the angle, place and share it ends at
+ * are kept (CharAttach.shoe) for each bake to put it on the form made
+ * over that body (shoe_refit). Moved vertices bind to the nearest foot
+ * triangle (their skinning). */
 static void shoe_fill(const CharBase *b, CharAttach *a) {
     uint32_t n = a->p.len;
     if (!n) return;
@@ -1822,22 +1912,31 @@ static void shoe_fill(const CharBase *b, CharAttach *a) {
         }
         if (foot) side[i] = p[i].x >= 0 ? 0 : 1;
     }
+    /* rings from the shoe's part off the foot (the cuff's side): the
+     * box takes over from the shell over four of them */
+    uint32_t *ring = kly_alloc(sizeof(uint32_t) * n);
+    for (uint32_t i = 0; i < n; ++i) ring[i] = side[a->weld.data[i]] < 0 ? 0 : UINT32_MAX / 2;
+    for (int it = 0; it < 8; ++it)
+        for (uint32_t t = 0; t + 2 < a->tri.len; t += 3)
+            for (int e = 0; e < 3; ++e) {
+                uint32_t u = a->weld.data[a->tri.data[t + e]], v = a->weld.data[a->tri.data[t + (e + 1) % 3]];
+                if (ring[u] + 1 < ring[v]) ring[v] = ring[u] + 1;
+                if (ring[v] + 1 < ring[u]) ring[u] = ring[v] + 1;
+            }
     float *along = kly_alloc(sizeof(float) * n), *along0 = kly_alloc(sizeof(float) * n), *wgt = kly_calloc(n, sizeof(float)), *th = kly_calloc(n, sizeof(float));
     KlyVec3 *sum = kly_alloc(sizeof(KlyVec3) * n), *q = kly_alloc(sizeof(KlyVec3) * n);
     uint32_t *cnt = kly_alloc(sizeof(uint32_t) * n);
     for (int sd = 0; sd < 2; ++sd) {
         KlyVec3 heel = bd->land[sd ? L_HEEL_R : L_HEEL_L], tip = bd->land[sd ? L_TOETIP_R : L_TOETIP_L];
-        KlyVec3 ball = bd->joint[sd ? J_TOE_R : J_TOE_L];
         uint32_t m = 0;
         for (uint32_t i = 0; i < n; ++i)
             if (side[i] == sd) q[m++] = p0[i];
         ShoeBox bx;
-        if (!m || !shoe_box_make(&bx, q, m, heel, tip, ball, 1.0f)) continue;
-        float s_ball = kly_v3_dot(kly_v3_sub(ball, heel), bx.ax);
+        if (!m || !shoe_box_make(&bx, q, m, heel, tip, 1.0f)) continue;
         for (uint32_t i = 0; i < n; ++i) {
             if (side[i] != sd) continue;
             shoe_place(&bx, p0[i], &along[i], &th[i]);
-            wgt[i] = cm_smoothstep(bx.s0, s_ball, along[i]);
+            wgt[i] = cm_smoothstep(0.5f, 4.5f, (float)ring[i]);
             along0[i] = along[i];
             if (wgt[i] > 0) p[i] = kly_v3_lerp(p0[i], shoe_point(&bx, along[i], th[i]), wgt[i]);
         }
@@ -1854,7 +1953,7 @@ static void shoe_fill(const CharBase *b, CharAttach *a) {
                     /* (along the foot too, but for the cap's last
                      * centimetre: its end keeps its vertices) */
                     KlyVec3 mm = kly_v3_scale(sum[i], 1.0f / (float)cnt[i]);
-                    if (along0[i] > bx.s1 - 0.01f) mm = kly_v3_add(mm, kly_v3_scale(bx.ax, along[i] - kly_v3_dot(kly_v3_sub(mm, heel), bx.ax)));
+                    if (along0[i] > bx.s1 - 0.01f || along0[i] < bx.s0 + 0.01f) mm = kly_v3_add(mm, kly_v3_scale(bx.ax, along[i] - kly_v3_dot(kly_v3_sub(mm, heel), bx.ax)));
                     float s_new;
                     shoe_place(&bx, mm, &s_new, &th[i]);
                     along[i] = cm_clamp(s_new, bx.s0, bx.s1);
@@ -1879,6 +1978,7 @@ static void shoe_fill(const CharBase *b, CharAttach *a) {
     }
     kly_free(p0);
     kly_free(side);
+    kly_free(ring);
     kly_free(along);
     kly_free(along0);
     kly_free(wgt);

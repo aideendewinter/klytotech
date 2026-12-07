@@ -869,19 +869,23 @@ from the vertices' pseudonormals; a group mask selects an open piece of
 the body, closed across its border. It is built once per base, never per
 bake.
 
-*Shoes* (`char_attach.c`, `shoe_fill`, `shoe_refit`): the shoe is the
-skin's shell with a toe box that follows no toe. Each bake makes the box
-over that body's foot: sections across the foot from just behind the
-ball, each the plan view's width and the highest skin across it (widened
-over a centimetre each way and smoothed along the foot, so the toes'
-steps and the gaps between them are bridged), grown where any skin would
-still show through, a superellipse above the middle and a near-box below
-it, so the sole is flat and the cap rounded, its end rounding over the
-last 3.5 cm. The template puts every foot vertex from just behind the
-ball on onto the box at its place along the foot and angle round it,
-relaxed over the box so the skin between the toes spreads instead of
-folding; each bake puts them on its own box at those places and relaxes
-their angles again.
+*Shoes* (`char_attach.c`, `shoe_fill`, `shoe_refit`): a shoe is a
+smooth form over the whole foot that follows neither the toes nor the
+skin's rings, with the skin's shell for its cuff. Each bake makes the
+form over that body's foot from heel to toe: sections across the foot,
+each the plan view's width and the highest skin across it (widened over
+a centimetre each way and smoothed along the foot, so the toes' steps and
+the gaps between them are bridged), grown where any skin would still
+show through, an ellipse above the middle and a near-box below it, so
+the sole is flat and the upper rounded, the toe rounding over its last
+3.5 cm and the heel over its first 2.5. The template puts every foot
+vertex onto the form at its place along the foot and angle round it,
+fully from four rings in from the foot's edge (the cuff stays the leg's
+shell), relaxed over the form so the skin between the toes spreads
+instead of folding; each bake puts them on its own form at those places,
+relaxes their angles again and smooths the whole shoe (Taubin's
+shrink-free smoothing, the sole's heights and the cuff's edge kept,
+every vertex outside the skin by the garment's gap).
 
 *Parts* (`char_partfile.c`, `parts/<id>.kpb`, KCP2) are compiled from a
 `.kpart` source and its glb. A replace part removes the faces past its
