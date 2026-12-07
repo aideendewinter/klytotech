@@ -1296,7 +1296,10 @@ KLY_TEST(charbase_mh_rings) {
  * steps), and the cut is the same twice. */
 KLY_TEST(charbase_mh_holes) {
     NEED_MH(s);
-    const CharBase *b = s->build.base;
+    /* loaded as the runtime loads it (the build's base has no field,
+     * which the garments' shells need) */
+    CharBase *b = char_base2_load(s->core.data, s->core.len);
+    KLY_REQUIRE(b);
     const uint32_t rings[3] = { RING_KNEE_L, RING_KNEE_R, RING_SACRUM };
     uint8_t *rm = kly_calloc(b->nf, 1);
     for (int r = 0; r < 3; ++r)
@@ -1337,7 +1340,7 @@ KLY_TEST(charbase_mh_holes) {
     KLY_EXPECT(c[0].tri.len < a.tri.len && c[0].p.len > a.p.len);
     /* nothing kept on the hole's side; the new vertices on its edge, bound
      * to the body's triangles; every open edge either on the cut or one of
-     * the trousers' own hems (well away from the holes) */
+     * the trousers' own hems */
     uint32_t nv = c[0].p.len, under = 0, off_cut = 0, unbound = 0, stray = 0;
     float *val = kly_alloc(sizeof(float) * nv);
     for (uint32_t i = 0; i < nv; ++i) val[i] = char_holes_at(b, h, &c[0].bind.data[i], c[0].p.data[i]);
@@ -1354,7 +1357,14 @@ KLY_TEST(charbase_mh_holes) {
             for (uint32_t u = 0; u < c[0].tri.len && !shared; u += 3)
                 for (int j = 0; j < 3 && !shared; ++j)
                     shared = c[0].weld.data[c[0].tri.data[u + j]] == q && c[0].weld.data[c[0].tri.data[u + (j + 1) % 3]] == p;
-            if (!shared) stray += fabsf(val[p]) > 0.0015f && val[p] < 0.01f;
+            if (shared || !(fabsf(val[p]) > 0.0015f && val[p] < 0.01f) || !(fabsf(val[q]) > 0.0015f)) continue;
+            /* (a hem of the trousers' own, open before the cut, is fine,
+             * and so is one the cut crosses: its end on the line) */
+            bool hem = p < a.p.len && q < a.p.len;
+            for (uint32_t u = 0; u < a.tri.len && hem; u += 3)
+                for (int j = 0; j < 3 && hem; ++j)
+                    hem = !(a.weld.data[a.tri.data[u + j]] == q && a.weld.data[a.tri.data[u + (j + 1) % 3]] == p);
+            stray += !hem;
         }
     kly_log_info("holes: trousers %u -> %u vertices, %u -> %u triangles; %u corners under the holes, %u cut vertices off the line, %u unbound, "
                  "%u open edges near the holes off the line",
@@ -1366,6 +1376,7 @@ KLY_TEST(charbase_mh_holes) {
     char_holes_free(h);
     kly_free(gone);
     kly_free(rm);
+    kly_char_base_free((KlyCharBase *)b);
 }
 
 KLY_TEST(charbase_mh_face_tags) {

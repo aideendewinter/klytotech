@@ -1733,6 +1733,8 @@ static void shoe_fill(const CharBase *b, CharAttach *a) {
 
 bool attach_garment(const CharBase *b, KlyCharGarmentKind kind, uint32_t rank, CharAttach *out) {
     memset(out, 0, sizeof *out);
+    /* the shell reads the body's field (built when a base is loaded) */
+    if (!b->field0) return false;
     out->material = (uint8_t)(MAT_GARMENT + kind);
     float off = 0.0035f + 0.0035f * (float)rank + (kind == KLY_CHAR_GARMENT_COAT ? 0.008f : 0.0f) +
                 (kind == KLY_CHAR_GARMENT_SHOES ? 0.003f : 0.0f);
