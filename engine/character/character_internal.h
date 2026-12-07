@@ -348,6 +348,14 @@ typedef struct CharBase {
     /* the shoe's mesh over this template (char_shoe_template), made the
      * first time a bake asks for it */
     _Atomic(struct CharAttach *) shoe;
+    /* per helper vertex the body vertex nearest it at rest
+     * (char_helper_body), and the scalp's rays the sculpted hair is
+     * built over (char_sculpt.c): both from this template alone, made
+     * the first time a bake asks for them */
+    _Atomic(uint32_t *) helper_body;
+    _Atomic(struct ScalpGrid *) scalp;
+    /* the sculpted hair last made on this template (hair_sculpt_get) */
+    _Atomic(struct SculptCache *) sculpts;
     /* KCB2 (char_base2.c): nh hidden helper vertices follow the nv body
      * vertices in v0, sj and sw (faces, mirror and the render vertices
      * cover the body alone); the young-age targets follow the anatomy
@@ -867,6 +875,13 @@ void char_shoe_make(const CharBase *b, float off, CharAttach *out);
  * can't take one. char_shoe_template_free frees it. */
 const CharAttach *char_shoe_template(const CharBase *b);
 void char_shoe_template_free(CharBase *b);
+/* Per helper vertex the body vertex nearest it at rest (the first of the
+ * nearest by index), made the first time it is asked for (NULL: no
+ * helpers); the tables made from the template freed (char_base.c). */
+const uint32_t *char_helper_body(const CharBase *b);
+void char_base_derived_free(CharBase *b);
+void char_sculpt_scalp_free(CharBase *b);
+void char_sculpt_cache_free(CharBase *b);
 /* A copy of attachment a into out. */
 void attach_copy(const CharAttach *a, CharAttach *out);
 /* The feet (bit 0 left, bit 1 right) whose shoe a limb difference
@@ -1310,9 +1325,9 @@ struct HairSculpt {
      * kept after the build */
     HairField field;
     struct SculptBase *field_base;
-    /* the scalp's rays (they depend on the base alone): kept from build to
-     * build of the same base */
-    struct ScalpGrid *grid;
+    /* the scalp's rays (they depend on the base alone: the base's own,
+     * CharBase.scalp) */
+    const struct ScalpGrid *grid;
     const CharBase *grid_base;
 };
 void hair_sculpt_free(HairSculpt *s);
@@ -1321,6 +1336,15 @@ void hair_sculpt_free(HairSculpt *s);
 bool hair_sculpt_build(const CharBase *b, const KlyCharHair *h, struct KlyJobSystem *jobs, HairSculpt *out);
 /* The mass's field at p (template; < 0 inside), after a build. */
 float hair_sculpt_field(const HairSculpt *s, KlyVec3 p);
+/* The sculpted hair of a style on the template, shared: the base keeps
+ * the last HAIR_SCULPT_KEPT made (by the values hair_sculpt_build reads:
+ * the style and the hair's shape parameters; the template is the base's),
+ * each the same bytes as building it. The caller holds it (never
+ * changed) until it gives it back with hair_sculpt_release. */
+#define HAIR_SCULPT_KEPT 8
+struct SculptShared;
+const HairSculpt *hair_sculpt_get(const CharBase *b, const KlyCharHair *h, struct KlyJobSystem *jobs, struct SculptShared **held);
+void hair_sculpt_release(struct SculptShared *held);
 /* A ponytail's guide (HAIR_PTS points, template), as the strand rig grows
  * it; false when it finds no root. */
 bool hair_ponytail_guide(const CharRest *bd, const CharField *fd, const KlyCharHair *h, KlyVec3 *pts);

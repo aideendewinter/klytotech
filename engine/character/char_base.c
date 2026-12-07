@@ -12,6 +12,7 @@
 #include "kly/fs.h"
 #include "kly/log.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,10 +48,155 @@ static void base_clear(CharBase *b) {
     kly_free(b->vt_d);
     char_field_free(b->field0);
     b->field0 = NULL;
-    char_shoe_template_free(b);
+    char_base_derived_free(b);
     kly_free(b->chart_rect);
     kly_free(b->c0);
     char_sys_free(b);
+}
+
+void char_base_derived_free(CharBase *b) {
+    char_shoe_template_free(b);
+    kly_free(atomic_exchange(&b->helper_body, NULL));
+    char_sculpt_scalp_free(b);
+    char_sculpt_cache_free(b);
+}
+
+/* The nearest body vertex to p: the least squared distance, the first by
+ * index among equals (each vertex's distance as a search of them all
+ * reckons it). Cells of side `cell` from lo, n[3] of them, the vertices
+ * of each in index order (start, list). */
+typedef struct HelperGrid {
+    KlyVec3 lo;
+    float cell;
+    int n[3];
+    uint32_t *start, *list;
+} HelperGrid;
+
+static int helper_cell(const HelperGrid *g, float x, float lo, int k) {
+    float f = floorf((x - lo) / g->cell);
+    return f < 0 ? 0 : f >= (float)g->n[k] ? g->n[k] - 1 : (int)f;
+}
+
+static uint32_t helper_nearest(const CharBase *b, const HelperGrid *g, KlyVec3 p) {
+    /* p's own cell (unclamped) and its distance to that cell's faces:
+     * every vertex in a cell r rings out is at least r cells plus that
+     * far */
+    float fc[3] = { floorf((p.x - g->lo.x) / g->cell), floorf((p.y - g->lo.y) / g->cell), floorf((p.z - g->lo.z) / g->cell) };
+    float pc[3] = { p.x, p.y, p.z }, lc[3] = { g->lo.x, g->lo.y, g->lo.z };
+    float m0 = 1e30f;
+    long c[3];
+    for (int k = 0; k < 3; ++k) {
+        float o = pc[k] - (lc[k] + fc[k] * g->cell);
+        m0 = fminf(m0, fminf(o, g->cell - o));
+        c[k] = (long)fc[k];
+    }
+    m0 = m0 > 0 ? m0 : 0;
+    float best = 1e30f;
+    uint32_t at = UINT32_MAX;
+    long far = 0;
+    for (int k = 0; k < 3; ++k) {
+        long d = c[k] < 0 ? -c[k] + g->n[k] : c[k] >= g->n[k] ? c[k] + 1 : g->n[k];
+        far = d > far ? d : far;
+    }
+    for (long ring = 0; ring <= far; ++ring) {
+        for (long z = c[2] - ring; z <= c[2] + ring; ++z)
+            for (long y = c[1] - ring; y <= c[1] + ring; ++y)
+                for (long x = c[0] - ring; x <= c[0] + ring; ++x) {
+                    if (ring && labs(x - c[0]) != ring && labs(y - c[1]) != ring && labs(z - c[2]) != ring) continue;
+                    if (x < 0 || y < 0 || z < 0 || x >= g->n[0] || y >= g->n[1] || z >= g->n[2]) continue;
+                    size_t ci = ((size_t)z * (size_t)g->n[1] + (size_t)y) * (size_t)g->n[0] + (size_t)x;
+                    for (uint32_t e = g->start[ci]; e < g->start[ci + 1]; ++e) {
+                        uint32_t v = g->list[e];
+                        float d = kly_v3_len2(kly_v3_sub(b->v0[v], p));
+                        if (d < best || (d == best && v < at)) best = d, at = v;
+                    }
+                }
+        /* (nothing outside the rings searched can be as near: with a
+         * margin for the rounding of the squares) */
+        float out = (float)ring * g->cell + m0;
+        if (at != UINT32_MAX && best < out * out * 0.999f) break;
+    }
+    return at == UINT32_MAX ? 0 : at;
+}
+
+static void helper_table(const CharBase *b, uint32_t *out) {
+    /* (a template with numbers that aren't finite: a search of every
+     * vertex) */
+    bool finite = b->nv > 0;
+    KlyVec3 lo = kly_v3(1e30f, 1e30f, 1e30f), hi = kly_v3(-1e30f, -1e30f, -1e30f);
+    for (uint32_t v = 0; v < b->nv + b->nh && finite; ++v) {
+        KlyVec3 p = b->v0[v];
+        finite = isfinite(p.x) && isfinite(p.y) && isfinite(p.z);
+        if (v < b->nv) lo = kly_v3_min(lo, p), hi = kly_v3_max(hi, p);
+    }
+    if (!finite) {
+        for (uint32_t h = 0; h < b->nh; ++h) {
+            KlyVec3 p = b->v0[b->nv + h];
+            float best = 1e30f;
+            uint32_t at = 0;
+            for (uint32_t v = 0; v < b->nv; ++v) {
+                float d = kly_v3_len2(kly_v3_sub(b->v0[v], p));
+                if (d < best) best = d, at = v;
+            }
+            out[h] = at;
+        }
+        return;
+    }
+    HelperGrid g;
+    g.lo = lo;
+    KlyVec3 ext = kly_v3_sub(hi, lo);
+    float span = fmaxf(fmaxf(ext.x, ext.y), fmaxf(ext.z, 1e-6f));
+    g.cell = span / 48.0f;
+    g.n[0] = (int)(ext.x / g.cell) + 1, g.n[1] = (int)(ext.y / g.cell) + 1, g.n[2] = (int)(ext.z / g.cell) + 1;
+    size_t nc = (size_t)g.n[0] * (size_t)g.n[1] * (size_t)g.n[2];
+    g.start = kly_calloc(nc + 1, sizeof(uint32_t));
+    g.list = kly_alloc(sizeof(uint32_t) * b->nv);
+    uint32_t *cell_of = kly_alloc(sizeof(uint32_t) * b->nv);
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        KlyVec3 p = b->v0[v];
+        size_t ci = ((size_t)helper_cell(&g, p.z, lo.z, 2) * (size_t)g.n[1] + (size_t)helper_cell(&g, p.y, lo.y, 1)) * (size_t)g.n[0] +
+                    (size_t)helper_cell(&g, p.x, lo.x, 0);
+        cell_of[v] = (uint32_t)ci;
+        g.start[ci + 1]++;
+    }
+    for (size_t i = 0; i < nc; ++i) g.start[i + 1] += g.start[i];
+    uint32_t *fill = kly_alloc(sizeof(uint32_t) * (nc ? nc : 1));
+    memcpy(fill, g.start, sizeof(uint32_t) * nc);
+    for (uint32_t v = 0; v < b->nv; ++v) g.list[fill[cell_of[v]]++] = v;
+    kly_free(fill);
+    kly_free(cell_of);
+    for (uint32_t h = 0; h < b->nh; ++h) out[h] = helper_nearest(b, &g, b->v0[b->nv + h]);
+#ifndef NDEBUG
+    /* (every 16th against a search of every vertex) */
+    for (uint32_t h = 0; h < b->nh; h += 16) {
+        KlyVec3 p = b->v0[b->nv + h];
+        float best = 1e30f;
+        uint32_t at = 0;
+        for (uint32_t v = 0; v < b->nv; ++v) {
+            float d = kly_v3_len2(kly_v3_sub(b->v0[v], p));
+            if (d < best) best = d, at = v;
+        }
+        KLY_ASSERT(out[h] == at);
+    }
+#endif
+    kly_free(g.start);
+    kly_free(g.list);
+}
+
+const uint32_t *char_helper_body(const CharBase *b) {
+    CharBase *mb = (CharBase *)(uintptr_t)b;
+    uint32_t *t = atomic_load(&mb->helper_body);
+    if (t || !b->nh) return t;
+    /* (made here; a bake on another thread asking meanwhile makes the
+     * same and keeps whichever was first) */
+    uint32_t *made = kly_alloc(sizeof(uint32_t) * b->nh);
+    helper_table(b, made);
+    uint32_t *none = NULL;
+    if (!atomic_compare_exchange_strong(&mb->helper_body, &none, made)) {
+        kly_free(made);
+        made = none;
+    }
+    return made;
 }
 
 void kly_char_base_free(KlyCharBase *kb) {
@@ -96,7 +242,7 @@ void base_finish(CharBase *b) {
     char_field_groups(b->ftag, b->nf, group);
     char_field_free(b->field0);
     b->field0 = char_field_build(b->v0, b->quads, b->nf, group);
-    char_shoe_template_free(b); /* (made again from this template when asked for) */
+    char_base_derived_free(b); /* (made again from this template when asked for) */
     kly_free(group);
     base_transpose(b);
 }
