@@ -183,6 +183,7 @@ struct KlyCharBaker {
     KlyVec3 ppiv[5];
     KlyQuat prot[5];
     KlyVec3 *pw, *nw; /* pw: nv + nh, nw: nv */
+    KlyVec3 *n0;      /* the template's vertex normals (nv; made when a blended part first needs them) */
     KlyVec3 *fx; /* per face: its normal on pw (area weighted, from the diagonals: nw's sums) */
     KlyVec3 jw[J_COUNT], lw[L_COUNT];
     float scale;
@@ -810,6 +811,7 @@ void kly_char_baker_destroy(KlyCharBaker *bk) {
     kly_free(bk->mn_moved);
     kly_free(bk->pw);
     kly_free(bk->nw);
+    kly_free(bk->n0);
     kly_free(bk->fx);
     kly_free(bk->gr_start);
     kly_free(bk->gr_list);
@@ -1687,6 +1689,39 @@ static KlyVec3 live_push(const KlyCharBaker *bk, const MorphScratch *ms, uint32_
     return kly_v3_add(d, kly_v3_scale(n, want - h));
 }
 
+/* A triangle binding's smooth frame on positions p with vertex normals nv:
+ * the normal interpolated from its vertices' (as the skin shades), the
+ * first edge made perpendicular to it, and their cross. Neighbouring
+ * faces' frames meet where they share vertices, so offsets in them vary
+ * smoothly across the body's faces. Falls back to the face frame where
+ * the interpolated normal or the edge vanishes. */
+static void smooth_frame3(KlyVec3 pa, KlyVec3 pb, KlyVec3 pc, KlyVec3 na, KlyVec3 nb, KlyVec3 nc, float u, float v, KlyVec3 *n,
+                          KlyVec3 *t1, KlyVec3 *t2) {
+    KlyVec3 m = kly_v3_add(kly_v3_add(kly_v3_scale(na, 1.0f - u - v), kly_v3_scale(nb, u)), kly_v3_scale(nc, v));
+    KlyVec3 e = kly_v3_sub(pb, pa);
+    if (kly_v3_len2(m) > 1e-20f) {
+        *n = kly_v3_norm(m);
+        KlyVec3 t = kly_v3_sub(e, kly_v3_scale(*n, kly_v3_dot(e, *n)));
+        if (kly_v3_len2(t) > 1e-20f) {
+            *t1 = kly_v3_norm(t);
+            *t2 = kly_v3_cross(*n, *t1);
+            return;
+        }
+    }
+    *n = kly_v3_norm(kly_v3_cross(e, kly_v3_sub(pc, pa)));
+    *t1 = kly_v3_norm(e);
+    *t2 = kly_v3_cross(*n, *t1);
+}
+
+static void part_smooth_frame(const KlyVec3 *p, const KlyVec3 *nv, const CharBind *bd, KlyVec3 *n, KlyVec3 *t1, KlyVec3 *t2) {
+    smooth_frame3(p[bd->a], p[bd->b], p[bd->c], nv[bd->a], nv[bd->b], nv[bd->c], bd->u, bd->v, n, t1, t2);
+}
+
+/* An offset o in the frame (n, t1, t2), scaled by s. */
+static KlyVec3 frame_apply(KlyVec3 n, KlyVec3 t1, KlyVec3 t2, KlyVec3 o, float s) {
+    return kly_v3_scale(kly_v3_add(kly_v3_add(kly_v3_scale(n, o.x), kly_v3_scale(t1, o.y)), kly_v3_scale(t2, o.z)), s);
+}
+
 /* How a bound vertex moves with the displaced body: its binding evaluated
  * on the displaced and on the rest body (an offset along the normal turns
  * with it, like a re-bake's). Strands only take their root's motion. */
@@ -1729,9 +1764,29 @@ static KlyVec3 bound_delta(const KlyCharBaker *bk, const MorphScratch *ms, const
     return kly_v3_add(d, kly_v3_scale(kly_v3_sub(off1, off0), S));
 }
 
+/* bound_delta for a part binding in its smooth frame (part_smooth_frame):
+ * the frame on the displaced body takes its vertices' displaced normals. */
+static KlyVec3 smooth_bound_delta(const KlyCharBaker *bk, const MorphScratch *ms, const CharBind *bd, bool frame) {
+#define DW_(v) (ms->in_s[v] ? ms->dw[v] : kly_v3(0, 0, 0))
+#define DN_(v) (ms->in_r[v] ? kly_v3_norm(kly_v3_add(bk->nw[v], ms->dn[v])) : bk->nw[v])
+    float wa = 1.0f - bd->u - bd->v;
+    KlyVec3 d = kly_v3_add(kly_v3_add(kly_v3_scale(DW_(bd->a), wa), kly_v3_scale(DW_(bd->b), bd->u)), kly_v3_scale(DW_(bd->c), bd->v));
+    if (!frame || (bd->off.x == 0 && bd->off.y == 0 && bd->off.z == 0)) return d;
+    KlyVec3 n, t1, t2;
+    smooth_frame3(bk->pw[bd->a], bk->pw[bd->b], bk->pw[bd->c], bk->nw[bd->a], bk->nw[bd->b], bk->nw[bd->c], bd->u, bd->v, &n, &t1, &t2);
+    KlyVec3 off0 = frame_apply(n, t1, t2, bd->off, bk->scale);
+    smooth_frame3(kly_v3_add(bk->pw[bd->a], DW_(bd->a)), kly_v3_add(bk->pw[bd->b], DW_(bd->b)), kly_v3_add(bk->pw[bd->c], DW_(bd->c)),
+                  DN_(bd->a), DN_(bd->b), DN_(bd->c), bd->u, bd->v, &n, &t1, &t2);
+    KlyVec3 off1 = frame_apply(n, t1, t2, bd->off, bk->scale);
+#undef DN_
+#undef DW_
+    return kly_v3_add(d, kly_v3_sub(off1, off0));
+}
+
 /* Part vertex i's bound_delta (a blended binding: the mix of its two). */
 static KlyVec3 part_bound_delta(const KlyCharBaker *bk, const MorphScratch *ms, const CharPart *p, uint32_t i, bool frame) {
-    KlyVec3 d = bound_delta(bk, ms, &p->bind.data[i], &p->mscale, frame);
+    KlyVec3 d = i < p->smooth.len && p->smooth.data[i] ? smooth_bound_delta(bk, ms, &p->bind.data[i], frame)
+                                                       : bound_delta(bk, ms, &p->bind.data[i], &p->mscale, frame);
     if (i >= p->blend.len || !(p->blend.data[i] > 0)) return d;
     KlyVec3 d2 = bound_delta(bk, ms, &p->bind2.data[i], &p->mscale, frame);
     return kly_v3_lerp(d, d2, p->blend.data[i]);
@@ -4853,6 +4908,26 @@ static KlyVec3 part_frame_vec(const KlyVec3 *p, const CharBind *bd, KlyVec3 o, f
     return kly_v3_scale(kly_v3_add(kly_v3_add(kly_v3_scale(n, o.x), kly_v3_scale(t1, o.y)), kly_v3_scale(t2, o.z)), S);
 }
 
+/* part_bind_eval in the smooth frame (vertex normals nv). */
+static KlyVec3 part_bind_eval_smooth(const KlyVec3 *p, const KlyVec3 *nv, const CharBind *bd, float S) {
+    KlyVec3 pa = p[bd->a], pb = p[bd->b], pc = p[bd->c], n, t1, t2;
+    KlyVec3 q = kly_v3_add(kly_v3_add(kly_v3_scale(pa, 1.0f - bd->u - bd->v), kly_v3_scale(pb, bd->u)), kly_v3_scale(pc, bd->v));
+    part_smooth_frame(p, nv, bd, &n, &t1, &t2);
+    return kly_v3_add(q, frame_apply(n, t1, t2, bd->off, S));
+}
+
+/* A face-frame offset (as the part file gives it, on the template) turned
+ * into the same displacement in the smooth frame there, so the template
+ * body places the vertex exactly where the face frame does. */
+static KlyVec3 part_smooth_offset(const KlyVec3 *v0, const KlyVec3 *n0, const CharBind *bd, KlyVec3 off) {
+    KlyVec3 pa = v0[bd->a], pb = v0[bd->b], pc = v0[bd->c], n, t1, t2;
+    KlyVec3 fn = kly_v3_norm(kly_v3_cross(kly_v3_sub(pb, pa), kly_v3_sub(pc, pa)));
+    KlyVec3 f1 = kly_v3_norm(kly_v3_sub(pb, pa));
+    KlyVec3 w = frame_apply(fn, f1, kly_v3_cross(fn, f1), off, 1.0f);
+    part_smooth_frame(v0, n0, bd, &n, &t1, &t2);
+    return kly_v3(kly_v3_dot(w, n), kly_v3_dot(w, t1), kly_v3_dot(w, t2));
+}
+
 static bool part_mirrored(const PartCache *e) {
     if (!e->f->desc.mirror) return false;
     for (uint32_t r = 0; r < e->f->desc.ring_count; ++r)
@@ -5193,9 +5268,28 @@ static void part_instances(KlyCharBaker *bk) {
                     bd->off = kly_v3_add(bd->off, kly_v3_scale(part_side_delta(tg->d[k], side), w));
                 }
             }
+            /* a blended part: its face bindings (not the blend triangle's,
+             * which carries the far vertices as one piece) in their smooth
+             * frames, so the fade between the two doesn't print the
+             * body's facets on another body */
+            if (f->blend) {
+                const CharBind *tri = NULL;
+                for (uint32_t v = 0; v < f->nv && !tri; ++v)
+                    if (f->blend[v] > 0) tri = &p->bind2.data[v];
+                if (!bk->n0) {
+                    bk->n0 = kly_alloc(sizeof(KlyVec3) * b->nv);
+                    char_vertex_normals(b->nv, b->v0, b->nf, b->quads, bk->n0);
+                }
+                kly_vec_resize(&p->smooth, f->nv);
+                for (uint32_t v = 0; v < f->nv; ++v) {
+                    CharBind *bd = &p->bind.data[v];
+                    p->smooth.data[v] = bd->kind == BIND_TRIANGLE && tri && !(bd->a == tri->a && bd->b == tri->b && bd->c == tri->c);
+                    if (p->smooth.data[v]) bd->off = part_smooth_offset(b->v0, bk->n0, bd, bd->off);
+                }
+            }
             for (uint32_t v = 0; v < f->nv; ++v) {
                 const CharBind *bd = &p->bind.data[v];
-                p->p.data[v] = part_bind_eval(bk->pw, bd, S);
+                p->p.data[v] = p->smooth.len && p->smooth.data[v] ? part_bind_eval_smooth(bk->pw, bk->nw, bd, S) : part_bind_eval(bk->pw, bd, S);
                 if (f->blend && f->blend[v] > 0)
                     p->p.data[v] = kly_v3_lerp(p->p.data[v], part_bind_eval(bk->pw, &p->bind2.data[v], S), f->blend[v]);
                 p->uv.data[v] = p->material == MAT_SKIN ? part_side_uv(b, &f->bind[v], f->uv[v], side) : f->uv[v];
@@ -5229,9 +5323,9 @@ static void part_instances(KlyCharBaker *bk) {
                 p->tri.data[3 * t + 1] = side ? q[2] : q[1];
                 p->tri.data[3 * t + 2] = side ? q[1] : q[2];
             }
-            if (f->own_from < f->ntri) {
+            if (f->own_n) {
                 p->own_mat = (uint8_t)(MAT_PART + (int)s);
-                p->own_idx = 3 * (f->ntri - f->own_from);
+                p->own_idx = 3 * f->own_n;
             }
             part_normals(p);
             /* a vertex on the body's own surface (bound to a body triangle
@@ -5276,7 +5370,14 @@ static void part_param_morphs(KlyCharBaker *bk, MorphScratch *ms, const uint32_t
                 kly_vec_resize(&tmp.n, p->p.len);
                 for (uint32_t k = 0; k < tg->n; ++k) {
                     uint32_t v = tg->idx[k];
-                    KlyVec3 d = part_frame_vec(bk->pw, &p->bind.data[v], part_side_delta(tg->d[k], pi->side), S);
+                    KlyVec3 d = part_side_delta(tg->d[k], pi->side);
+                    if (p->smooth.len && p->smooth.data[v]) {
+                        /* (in the smooth frame, as the re-bake's offsets are) */
+                        KlyVec3 fn, f1, f2;
+                        part_smooth_frame(bk->pw, bk->nw, &p->bind.data[v], &fn, &f1, &f2);
+                        d = frame_apply(fn, f1, f2, part_smooth_offset(bk->b->v0, bk->n0, &p->bind.data[v], d), S);
+                    } else
+                        d = part_frame_vec(bk->pw, &p->bind.data[v], d, S);
                     tmp.p.data[v] = kly_v3_add(tmp.p.data[v], d);
                     uint32_t o = o0 + v;
                     if (!ms->rm[o]) {

@@ -3244,7 +3244,7 @@ KLY_TEST_SLOW(charbase_mh_part_sources) {
         KLY_EXPECT(bound > 0 && nseam + bound == f->nv);
         if (!strcmp(ids[i], "goat_legs")) {
             /* the hooves in the part's own colour (dark horn), the legs in the skin */
-            KLY_EXPECT(!f->desc.material && f->desc.has_color && f->own_from > 0 && f->own_from < f->ntri);
+            KLY_EXPECT(!f->desc.material && f->desc.has_color && f->own_n > 0 && f->own_n < f->ntri);
             KLY_EXPECT(f->desc.color.x < 0.3f && f->desc.color.y < 0.3f && f->desc.color.z < 0.3f);
             /* the copied shin loops (follow): on a body vertex, offset zero,
              * three loops of the knee ring's length */
@@ -3383,13 +3383,21 @@ KLY_TEST_SLOW(charbase_mh_part_sources) {
     int t1 = joint_named(o, "Tail1");
     KLY_EXPECT(t1 >= 0 && st->first_joint == (uint32_t)t1 && st->joint_count == 8 && o->joints_desc[t1].parent == J_HIPS);
     KLY_EXPECT(joint_named(o, "Tail8") == t1 + 7);
-    /* the hock: higher and further back than the ankle; the right side the mirror image */
+    /* the digitigrade leg's joints (on the template: the fetlock 4 cm above
+     * the ankle, the coronet 6 cm above the ball of the foot and 7 cm
+     * behind it): the foot joint moves up to the fetlock, the toe joint to
+     * the hoof below it and in front of it, so clips bend the leg there;
+     * the right side is the mirror image */
     KlyVec3 f1 = o->joints_desc[J_FOOT_L].position, fr = o->joints_desc[J_FOOT_R].position;
-    kly_log_info("parts: the left foot joint moves from (%.3f %.3f %.3f) to (%.3f %.3f %.3f)", foot0[0].x, foot0[0].y, foot0[0].z, f1.x,
-                 f1.y, f1.z);
-    KLY_EXPECT(f1.y > foot0[0].y + 0.05f && f1.z < foot0[0].z - 0.03f);
-    KLY_EXPECT(fabsf(fr.x + f1.x) < 1e-4f && fabsf(fr.y - f1.y) < 1e-4f && fabsf(fr.z - f1.z) < 1e-4f && fr.y > foot0[1].y + 0.05f);
-    KLY_EXPECT(kly_v3_dist(o->joints_desc[J_TOE_L].position, toe0) > 0.01f);
+    KlyVec3 t1p = o->joints_desc[J_TOE_L].position, tr = o->joints_desc[J_TOE_R].position;
+    kly_log_info("parts: the left foot joint moves from (%.3f %.3f %.3f) to (%.3f %.3f %.3f), the toe joint from (%.3f %.3f %.3f) to "
+                 "(%.3f %.3f %.3f)",
+                 foot0[0].x, foot0[0].y, foot0[0].z, f1.x, f1.y, f1.z, toe0.x, toe0.y, toe0.z, t1p.x, t1p.y, t1p.z);
+    KLY_EXPECT(f1.y > foot0[0].y + 0.025f && fabsf(f1.z - foot0[0].z) < 0.04f);
+    KLY_EXPECT(t1p.y < f1.y - 0.015f && t1p.z > f1.z + 0.025f);
+    KLY_EXPECT(t1p.y > toe0.y + 0.03f && t1p.z < toe0.z - 0.03f);
+    KLY_EXPECT(fabsf(fr.x + f1.x) < 1e-4f && fabsf(fr.y - f1.y) < 1e-4f && fabsf(fr.z - f1.z) < 1e-4f && fr.y > foot0[1].y + 0.025f);
+    KLY_EXPECT(fabsf(tr.x + t1p.x) < 1e-4f && fabsf(tr.y - t1p.y) < 1e-4f && fabsf(tr.z - t1p.z) < 1e-4f);
     KLY_EXPECT(!strcmp(o->joints_desc[J_FOOT_L].name, "LeftFoot"));
 
     /* goat legs with trousers and shoes: the shoes can't be worn with them

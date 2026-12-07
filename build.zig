@@ -470,6 +470,38 @@ fn addMakeHumanArgs(b: *std.Build, run: *std.Build.Step.Run) void {
     // the parts' sources (made by tools/blender/parts; Blender never runs here)
     run.addArg("--parts");
     run.addDirectoryArg(b.path("assets/character/parts"));
+    // a directory argument's cache key doesn't cover the files in it: each
+    // file is an input too, so editing a part rebuilds the .kpb files
+    addTreeInputs(b, run, "assets/character/parts");
+}
+
+/// Every file under `sub` (relative to the build root, recursively, in name
+/// order) as a file input of `run`.
+fn addTreeInputs(b: *std.Build, run: *std.Build.Step.Run, sub: []const u8) void {
+    const io = b.graph.io;
+    const path = b.pathJoin(&.{ if (b.root.sub_path.len > 0) b.root.sub_path else ".", sub });
+    const dir = b.root.root_dir.handle.openDir(io, path, .{ .iterate = true }) catch return;
+    defer dir.close(io);
+    var names: std.ArrayList([]const u8) = .empty;
+    var dirs: std.ArrayList(bool) = .empty;
+    var it = dir.iterate();
+    while (it.next(io) catch null) |entry| {
+        if (entry.kind != .file and entry.kind != .directory) continue;
+        names.append(b.allocator, b.dupe(entry.name)) catch @panic("OOM");
+        dirs.append(b.allocator, entry.kind == .directory) catch @panic("OOM");
+    }
+    // (sorted, so the inputs' order doesn't depend on the file system)
+    const order = b.allocator.alloc(usize, names.items.len) catch @panic("OOM");
+    for (order, 0..) |*o, i| o.* = i;
+    std.mem.sort(usize, order, names.items, struct {
+        fn less(n: [][]const u8, a: usize, c: usize) bool {
+            return std.mem.lessThan(u8, n[a], n[c]);
+        }
+    }.less);
+    for (order) |i| {
+        const child = b.fmt("{s}/{s}", .{ sub, names.items[i] });
+        if (dirs.items[i]) addTreeInputs(b, run, child) else run.addFileInput(b.path(child));
+    }
 }
 
 /// klyto-charbase's licences output: the converted MakeHuman items'

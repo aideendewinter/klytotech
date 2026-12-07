@@ -616,8 +616,8 @@ typedef struct CharPartFile {
     uint32_t *weld;        /* nv, NULL: no copies; each vertex's first copy (the same bindings
                             * and skin: a vertex split at the body's UV seam), set on loading */
     uint32_t *tri;         /* 3 * ntri, counter-clockwise from outside */
-    uint32_t own_from;     /* the triangles from this one on are drawn in the part's own colour
-                            * (a hoof on a leg in the skin); ntri: none (TOWN chunk) */
+    uint32_t own_n;        /* the last own_n triangles are drawn in the part's own colour (a
+                            * hoof on a leg in the skin); 0: none (TOWN chunk) */
     CharSkinW *skin;       /* nv (NULL: from the bindings); joints from J_COUNT: the part's bones */
     CharPartBone *bone;
     CharPartJovr *jovr;
@@ -677,6 +677,11 @@ typedef struct CharPart {
      * weight (0: bind alone); the vertex is at the mix of the two. */
     KlyVec(CharBind) bind2;
     KlyVec(float) blend;
+    /* per vertex (empty: none) 1 where `bind` is in its triangle's smooth
+     * frame (normal and first edge from the vertices' normals; offsets
+     * turned into it): a blended part's face bindings, so a fade between
+     * two bindings doesn't print the body's facets */
+    KlyVec(uint8_t) smooth;
     KlyVec(uint8_t) pushed; /* PART_BOUND: 1 the push-out moved this vertex, 2 the push under worn clothes did */
     /* Shells split at the atlas's UV seams: each vertex's first copy (its
      * own index when it is the first), whose normal they share. Empty:
