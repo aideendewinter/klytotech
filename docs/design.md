@@ -869,6 +869,20 @@ from the vertices' pseudonormals; a group mask selects an open piece of
 the body, closed across its border. It is built once per base, never per
 bake.
 
+*Shoes* (`char_attach.c`, `shoe_fill`, `shoe_refit`): the shoe is the
+skin's shell with a toe box that follows no toe. Each bake makes the box
+over that body's foot: sections across the foot from just behind the
+ball, each the plan view's width and the highest skin across it (widened
+over a centimetre each way and smoothed along the foot, so the toes'
+steps and the gaps between them are bridged), grown where any skin would
+still show through, a superellipse above the middle and a near-box below
+it, so the sole is flat and the cap rounded, its end rounding over the
+last 3.5 cm. The template puts every foot vertex from just behind the
+ball on onto the box at its place along the foot and angle round it,
+relaxed over the box so the skin between the toes spreads instead of
+folding; each bake puts them on its own box at those places and relaxes
+their angles again.
+
 *Parts* (`char_partfile.c`, `parts/<id>.kpb`, KCP2) are compiled from a
 `.kpart` source and its glb. A replace part removes the faces past its
 rings and draws its seam on the body's own ring vertices, so it is
@@ -1090,12 +1104,19 @@ What is sculpted from it:
   2024, and Dove and Unilever's "Code My Crown", 2022) are their own forms
   on the cap: cornrows (braided tubes on the scalp along their parting
   lines, the scalp showing between them), box braids, locs and twists
-  (round tubes from parted sections over the crown, lying on the cap,
-  down to where the rig's tubes hang: as thick as those, radii of 5.2 mm
-  for box braids, 6.8 for locs and 6.4 for twists at the middle clump;
-  the hanging ones start down the head in three layers, each row's roots
-  and fall over the row below, and pair up into loose clumps towards
-  their tips), bantu knots (coiled knots on their sections), each with a
+  (round tubes over the crown, lying on the cap, roots close enough that
+  their tubes touch, each swept from a centre parting (the roots beside
+  it start on it) sideways and back, the front ones out towards the
+  temples, and ending at the hairline or where the rig's tubes hang: as
+  thick as those, radii of 5.2 mm for box braids, 6.8 for locs and 6.4
+  for twists at the middle clump; the hanging ones start down the head in
+  three layers, each row's roots and fall over the row below, and pair up
+  into loose clumps towards their tips; grown on the rest body, they
+  slide off what they land on top of, a shoulder, to its front or back
+  and their bends are relaxed round; each bake keeps them off the
+  colliders and in front of or behind the torso with the worn clothes
+  over it, softly, a point's push reaching its three neighbours each way,
+  so a lock bends round a shoulder instead of kinking), bantu knots (coiled knots on their sections), each with a
   relief in its geometry: box braids and braids the classic stylized
   braid's interlocking lobes (chevrons down it), twists two ropes wound
   round each other, locs rope-like with an irregular thickness; laid
