@@ -294,12 +294,12 @@ static void paint_shoe(const ClothCtx *cx, int gi, int which, float r, float t, 
     KlyVec3 thread = lum < 0.18f ? kly_v3_add(kly_v3_scale(base, 1.35f), kly_v3(0.025f, 0.025f, 0.025f)) : kly_v3_scale(base, 0.45f);
     /* the toe cap's seam, curving back down the sides */
     if (r < CHAR_SHOE_R_BAND) {
-        float d = fabsf(t - (0.885f - 0.06f * r * r)) * SHOE_ALONG;
+        float d = fabsf(t - (CHAR_SHOE_T_TOECAP - 0.06f * r * r)) * SHOE_ALONG;
         float g = line(d, 0.0016f, tx);
         o->h -= 0.00006f * g;
         o->ao -= 0.25f * g;
         o->col = kly_v3_scale(o->col, 1.0f - 0.35f * g);
-        float st = line(fabsf(d - 0.004f), 0.0011f, tx) * (t < 0.885f - 0.06f * r * r ? 1.0f : 0.0f);
+        float st = line(fabsf(d - 0.004f), 0.0011f, tx) * (t < CHAR_SHOE_T_TOECAP - 0.06f * r * r ? 1.0f : 0.0f);
         float dash = cm_smoothstep(-0.2f, 0.3f, cm_sin(around * 2.0f * KLY_PI / 0.0065f));
         o->col = kly_v3_lerp(o->col, thread, 0.85f * st * dash);
     }

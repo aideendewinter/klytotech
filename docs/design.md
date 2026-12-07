@@ -894,12 +894,15 @@ column across the instep and hugs its sides; over the toes the bins are
 widened and made convex, so the toe box is one rounded shape and not
 the toes'. That hull is smoothed round and along, grown wherever a
 shell point would still be outside, and rounded to the poles over the
-heel's first centimetres and the toe's last 3.5, closing towards a point
-a little above the sole (8 mm at the toe, so the sole springs up into
-it, 3 at the heel). Each section's row is spread by arc length (its
-first step the sole's edge) and the sections along the foot by the arc
-length of the shoe's profile, so they gather where the caps and the
-instep turn; a side whose end at the cuff is
+heel's first centimetres (a quarter ellipse, closing towards a point
+3 mm above the sole) and the toe's last 3.5 (a superellipse of power 3,
+so the toe box stays round to near its end, closing towards a point
+halfway from 8 mm above the sole, the toe's spring, up to the section's
+centre: a dome, not a slope down to a point at the sole). Each section's
+row is spread by arc length (its first step the sole's edge) and the
+sections along the foot by the arc length of the shoe's profile, the
+toe's last 2 cm counted up to half as long again, so they gather where
+the caps and the instep turn and where the toe cap closes; a side whose end at the cuff is
 inside the hull goes up the hull and in along the cuff's height, not
 through it. Each quad takes the diagonal that folds it least where its
 vertices are, again after the push out of the body. The shoe is skinned

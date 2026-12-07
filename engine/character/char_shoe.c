@@ -56,7 +56,8 @@ _Static_assert(SH_NV == CHAR_SHOE_NV, "shoe layout");
 
 const float CHAR_UV_SHOE[2][4] = { { 0.905f, 0.005f, 0.995f, 0.590f }, { 0.905f, 0.600f, 0.995f, 0.830f } };
 const float CHAR_SHOE_T_CUFF[2] = { (float)SH_IB / (float)SH_N, (float)SH_IF / (float)SH_N };
-const float CHAR_SHOE_T_BALL = 0.65f; /* (the template's ball, at its section spacing) */
+const float CHAR_SHOE_T_BALL = 0.63f; /* (the template's ball, at its section spacing) */
+const float CHAR_SHOE_T_TOECAP = 0.842f; /* (the toe cap's seam over the top, about 1.2 cm from the template's tip) */
 const float CHAR_SHOE_R_BAND = 1.0f - 1.0f / (float)SH_HALF;
 
 /* Upper vertex (i, j) of a foot's block; at the top of a section across
@@ -122,18 +123,31 @@ static float fit_R(const ShoeFit *f, float s, float th) {
     return r0 + (r1 - r0) * u;
 }
 
-/* The caps: the sections' scale about their foot on the sole. */
+/* The caps: the sections' scale about the point they close towards, a
+ * quarter ellipse over the heel's and a fuller superellipse (power
+ * SH_TOE_P) over the toe's, which keeps the toe box round to near its
+ * end rather than drawing it to a point. */
+#define SH_TOE_P 3.0f
 static float fit_g(const ShoeFit *f, float s) {
     float t = 0;
     if (s > f->tcap) t = (s - f->tcap) / (f->end - f->tcap);
     else if (s < f->hcap) t = (f->hcap - s) / (f->hcap - f->beg);
     t = cm_saturate(t);
+    if (s > f->tcap) return cbrtf(fmaxf(1.0f - t * t * t, 0.0f));
     return sqrtf(fmaxf(1.0f - t * t, 0.0f));
 }
 
-/* The point the caps close towards, above the sole: the toe a little
- * raised (its spring), the heel less. */
-static float fit_py(const ShoeFit *f, float s) { return f->ys + (s > f->tcap ? 0.008f : s < f->hcap ? 0.003f : 0.0f) * f->F; }
+/* The point the caps close towards, above the sole: the toe's halfway
+ * from 8 mm (its spring) up to the section's centre, so its end is a
+ * dome rather than a slope down to the sole; the heel's 3 mm. */
+static float fit_py(const ShoeFit *f, float s) {
+    if (s > f->tcap) {
+        float cx, cy, spring = f->ys + 0.008f * f->F;
+        fit_centre(f, s, &cx, &cy);
+        return spring + 0.5f * fmaxf(cy - spring, 0.0f);
+    }
+    return f->ys + (s < f->hcap ? 0.003f : 0.0f) * f->F;
+}
 /* Over the toes (0 behind the ball). */
 static float fit_tz(const ShoeFit *f, float s) { return cm_smoothstep(f->sball - 0.03f * f->F, f->sball, s); }
 
@@ -461,7 +475,9 @@ static float sh_profile(const ShoeFit *f, float s) {
     return fit_g(f, s) * (cy - f->ys + fit_R(f, s, 0.5f * KLY_PI));
 }
 
-/* Sections i0 .. i1 from s = a to b, evenly by the profile's arc length. */
+/* Sections i0 .. i1 from s = a to b, evenly by the profile's arc length
+ * (the toe's last 2 cm counted up to half as long again: more sections
+ * where its cap closes). */
 static void sh_spread(const ShoeFit *f, float a, float b, int i0, int i1, float *S) {
     enum { NP = 128 };
     float ps[NP + 1], L[NP + 1];
@@ -469,7 +485,8 @@ static void sh_spread(const ShoeFit *f, float a, float b, int i0, int i1, float 
     for (int q = 0; q <= NP; ++q) {
         ps[q] = a + (b - a) * (float)q / (float)NP;
         float h = sh_profile(f, ps[q]);
-        L[q] = q ? L[q - 1] + sqrtf((ps[q] - ps[q - 1]) * (ps[q] - ps[q - 1]) + (h - h0) * (h - h0)) : 0.0f;
+        float wq = 1.0f + (b == f->end ? 0.5f * cm_smoothstep(f->end - 0.02f * f->F, f->end, ps[q]) : 0.0f);
+        L[q] = q ? L[q - 1] + wq * sqrtf((ps[q] - ps[q - 1]) * (ps[q] - ps[q - 1]) + (h - h0) * (h - h0)) : 0.0f;
         h0 = h;
     }
     int q = 0;

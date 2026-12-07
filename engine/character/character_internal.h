@@ -849,8 +849,9 @@ void char_shoe_feet(const CharAttach *a, const uint8_t *face_removed, CharPart *
 /* Places on the shoe's own chart of the clothes atlas (CHAR_UV_SHOE):
  * the section's share heel to toe (sections spaced on every body as on
  * the template, so the same rows) of the cuff's back and front, the
- * ball's, and the welt band's share of the side (1 at the welt). */
-extern const float CHAR_SHOE_T_CUFF[2], CHAR_SHOE_T_BALL, CHAR_SHOE_R_BAND;
+ * ball's and the toe cap seam's (over the top), and the welt band's
+ * share of the side (1 at the welt). */
+extern const float CHAR_SHOE_T_CUFF[2], CHAR_SHOE_T_BALL, CHAR_SHOE_T_TOECAP, CHAR_SHOE_R_BAND;
 /* Whether p is at least gap outside every triangle around welded vertex a
  * (what the push-out checks first for a shell vertex). */
 bool attach_ring_clear(const CharBase *b, const CharPose *ps, uint32_t a, KlyVec3 p, float gap);

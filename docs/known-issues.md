@@ -125,7 +125,10 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   lifted by about 1.2 cm), but a clip retargeted onto that skeleton
   (`kly_char_retarget_clip`) places the feet where the source's are,
   scaled by the hips' heights, not knowing the sole: under foot IK the
-  soles can sink by most of their depth while it plays.
+  soles can sink by most of their depth while it plays. On about one
+  random body in a hundred two triangles fold sharply at the back of
+  the cuff, where the closed heel meets the opening, and the sole's
+  edge under the toe can ripple slightly.
 
 **Platforms**
 - macOS (MoltenVK) builds but is untested. CI runs the macOS test jobs
