@@ -205,20 +205,45 @@ static bool grow_strand(const CharField *fd, KlyVec3 root, KlyVec3 dir, float le
     for (uint32_t n = 1; n < HAIR_PTS; ++n) {
         dir = kly_v3_norm(kly_v3_add(dir, kly_v3(0, -0.55f, 0)));
         KlyVec3 q = kly_v3_add(p, kly_v3_scale(dir, step));
+        float top_z = 0.0f;
         for (int it = 0; it < 4; ++it) {
             KlyVec3 g;
             float d = field_sdf_grad(fd, q, mask, &g);
             if (d >= clear) break;
             q = kly_v3_add(q, kly_v3_scale(g, clear - d));
+            if (!it && g.y > 0.6f) top_z = g.z >= 0 ? 1.0f : -1.0f;
         }
         /* keep the step length (the rig's bones are rigid) */
         KlyVec3 dq = kly_v3_sub(q, p);
+        /* (on top of something, a shoulder, it slides off to the front or
+         * the back, the side it leans to, not out along it) */
+        if (top_z != 0.0f && p.y < q.y + 0.5f * step) {
+            dq.x *= 0.5f;
+            dq.z += top_z * 0.4f * step;
+        }
         float l = kly_v3_len(dq);
         if (l < 1e-6f) return false;
         q = kly_v3_add(p, kly_v3_scale(dq, step / l));
         dir = kly_v3_scale(dq, 1.0f / l);
         if (q.y < 0.05f) return false;
         pts[n] = p = q;
+    }
+    /* the bends where it met the body (a shoulder, the back) rounded: the
+     * line relaxed, kept clear and its steps' lengths kept, a few times */
+    for (int it = 0; it < 6; ++it) {
+        KlyVec3 sm[HAIR_PTS];
+        memcpy(sm, pts, sizeof sm);
+        for (uint32_t n = 2; n + 1 < HAIR_PTS; ++n)
+            sm[n] = kly_v3_lerp(pts[n], kly_v3_scale(kly_v3_add(pts[n - 1], pts[n + 1]), 0.5f), 0.5f);
+        for (uint32_t n = 1; n < HAIR_PTS; ++n) {
+            KlyVec3 g;
+            float d = field_sdf_grad(fd, sm[n], mask, &g);
+            if (d < clear) sm[n] = kly_v3_add(sm[n], kly_v3_scale(g, clear - d));
+            KlyVec3 dq = kly_v3_sub(sm[n], pts[n - 1]);
+            float l = kly_v3_len(dq);
+            if (l < 1e-6f) return false;
+            pts[n] = kly_v3_add(pts[n - 1], kly_v3_scale(dq, step / l));
+        }
     }
     return true;
 }
@@ -512,6 +537,7 @@ bool hair_rig_build(const CharBase *b, const KlyCharHair *h, const HairSculpt *s
                             KlyVec3 d = kly_v3_sub(row[o][i], row[q][i]);
                             float dl = kly_v3_len(d), pull = 0.5f * cm_smoothstep(0.1f, 0.7f, t) * (0.3f + 0.4f * cm_saturate(h->clump));
                             float most = 0.5f * (dl - 2.1f * tube_r);
+                            pts[i] = row[q][i];
                             if (most <= 0 || dl < 1e-6f) continue;
                             pts[i] = kly_v3_add(row[q][i], kly_v3_scale(d, fminf(pull * dl, most) / dl));
                         }
@@ -1092,19 +1118,104 @@ static void guide_eval(const HairRig *rig, uint32_t g, const CharPose *ps, const
     }
 }
 
-/* One strip's vertices appended to p (its guides' points gp). */
-static void strip_eval(const HairRig *rig, const HairStrip *s, const KlyVec3 *gp, const CharPose *ps, const KlyChainCollider *cc,
-                       uint32_t ncc, float radius, uint32_t first_joint, CharPart *p) {
+/* The torso's front and back on this body (the skin's largest and
+ * smallest z over a centimetre grid across it, below the neck): what the
+ * hanging hair falls in front of, behind and beside, with the clothes
+ * over it. */
+#define TD_NX 56
+#define TD_NY 72
+typedef struct TorsoDepth {
+    float x0, y0, cell;
+    float front[TD_NY][TD_NX], back[TD_NY][TD_NX];
+    bool ok;
+} TorsoDepth;
+
+static void torso_depth(const CharBase *b, const KlyVec3 *p, const CharPose *ps, TorsoDepth *td) {
     float S = ps->scale;
-    KlyVec3 P[HAIR_PTS];
+    td->cell = 0.01f * S;
+    td->x0 = ps->joint[J_HIPS].x - 0.5f * (float)TD_NX * td->cell;
+    td->y0 = ps->joint[J_NECK].y - (float)TD_NY * td->cell;
+    for (int y = 0; y < TD_NY; ++y)
+        for (int x = 0; x < TD_NX; ++x) td->front[y][x] = -1e9f, td->back[y][x] = 1e9f;
+    for (uint32_t f = 0; f < b->nf; ++f) {
+        if (b->ftag[f].part != G_TORSO) continue;
+        for (int k = 0; k < 4; ++k) {
+            KlyVec3 q = p[b->quads[4 * f + k]];
+            int x = (int)((q.x - td->x0) / td->cell), y = (int)((q.y - td->y0) / td->cell);
+            if (x < 0 || y < 0 || x >= TD_NX || y >= TD_NY) continue;
+            td->front[y][x] = fmaxf(td->front[y][x], q.z), td->back[y][x] = fminf(td->back[y][x], q.z);
+        }
+    }
+    /* (a cell between the skin's vertices takes its neighbours') */
+    float (*fo)[TD_NX] = kly_alloc(sizeof(float) * TD_NX * TD_NY), (*bo)[TD_NX] = kly_alloc(sizeof(float) * TD_NX * TD_NY);
+    for (int y = 0; y < TD_NY; ++y)
+        for (int x = 0; x < TD_NX; ++x) {
+            float fv = td->front[y][x], bv = td->back[y][x];
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int dx = -1; dx <= 1; ++dx) {
+                    int yy = y + dy, xx = x + dx;
+                    if (yy < 0 || xx < 0 || yy >= TD_NY || xx >= TD_NX) continue;
+                    fv = fmaxf(fv, td->front[yy][xx]), bv = fminf(bv, td->back[yy][xx]);
+                }
+            fo[y][x] = fv, bo[y][x] = bv;
+        }
+    memcpy(td->front, fo, sizeof td->front);
+    memcpy(td->back, bo, sizeof td->back);
+    kly_free(fo);
+    kly_free(bo);
+    td->ok = true;
+}
+
+/* q moved out of the torso to `clear` off it: to its front or its back,
+ * whichever is nearer, where the torso spans q's column and both beside
+ * it (its sides are the colliders'). */
+static KlyVec3 torso_push(const TorsoDepth *td, KlyVec3 q, float clear) {
+    if (!td || !td->ok) return q;
+    int x = (int)cm_clamp((q.x - td->x0) / td->cell, -1.0f, (float)TD_NX), y = (int)cm_clamp((q.y - td->y0) / td->cell, -1.0f, (float)TD_NY);
+    if (x < 1 || y < 0 || x + 1 >= TD_NX || y >= TD_NY) return q;
+    for (int dx = -1; dx <= 1; ++dx)
+        if (td->front[y][x + dx] < td->back[y][x + dx]) return q;
+    float fz = td->front[y][x], bz = td->back[y][x];
+    float to_front = fz + clear - q.z, to_back = q.z - (bz - clear);
+    if (to_front <= 0 || to_back <= 0) return q;
+    if (to_front <= to_back) q.z += to_front;
+    else q.z -= to_back;
+    return q;
+}
+
+/* q kept outside the colliders and the torso (hard). */
+static KlyVec3 strip_clear(KlyVec3 q, const KlyChainCollider *cc, uint32_t ncc, float radius, const TorsoDepth *td, float cloth) {
+    for (uint32_t k = 0; k < ncc; ++k) {
+        KlyVec3 nrm;
+        float d = kly_chain_collider_distance(&cc[k], q, &nrm) - radius;
+        if (d < 0) q = kly_v3_sub(q, kly_v3_scale(nrm, d));
+    }
+    return torso_push(td, q, radius + cloth);
+}
+
+/* One strip's vertices appended to p (its guides' points gp). Each point
+ * is kept clear of the colliders and of the torso with the clothes over
+ * it, softly: a point's push reaches its neighbours (fading over three
+ * points), so a lock meeting a shoulder bends round it instead of
+ * kinking, then each point is held clear. */
+static void strip_eval(const HairRig *rig, const HairStrip *s, const KlyVec3 *gp, const CharPose *ps, const KlyChainCollider *cc,
+                       uint32_t ncc, float radius, uint32_t first_joint, const TorsoDepth *td, CharPart *p) {
+    float S = ps->scale, cloth = rig->cloth;
+    KlyVec3 P[HAIR_PTS], P0[HAIR_PTS], D[HAIR_PTS];
     for (int i = 0; i < HAIR_PTS; ++i) {
         KlyVec3 a = gp[s->g0 * HAIR_PTS + (uint32_t)i], c = gp[s->g1 * HAIR_PTS + (uint32_t)i];
-        P[i] = kly_v3_add(kly_v3_lerp(a, c, s->wg), kly_v3_scale(s->off[i], S));
-        if (i) for (uint32_t k = 0; k < ncc; ++k) {
-                KlyVec3 nrm;
-                float d = kly_chain_collider_distance(&cc[k], P[i], &nrm) - radius;
-                if (d < 0) P[i] = kly_v3_sub(P[i], kly_v3_scale(nrm, d));
-            }
+        P0[i] = kly_v3_add(kly_v3_lerp(a, c, s->wg), kly_v3_scale(s->off[i], S));
+        D[i] = i ? kly_v3_sub(strip_clear(P0[i], cc, ncc, radius, td, cloth), P0[i]) : kly_v3(0, 0, 0);
+    }
+    static const float reach[4] = { 1.0f, 0.8f, 0.5f, 0.2f };
+    P[0] = P0[0];
+    for (int i = 1; i < HAIR_PTS; ++i) {
+        KlyVec3 best = D[i];
+        for (int j = KLY_MAX(1, i - 3); j <= KLY_MIN(HAIR_PTS - 1, i + 3); ++j) {
+            KlyVec3 cand = kly_v3_scale(D[j], reach[j > i ? j - i : i - j]);
+            if (kly_v3_len2(cand) > kly_v3_len2(best)) best = cand;
+        }
+        P[i] = strip_clear(kly_v3_add(P0[i], best), cc, ncc, radius, td, cloth);
     }
     const CharBind *root = &rig->guides.data[s->wg < 0.5f ? s->g0 : s->g1].root;
     uint32_t first = p->p.len;
@@ -1277,6 +1388,11 @@ void hair_rig_eval(const HairRig *rig, const CharPose *ps, const KlyCharCollider
     /* guides: from the root on this body, the template shape scaled, at
      * rest outside the colliders */
     for (uint32_t g = 0; g < ng; ++g) guide_eval(rig, g, ps, cc, ncc, &prm, first_joint, gp, joints);
+    TorsoDepth *td = NULL;
+    if (rig->strips.len) {
+        td = kly_alloc(sizeof *td);
+        torso_depth(ps->base, ps->p, ps, td);
+    }
     /* strips */
     CharPart *cards = NULL, *tubes = NULL;
     for (uint32_t si = 0; si < rig->strips.len; ++si) {
@@ -1287,8 +1403,9 @@ void hair_rig_eval(const HairRig *rig, const CharPose *ps, const KlyCharCollider
             (*pp)->material = s->kind == HAIR_CARD ? MAT_HAIR_CARDS : MAT_HAIR;
             (*pp)->kind = PART_STRAND;
         }
-        strip_eval(rig, s, gp, ps, cc, ncc, prm.radius, first_joint, *pp);
+        strip_eval(rig, s, gp, ps, cc, ncc, prm.radius, first_joint, td, *pp);
     }
+    kly_free(td);
     /* tubes get smooth normals; cards keep theirs (the hair volume's, rolled across each card) */
     if (tubes) part_normals(tubes);
     /* the sculpted hanging locks */
@@ -1354,7 +1471,21 @@ void hair_rig_delta(const HairRig *rig, const CharPose *ps, const KlyCharCollide
             li += cnt;
         }
     }
-    if (!moved) return;
+    /* the torso the strips hang by: where it moved, every strip again */
+    TorsoDepth *td = NULL;
+    bool torso_moved = false;
+    if (rig->strips.len) {
+        td = kly_alloc(sizeof *td);
+        TorsoDepth *t0 = kly_alloc(sizeof *t0);
+        torso_depth(ps->base, ps->p, ps, td);
+        torso_depth(ps->base, base_p, ps, t0);
+        torso_moved = memcmp(td->front, t0->front, sizeof td->front) != 0 || memcmp(td->back, t0->back, sizeof td->back) != 0;
+        kly_free(t0);
+    }
+    if (!moved && !torso_moved) {
+        kly_free(td);
+        return;
+    }
     /* the strips on them, at their places among the strand parts' vertices */
     uint32_t loc[2] = { 0, 0 }, off1 = part_off[1];
     for (uint32_t si = 0; si < rig->strips.len; ++si) {
@@ -1362,13 +1493,14 @@ void hair_rig_delta(const HairRig *rig, const CharPose *ps, const KlyCharCollide
         uint32_t k = s->kind == first_kind ? 0 : 1;
         uint32_t li = loc[k];
         loc[k] += s->kind == HAIR_CARD ? 2 * HAIR_PTS : (uint32_t)s->rings * (uint32_t)s->sides + 2;
-        if (!((moved >> s->g0) & 1) && !((moved >> s->g1) & 1)) continue;
+        if (!torso_moved && !((moved >> s->g0) & 1) && !((moved >> s->g1) & 1)) continue;
         if (k >= nparts) continue;
         part_clear(scratch);
-        strip_eval(rig, s, gp, ps, cc, ncc, prm.radius, first_joint, scratch);
+        strip_eval(rig, s, gp, ps, cc, ncc, prm.radius, first_joint, td, scratch);
         const CharPart *was = &base_parts[k];
         uint32_t o = (k ? off1 : 0) + li;
         for (uint32_t i = 0; i < scratch->p.len && li + i < was->p.len && o + i < nv; ++i)
             dv[o + i] = kly_v3_sub(scratch->p.data[i], was->p.data[li + i]);
     }
+    kly_free(td);
 }

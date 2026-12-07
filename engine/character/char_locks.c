@@ -139,55 +139,6 @@ static KlyVec3 onto(const CharField *fd, const HairVol *v, KlyVec3 p, float h, b
     return p;
 }
 
-typedef struct LockSpec {
-    float len, hw;     /* length, half width (template metres) */
-    float h0, h1;      /* height over the cap at the root and along the lock */
-    float tilt;        /* 0 lying on the volume, 1 standing straight out */
-    float tip_lift;    /* the tip's rise off the volume (metres) */
-    float fall_y;      /* below this a long lock leaves the scalp and hangs */
-    float bend;        /* swing of the growth direction (radians; edges) */
-    int pts;
-    float u0, u1;      /* texture column */
-    float v0;          /* where along the column the lock starts (0 its root; later: finer, sparser strands) */
-    float camber;      /* the middle's rise, of the half width (0: 0.35) */
-} LockSpec;
-
-/* A lock grown from `root` along the growth field: its centre line and
- * the normals of the volume along it; the number of points made. */
-static int lock_path(const HairVol *v, KlyVec3 root, const LockSpec *ls, uint32_t mask, KlyVec3 *P, KlyVec3 *N) {
-    const CharField *fd = v->fd;
-    float step = ls->len / (float)(ls->pts - 1);
-    KlyVec3 n, p = onto(fd, v, root, ls->h0, true, mask, &n), dir = kly_v3(0, 0, 0);
-    bool fall = false;
-    for (int i = 0; i < ls->pts; ++i) {
-        float t = (float)i / (float)(ls->pts - 1);
-        float h = cm_lerp(ls->h0, ls->h1, cm_smoothstep(0.0f, 0.35f, t)) + ls->tip_lift * t * t;
-        if (!fall) {
-            KlyVec3 q = onto(fd, v, p, h + ls->tilt * step * (float)i * 0.5f, true, mask, &n);
-            if (i == 0 || ls->tilt < 0.5f) p = q;
-            KlyVec3 g = hair_vol_growth(v, p, n);
-            if (ls->bend != 0) g = cm_rotate(g, n, ls->bend * t);
-            dir = kly_v3_norm(kly_v3_add(kly_v3_scale(g, 1.0f - ls->tilt), kly_v3_scale(n, ls->tilt)));
-            if (p.y < ls->fall_y) fall = true;
-        } else {
-            /* hanging: down, kept off the head and neck */
-            dir = kly_v3_norm(kly_v3_add(dir, kly_v3(0, -0.9f, 0)));
-            KlyVec3 g;
-            float d = field_sdf_grad(fd, p, mask | GB(G_NECK), &g);
-            if (d < h + 0.004f) p = kly_v3_add(p, kly_v3_scale(g, h + 0.004f - d));
-            n = kly_v3_norm(kly_v3_sub(p, kly_v3(v->hc.x, p.y, v->hc.z - 0.01f)));
-        }
-        P[i] = p, N[i] = n;
-        /* a long lock ends a little below where it leaves the scalp (the
-         * strands' cards hang on from there) */
-        if (fall && i >= 3 && p.y < ls->fall_y - 0.035f) return i + 1;
-        p = kly_v3_add(p, kly_v3_scale(dir, step));
-    }
-    return ls->pts;
-}
-
-
-
 /* Roots over the scalp: directions out of the head centre on a Fibonacci
  * sphere (deterministic, even), kept where the hair grows at least `in`
  * inside the hairline, in the directions' order (each found on the
@@ -306,16 +257,46 @@ void hair_scalp_extras(const CharBase *b, const HairVol *v0, CharAttach *cap) {
          * thick as the hanging ones (hair_rig_build), lying on the cap */
         float r = v->style == KLY_CHAR_HAIR_LOCS ? 0.0068f : v->style == KLY_CHAR_HAIR_TWISTS ? 0.0064f : 0.0052f;
         r *= 0.8f + 0.4f * v->clump;
-        KlyVec3 roots[64];
-        uint32_t nr = scalp_roots(v, v->style == KLY_CHAR_HAIR_BOX_BRAIDS ? 150 : 110, 0.004f, NULL, roots, 64);
-        LockSpec ls = { .len = 0.16f, .h0 = 0.0012f + 1.0f * r, .h1 = 0.0012f + 1.05f * r, .pts = 10, .fall_y = -1e9f };
+        /* (close enough that the roots' tubes touch: no scalp between them) */
+        KlyVec3 roots[192];
+        uint32_t nr = scalp_roots(v, v->style == KLY_CHAR_HAIR_BOX_BRAIDS ? 300 : 230, 0.002f, NULL, roots, 192);
+        float h = 0.0012f + 1.0f * r, step = 0.016f;
         for (uint32_t k = 0; k < nr; ++k) {
             if (roots[k].y < hc.y + 0.03f) continue; /* the band's strands start there */
-            KlyVec3 P[10], N[10];
-            float rad[10];
-            int n = lock_path(v, roots[k], &ls, GB(G_HEAD), P, N), m = 0;
-            for (; m < n && P[m].y > hc.y + 0.004f; ++m) rad[m] = r * (0.75f + 0.25f * cm_smoothstep(0.0f, 2.0f, (float)m));
-            if (m >= 3) part_tube_mirrored(&tmp, P, rad, (uint32_t)m, 6, 1.0f, kly_v3(0, 1, 0), true, 0, s0, s1);
+            /* from a parting down the middle, each section sweeps down the
+             * scalp to its side and back, so none ends over the forehead:
+             * the front ones fall past the temples, the band's hanging
+             * strands under them */
+            float sx = roots[k].x - hc.x;
+            float side = fabsf(sx) > 0.004f ? (sx > 0 ? 1.0f : -1.0f) : ((k & 1) ? 1.0f : -1.0f);
+            KlyVec3 P[13], n;
+            float rad[13];
+            int m = 0;
+            /* (a root near the parting starts on it: no scalp along it) */
+            if (fabsf(sx) < 0.025f) {
+                P[0] = onto(fd, v, kly_v3(hc.x + side * 0.6f * r, roots[k].y, roots[k].z), h, true, GB(G_HEAD), &n);
+                rad[0] = r * 0.9f;
+                m = 1;
+            }
+            KlyVec3 p = onto(fd, v, roots[k], h, true, GB(G_HEAD), &n);
+            for (int st = 0; st < 12; ++st, ++m) {
+                rad[m] = r * (0.9f + 0.1f * cm_smoothstep(0.0f, 2.0f, (float)m));
+                P[m] = p;
+                if ((p.y < hc.y + 0.004f || p.y < hair_vol_hairline(v, p) + 0.004f) && st >= 2) {
+                    m++;
+                    break;
+                }
+                /* sideways and back from the parting, more down the further
+                 * it has gone; the front ones out towards the temples
+                 * (falling round the face, none over the forehead: each
+                 * ends at the hairline, the band's strands hanging on) */
+                float front = cm_smoothstep(-0.01f, 0.06f, p.z - hc.z);
+                KlyVec3 want = kly_v3(side * (0.7f + 0.6f * front), -0.5f - 0.3f * (float)st / 11.0f - 0.2f * front, -0.6f + 0.2f * front);
+                want = kly_v3_sub(want, kly_v3_scale(n, kly_v3_dot(want, n)));
+                if (kly_v3_len2(want) < 1e-10f) break;
+                p = onto(fd, v, kly_v3_add(p, kly_v3_scale(kly_v3_norm(want), step)), h, true, GB(G_HEAD), &n);
+            }
+            if (m >= 2) part_tube_mirrored(&tmp, P, rad, (uint32_t)m, 6, 1.0f, kly_v3(0, 1, 0), true, 0, s0, s1);
         }
         break;
     }
