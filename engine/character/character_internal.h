@@ -348,6 +348,12 @@ typedef struct CharBase {
     /* the shoe's mesh over this template (char_shoe_template), made the
      * first time a bake asks for it */
     _Atomic(struct CharAttach *) shoe;
+    /* per helper vertex the body vertex nearest it at rest
+     * (char_helper_body), and the scalp's rays the sculpted hair is
+     * built over (char_sculpt.c): both from this template alone, made
+     * the first time a bake asks for them */
+    _Atomic(uint32_t *) helper_body;
+    _Atomic(struct ScalpGrid *) scalp;
     /* KCB2 (char_base2.c): nh hidden helper vertices follow the nv body
      * vertices in v0, sj and sw (faces, mirror and the render vertices
      * cover the body alone); the young-age targets follow the anatomy
@@ -867,6 +873,12 @@ void char_shoe_make(const CharBase *b, float off, CharAttach *out);
  * can't take one. char_shoe_template_free frees it. */
 const CharAttach *char_shoe_template(const CharBase *b);
 void char_shoe_template_free(CharBase *b);
+/* Per helper vertex the body vertex nearest it at rest (the first of the
+ * nearest by index), made the first time it is asked for (NULL: no
+ * helpers); the tables made from the template freed (char_base.c). */
+const uint32_t *char_helper_body(const CharBase *b);
+void char_base_derived_free(CharBase *b);
+void char_sculpt_scalp_free(CharBase *b);
 /* A copy of attachment a into out. */
 void attach_copy(const CharAttach *a, CharAttach *out);
 /* The feet (bit 0 left, bit 1 right) whose shoe a limb difference
@@ -1310,9 +1322,9 @@ struct HairSculpt {
      * kept after the build */
     HairField field;
     struct SculptBase *field_base;
-    /* the scalp's rays (they depend on the base alone): kept from build to
-     * build of the same base */
-    struct ScalpGrid *grid;
+    /* the scalp's rays (they depend on the base alone: the base's own,
+     * CharBase.scalp) */
+    const struct ScalpGrid *grid;
     const CharBase *grid_base;
 };
 void hair_sculpt_free(HairSculpt *s);

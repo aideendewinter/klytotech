@@ -1688,7 +1688,6 @@ static void puff_cloud(CharPart *out, KlyVec3 c, KlyVec3 n, float r, const HairV
 }
 
 void hair_sculpt_free(HairSculpt *s) {
-    kly_free(s->grid);
     part_free(&s->mass);
     kly_vec_free(&s->mass_root);
     kly_vec_free(&s->locks);
@@ -1702,9 +1701,28 @@ void hair_sculpt_free(HairSculpt *s) {
 
 float hair_sculpt_field(const HairSculpt *s, KlyVec3 p) { return s->field_base ? hf_eval(&s->field, p) : 1.0f; }
 
+/* The base's scalp grid, made the first time it is asked for (v: a
+ * volume on it, biased; a bake on another thread asking meanwhile makes
+ * the same and keeps whichever was first). */
+static const ScalpGrid *scalp_grid(const CharBase *b, const HairVol *v, KlyJobSystem *jobs) {
+    CharBase *mb = (CharBase *)(uintptr_t)b;
+    ScalpGrid *g = atomic_load(&mb->scalp);
+    if (g) return g;
+    ScalpGrid *made = kly_alloc(sizeof *made);
+    sg_build(made, v, b, jobs);
+    made->v = NULL; /* (read while it was built only) */
+    ScalpGrid *none = NULL;
+    if (!atomic_compare_exchange_strong(&mb->scalp, &none, made)) {
+        kly_free(made);
+        made = none;
+    }
+    return made;
+}
+
+void char_sculpt_scalp_free(CharBase *b) { kly_free(atomic_exchange(&b->scalp, NULL)); }
+
 bool hair_sculpt_build(const CharBase *b, const KlyCharHair *h, KlyJobSystem *jobs, HairSculpt *out) {
-    ScalpGrid *g = out->grid_base == b ? out->grid : NULL;
-    if (!g) kly_free(out->grid);
+    const ScalpGrid *g = out->grid_base == b ? out->grid : NULL;
     out->grid = NULL;
     hair_sculpt_free(out);
     HairVol v;
@@ -1716,9 +1734,7 @@ bool hair_sculpt_build(const CharBase *b, const KlyCharHair *h, KlyJobSystem *jo
     }
     if (!g) {
         hair_vol_bias(&v, b);
-        g = kly_alloc(sizeof *g);
-        sg_build(g, &v, b, jobs);
-        g->v = NULL; /* (read while it was built only) */
+        g = scalp_grid(b, &v, jobs);
     }
     out->grid = g, out->grid_base = b;
     /* the base layer, then the cut's designed locks on it, the ridges round

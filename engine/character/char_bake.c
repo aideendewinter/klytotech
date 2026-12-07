@@ -209,7 +209,6 @@ struct KlyCharBaker {
     uint32_t *bend_v;
     float *bend_w;
     uint8_t *face_removed;
-    uint32_t *helper_body; /* per helper vertex: the body vertex nearest it at rest (made when first needed) */
     uint8_t *face_drawn; /* 0: removed or under wear (the drawn body; the push-out sees the body under wear) */
     int8_t *leg_side;  /* +1 / -1 for vertices only on the left / right leg's faces */
     uint8_t *vpart;    /* body part of each welded vertex (colliders) */
@@ -850,7 +849,6 @@ void kly_char_baker_destroy(KlyCharBaker *bk) {
     kly_free(bk->bend_v);
     kly_free(bk->bend_w);
     kly_free(bk->face_removed);
-    kly_free(bk->helper_body);
     kly_free(bk->face_drawn);
     kly_free(bk->leg_side);
     if (bk->bview) {
@@ -5083,23 +5081,8 @@ static void mhclo_part(KlyCharBaker *bk, int material, const CharBind *bind, con
 }
 
 /* The body vertex nearest each helper vertex at rest (the tights and
- * skirt helpers clothes bind to lie just off the body): made once. */
-static const uint32_t *helper_body(KlyCharBaker *bk) {
-    const CharBase *b = bk->b;
-    if (bk->helper_body || !b->nh) return bk->helper_body;
-    bk->helper_body = kly_alloc(sizeof(uint32_t) * b->nh);
-    for (uint32_t h = 0; h < b->nh; ++h) {
-        KlyVec3 p = b->v0[b->nv + h];
-        float best = 1e30f;
-        uint32_t at = 0;
-        for (uint32_t v = 0; v < b->nv; ++v) {
-            float d = kly_v3_len2(kly_v3_sub(b->v0[v], p));
-            if (d < best) best = d, at = v;
-        }
-        bk->helper_body[h] = at;
-    }
-    return bk->helper_body;
-}
+ * skirt helpers clothes bind to lie just off the body): the base's. */
+static const uint32_t *helper_body(KlyCharBaker *bk) { return char_helper_body(bk->b); }
 
 static bool has_sys_mesh(const CharBase *b, int id) { return b->sys && b->sys[id].nv && b->sys[id].ntri; }
 
