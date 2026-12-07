@@ -1123,11 +1123,30 @@ static void posture_apply(KlyCharBaker *bk) {
 
 /* shoe: the shoe drawn on feet (bit per side; NULL, 0: none), whose soles
  * stand on the floor */
+/* sum_vertex over blocks of vertices (those marked; NULL: all), on the
+ * workers: each vertex's sum reads only the weights and the base. */
+#define SUM_BLOCK 2048
+typedef struct SumJob {
+    KlyCharBaker *bk;
+    const uint8_t *mark;
+    uint32_t nvh;
+} SumJob;
+static void sum_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    SumJob *j = ctx;
+    KLY_UNUSED(chunk);
+    for (uint32_t it = begin; it < end; ++it) {
+        uint32_t v1 = (it + 1) * SUM_BLOCK < j->nvh ? (it + 1) * SUM_BLOCK : j->nvh;
+        for (uint32_t v = it * SUM_BLOCK; v < v1; ++v)
+            if (!j->mark || j->mark[v]) sum_vertex(j->bk, v);
+    }
+}
+
 static void update_rest(KlyCharBaker *bk, bool full, const CharAttach *shoe, unsigned feet) {
     const CharBase *b = bk->b;
     uint32_t nvh = b->nv + b->nh;
     if (full) {
-        for (uint32_t v = 0; v < nvh; ++v) sum_vertex(bk, v);
+        SumJob sj = { bk, NULL, nvh };
+        kly_job_parallel_for(bk->jobs, (nvh + SUM_BLOCK - 1) / SUM_BLOCK, 1, sum_chunk, &sj);
     } else {
         uint8_t *mark = NULL;
         for (uint32_t t = 0; t < bk->ntt; ++t) {
@@ -1137,8 +1156,8 @@ static void update_rest(KlyCharBaker *bk, bool full, const CharAttach *shoe, uns
             for (uint32_t i = 0; i < tg->count; ++i) mark[b->t_idx.data[tg->first + i]] = 1;
         }
         if (mark) {
-            for (uint32_t v = 0; v < nvh; ++v)
-                if (mark[v]) sum_vertex(bk, v);
+            SumJob sj = { bk, mark, nvh };
+            kly_job_parallel_for(bk->jobs, (nvh + SUM_BLOCK - 1) / SUM_BLOCK, 1, sum_chunk, &sj);
             kly_free(mark);
         }
     }
@@ -6656,6 +6675,94 @@ uint32_t kly_char_baker_refine(KlyCharBaker *bk, bool wait) {
     return refine_land(bk);
 }
 
+/* The output's triangles (geometry): items [0, blocks) the body's faces in
+ * blocks of IDX_BLOCK, the rest one part each; at: per item, where its
+ * first two kinds of indices go (the body's skin and inner, a part's own
+ * material and own_mat). */
+#define IDX_BLOCK 2048
+typedef struct IdxJob {
+    KlyCharBaker *bk;
+    const uint32_t *part_first;
+    uint32_t blocks;
+    uint32_t *at;
+} IdxJob;
+static void idx_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    IdxJob *j = ctx;
+    KlyCharBaker *bk = j->bk;
+    const CharBase *b = bk->b;
+    KLY_UNUSED(chunk);
+    for (uint32_t it = begin; it < end; ++it) {
+        uint32_t fill[2] = { j->at[2 * it], j->at[2 * it + 1] };
+        if (it < j->blocks) {
+            uint32_t f1 = (it + 1) * IDX_BLOCK < b->nf ? (it + 1) * IDX_BLOCK : b->nf;
+            for (uint32_t f = it * IDX_BLOCK; f < f1; ++f) {
+                if (!bk->face_drawn[f]) continue;
+                const uint32_t *q = &b->corner_r[4 * f];
+                uint32_t *slot = &fill[(b->ftag[f].flags & (FL_EYE_SOCKET | FL_MOUTH_IN)) ? 1 : 0];
+                uint32_t *t = &bk->o_idx.data[*slot];
+                *slot += 6;
+                t[0] = q[0], t[1] = q[1], t[2] = q[2], t[3] = q[0], t[4] = q[2], t[5] = q[3];
+            }
+            continue;
+        }
+        uint32_t i = it - j->blocks;
+        const CharPart *p = &bk->parts.data[i];
+        uint32_t split = p->tri.len - p->own_idx;
+        for (uint32_t k = 0; k < p->tri.len; ++k) {
+            uint32_t *t = &bk->o_idx.data[fill[k < split ? 0 : 1]++];
+            *t = j->part_first[i] + p->tri.data[k];
+            /* seam aliases: the body's vertex */
+            if (p->alias.len && p->alias.data[p->tri.data[k]] != UINT32_MAX) *t = p->alias.data[p->tri.data[k]];
+        }
+    }
+}
+
+/* The hair's lock cards, small locks, facial hair and facial locks
+ * evaluated into their parts (follow_part; pushed beforehand), one item
+ * each. */
+typedef struct LocksJob {
+    KlyCharBaker *bk;
+    const CharPose *ps;
+} LocksJob;
+static void locks_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    LocksJob *j = ctx;
+    KlyCharBaker *bk = j->bk;
+    KLY_UNUSED(chunk);
+    for (uint32_t it = begin; it < end; ++it) {
+        static const int which[4] = { FOLLOW_LOCKS, FOLLOW_TIPS, FOLLOW_FACIAL, FOLLOW_FACIAL_LOCKS };
+        int32_t pi = bk->follow_part[which[it]];
+        if (pi < 0) continue;
+        CharPart *part = &bk->parts.data[pi];
+        const CharAttach *a = it == 0 ? &bk->locks : it == 1 ? &bk->tips : it == 2 ? &bk->facial : &bk->flocks;
+        attach_eval(a, j->ps, part);
+        if (it < 2 && bk->rig_ok) hair_shell_skin(&bk->rig, a->p.data, a->bind.data, J_COUNT, part);
+        if (it == 3) beard_hang_skin(&bk->b->rest0, a->p.data, part);
+    }
+}
+
+/* The push of bound parts out of the body on jobs: its body half once the
+ * body is posed (while the parts are made), its parts' half once they are
+ * (while the output's layout, the skeleton and the morph stage's scratch
+ * are made, none of which reads part positions or normals or triangles),
+ * with the garments under worn clothes after it. */
+typedef struct PushStage {
+    KlyCharBaker *bk;
+    const CharPose *ps;
+    PushPrep *prep;
+} PushStage;
+static void push_prep_job(void *arg) {
+    PushStage *st = arg;
+    st->prep = attach_push_prepare(st->ps, st->bk->face_removed, &st->bk->push, st->bk->jobs);
+}
+static void push_parts_job(void *arg) {
+    PushStage *st = arg;
+    KlyCharBaker *bk = st->bk;
+    attach_push_out_prepared(&bk->parts, st->ps, bk->face_removed, &bk->push, bk->jobs, st->prep);
+    st->prep = NULL;
+    /* what is left of the garments under the worn clothes over them */
+    garments_under_wear(bk, &bk->parts, bk->garment_part, st->ps);
+}
+
 uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const KlyCharBakeOptions *opt_in) {
     if (!bk || !c_in) return 0;
     refine_stop(bk);
@@ -6760,6 +6867,11 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     part_joint_overrides(bk);
     body_normals(bk);
     CharPose ps = { b, bk->pw, bk->nw, bk->jw, bk->lw, bk->eu * S, S, &bk->shoe_fit };
+    /* the push-out's body half meanwhile (the body's positions, normals and
+     * removed faces are final from here on) */
+    PushStage pst = { bk, &ps, NULL };
+    KlyJobCounter pprc = { 0 }, ppc = { 0 };
+    if (bk->jobs) kly_job_submit(bk->jobs, push_prep_job, &pst, KLY_JOB_HIGH, &pprc);
     /* the body vertices that moved since the last update (what the morph
      * stage and the live shapes' rigs keep reads) */
     /* (the helpers too: wear and the system eyelashes are bound to them) */
@@ -6888,13 +7000,6 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         bk->locks_valid = true;
         bk->bind_gen++;
     }
-    bk->follow_part[FOLLOW_LOCKS] = -1;
-    if (bk->locks_ok) {
-        CharPart *lp = kly_vec_push_zero(&bk->parts);
-        attach_eval(&bk->locks, &ps, lp);
-        bk->follow_part[FOLLOW_LOCKS] = (int32_t)(bk->parts.len - 1);
-        if (bk->rig_ok) hair_shell_skin(&bk->rig, bk->locks.p.data, bk->locks.bind.data, J_COUNT, lp);
-    }
     /* its small locks (tips, lifted ends): a material of their own, which
      * the runtime leaves out far away */
     if (!bk->tips_valid || bk->tips_key != hk) {
@@ -6904,13 +7009,6 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         bk->tips_valid = true;
         bk->bind_gen++;
     }
-    bk->follow_part[FOLLOW_TIPS] = -1;
-    if (bk->tips_ok) {
-        CharPart *tp = kly_vec_push_zero(&bk->parts);
-        attach_eval(&bk->tips, &ps, tp);
-        bk->follow_part[FOLLOW_TIPS] = (int32_t)(bk->parts.len - 1);
-        if (bk->rig_ok) hair_shell_skin(&bk->rig, bk->tips.p.data, bk->tips.bind.data, J_COUNT, tp);
-    }
     if (!bk->facial_valid || bk->facial_key != c.hair.facial) {
         attach_free(&bk->facial);
         bk->facial_ok = attach_facial_hair(b, c.hair.facial, &bk->facial);
@@ -6919,12 +7017,6 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         bk->facial_valid = true;
         bk->bind_gen++;
     }
-    bk->follow_part[FOLLOW_HAIR] = hair_part;
-    bk->follow_part[FOLLOW_FACIAL] = -1;
-    if (bk->facial_ok) {
-        attach_eval(&bk->facial, &ps, kly_vec_push_zero(&bk->parts));
-        bk->follow_part[FOLLOW_FACIAL] = (int32_t)(bk->parts.len - 1);
-    }
     if (!bk->flocks_valid || bk->flocks_key != c.hair.facial) {
         attach_free(&bk->flocks);
         bk->flocks_ok = attach_facial_locks(b, c.hair.facial, &bk->flocks);
@@ -6932,12 +7024,18 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         bk->flocks_valid = true;
         bk->bind_gen++;
     }
-    bk->follow_part[FOLLOW_FACIAL_LOCKS] = -1;
-    if (bk->flocks_ok) {
-        CharPart *fp = kly_vec_push_zero(&bk->parts);
-        attach_eval(&bk->flocks, &ps, fp);
-        beard_hang_skin(&b->rest0, bk->flocks.p.data, fp);
-        bk->follow_part[FOLLOW_FACIAL_LOCKS] = (int32_t)(bk->parts.len - 1);
+    /* their parts, in that order, evaluated on the workers (each writes
+     * its own part only) */
+    bk->follow_part[FOLLOW_HAIR] = hair_part;
+    bk->follow_part[FOLLOW_LOCKS] = bk->follow_part[FOLLOW_TIPS] = -1;
+    bk->follow_part[FOLLOW_FACIAL] = bk->follow_part[FOLLOW_FACIAL_LOCKS] = -1;
+    if (bk->locks_ok) kly_vec_push_zero(&bk->parts), bk->follow_part[FOLLOW_LOCKS] = (int32_t)(bk->parts.len - 1);
+    if (bk->tips_ok) kly_vec_push_zero(&bk->parts), bk->follow_part[FOLLOW_TIPS] = (int32_t)(bk->parts.len - 1);
+    if (bk->facial_ok) kly_vec_push_zero(&bk->parts), bk->follow_part[FOLLOW_FACIAL] = (int32_t)(bk->parts.len - 1);
+    if (bk->flocks_ok) kly_vec_push_zero(&bk->parts), bk->follow_part[FOLLOW_FACIAL_LOCKS] = (int32_t)(bk->parts.len - 1);
+    {
+        LocksJob lj = { bk, &ps };
+        kly_job_parallel_for(bk->jobs, 4, 1, locks_chunk, &lj);
     }
     /* garments (wear, above), inner layers first */
     /* the body faces worn clothes hide: a garment over them loses those
@@ -7005,24 +7103,14 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     bk->lp_valid = false;
     KlyJobCounter lpc = { 0 }, lrc = { 0 };
     /* bound parts stay outside the body (on every worker: the stages after
-     * it wait for it first) */
-    attach_push_out(&bk->parts, &ps, bk->face_removed, &bk->push, bk->jobs);
-    /* what is left of the garments under the worn clothes over them */
-    garments_under_wear(bk, &bk->parts, bk->garment_part, &ps);
-    if (any_live) {
-        if (!bk->face_t || bk->face_n != bk->ntt) face_init(bk);
-        face_key(bk);
-        /* a target that isn't live this bake drops what it kept */
-        for (uint32_t t = 0; t < bk->ntt; ++t)
-            if (!bk->live[t]) bk->mcache[t].f_valid = bk->mcache[t].r_valid = false;
-    } else if (bk->face_t)
-        for (uint32_t t = 0; t < bk->ntt; ++t) bk->mcache[t].f_valid = bk->mcache[t].r_valid = false;
-    /* (an interactive bake leaves the garment corrective to the
-     * refinement: its re-bake at the live weights too) */
-    const bool live_push = any_live && !opt.interactive;
-    if (any_live && bk->jobs) {
-        kly_job_submit(bk->jobs, live_rigs_job, bk, KLY_JOB_NORMAL, &lrc);
-        if (live_push) kly_job_submit(bk->jobs, live_push_job, bk, KLY_JOB_NORMAL, &lpc);
+     * it that read the parts' positions wait for it first), then what is
+     * left of the garments under the worn clothes over them */
+    if (bk->jobs) {
+        kly_job_wait(bk->jobs, &pprc);
+        kly_job_submit(bk->jobs, push_parts_job, &pst, KLY_JOB_HIGH, &ppc);
+    } else {
+        pst.prep = attach_push_prepare(&ps, bk->face_removed, &bk->push, NULL);
+        push_parts_job(&pst);
     }
 
     /* 6. geometry */
@@ -7050,78 +7138,6 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         bk->o_j = kly_realloc(bk->o_j, sizeof(*bk->o_j) * bk->o_jcap);
         bk->o_w = kly_realloc(bk->o_w, sizeof(*bk->o_w) * bk->o_jcap);
     }
-    /* the body's render vertices in fixed blocks, then each part (on the
-     * workers: each item writes its own vertices only) */
-    {
-        GeoJob gj = { bk, part_first, (b->nr + GEO_BLOCK - 1) / GEO_BLOCK };
-        kly_job_parallel_for(bk->jobs, gj.blocks + bk->parts.len, 1, geo_chunk, &gj);
-    }
-    uint32_t total_idx = 0, slot_first[MAT_COUNT];
-    for (int m = 0; m < MAT_COUNT; ++m) slot_first[m] = total_idx, total_idx += mat_n[m];
-    kly_vec_resize(&bk->o_idx, total_idx);
-    uint32_t fill[MAT_COUNT];
-    memcpy(fill, slot_first, sizeof fill);
-    for (uint32_t f = 0; f < b->nf; ++f) {
-        if (!bk->face_drawn[f]) continue;
-        const uint32_t *q = &b->corner_r[4 * f];
-        uint32_t *t = &bk->o_idx.data[fill[(b->ftag[f].flags & (FL_EYE_SOCKET | FL_MOUTH_IN)) ? MAT_INNER : MAT_SKIN]];
-        fill[(b->ftag[f].flags & (FL_EYE_SOCKET | FL_MOUTH_IN)) ? MAT_INNER : MAT_SKIN] += 6;
-        t[0] = q[0], t[1] = q[1], t[2] = q[2], t[3] = q[0], t[4] = q[2], t[5] = q[3];
-    }
-    for (uint32_t i = 0; i < bk->parts.len; ++i) {
-        const CharPart *p = &bk->parts.data[i];
-        uint32_t split = p->tri.len - p->own_idx;
-        for (uint32_t k = 0; k < p->tri.len; ++k) {
-            uint32_t *t = &bk->o_idx.data[fill[k < split ? p->material : p->own_mat]++];
-            *t = part_first[i] + p->tri.data[k];
-            /* seam aliases: the body's vertex */
-            if (p->alias.len && p->alias.data[p->tri.data[k]] != UINT32_MAX) *t = p->alias.data[p->tri.data[k]];
-        }
-    }
-    part_seam_normals(bk, total_idx);
-    kly_vec_clear(&bk->o_sub);
-    uint32_t slot_to_mat[MAT_COUNT];
-    uint32_t nmat = 0;
-    for (int m = 0; m < MAT_COUNT; ++m) {
-        slot_to_mat[m] = UINT32_MAX;
-        if (!mat_n[m]) continue;
-        slot_to_mat[m] = nmat;
-        KlySubmesh sm = { slot_first[m], mat_n[m], nmat };
-        kly_vec_push(&bk->o_sub, sm);
-        nmat++;
-    }
-    /* the sculpted hair's and the shoes' levels of detail: each part's
-     * coarser triangles (or its own where it has none), after the
-     * submeshes' indices; the small locks have none at level 2 (left out
-     * there) */
-    bk->o_nidx = total_idx;
-    kly_vec_clear(&bk->o_lod);
-    static const int lod_mat[4] = { MAT_HAIR_LOCKS, MAT_HAIR_CARDS, MAT_HAIR_TIPS, MAT_GARMENT + KLY_CHAR_GARMENT_SHOES };
-    for (uint32_t level = 1; level <= 2; ++level)
-        for (int k = 0; k < 4; ++k) {
-            int m = lod_mat[k];
-            if (!mat_n[m] || (m == MAT_HAIR_TIPS && level == 2)) continue;
-            bool any = false;
-            for (uint32_t i = 0; i < bk->parts.len && !any; ++i) any = bk->parts.data[i].material == m && bk->parts.data[i].tri_lod[level - 1].len;
-            if (!any) continue;
-            uint32_t at = bk->o_idx.len;
-            for (uint32_t i = 0; i < bk->parts.len; ++i) {
-                const CharPart *p = &bk->parts.data[i];
-                if (p->material != m) continue;
-                bool own = p->tri_lod[level - 1].len > 0;
-                const uint32_t *src = own ? p->tri_lod[level - 1].data : p->tri.data;
-                uint32_t cnt = own ? p->tri_lod[level - 1].len : p->tri.len;
-                for (uint32_t t = 0; t < cnt; ++t) kly_vec_push(&bk->o_idx, part_first[i] + src[t]);
-            }
-            KlyCharLodSubmesh ls = { { at, bk->o_idx.len - at, slot_to_mat[m] }, level };
-            kly_vec_push(&bk->o_lod, ls);
-        }
-    /* tangents on a worker while the skeleton and the morphs are made
-     * (which don't read them); the result takes them at the end */
-    KlyJobCounter tanc = { 0 };
-    if (bk->jobs) kly_job_submit(bk->jobs, tangents_job, bk, KLY_JOB_HIGH, &tanc);
-    else compute_tangents(bk);
-
     /* 7. skeleton: rest pose with identity orientations (the hair rig after
      * the standard joints) */
     for (uint32_t h = 0; h + J_COUNT < bk->joint_count; ++h) {
@@ -7229,6 +7245,103 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     ms_begin(bk, &ms, part_first, out_nv);
     bk->pending = skip;
     bk->layout_key = layout;
+    /* the parts pushed out */
+    if (bk->jobs) kly_job_wait(bk->jobs, &ppc);
+    if (any_live) {
+        if (!bk->face_t || bk->face_n != bk->ntt) face_init(bk);
+        face_key(bk);
+        /* a target that isn't live this bake drops what it kept */
+        for (uint32_t t = 0; t < bk->ntt; ++t)
+            if (!bk->live[t]) bk->mcache[t].f_valid = bk->mcache[t].r_valid = false;
+    } else if (bk->face_t)
+        for (uint32_t t = 0; t < bk->ntt; ++t) bk->mcache[t].f_valid = bk->mcache[t].r_valid = false;
+    /* (an interactive bake leaves the garment corrective to the
+     * refinement: its re-bake at the live weights too) */
+    const bool live_push = any_live && !opt.interactive;
+    if (any_live && bk->jobs) {
+        kly_job_submit(bk->jobs, live_rigs_job, bk, KLY_JOB_NORMAL, &lrc);
+        if (live_push) kly_job_submit(bk->jobs, live_push_job, bk, KLY_JOB_NORMAL, &lpc);
+    }
+
+    /* 6. geometry (continued) */
+    /* the body's render vertices in fixed blocks, then each part (on the
+     * workers: each item writes its own vertices only) */
+    {
+        GeoJob gj = { bk, part_first, (b->nr + GEO_BLOCK - 1) / GEO_BLOCK };
+        kly_job_parallel_for(bk->jobs, gj.blocks + bk->parts.len, 1, geo_chunk, &gj);
+    }
+    uint32_t total_idx = 0, slot_first[MAT_COUNT];
+    for (int m = 0; m < MAT_COUNT; ++m) slot_first[m] = total_idx, total_idx += mat_n[m];
+    kly_vec_resize(&bk->o_idx, total_idx);
+    /* the body's faces in blocks, then each part (each item's indices at
+     * where filling them in that order puts them: within a material, the
+     * body's faces in order, then the parts'), on the workers */
+    {
+        IdxJob ij = { bk, part_first, (b->nf + IDX_BLOCK - 1) / IDX_BLOCK, NULL };
+        uint32_t nitem = ij.blocks + bk->parts.len;
+        ij.at = kly_alloc(sizeof(uint32_t) * 2 * (nitem ? nitem : 1));
+        uint32_t fill[MAT_COUNT];
+        memcpy(fill, slot_first, sizeof fill);
+        for (uint32_t k = 0; k < ij.blocks; ++k) {
+            uint32_t f1 = (k + 1) * IDX_BLOCK < b->nf ? (k + 1) * IDX_BLOCK : b->nf, n_skin = 0, n_inner = 0;
+            for (uint32_t f = k * IDX_BLOCK; f < f1; ++f)
+                if (bk->face_drawn[f]) *((b->ftag[f].flags & (FL_EYE_SOCKET | FL_MOUTH_IN)) ? &n_inner : &n_skin) += 6;
+            ij.at[2 * k] = fill[MAT_SKIN], ij.at[2 * k + 1] = fill[MAT_INNER];
+            fill[MAT_SKIN] += n_skin, fill[MAT_INNER] += n_inner;
+        }
+        for (uint32_t i = 0; i < bk->parts.len; ++i) {
+            const CharPart *p = &bk->parts.data[i];
+            uint32_t split = p->tri.len - p->own_idx, *at = &ij.at[2 * (ij.blocks + i)];
+            at[0] = fill[p->material], fill[p->material] += split;
+            at[1] = fill[p->own_mat], fill[p->own_mat] += p->own_idx;
+        }
+        kly_job_parallel_for(bk->jobs, nitem, 1, idx_chunk, &ij);
+        kly_free(ij.at);
+    }
+    part_seam_normals(bk, total_idx);
+    kly_vec_clear(&bk->o_sub);
+    uint32_t slot_to_mat[MAT_COUNT];
+    uint32_t nmat = 0;
+    for (int m = 0; m < MAT_COUNT; ++m) {
+        slot_to_mat[m] = UINT32_MAX;
+        if (!mat_n[m]) continue;
+        slot_to_mat[m] = nmat;
+        KlySubmesh sm = { slot_first[m], mat_n[m], nmat };
+        kly_vec_push(&bk->o_sub, sm);
+        nmat++;
+    }
+    /* the sculpted hair's and the shoes' levels of detail: each part's
+     * coarser triangles (or its own where it has none), after the
+     * submeshes' indices; the small locks have none at level 2 (left out
+     * there) */
+    bk->o_nidx = total_idx;
+    kly_vec_clear(&bk->o_lod);
+    static const int lod_mat[4] = { MAT_HAIR_LOCKS, MAT_HAIR_CARDS, MAT_HAIR_TIPS, MAT_GARMENT + KLY_CHAR_GARMENT_SHOES };
+    for (uint32_t level = 1; level <= 2; ++level)
+        for (int k = 0; k < 4; ++k) {
+            int m = lod_mat[k];
+            if (!mat_n[m] || (m == MAT_HAIR_TIPS && level == 2)) continue;
+            bool any = false;
+            for (uint32_t i = 0; i < bk->parts.len && !any; ++i) any = bk->parts.data[i].material == m && bk->parts.data[i].tri_lod[level - 1].len;
+            if (!any) continue;
+            uint32_t at = bk->o_idx.len;
+            for (uint32_t i = 0; i < bk->parts.len; ++i) {
+                const CharPart *p = &bk->parts.data[i];
+                if (p->material != m) continue;
+                bool own = p->tri_lod[level - 1].len > 0;
+                const uint32_t *src = own ? p->tri_lod[level - 1].data : p->tri.data;
+                uint32_t cnt = own ? p->tri_lod[level - 1].len : p->tri.len;
+                for (uint32_t t = 0; t < cnt; ++t) kly_vec_push(&bk->o_idx, part_first[i] + src[t]);
+            }
+            KlyCharLodSubmesh ls = { { at, bk->o_idx.len - at, slot_to_mat[m] }, level };
+            kly_vec_push(&bk->o_lod, ls);
+        }
+    /* tangents on a worker while the skeleton and the morphs are made
+     * (which don't read them); the result takes them at the end */
+    KlyJobCounter tanc = { 0 };
+    if (bk->jobs) kly_job_submit(bk->jobs, tangents_job, bk, KLY_JOB_HIGH, &tanc);
+    else compute_tangents(bk);
+
     /* the live shapes' push-out of garments in creases */
     if (!skip && any_live) {
         crease_list(bk, &ms, part_first);
