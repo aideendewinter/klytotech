@@ -7245,6 +7245,17 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     ms_begin(bk, &ms, part_first, out_nv);
     bk->pending = skip;
     bk->layout_key = layout;
+    /* An interactive bake makes no morphs before the legs' and the bends'
+     * (the targets and the garment corrective are its refinement's), and
+     * those read the body and the parts' bindings only: made while the
+     * parts are pushed out (a full bake's after its targets) */
+    bk->strand_v0 = bk->strand_part_count ? part_first[bk->strand_part_first] : 0;
+    if (opt.interactive) {
+        bk->tail_start = bk->o_morph.len;
+        legs_press_morph(bk, &ms, out_nv);
+        joint_bend_morphs(bk, &ms, part_first, true);
+        if (bk->bend_quick) bk->pending = true;
+    }
     /* the parts pushed out */
     if (bk->jobs) kly_job_wait(bk->jobs, &ppc);
     if (any_live) {
@@ -7349,7 +7360,6 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     }
     /* the live shapes' strand rig and colliders (on their job since the
      * push-out), before their morphs (which carry the strand vertices' part) */
-    bk->strand_v0 = bk->strand_part_count ? part_first[bk->strand_part_first] : 0;
     if (!skip) {
         /* the expressions and their correctives meanwhile (they read none
          * of it; the output is the same arrays as one stage over every
@@ -7369,13 +7379,13 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     kly_vec_free(&tasks);
     if (live_push && bk->jobs) kly_job_wait(bk->jobs, &lpc);
     else if (live_push) live_push_prepare(bk);
-    bk->tail_start = bk->o_morph.len;
-    if (live_push) live_garment_corrective(bk, &ms, part_first, out_nv);
-    legs_press_morph(bk, &ms, out_nv);
-    /* an interactive bake leaves the elbows' and knees' fit to the
-     * refinement too */
-    joint_bend_morphs(bk, &ms, part_first, opt.interactive);
-    if (bk->bend_quick) bk->pending = true;
+    if (!opt.interactive) {
+        bk->tail_start = bk->o_morph.len;
+        if (live_push) live_garment_corrective(bk, &ms, part_first, out_nv);
+        legs_press_morph(bk, &ms, out_nv);
+        joint_bend_morphs(bk, &ms, part_first, false);
+        if (bk->bend_quick) bk->pending = true;
+    }
     part_param_morphs(bk, &ms, part_first, out_nv);
     morph_fixup(bk, &bk->o_morph, &bk->o_midx, &bk->o_mpos, &bk->o_mnrm, &bk->morph_target);
     ms_end(&ms);
