@@ -38,6 +38,7 @@ void char_part_free(CharPartFile *p) {
     kly_free(p->bind2);
     kly_free(p->blend);
     kly_free(p->uv);
+    kly_free(p->weld);
     kly_free(p->tri);
     kly_free(p->skin);
     kly_free(p->bone);
@@ -337,6 +338,48 @@ static bool read_tgts(CharPartFile *p, KlyBinReader *r) {
     return true;
 }
 
+/* Whether part vertices i and j are copies: the same bindings and skin. */
+static bool part_same(const CharPartFile *p, uint32_t i, uint32_t j) {
+    if (memcmp(&p->bind[i], &p->bind[j], sizeof(CharBind))) return false;
+    if (p->bind2 && memcmp(&p->bind2[i], &p->bind2[j], sizeof(CharBind))) return false;
+    if (p->blend && memcmp(&p->blend[i], &p->blend[j], sizeof(float))) return false;
+    return !p->skin || !memcmp(&p->skin[i], &p->skin[j], sizeof(CharSkinW));
+}
+
+/* p->weld: each vertex's first copy (NULL when it has none), by a hash of
+ * its bindings and skin. */
+static void part_weld(CharPartFile *p) {
+    uint32_t cap = 16;
+    while (cap < 2 * p->nv) cap *= 2;
+    uint32_t *slot = kly_alloc(sizeof(uint32_t) * cap);
+    for (uint32_t i = 0; i < cap; ++i) slot[i] = UINT32_MAX;
+    bool any = false;
+    p->weld = kly_alloc(sizeof(uint32_t) * (p->nv ? p->nv : 1));
+    for (uint32_t v = 0; v < p->nv; ++v) {
+        uint64_t h = 1469598103934665603ull;
+        const uint8_t *by = (const uint8_t *)&p->bind[v];
+        for (size_t k = 0; k < sizeof(CharBind); ++k) h = (h ^ by[k]) * 1099511628211ull;
+        uint32_t at = (uint32_t)(h ^ (h >> 32)) & (cap - 1);
+        p->weld[v] = v;
+        for (;; at = (at + 1) & (cap - 1)) {
+            if (slot[at] == UINT32_MAX) {
+                slot[at] = v;
+                break;
+            }
+            if (part_same(p, slot[at], v)) {
+                p->weld[v] = slot[at];
+                any = true;
+                break;
+            }
+        }
+    }
+    kly_free(slot);
+    if (!any) {
+        kly_free(p->weld);
+        p->weld = NULL;
+    }
+}
+
 CharPartFile *char_part_load(const void *data, size_t size, uint64_t core_hash, uint32_t nv, const char **why) {
     const char *dummy = NULL;
     if (!why) why = &dummy;
@@ -390,6 +433,7 @@ CharPartFile *char_part_load(const void *data, size_t size, uint64_t core_hash, 
                 *why = "skin on a missing bone";
                 goto fail;
             }
+    part_weld(p);
     return p;
 fail:
     if (!*why) *why = "invalid";

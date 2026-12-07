@@ -3,7 +3,7 @@
 kpart 1
 part "tail" label="Tail" kind="replace"
 mesh "tail.glb"
-blend 10821 10833 4194 from=0.015 to=0.08
+blend 10821 10833 4194 from=0.015 to=0.035
 ring "sacrum"
 joints "Hips" "Tail1" "Tail2" "Tail3" "Tail4" "Tail5" "Tail6" "Tail7" "Tail8"
 bone "Tail1" parent="Hips" chain=0

@@ -2771,15 +2771,30 @@ static int cmp_u64_asc(const void *a, const void *b) {
 
 /* Edges used by exactly one triangle of the bake's submeshes, the body's
  * render vertices welded (UV seams aren't holes). */
+/* (part vertices by place: a part's copies at the body's UV seam as one) */
+static const KlyVec3 *g_open_pos;
+static int cmp_by_pos(const void *pa, const void *pb) {
+    const KlyVec3 *a = &g_open_pos[*(const uint32_t *)pa], *b = &g_open_pos[*(const uint32_t *)pb];
+    int c = memcmp(a, b, sizeof(KlyVec3));
+    return c ? c : (*(const uint32_t *)pa > *(const uint32_t *)pb) - (*(const uint32_t *)pa < *(const uint32_t *)pb);
+}
+
 static uint32_t open_edges(const CharBase *b, const KlyCharBake *o) {
     KlyVec(uint64_t) e = { 0 };
+    uint32_t n = o->vertex_count;
+    uint32_t *ord = kly_alloc(sizeof(uint32_t) * (n ? n : 1)), *first = kly_alloc(sizeof(uint32_t) * (n ? n : 1));
+    for (uint32_t v = 0; v < n; ++v) ord[v] = v;
+    g_open_pos = o->positions;
+    qsort(ord, n, sizeof(uint32_t), cmp_by_pos);
+    for (uint32_t i = 0; i < n; ++i)
+        first[ord[i]] = i && !memcmp(&o->positions[ord[i]], &o->positions[ord[i - 1]], sizeof(KlyVec3)) ? first[ord[i - 1]] : ord[i];
     for (uint32_t s = 0; s < o->submesh_count; ++s) {
         const KlySubmesh *sm = &o->submeshes[s];
         for (uint32_t t = 0; t + 3 <= sm->index_count; t += 3) {
             uint32_t id[3];
             for (int k = 0; k < 3; ++k) {
                 uint32_t v = o->indices[sm->first_index + t + (uint32_t)k];
-                id[k] = v < b->nr ? b->r_geo[v] : b->nv + v;
+                id[k] = v < b->nr ? b->r_geo[v] : b->nv + first[v];
             }
             for (int k = 0; k < 3; ++k) {
                 uint64_t x = id[k], y = id[(k + 1) % 3];
@@ -2796,6 +2811,8 @@ static uint32_t open_edges(const CharBase *b, const KlyCharBake *o) {
         i = j;
     }
     kly_vec_free(&e);
+    kly_free(ord);
+    kly_free(first);
     return open;
 }
 

@@ -613,6 +613,8 @@ typedef struct CharPartFile {
     CharBind *bind2;       /* nv, NULL: none; with blend, a second binding */
     float *blend;          /* nv, NULL: none; bind2's weight (0: bind alone) */
     KlyVec2 *uv;           /* nv */
+    uint32_t *weld;        /* nv, NULL: no copies; each vertex's first copy (the same bindings
+                            * and skin: a vertex split at the body's UV seam), set on loading */
     uint32_t *tri;         /* 3 * ntri, counter-clockwise from outside */
     CharSkinW *skin;       /* nv (NULL: from the bindings); joints from J_COUNT: the part's bones */
     CharPartBone *bone;
