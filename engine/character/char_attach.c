@@ -1562,20 +1562,136 @@ static float outer_extent(const CharField *fd, KlyVec3 c, KlyVec3 d, uint32_t ma
     return 0.05f;
 }
 
-/* A flared skirt surface from y0 down to y1. */
-static void flare(const CharField *fd, CharAttach *a, int which, float y0, float y1, float gap, float flare_amount) {
+static int cmp_u64(const void *x, const void *y) {
+    uint64_t a = *(const uint64_t *)x, b = *(const uint64_t *)y;
+    return (a > b) - (a < b);
+}
+
+/* The band's lower edge: the longest loop of open edges (welded) whose
+ * ends are both below y_below, in order round the body the way the
+ * flare's columns run (from the front towards +x); its length, 0 when
+ * there is none. *loop is kly_alloc'd. */
+static uint32_t band_edge(const CharAttach *a, float y_below, uint32_t **loop) {
+    *loop = NULL;
+    uint32_t ne = 0, nt = a->tri.len / 3;
+    uint64_t *e = kly_alloc(sizeof(uint64_t) * (3 * nt + 1));
+    for (uint32_t t = 0; t < nt; ++t)
+        for (int k = 0; k < 3; ++k) {
+            uint32_t x = a->weld.data[a->tri.data[3 * t + (uint32_t)k]], y = a->weld.data[a->tri.data[3 * t + (uint32_t)(k + 1) % 3]];
+            e[ne++] = (uint64_t)x << 32 | y;
+        }
+    qsort(e, ne, sizeof(uint64_t), cmp_u64);
+    /* next[v]: the open edge out of v (UINT32_MAX: none) */
+    uint32_t nv = a->p.len;
+    uint32_t *next = kly_alloc(sizeof(uint32_t) * (nv + 1));
+    for (uint32_t i = 0; i < nv; ++i) next[i] = UINT32_MAX;
+    for (uint32_t i = 0; i < ne; ++i) {
+        uint32_t x = (uint32_t)(e[i] >> 32), y = (uint32_t)e[i];
+        uint64_t rev = (uint64_t)y << 32 | x;
+        if (bsearch(&rev, e, ne, sizeof(uint64_t), cmp_u64)) continue;
+        if (!(a->p.data[x].y < y_below && a->p.data[y].y < y_below)) continue;
+        /* (the triangle runs x -> y; the hole's side runs y -> x) */
+        next[y] = x;
+    }
+    kly_free(e);
+    uint8_t *seen = kly_calloc(nv + 1, 1);
+    uint32_t best = 0, best_at = 0;
+    for (uint32_t v = 0; v < nv; ++v) {
+        if (next[v] == UINT32_MAX || seen[v]) continue;
+        uint32_t n = 0, u = v;
+        while (u != UINT32_MAX && !seen[u]) seen[u] = 1, u = next[u], ++n;
+        if (u == v && n > best) best = n, best_at = v;
+    }
+    kly_free(seen);
+    if (best >= 8) {
+        *loop = kly_alloc(sizeof(uint32_t) * best);
+        uint32_t u = best_at;
+        for (uint32_t i = 0; i < best; ++i) (*loop)[i] = u, u = next[u];
+        /* the columns' way round: the angle about the flare's axis rising */
+        float turn = 0;
+        for (uint32_t i = 0; i < best; ++i) {
+            KlyVec3 p = a->p.data[(*loop)[i]], q = a->p.data[(*loop)[(i + 1) % best]];
+            turn += (p.z + 0.012f) * q.x - p.x * (q.z + 0.012f);
+        }
+        if (turn < 0)
+            for (uint32_t i = 0; i < best / 2; ++i) {
+                uint32_t t = (*loop)[i];
+                (*loop)[i] = (*loop)[best - 1 - i];
+                (*loop)[best - 1 - i] = t;
+            }
+    } else best = 0;
+    kly_free(next);
+    return best;
+}
+
+/* A flared skirt surface from y0 down to y1, in rings of SEG columns.
+ * With the band's lower edge below edge_below (a skirt's), the flare is
+ * sewn to it: its top row is that edge (welded to it, bound as it is, so
+ * the two move and shade as one piece), joined to the first ring by a
+ * strip zipped round by angle; the rings below start from the edge's
+ * height and radius. */
+static void flare(const CharField *fd, CharAttach *a, int which, float y0, float y1, float gap, float flare_amount, float edge_below) {
     enum { SEG = 32, RINGS = 9 };
     uint32_t mask = GB(G_TORSO) | GB(G_LEG_L) | GB(G_LEG_R) | GB(G_ARM_L) | GB(G_ARM_R) | GB(G_HAND_L) | GB(G_HAND_R);
+    uint32_t below = mask & ~(GB(G_ARM_L) | GB(G_ARM_R) | GB(G_HAND_L) | GB(G_HAND_R));
+    uint32_t *edge = NULL;
+    uint32_t ne = edge_below > -1e3f ? band_edge(a, edge_below, &edge) : 0;
+    /* the edge from the vertex nearest the front, its angle unwrapped
+     * (rising by about 2 pi round), radius (less the gap) and height */
+    float *ea = NULL, *er = NULL, *ey = NULL;
+    uint32_t first = 0;
+    if (ne) {
+        ea = kly_alloc(sizeof(float) * (ne + 1)), er = kly_alloc(sizeof(float) * (ne + 1)), ey = kly_alloc(sizeof(float) * (ne + 1));
+        float best = 1e9f;
+        for (uint32_t i = 0; i < ne; ++i) {
+            KlyVec3 q = a->p.data[edge[i]];
+            float an = fabsf(cm_atan2(q.x, q.z + 0.012f));
+            if (an < best) best = an, first = i;
+        }
+        for (uint32_t k = 0; k <= ne; ++k) {
+            KlyVec3 q = a->p.data[edge[(first + k) % ne]];
+            float hx = q.x, hz = q.z + 0.012f, an = cm_atan2(hx, hz);
+            if (k) {
+                float prev = ea[k - 1], dd = an - prev;
+                while (dd > KLY_PI) dd -= 2.0f * KLY_PI;
+                while (dd <= -KLY_PI) dd += 2.0f * KLY_PI;
+                an = prev + dd;
+            }
+            ea[k] = an, er[k] = sqrtf(hx * hx + hz * hz) - gap, ey[k] = q.y;
+        }
+    }
+    uint32_t top = a->p.len;
+    if (ne)
+        for (uint32_t k = 0; k < ne; ++k) {
+            uint32_t v = edge[(first + k) % ne];
+            KlyVec2 uv;
+            char_flare_uv(which, fabsf(cm_atan2(a->p.data[v].x, a->p.data[v].z + 0.012f)) / KLY_PI, 0.0f, &uv);
+            kly_vec_push(&a->weld, a->weld.data[v]);
+            kly_vec_push(&a->p, a->p.data[v]);
+            kly_vec_push(&a->uv, uv);
+            kly_vec_push(&a->bind, a->bind.data[v]);
+        }
     uint32_t base = a->p.len;
-    float rmax[SEG];
-    for (int s = 0; s < SEG; ++s) rmax[s] = 0;
-    for (int r = 0; r < RINGS; ++r) {
-        float t = (float)r / (float)(RINGS - 1), y = cm_lerp(y0, y1, t);
+    float rmax[SEG], ytop[SEG];
+    for (int s = 0; s < SEG; ++s) {
+        rmax[s] = 0, ytop[s] = y0;
+        if (!ne) continue;
+        /* the edge's radius and height at this column's angle */
+        float an = 2.0f * KLY_PI * (float)s / (float)SEG;
+        while (an < ea[0]) an += 2.0f * KLY_PI;
+        while (an >= ea[0] + 2.0f * KLY_PI) an -= 2.0f * KLY_PI;
+        uint32_t k = 0;
+        while (k + 1 < ne && ea[k + 1] <= an) ++k;
+        float w = ea[k + 1] > ea[k] ? cm_saturate((an - ea[k]) / (ea[k + 1] - ea[k])) : 0.0f;
+        rmax[s] = cm_lerp(er[k], er[k + 1], w), ytop[s] = cm_lerp(ey[k], ey[k + 1], w);
+    }
+    for (int r = ne ? 1 : 0; r < RINGS; ++r) {
+        float t = (float)r / (float)(RINGS - 1);
         for (int s = 0; s < SEG; ++s) {
-            float a2 = 2.0f * KLY_PI * (float)s / (float)SEG;
+            float a2 = 2.0f * KLY_PI * (float)s / (float)SEG, y = cm_lerp(ytop[s], y1, t);
             KlyVec3 d = kly_v3(cm_sin(a2), 0, cm_cos(a2));
             /* hands hang beside the hips: ignore them below the hips */
-            float e = outer_extent(fd, kly_v3(0, y, -0.012f), d, r == 0 ? mask : (mask & ~(GB(G_ARM_L) | GB(G_ARM_R) | GB(G_HAND_L) | GB(G_HAND_R))));
+            float e = outer_extent(fd, kly_v3(0, y, -0.012f), d, r == 0 ? mask : below);
             if (e > 0.30f) e = rmax[s];
             /* a skirt never narrows below its widest point */
             rmax[s] = fmaxf(rmax[s], e);
@@ -1592,7 +1708,30 @@ static void flare(const CharField *fd, CharAttach *a, int which, float y0, float
             kly_vec_push(&a->bind, bdg);
         }
     }
-    for (int r = 0; r + 1 < RINGS; ++r)
+    if (ne) {
+        /* the strip: the edge above, the first ring below, each advanced
+         * in turn by the smaller next angle */
+        uint32_t i = 0, j = 0;
+        while (i < ne || j < SEG) {
+            float na = i < ne ? ea[i + 1] : 1e9f, nb = j < SEG ? ea[0] + 2.0f * KLY_PI * (float)(j + 1) / (float)SEG : 1e9f;
+            /* (the ring's angles from the edge's first, which is the one
+             * nearest the front: within half a column of 0) */
+            uint32_t u = top + i % ne, l = base + j % SEG;
+            if (nb <= na) {
+                kly_vec_push(&a->tri, u);
+                kly_vec_push(&a->tri, l);
+                kly_vec_push(&a->tri, base + (j + 1) % SEG);
+                ++j;
+            } else {
+                kly_vec_push(&a->tri, u);
+                kly_vec_push(&a->tri, l);
+                kly_vec_push(&a->tri, top + (i + 1) % ne);
+                ++i;
+            }
+            kly_vec_push(&a->tri_face, UINT32_MAX);
+        }
+    }
+    for (int r = 0; r + 1 < RINGS - (ne ? 1 : 0); ++r)
         for (int s = 0; s < SEG; ++s) {
             uint32_t p0 = base + (uint32_t)(r * SEG + s), p1 = base + (uint32_t)(r * SEG + (s + 1) % SEG);
             uint32_t p2 = p0 + SEG, p3 = p1 + SEG;
@@ -1605,6 +1744,10 @@ static void flare(const CharField *fd, CharAttach *a, int which, float y0, float
             kly_vec_push(&a->tri_face, UINT32_MAX);
             kly_vec_push(&a->tri_face, UINT32_MAX);
         }
+    kly_free(edge);
+    kly_free(ea);
+    kly_free(er);
+    kly_free(ey);
 }
 
 bool attach_garment(const CharBase *b, KlyCharGarmentKind kind, uint32_t rank, CharAttach *out) {
@@ -1629,9 +1772,9 @@ bool attach_garment(const CharBase *b, KlyCharGarmentKind kind, uint32_t rank, C
     shell(b, out, garment_field, garment_off, &ctx);
     const CharRest *bd = &b->rest0;
     if (kind == KLY_CHAR_GARMENT_SKIRT)
-        flare(b->field0, out, 0, bd->joint[J_HIPS].y - 0.03f, bd->joint[J_LEG_L].y + 0.07f, off, 0.07f);
+        flare(b->field0, out, 0, bd->joint[J_HIPS].y - 0.04f, bd->joint[J_LEG_L].y + 0.07f, off, 0.07f, bd->joint[J_HIPS].y);
     if (kind == KLY_CHAR_GARMENT_COAT)
-        flare(b->field0, out, 1, bd->joint[J_HIPS].y - 0.04f, bd->joint[J_UPLEG_L].y - 0.24f, off, 0.04f);
+        flare(b->field0, out, 1, bd->joint[J_HIPS].y - 0.04f, bd->joint[J_UPLEG_L].y - 0.24f, off, 0.04f, -1e9f);
     attach_bind(b, out, CHAR_GARMENT_BIND_PARTS);
     return out->p.len > 0;
 }
