@@ -154,7 +154,7 @@ static float fit_g(const ShoeFit *f, float s) {
     if (s > f->tcap) t = (s - f->tcap) / (f->end - f->tcap);
     else if (s < f->hcap) t = (f->hcap - s) / (f->hcap - f->beg);
     t = cm_saturate(t);
-    if (s > f->tcap) return cbrtf(fmaxf(1.0f - t * t * t, 0.0f));
+    if (s > f->tcap) return cm_cbrt(fmaxf(1.0f - t * t * t, 0.0f));
     return sqrtf(fmaxf(1.0f - t * t, 0.0f));
 }
 
