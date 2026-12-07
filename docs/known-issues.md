@@ -87,10 +87,27 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   changes (leg length rescales every morph). With live shape morphs a
   skeletal re-bake also builds the live shapes' targets, their strand rig
   and collider deltas and the garment corrective; interactive bakes
-  (`KlyCharBakeOptions.interactive`) leave the push-out in creases to
+  (`KlyCharBakeOptions.interactive`) leave every morph target's deltas,
+  the push-out in creases and the garment corrective to
   `kly_char_baker_refine`, which lands the full bake's bytes in the
-  background. Interactive bakes with live shapes took 9-13 ms on four
-  workers.
+  background.
+- Expressions and live shapes lag a few frames during a slider drag: an
+  interactive bake (`KlyCharBakeOptions.interactive`) builds no morph
+  targets. While the output vertex layout is unchanged it keeps the last
+  bake's, so a smile or a live shape shows its deltas from the body
+  before the drag step (slightly off where the slider moved the body
+  under it); after an edit that changes the layout (a part, a garment, a
+  limb difference) expressions and live shapes show nothing until the
+  refinement lands. Garments in creases also miss the garment corrective
+  until then. The refinement runs once a frame passes without an edit and
+  takes about as long as a full skeletal re-bake, so they catch up a few
+  frames after the slider stops. Measured on the MakeHuman base (long
+  hair, T-shirt, pants and shoes, live shapes; four workers on a 4-core
+  VM under a load of about 7, roughly 1.5x slower than quiet), minimum
+  of nine: skeletal interactive re-bakes took 15-17 ms (27-31 before)
+  and 12-13 ms with goat legs and a tail (25-29 before), about 10-12
+  and 8-9 ms quiet; their refinements took 37-40 ms (28-30 before),
+  since they now build every morph target.
 - Painted faces (`lighting.slang`'s contour and tempera, `char_skin.c`):
   the contour follows the smooth normal's turn from the eye and the depth
   gaps where one form passes in front of another; it draws no line between

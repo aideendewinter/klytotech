@@ -960,12 +960,22 @@ body, landmarks and parts, the hair colliders, the guides, the stature) is
 bit for bit the last bake's. Given a job system, a bake pushes
 garments out, builds morph targets and hashes its output on the workers
 (the same bytes as on one thread); interactive bakes (a slider being
-dragged) leave the live shapes' garment push-out in creases, and the fit
-of the limb bend correctives whose inputs changed (the table's blend
-meanwhile; a chain whose inputs are the last fitted ones keeps its fit,
-so an edit elsewhere leaves nothing pending), to a
-refinement that runs in the background and lands the full bake's bytes,
-carrying the last refined push-out of the same layout meanwhile. A
+dragged) leave the morph targets (the expressions, their correctives and
+the live shapes, with the live shapes' garment push-out in creases), the
+garment corrective, and the fit of the limb bend correctives whose inputs
+changed (the table's blend meanwhile; a chain whose inputs are the last
+fitted ones keeps its fit, so an edit elsewhere leaves nothing pending),
+to a refinement that runs in the background and lands the full bake's
+bytes. Meanwhile an interactive bake keeps the last bake's morph targets
+in place when the output vertex layout is the same (no part, garment or
+limb difference added or removed), their deltas made on that body; when
+the layout changed it has them without deltas (count 0) until the
+refinement lands. Either way the morph list (names, kinds, weights,
+drivers) and the live shapes' strand rig and collider deltas, all the
+simulation reads of the morphs, are the full bake's. The morph caches
+(the expressions' and correctives' last outputs, the face shapes',
+the normal deltas) are checked against the body the targets were last
+made on, not the last update's. A
 re-bake of the same topology updates the animated mesh in place
 (`kly_anim_mesh_assign`: same address, no new library generation) and
 its GPU skinning instance uploads only what changed. Waits on the job
@@ -1289,9 +1299,11 @@ held). The runtime bakes
 boundaries; with workers the bakes after a character's first (a full
 one) are interactive and their
 refinement lands in the background whenever it finishes, which only
-presentation sees: it changes nothing but the mesh's morph deltas (live
-shapes, bend correctives), while everything the simulation reads (skeleton, colliders,
-strand rig, the live shapes' rig and collider deltas) is the interactive
+presentation sees: it changes nothing but the mesh's morph deltas
+(expressions, correctives, live shapes, bend correctives) and the garment
+corrective, while everything the simulation reads (skeleton, colliders,
+strand rig, the morph names and weights, the live shapes' rig and
+collider deltas) is the interactive
 bake's own, the full bake's bytes, so ticks are the same on any number of
 workers and in replays (`runtime_char_interactive_bakes_refine_without_touching_the_simulation`); `.kchar` files are assets and the base files are cooked with the
 project (the base loads on a job, and is never generated at run time,

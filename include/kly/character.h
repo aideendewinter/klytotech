@@ -726,11 +726,15 @@ typedef struct KlyCharBakeOptions {
     KlyCharGates gates;
     uint32_t texture_size;    /* skin texture side, power of two; 0 = 1024 */
     bool no_textures;         /* skip textures (materials keep flat colours) */
-    /* A bake while a slider is dragged: with live shape morphs, their
-     * garment push-out in creases (the per-target crease corrections) is
-     * left to kly_char_baker_refine; everything else is the full bake's,
-     * and at the baked weights the garments still are (the garment
-     * corrective is made against the uncorrected shapes). */
+    /* A bake while a slider is dragged: the morph targets (expressions,
+     * their correctives, live shapes), the garment corrective and the fit
+     * of bend correctives whose inputs changed are left to
+     * kly_char_baker_refine. Meanwhile the morphs are the last bake's
+     * where the output vertex layout is unchanged (their deltas made on
+     * that body), else they are there without deltas (count 0); their
+     * names, kinds, weights, drivers and the live shapes' joint and
+     * collider deltas are the full bake's either way, and so is
+     * everything else. */
     bool interactive;
 } KlyCharBakeOptions;
 
