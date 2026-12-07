@@ -676,6 +676,8 @@ KLY_TEST(character_bake_is_deterministic_and_incremental) {
     kly_char_baker_destroy(b);
 }
 
+static uint64_t morph_delta_hash(const KlyCharMorph *m);
+
 /* Refines an interactive bake to the end, in the background when the
  * baker has workers (polling as a frame loop would). */
 static uint32_t refine_in_background(KlyCharBaker *bk) {
@@ -748,14 +750,32 @@ KLY_TEST_SLOW(character_bake_same_on_any_worker_count) {
             KLY_EXPECT(!c.live_morphs || dirty == KLY_CHAR_DIRTY_MORPHS);
             hi[w] = kly_char_bake_hash(kly_char_baker_result(inter[w]));
             /* an edit that leaves the bends' inputs alone (the ears) keeps
-             * their fitted correctives: nothing pending without live shapes */
+             * their fitted correctives (no refit, not the table's blend:
+             * the full bake's bytes already); the morph targets wait for
+             * the refinement, which lands the full bake */
             if (!c.live_morphs) {
                 KlyCharacter ear;
                 kly_char_init(&ear);
                 kly_char_copy(&ear, &c);
                 ear.shape.ear_size = c.shape.ear_size > 0 ? c.shape.ear_size - 0.3f : c.shape.ear_size + 0.3f;
                 kly_char_baker_update(inter[w], &ear, &oi);
-                KLY_EXPECT(!kly_char_baker_pending(inter[w]));
+                KlyCharBaker *fe = kly_char_baker_create(base);
+                kly_char_baker_set_jobs(fe, systems[w]);
+                kly_char_baker_update(fe, &ear, &o);
+                const KlyCharBake *ri = kly_char_baker_result(inter[w]), *rf = kly_char_baker_result(fe);
+                uint32_t bends = 0;
+                for (uint32_t k = 0; k < CHAR_BEND_COUNT; ++k) {
+                    const char *name = kly_char_joint_bend_name(k);
+                    int32_t a = kly_char_bake_find_morph(ri, name), b = kly_char_bake_find_morph(rf, name);
+                    KLY_EXPECT((a < 0) == (b < 0));
+                    if (a < 0 || b < 0) continue;
+                    KLY_EXPECT_EQ_U64(morph_delta_hash(&ri->morphs[a]), morph_delta_hash(&rf->morphs[b]));
+                    bends++;
+                }
+                KLY_EXPECT(bends > 0);
+                refine_in_background(inter[w]);
+                KLY_EXPECT_EQ_U64(kly_char_bake_hash(kly_char_baker_result(inter[w])), kly_char_bake_hash(rf));
+                kly_char_baker_destroy(fe);
                 kly_char_fini(&ear);
             }
         }
