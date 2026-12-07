@@ -9,7 +9,7 @@
  * of detail are the same on every body (made once, on the template);
  * each bake places the sections over its own foot:
  *
- * - the foot's shell (the skin out by the garment's offset) below the
+ * - the foot's shell (the skin out by CHAR_SHOE_UPPER) below the
  *   cuff, in bins along the foot and round each bin's centre: the
  *   farthest shell point each way, so the shoe follows the skin's own
  *   height column by column over the instep and hugs its sides; over the
@@ -24,6 +24,9 @@
  *   welt a fixed band: the sole's edge), the sections spread along the
  *   foot by the arc length of the shoe's profile (denser where the caps
  *   and the instep turn).
+ *
+ * The sole is flat, CHAR_SHOE_SOLE below the foot's lowest skin (the
+ * bake lifts a shod body by as much, char_bake.c).
  *
  * Skinned to the foot, the toe past the ball and the shin at the cuff
  * (the cuff takes the leg skin's own weights there); bound for morphs to
@@ -162,9 +165,9 @@ static void smooth_a(float *row, int passes, float mu) {
     }
 }
 
-/* Shell points in the foot's frame. */
+/* Shell points in the foot's frame (y0: the plain skin's height there). */
 typedef struct ShoePts {
-    float *s, *x, *y;
+    float *s, *x, *y, *y0;
     uint32_t *v;
     uint32_t n;
 } ShoePts;
@@ -186,10 +189,13 @@ static bool fit_make(ShoeFit *f, const CharPose *ps, int sd, float len, float le
     uint32_t nh = 0;
     for (uint32_t i = 0; i < pt->n; ++i) {
         if (pt->y[i] > f->yc) continue;
-        f->s0 = fminf(f->s0, pt->s[i]), f->s1 = fmaxf(f->s1, pt->s[i]), f->ys = fminf(f->ys, pt->y[i]);
+        f->s0 = fminf(f->s0, pt->s[i]), f->s1 = fmaxf(f->s1, pt->s[i]), f->ys = fminf(f->ys, pt->y0[i]);
         nh++;
     }
     if (nh < 32 || !(f->s1 - f->s0 > 0.05f * F)) return false;
+    /* the sole: its depth below the foot's lowest skin, whatever the
+     * upper's offset (the bake lifts a shod body by as much) */
+    f->ys -= CHAR_SHOE_SOLE * ps->scale;
     f->s1 += 1e-4f * F;
     f->step = (f->s1 - f->s0) / (float)SB;
     /* per bin: lateral extent and top */
@@ -567,12 +573,13 @@ static void pts_make(const CharAttach *a, const CharPose *ps, int sd, const KlyV
     pt->s = kly_alloc(sizeof(float) * (sk->len + 1));
     pt->x = kly_alloc(sizeof(float) * (sk->len + 1));
     pt->y = kly_alloc(sizeof(float) * (sk->len + 1));
+    pt->y0 = kly_alloc(sizeof(float) * (sk->len + 1));
     pt->v = sk->data;
     float off = a->shoe.off * ps->scale;
     for (uint32_t i = 0; i < sk->len; ++i) {
         uint32_t v = sk->data[i];
         KlyVec3 q = kly_v3_sub(kly_v3_add(ps->p[v], kly_v3_scale(ps->n[v], off)), heel);
-        pt->s[i] = kly_v3_dot(q, ax), pt->x[i] = kly_v3_dot(q, lat), pt->y[i] = q.y + heel.y;
+        pt->s[i] = kly_v3_dot(q, ax), pt->x[i] = kly_v3_dot(q, lat), pt->y[i] = q.y + heel.y, pt->y0[i] = ps->p[v].y;
     }
 }
 
@@ -580,6 +587,7 @@ static void pts_free(ShoePts *pt) {
     kly_free(pt->s);
     kly_free(pt->x);
     kly_free(pt->y);
+    kly_free(pt->y0);
 }
 
 void char_shoe_eval(const CharAttach *a, const CharPose *ps, KlyVec3 *P, CharSkinW *skin) {
@@ -828,13 +836,30 @@ static uint32_t drop_foot(uint32_t *t, uint32_t len, uint32_t lo, uint32_t hi) {
     return n;
 }
 
-void char_shoe_feet(const CharAttach *a, const uint8_t *face_removed, CharPart *p, uint8_t *face_drawn) {
-    if (!char_shoe_is(a) || p->p.len != 2 * SH_NV) return;
+unsigned char_shoe_kept(const CharAttach *a, const uint8_t *face_removed) {
+    unsigned kept = 0;
     for (int sd = 0; sd < 2; ++sd) {
         const U32Vec *h = &a->shoe.hide[sd];
         bool gone = false;
         for (uint32_t i = 0; i < h->len && !gone; ++i) gone = face_removed[h->data[i]] != 0;
-        if (gone) {
+        if (!gone) kept |= 1u << sd;
+    }
+    return kept;
+}
+
+float char_shoe_low(const CharAttach *a, unsigned feet, const KlyVec3 *p) {
+    float lo = 1e9f;
+    for (int sd = 0; sd < 2; ++sd)
+        for (uint32_t i = 0; (feet >> sd & 1) && i < a->shoe.skin[sd].len; ++i) lo = fminf(lo, p[a->shoe.skin[sd].data[i]].y);
+    return lo;
+}
+
+void char_shoe_feet(const CharAttach *a, const uint8_t *face_removed, CharPart *p, uint8_t *face_drawn) {
+    if (!char_shoe_is(a) || p->p.len != 2 * SH_NV) return;
+    unsigned kept = char_shoe_kept(a, face_removed);
+    for (int sd = 0; sd < 2; ++sd) {
+        const U32Vec *h = &a->shoe.hide[sd];
+        if (!(kept >> sd & 1)) {
             uint32_t lo = (uint32_t)sd * SH_NV, hi = lo + SH_NV;
             kly_vec_resize(&p->tri, drop_foot(p->tri.data, p->tri.len, lo, hi));
             for (int l = 0; l < 2; ++l) kly_vec_resize(&p->tri_lod[l], drop_foot(p->tri_lod[l].data, p->tri_lod[l].len, lo, hi));

@@ -1497,9 +1497,11 @@ static uint32_t flipped_triangles(const KlyCharBake *r, const KlySubmesh *sm) {
 /* Shoes, made over each body's feet: on every gallery body (shoes added
  * where it has none) no triangle of theirs turned over, at any level of
  * detail, and no skin drawn below the cuff outside them (the foot's skin
- * under them isn't drawn); a leg cut above the ankle has no shoe. */
+ * under them isn't drawn); a leg cut above the ankle has no shoe. Each
+ * drawn shoe's sole stands on the floor (the body lifted by it), and the
+ * same body barefoot is baked as it is without ever having worn them. */
 KLY_TEST_SLOW(character_shoes_fit_every_gallery_foot) {
-    KlyCharBaker *bk = kly_char_baker_create(shared_base());
+    KlyCharBaker *bk = kly_char_baker_create(shared_base()), *bare_bk = kly_char_baker_create(shared_base());
     KlyCharBakeOptions o = bake_opts(false);
     o.gates.young_ages = true;
     o.gates.cover = KLY_CHAR_COVER_UNDERWEAR;
@@ -1547,9 +1549,34 @@ KLY_TEST_SLOW(character_shoes_fit_every_gallery_foot) {
                 shoe->index_count / 3, flipped, tested, out);
         KLY_EXPECT_EQ_U64(flipped, 0);
         KLY_EXPECT_EQ_U64(out, 0);
+        /* the soles on the floor: each foot's lowest shoe vertex (left foot
+         * at +x) */
+        float sole[2] = { 1e9f, 1e9f };
+        for (uint32_t i = 0; i < shoe->index_count; ++i) {
+            KlyVec3 p = r->positions[r->indices[shoe->first_index + i]];
+            sole[p.x > 0 ? 0 : 1] = fminf(sole[p.x > 0 ? 0 : 1], p.y);
+        }
+        float hips_shod = r->joints_desc[J_HIPS].position.y;
+        for (int sd = 0; sd < 2; ++sd) {
+            if (c.limbs[sd ? KLY_CHAR_LEG_RIGHT : KLY_CHAR_LEG_LEFT].cut != KLY_CHAR_LIMB_FULL) continue;
+            fprintf(stderr, "    note: gallery %d: %s sole at %.2f mm\n", g, sd ? "right" : "left", (double)sole[sd] * 1e3);
+            KLY_EXPECT(fabsf(sole[sd]) < 0.001f * scale);
+        }
+        /* barefoot: the same bake after the shoes as from a fresh baker, the
+         * body lower by about the sole's depth (the feet's lowest skin was
+         * above the floor by it) */
+        kly_vec_clear(&c.garments);
+        kly_char_baker_update(bk, &c, &o);
+        kly_char_baker_update(bare_bk, &c, &o);
+        KLY_EXPECT_EQ_U64(kly_char_bake_hash(kly_char_baker_result(bk)), kly_char_bake_hash(kly_char_baker_result(bare_bk)));
+        float lift = hips_shod - r->joints_desc[J_HIPS].position.y;
+        fprintf(stderr, "    note: gallery %d: shod %.2f mm higher\n", g, (double)lift * 1e3);
+        KLY_EXPECT(fabsf(lift - CHAR_SHOE_SOLE * scale) < 0.006f * scale);
+        KLY_EXPECT(fabsf(r->bounds.min.y) < 0.01f);
         kly_char_fini(&c);
     }
     kly_char_baker_destroy(bk);
+    kly_char_baker_destroy(bare_bk);
 }
 
 /* Welds by position and checks that every edge has exactly two triangles. */

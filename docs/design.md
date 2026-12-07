@@ -885,8 +885,10 @@ seams, creases over the ball and laces) and its two coarser levels
 every body. Each bake fits the mesh over that body's foot, in the
 foot's frame (heel to toe tip along it, every length the template's
 times the foot's length over the template's): the foot's shell (its
-skin out by the garment's offset) below the cuff, in 48 bins along the
-foot and 96 round each, gives the farthest shell point each way from
+skin out by 1.4 cm, `CHAR_SHOE_UPPER`, whatever else is worn: the shoe
+is the outermost layer on the foot; a trousers hem over two layers
+hangs at or inside its cuff) below the cuff, in 48 bins along the foot
+and 96 round each, gives the farthest shell point each way from
 the bin's centre, so the upper follows the skin's own height column by
 column across the instep and hugs its sides; over the toes the bins are
 widened and made convex, so the toe box is one rounded shape and not
@@ -908,7 +910,19 @@ leg's faces wholly 1.2 cm below the cuff) isn't drawn, as under a worn
 item that hides it; a foot whose skin a limb difference removes loses
 its shoe. Its clearance for the push is 0.35 of its offset rather than
 the shells' 0.6: the fit already keeps it off the foot, and the push
-moves single vertices.
+moves single vertices. The sole is flat, 1.2 cm (`CHAR_SHOE_SOLE`, at
+the body's scale) below the foot's lowest skin, and a bake that draws a
+shoe stands the body on it: its rest is grounded so that the lowest skin
+of the shod feet is the sole's depth above the floor, rather than by the
+heels' and toe tips' landmarks. Whether a shoe is drawn (worn, not in
+conflict with a part, not over a replace part's hole such as goat legs'
+hooves, not covered by worn clothes, on a foot a limb difference leaves)
+is decided from the template before the rest, so a barefoot body, or
+one whose shoes aren't drawn, bakes byte for byte as it did; one cut leg
+leaves the body standing on the other shoe. The lift is the bake's
+alone: the physics capsule (`KlyCharacterBody`) and the character's
+transform at its feet are unchanged, and the mesh and skeleton stand on
+the soles above them.
 
 *Parts* (`char_partfile.c`, `parts/<id>.kpb`, KCP2) are compiled from a
 `.kpart` source and its glb. A replace part removes the faces past its

@@ -175,7 +175,7 @@ struct KlyCharBaker {
     KlyVec3 ju[J_COUNT], lu[L_COUNT];
     float eu;
     float ground_prev; /* the last update's */
-    float ground; /* (unscaled) lift that keeps the feet on the floor: in ju and lu, added to pu when scaled */
+    float ground; /* (unscaled) lift that keeps the feet (or a shoe's soles) on the floor: in ju and lu, added to pu when scaled */
     /* posture: the spine, neck and head turned about +X at their joints
      * (rest pose, skeletal: in ju and lu, applied to pu when scaled) */
     float posture, posture_prev;
@@ -1088,7 +1088,9 @@ static void posture_apply(KlyCharBaker *bk) {
     for (int l = 0; l < L_COUNT; ++l) bk->lu[l] = posture_point(bk, posture_level(posture_land_bone[l]), bk->lu[l]);
 }
 
-static void update_rest(KlyCharBaker *bk, bool full) {
+/* shoe: the shoe drawn on feet (bit per side; NULL, 0: none), whose soles
+ * stand on the floor */
+static void update_rest(KlyCharBaker *bk, bool full, const CharAttach *shoe, unsigned feet) {
     const CharBase *b = bk->b;
     uint32_t nvh = b->nv + b->nh;
     if (full) {
@@ -1124,6 +1126,12 @@ static void update_rest(KlyCharBaker *bk, bool full) {
     float base_low = fminf(fminf(b->l0[L_HEEL_L].y, b->l0[L_HEEL_R].y), fminf(b->l0[L_TOETIP_L].y, b->l0[L_TOETIP_R].y));
     float low = fminf(fminf(bk->lu[L_HEEL_L].y, bk->lu[L_HEEL_R].y), fminf(bk->lu[L_TOETIP_L].y, bk->lu[L_TOETIP_R].y));
     bk->ground = base_low - low;
+    /* shod: the lowest skin in the shoes the sole's depth above it (the
+     * fit puts the soles that far below it) */
+    if (shoe && feet) {
+        float lo = char_shoe_low(shoe, feet, bk->pu);
+        if (lo < 1e8f) bk->ground = CHAR_SHOE_SOLE - lo;
+    }
     for (int j = 0; j < J_COUNT; ++j) bk->ju[j].y += bk->ground;
     for (int l = 0; l < L_COUNT; ++l) bk->lu[l].y += bk->ground;
     posture_apply(bk);
@@ -5008,6 +5016,67 @@ static bool part_conflicts_garment(const KlyCharBaker *bk, int g) {
     return false;
 }
 
+/* The garments worn (per kind): the character's, and the cover layer
+ * where anatomy isn't baked. */
+static void garments_worn(const KlyCharacter *c, bool nudity, const KlyCharBakeOptions *opt, bool *wear) {
+    memset(wear, 0, sizeof(bool) * KLY_CHAR_GARMENT_COUNT);
+    for (uint32_t i = 0; i < c->garments.len; ++i) wear[c->garments.data[i].kind] = true;
+    if (!nudity && opt->gates.cover == KLY_CHAR_COVER_UNDERWEAR) {
+        wear[KLY_CHAR_GARMENT_BRIEFS] = true;
+        if (c->cover_top) wear[KLY_CHAR_GARMENT_TOP] = true;
+    }
+}
+
+/* Per body face, 1 where a worn item's HIDE has it (NULL: none hides any). */
+static uint8_t *worn_faces(const KlyCharBaker *bk) {
+    uint8_t *worn = NULL;
+    for (uint32_t k = 0; k < bk->wear_n; ++k) {
+        const CharWear *w = bk->wcache.data[bk->wear_of[k]].w;
+        if (!w->nhide) continue;
+        if (!worn) worn = kly_calloc(bk->b->nf ? bk->b->nf : 1, 1);
+        for (uint32_t i = 0; i < w->nhide; ++i) worn[w->hide[i]] = 1;
+    }
+    return worn;
+}
+
+/* Garment g's attachment at its rank (kept while the rank is). */
+static void garment_make(KlyCharBaker *bk, int g, uint32_t rank) {
+    if (bk->garment_valid[g] && bk->garment_rank[g] == rank) return;
+    attach_free(&bk->garment[g]);
+    bk->garment_ok[g] = attach_garment(bk->b, (KlyCharGarmentKind)g, rank, &bk->garment[g]);
+    bk->garment_rank[g] = rank;
+    bk->garment_valid[g] = true;
+    bk->bind_gen++;
+}
+
+/* The feet (bit per side) a shoe will be drawn on this bake, as the
+ * garments' pass decides it (needs the faces removed and the holes):
+ * none where shoes aren't worn, a part conflicts with them, a replace
+ * part's hole takes them (shoes over hooves) or worn clothes cover them;
+ * else the feet a limb difference leaves. */
+static unsigned shoe_feet(KlyCharBaker *bk, const bool *wear) {
+    const int g = KLY_CHAR_GARMENT_SHOES;
+    if (!wear[g]) return 0;
+    uint32_t layer = kly_char_garment_layer((KlyCharGarmentKind)g), rank = 0;
+    for (int k = 0; k < KLY_CHAR_GARMENT_COUNT; ++k) {
+        uint32_t l = kly_char_garment_layer((KlyCharGarmentKind)k);
+        rank += wear[k] && (l < layer || (l == layer && k < g));
+    }
+    garment_make(bk, g, rank);
+    const CharAttach *a = &bk->garment[g];
+    if (!bk->garment_ok[g] || !a->tri.len || !char_shoe_is(a) || part_conflicts_garment(bk, g)) return 0;
+    if (bk->holes) {
+        CharAttach cut;
+        bool in = attach_cut(bk->b, a, bk->holes, CHAR_GARMENT_BIND_PARTS, &cut);
+        attach_free(&cut);
+        if (in) return 0;
+    }
+    uint8_t *worn = worn_faces(bk);
+    bool covered = garment_covered(a, worn);
+    kly_free(worn);
+    return covered ? 0 : char_shoe_kept(a, bk->face_removed);
+}
+
 /* The body render vertex drawn for welded vertex v: its corner in the
  * first face round it that is kept (else the first face). */
 static uint32_t part_alias_render(const CharBase *b, const uint8_t *face_removed, uint32_t v, KlyVec2 uv) {
@@ -6156,9 +6225,27 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     bk->out.crease_indices = NULL;
     bk->out.crease_rest = NULL;
     memcpy(bk->live_prev, bk->live, bk->ntt);
+    /* the faces limb differences and replace parts remove, and the holes
+     * replace parts make (made from the template: before the rest, which
+     * stands a body in shoes on their soles) */
+    memset(bk->face_removed, 0, b->nf);
+    for (int l = 0; l < KLY_CHAR_LIMB_COUNT; ++l) {
+        int cut = c.limbs[l].cut;
+        if (cut == KLY_CHAR_LIMB_FULL) continue;
+        CutLoop cl = cut_loop(l, cut);
+        if (!b->loops[cl].len) continue; /* a base without its limb rings */
+        for (uint32_t f = 0; f < b->nf; ++f)
+            if (limb_face(&b->ftag[f], l, b->cut_band[cl])) bk->face_removed[f] = 1;
+    }
+    part_sides_cut(bk);
+    part_faces_removed(bk);
+    part_holes(bk);
+    bool wear[KLY_CHAR_GARMENT_COUNT];
+    garments_worn(&c, nudity, &opt, wear);
+    unsigned shod = shoe_feet(bk, wear);
     /* 2. rest positions */
     bk->posture = c.shape.posture;
-    update_rest(bk, !bk->baked);
+    update_rest(bk, !bk->baked, shod ? &bk->garment[KLY_CHAR_GARMENT_SHOES] : NULL, shod);
     /* 3. scale */
     float scale_prev = bk->scale;
     float stature = char_young_height(b, mv[MACRO_GENDER]);
@@ -6172,16 +6259,6 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     for (uint32_t v = 0; v < b->nv + b->nh; ++v) bk->pw[v] = scaled_rest(bk, v, bk->pu[v]);
     for (int j = 0; j < J_COUNT; ++j) bk->jw[j] = kly_v3_scale(bk->ju[j], S);
     for (int l = 0; l < L_COUNT; ++l) bk->lw[l] = kly_v3_scale(bk->lu[l], S);
-    memset(bk->face_removed, 0, b->nf);
-    for (int l = 0; l < KLY_CHAR_LIMB_COUNT; ++l) {
-        int cut = c.limbs[l].cut;
-        if (cut == KLY_CHAR_LIMB_FULL) continue;
-        CutLoop cl = cut_loop(l, cut);
-        if (!b->loops[cl].len) continue; /* a base without its limb rings */
-        for (uint32_t f = 0; f < b->nf; ++f)
-            if (limb_face(&b->ftag[f], l, b->cut_band[cl])) bk->face_removed[f] = 1;
-    }
-    part_sides_cut(bk);
     part_joint_overrides(bk);
     body_normals(bk);
     CharPose ps = { b, bk->pw, bk->nw, bk->jw, bk->lw, bk->eu * S, S };
@@ -6199,10 +6276,8 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     }
     memcpy(bk->pw_mn, bk->pw, sizeof(KlyVec3) * nvh);
 
-    /* 4. limb differences (their faces, with the parts' sides they take
-     * away, are found before the joint overrides above) */
-    part_faces_removed(bk);
-    part_holes(bk);
+    /* 4. limb differences (their faces and holes, with the parts' sides
+     * they take away, are found before the rest above) */
     /* the body drawn: less the faces under the wear (each item's HIDE
      * faces; the bound parts are still kept out of them), but for those
      * in a replace part's hole (between the hole's edge and the ring: the
@@ -6349,37 +6424,19 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         beard_hang_skin(&b->rest0, bk->flocks.p.data, fp);
         bk->follow_part[FOLLOW_FACIAL_LOCKS] = (int32_t)(bk->parts.len - 1);
     }
-    /* garments, inner layers first; the cover layer where anatomy isn't baked */
-    bool wear[KLY_CHAR_GARMENT_COUNT] = { 0 };
-    for (uint32_t i = 0; i < c.garments.len; ++i) wear[c.garments.data[i].kind] = true;
-    if (!nudity && opt.gates.cover == KLY_CHAR_COVER_UNDERWEAR) {
-        wear[KLY_CHAR_GARMENT_BRIEFS] = true;
-        if (c.cover_top) wear[KLY_CHAR_GARMENT_TOP] = true;
-    }
+    /* garments (wear, above), inner layers first */
     /* the body faces worn clothes hide: a garment over them loses those
      * triangles, and a garment left with none of its own is not drawn.
      * Over replace parts, each garment is cut round their holes
      * (trousers over goat legs end at the knee, a hole round a tail's
      * root), and one with nothing left is not drawn (shoes over hooves). */
-    uint8_t *worn = NULL;
-    for (uint32_t k = 0; k < bk->wear_n; ++k) {
-        const CharWear *w = bk->wcache.data[bk->wear_of[k]].w;
-        if (!w->nhide) continue;
-        if (!worn) worn = kly_calloc(b->nf ? b->nf : 1, 1);
-        for (uint32_t i = 0; i < w->nhide; ++i) worn[w->hide[i]] = 1;
-    }
+    uint8_t *worn = worn_faces(bk);
     uint32_t rank = 0;
     for (int g = 0; g < KLY_CHAR_GARMENT_COUNT; ++g) bk->garment_part[g] = bk->follow_part[g] = -1;
     for (uint32_t layer = 0; layer < 3; ++layer)
         for (int g = 0; g < KLY_CHAR_GARMENT_COUNT; ++g) {
             if (!wear[g] || kly_char_garment_layer((KlyCharGarmentKind)g) != layer) continue;
-            if (!bk->garment_valid[g] || bk->garment_rank[g] != rank) {
-                attach_free(&bk->garment[g]);
-                bk->garment_ok[g] = attach_garment(b, (KlyCharGarmentKind)g, rank, &bk->garment[g]);
-                bk->garment_rank[g] = rank;
-                bk->garment_valid[g] = true;
-                bk->bind_gen++;
-            }
+            garment_make(bk, g, rank);
             rank++;
             attach_free(&bk->garment_cut[g]);
             bk->garment_cut_on[g] = bk->garment_ok[g] && bk->holes &&

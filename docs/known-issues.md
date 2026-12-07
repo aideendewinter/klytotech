@@ -121,10 +121,11 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   capsules and with a depth map of the torso (front and back per
   centimetre, the worn clothes' standoff added): a lock past the
   torso's side is the capsules' alone, and none collides with another.
-- Shoes (`char_shoe.c`): the sole is as thick as the garment's offset,
-  which grows with the number of garments worn with it (6.5 mm with
-  nothing else, about 2 cm under a full outfit), and lies that far below the foot, so a shod body
-  stands that far into the floor.
+- Shoes (`char_shoe.c`): a shod bake stands on its soles (the body
+  lifted by about 1.2 cm), but a clip retargeted onto that skeleton
+  (`kly_char_retarget_clip`) places the feet where the source's are,
+  scaled by the hips' heights, not knowing the sole: under foot IK the
+  soles can sink by most of their depth while it plays.
 
 **Platforms**
 - macOS (MoltenVK) builds but is untested. CI runs the macOS test jobs
