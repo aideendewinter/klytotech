@@ -212,6 +212,9 @@ void rt_digest_compute(KlyRuntime *rt, uint32_t flags, KlyStateDigest *out) {
         extra(out, "#guid", kly_hash_combine(seed, counter));
         extra(out, "#rng", kly_rng_world_seed());
         extra(out, "#time", rt->tick);
+        /* sounds from game code, once there are any (kly/sound.h) */
+        uint64_t sh;
+        if (rt_sound_digest(rt, &sh)) extra(out, "#sound", sh);
     }
     if (out->cells.len > 1) qsort(out->cells.data, out->cells.len, sizeof(KlyDigestCell), cell_cmp);
     uint64_t h = 0x6469676573;

@@ -76,8 +76,10 @@ Body*, or the type's name, such as `KlyRigidBody`); **Enter** adds the
 first one listed. With no match the list says *No component matches
 "TEXT".*
 A new component starts with zero values, except a **Rigid Body**, which
-has gravity and may sleep, and a **Water** component, which is a 10 × 10 m
-pool 2 m deep.
+has gravity and may sleep, a **Water** component, which is a 10 × 10 m
+pool 2 m deep, and a **Sound Emitter**, which plays its sound at full
+volume when the game starts, heard from 1 m out to 30 m (see [Play sounds
+from scripts](gameplay/sounds)).
 
 ## Fields
 

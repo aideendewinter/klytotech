@@ -1,6 +1,6 @@
 ---
 title: Saves
-summary: Learn what a save keeps, choose which entities persist with the SaveProfile component, and make things the player drops survive a save and load.
+summary: Learn what a save keeps, choose which entities persist with the SaveProfile component, make things the player drops survive a save and load, and build your game's own save menu.
 time: 20 minutes
 needs: Scripts and components (gameplay/components)
 ---
@@ -74,45 +74,111 @@ Press **F5**, walk around and press **F** a few times. Each press leaves a
 small crate and logs `crumb 1 dropped`, `crumb 2 dropped`, ...
 :::
 
-## Save and load
+## A save menu for your game
 
-:::warn
-**Saving and loading are outside the editor for now.** Scripts have no save
-or load call, and play mode has no save button, so a pause menu with Save
-and Load can't be built yet. Your built game saves and loads from its
-command line, which is enough to test that your scripts' state comes back.
-See [Known issues](reference/known-issues).
-:::
+Your scripts save and load the game themselves, into **slots**: named
+saves the player picks from, like any game's save menu. A slot has a name
+(`slot1`, `autosave`, `chapter-2`), a line of text your game writes (the
+room, the play time) and the date it was saved.
 
 :::steps
-### Build the game
-**File > Build Game...**, then **Build** (see
-[Package your game](ship/package)). Open the output folder.
+### Add the actions
+Open **View > Input Map** and add three button actions as before:
+`quicksave` on **F8**, `quickload` on **F9** and `saves` on **F10**.
 
-### Play and save at exit
-Start the game from a terminal in that folder with `--save`, for example on
-Windows:
+### Write the script
+Choose **File > New Script...**, name it `QuickSave` and click
+**Create**, then replace the file with:
 
-```powershell
-.\Jacs-First-Session.exe --save my.ksave
-```
+:::snippet snippets/gameplay-save-menu.c#script
+:::
 
-Drop a few crumbs and close the window. The save is written as the game
-exits.
-
-### Load it
-```powershell
-.\Jacs-First-Session.exe --load my.ksave
-```
-
-Jac stands where you left, the crumbs are where you dropped them, the
-pushed crate is where you pushed it, and the next **F** logs the next
-number: `CrumbDropper.dropped` came back with the player.
+### Save, then load
+Press **F5**. Drop a few crumbs, press **F8** (*saved to slot1* in the
+**Console**), walk away and drop some more, then press **F9**: Jac is
+back where you saved, with the crumbs you had then, and the Console says
+*loaded slot1*.
 :::
 
 ### What just happened
 
-Loading started the game from your zones as built, then applied the save:
+`kly_save_slot(s, 1, meta)` asked for a save into slot 1, with `meta` as
+its text. The save happens **at the end of the tick**, after every script
+has run, so it holds the whole tick's changes. The next tick,
+`kly_save_finished` is true for that one tick and says how it went.
+
+`kly_load_slot(s, 1)` loads at the end of the tick too. The next tick
+runs the loaded game: every entity, every script field and the game's
+clock (`s->tick`, `s->time`) are as they were when you saved. Your
+script's own fields came back with the player, so `saves` counts on from
+the saved number.
+
+| Call | Does |
+| --- | --- |
+| `kly_save_game(s, "name", "text")`, `kly_save_slot(s, n, "text")` | Saves to a named slot, or to slot `n` (`slot1`, `slot2`, ...). |
+| `kly_load_game(s, "name")`, `kly_load_slot(s, n)` | Loads a slot. |
+| `kly_delete_game(s, "name")`, `kly_delete_slot(s, n)` | Deletes a slot. |
+| `kly_save_list(s, slots, cap)` | The slots, newest first: each one's `name`, `meta` (your text), `saved_at` (the date, seconds since 1970), `tick` and `seconds` (the game's clock when saved). |
+| `kly_save_busy(s)` | A request waits for the end of this tick. |
+| `kly_save_finished(s, &status)` | A request finished at the end of the last tick: `status.op` (`KLY_SAVE_OP_SAVE`, `_LOAD`, `_DELETE`), `status.ok`, `status.slot`, `status.error`. |
+| `kly_game_loaded(s)` | The game was just loaded, from a slot or from the command line's `--load`. |
+
+A slot's name is letters, digits, `-` and `_`. In the editor's play mode
+the slots are files in your project's `.klyto/saves` folder; a built
+game keeps them in the player's own settings folder, beside their
+settings.
+
+## List the slots
+
+`kly_save_list` fills an array. Add this script to any entity to print
+the slots when you press **F10**:
+
+:::snippet snippets/gameplay-save-menu.c#list
+:::
+
+The list is read the first time a script asks and again after each save
+or delete your game makes, so every script sees the same list in between.
+
+## Buttons in a pause menu
+
+With a UI layout of **Save** and **Load** buttons (ids `save1`, `load1`,
+`save2`, ...; see [A HUD with kgui](look/hud)), the menu is a few lines:
+
+:::snippet snippets/gameplay-save-menu.c#menu
+:::
+
+## State a script keeps for itself
+
+Everything a save keeps is in components, so a script's state is saved
+when it is in **fields**: a score, a quest step, which doors are open.
+For state that belongs to the whole game rather than to one thing in it,
+put a script on the player (`.player = true`) or on an entity with a
+*Global* **Save Profile**: it is saved wherever the player is. `static`
+variables are never saved. To do something when a game has been loaded
+(close the menu, show a message), check `kly_game_loaded(s)`.
+
+## Saves and replays
+
+A recorded session that saves and loads [replays](gameplay/replays)
+exactly. The recording keeps what the game read from the save folder:
+the list of slots, each loaded save and each result. A replay takes them
+from the recording and never reads, writes or deletes a slot, so it plays
+the same whether the slots are still there or not, and it doesn't touch
+the player's saves.
+
+## Save and load from the command line
+
+Your built game also saves as it exits and loads at start from its
+command line, which is handy for testing (see [Command line](reference/cli)):
+
+```powershell
+.\Jacs-First-Session.exe --save my.ksave
+.\Jacs-First-Session.exe --load my.ksave
+```
+
+## What a load does
+
+A load starts again from your zones as built, then applies the save:
 changed fields were set again, destroyed entities removed, the crumbs made
 again with their saved fields, and the player restored whole.
 
@@ -135,8 +201,14 @@ saved.
 **A field comes back as zero.** It is `KLY_TRANSIENT`, or it was renamed
 since the save.
 
-**The game says it could not start.** The save file is missing, damaged, or
-from another project.
+**A load fails.** `status.error` says why: there is no save in that slot,
+or the file is damaged or from another project. The game goes on
+untouched.
+
+**The game loads again and again.** A script that loads at a tick
+(`if (s->tick == 600) kly_load_slot(...)`) meets that tick again after
+the load. Load from a button or an action, or keep a field that says it
+already happened.
 
 ## Next
 

@@ -346,7 +346,8 @@ static inline void kly_script_construct_(void *p, uint32_t n, const KlyTypeDesc 
     X(KlyPlayer) X(KlyCharacterBody) X(KlyCamera) X(KlyCameraFocus) X(KlyLight) X(KlyStaticMesh) \
     X(KlyEnvironment) X(KlyRigidBody) X(KlyCollider) X(KlyPortal) X(KlyPortalTraveller)          \
     X(KlyCharacterAsset) X(KlyDirector) X(KlyAnimPlayer) X(KlyVisibility) X(KlyFollowPath)       \
-    X(KlyAnimator) X(KlyVirtualCamera) X(KlyCameraBrain) X(KlyAgent) X(KlyWater) X(KlyBuoyancy)
+    X(KlyAnimator) X(KlyVirtualCamera) X(KlyCameraBrain) X(KlyAgent) X(KlyWater) X(KlyBuoyancy)          \
+    X(KlySoundEmitter)
 
 /* Registers the scripts: through the runtime when there is a game (its
  * callbacks then run), as plain components in a types-only host (the
@@ -898,6 +899,140 @@ static inline bool kly_character_created(KlyScript *s, bool *done) {
             return true;
         }
     return false;
+}
+
+/* ---- sounds (kly/sound.h) ----
+ * Play an audio asset from a script: once or looping, in both ears or from
+ * an entity or a point, on one of the buses (effects, music, ambience,
+ * voice, interface). Each call returns a handle to stop the sound or
+ * change its volume and pitch:
+ *
+ *     uint64_t ding = kly_asset_of(s, "sounds/ding.wav");
+ *     kly_sound_play(s, ding, 1.0f);                       // once, 2D
+ *     kly_sound_play_on(s, kly_self(s), ding, 0.8f);       // from this entity
+ *     self->music = kly_music_play(s, kly_asset_of(s, "music/hall.ogg"), 0.5f);
+ *     kly_sound_set_volume(s, self->music, 0.2f);
+ *     kly_sound_stop(s, self->music);
+ *
+ * A call is part of the simulation: a replay makes the same calls at the
+ * same ticks and gets the same handles (keep them in fields: a save keeps
+ * looping sounds playing, and the handle with them). The mixer only plays
+ * what the ticks asked for. Volumes are linear: 1 as recorded, 0 silent. */
+static inline KlySound kly_sound_play_desc(KlyScript *s, const KlySoundDesc *d) {
+    return s->game->sound_play(s->game->rt, s->entity, d);
+}
+/* Once, in both ears, on the effects bus. */
+static inline KlySound kly_sound_play(KlyScript *s, uint64_t asset, float volume) {
+    return kly_sound_play_desc(s, &(KlySoundDesc){ .asset = asset, .volume = volume });
+}
+/* Looping, in both ears, on the effects bus (ambience: kly_sound_play_desc). */
+static inline KlySound kly_sound_loop(KlyScript *s, uint64_t asset, float volume) {
+    return kly_sound_play_desc(s, &(KlySoundDesc){ .asset = asset, .volume = volume, .loop = true });
+}
+/* Looping, in both ears, on the music bus. */
+static inline KlySound kly_music_play(KlyScript *s, uint64_t asset, float volume) {
+    return kly_sound_play_desc(s, &(KlySoundDesc){ .asset = asset, .bus = KLY_SOUND_MUSIC, .volume = volume, .loop = true });
+}
+/* Once, from entity e (it follows e while it plays). */
+static inline KlySound kly_sound_play_on(KlyScript *s, KlyEntity e, uint64_t asset, float volume) {
+    return kly_sound_play_desc(s, &(KlySoundDesc){ .asset = asset, .volume = volume, .place = KLY_SOUND_ON_ENTITY, .entity = e });
+}
+/* Once, from a point in self's zone (zone-local metres). */
+static inline KlySound kly_sound_play_at(KlyScript *s, KlyVec3 pos, uint64_t asset, float volume) {
+    return kly_sound_play_desc(s, &(KlySoundDesc){ .asset = asset, .volume = volume, .place = KLY_SOUND_AT_POINT, .point = pos });
+}
+static inline bool kly_sound_stop(KlyScript *s, KlySound h) { return s->game->sound_set(s->game->rt, h, 0, 0); }
+static inline bool kly_sound_set_volume(KlyScript *s, KlySound h, float volume) {
+    return s->game->sound_set(s->game->rt, h, 1, volume);
+}
+static inline bool kly_sound_set_pitch(KlyScript *s, KlySound h, float pitch) {
+    return s->game->sound_set(s->game->rt, h, 2, pitch);
+}
+/* Whether a looping sound still plays (false for one-shots). */
+static inline bool kly_sound_looping(KlyScript *s, KlySound h) { return s->game->sound_set(s->game->rt, h, 3, 0); }
+/* A bus's volume (KlySoundBus; 1 to start with, saved with the game). */
+static inline void kly_sound_set_bus_volume(KlyScript *s, uint32_t bus, float volume) {
+    s->game->sound_bus(s->game->rt, bus, volume < 0 ? 0 : volume);
+}
+static inline float kly_sound_bus_volume(KlyScript *s, uint32_t bus) { return s->game->sound_bus(s->game->rt, bus, -1.0f); }
+/* Start or stop the Sound Emitter on e (at the end of this tick). */
+static inline bool kly_sound_emitter_play(KlyScript *s, KlyEntity e) {
+    KlySoundEmitter *em = (KlySoundEmitter *)kly_script_get_mut_id_(s, e, KLY_ID(KlySoundEmitter));
+    if (em) em->playing = true;
+    return em != NULL;
+}
+static inline bool kly_sound_emitter_stop(KlyScript *s, KlyEntity e) {
+    KlySoundEmitter *em = (KlySoundEmitter *)kly_script_get_mut_id_(s, e, KLY_ID(KlySoundEmitter));
+    if (em) em->playing = false;
+    return em != NULL;
+}
+
+/* ---- save slots (kly/save_slots.h) ----
+ * A game's own save menu: save to a named or numbered slot with a line of
+ * text of its own, list the slots, load one, delete one. A request is
+ * carried out at the end of the tick that asks; the next tick sees how it
+ * went:
+ *
+ *     if (kly_ui_clicked(s, "menu.save")) kly_save_slot(s, 1, "Entrance Hall");
+ *     KlySaveStatus st;
+ *     if (kly_save_finished(s, &st) && !st.ok) kly_ui_set_text(s, "menu.error", st.error);
+ *
+ *     KlySaveSlot slots[8];
+ *     uint32_t n = kly_save_list(s, slots, 8);   // newest first
+ *
+ * A load replaces the whole game at the end of the tick, scripts' fields
+ * included (they are saved like every component), so the next tick runs
+ * the loaded game; kly_save_finished tells its scripts it happened. A
+ * replay repeats saves and loads from its recording, files untouched. */
+static inline bool kly_save_game(KlyScript *s, const char *slot, const char *meta) {
+    return s->game->save_request(s->game->rt, KLY_SAVE_OP_SAVE, slot, meta);
+}
+static inline bool kly_load_game(KlyScript *s, const char *slot) {
+    return s->game->save_request(s->game->rt, KLY_SAVE_OP_LOAD, slot, NULL);
+}
+static inline bool kly_delete_game(KlyScript *s, const char *slot) {
+    return s->game->save_request(s->game->rt, KLY_SAVE_OP_DELETE, slot, NULL);
+}
+/* Numbered slots: "slot1", "slot2", ... */
+static inline bool kly_save_slot(KlyScript *s, uint32_t n, const char *meta) {
+    char name[KLY_SAVE_SLOT_NAME_MAX];
+    kly_save_slot_numbered(n, name);
+    return kly_save_game(s, name, meta);
+}
+static inline bool kly_load_slot(KlyScript *s, uint32_t n) {
+    char name[KLY_SAVE_SLOT_NAME_MAX];
+    kly_save_slot_numbered(n, name);
+    return kly_load_game(s, name);
+}
+static inline bool kly_delete_slot(KlyScript *s, uint32_t n) {
+    char name[KLY_SAVE_SLOT_NAME_MAX];
+    kly_save_slot_numbered(n, name);
+    return kly_delete_game(s, name);
+}
+/* The slots, newest first: writes up to cap, returns how many there are. */
+static inline uint32_t kly_save_list(KlyScript *s, KlySaveSlot *out, uint32_t cap) {
+    return s->game->save_slots(s->game->rt, out, cap);
+}
+static inline void kly_save_status(KlyScript *s, KlySaveStatus *out) { s->game->save_status(s->game->rt, out); }
+/* A request is waiting for the end of this tick. */
+static inline bool kly_save_busy(KlyScript *s) {
+    KlySaveStatus st;
+    kly_save_status(s, &st);
+    return st.pending != 0;
+}
+/* A save, load or delete finished at the end of the last tick (true in
+ * this tick only); *out says which and how. */
+static inline bool kly_save_finished(KlyScript *s, KlySaveStatus *out) {
+    KlySaveStatus st;
+    kly_save_status(s, &st);
+    if (out) *out = st;
+    return st.finished;
+}
+/* The game was loaded at the end of the last tick (a slot, or the
+ * player's --load before the first tick). */
+static inline bool kly_game_loaded(KlyScript *s) {
+    KlySaveStatus st;
+    return kly_save_finished(s, &st) && st.op == KLY_SAVE_OP_LOAD && st.ok;
 }
 
 /* ======================================================================
