@@ -38,7 +38,8 @@ blender --background --factory-startup FILE.blend --python-exit-code 1 --python 
 ```
 
 `blend_export.py` and the add-on are in the editor's install, under
-`share/klytotech/blender/`: read them for a full example of exporting
+`share/klytotech/blender/` (**Help > Open Blender Scripts Folder**
+opens it): read them for a full example of exporting
 models and clips.
 
 On Windows, run `blender.exe` from its install folder (for example
@@ -112,8 +113,8 @@ modifiers in Blender first, or leave `export_apply` off.
 
 ## Load the character template into Blender {#template}
 
-Character parts are made against the template body, which
-`klyto-charbase` writes out as a JSON guide (see [Make a character part
+Character parts are made against the template body, which the
+editor writes out as a JSON guide (**Tools > Export Part Guide...**; see [Make a character part
 in Blender](look/blender-parts)). This script turns the guide into a
 `.blend`: the body as a mesh with a vertex group for each ring, and an
 empty at each joint. Open it to see where the rings and joints are
@@ -166,12 +167,14 @@ In the `.blend`, select the `template` mesh, enter Edit Mode, and pick a
 
 The guide's coordinates are the engine's (+Y up), so the script turns
 them into Blender's (+Z up) as it builds the mesh. The part scripts in
-`tools/blender/parts/` don't: they build in the guide's coordinates and
+the Blender scripts folder's `parts/` don't: they build in the guide's coordinates and
 write the part's files directly, never through Blender's own exporter.
 
 ## The guide's contents {#guide}
 
-`klyto-charbase --base DIR --emit-part-guide guide.json` writes:
+**Tools > Export Part Guide...** (or **Export Part Guide...** in the
+Character panel's Parts) writes, by default to
+`characters/part_guide.json` in the project:
 
 | Key | What it holds |
 | --- | --- |
@@ -182,7 +185,7 @@ write the part's files directly, never through Blender's own exporter.
 | `rings` | Per ring name, `loop` (the ring's vertices, in order) and `far` (the faces a replace part removes). The `cut_` rings are the creator's own, for shortened limbs; parts use the others. |
 | `joints` | Per joint name, its `head` and `tail` at rest, and `parent`: the parent's place in the list (-1 for `Root`). |
 
-`partlib.py` in `tools/blender/parts/` reads it for you (`partlib.Guide`)
+`partlib.py`, in the Blender scripts folder's `parts/`, reads it for you (`partlib.Guide`)
 and adds helpers for rings and normals.
 
 ## Next

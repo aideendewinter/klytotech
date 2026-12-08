@@ -148,8 +148,9 @@ Copy the item's folder, with the `.mhclo`, its `.obj`, its `.mhmat`,
 its textures and the `licence` file, anywhere under your project's
 `assets/` folder, for example `assets/characters/wear/work_apron/`.
 
-A moment later the editor's asset scan sees it and compiles it. The
-Console shows:
+A moment later the editor's asset scan sees it and compiles it, in
+the background. While it compiles, the asset's details say **Compiling
+the character wear "work_apron"...**. Then the Console shows:
 
 ```text
 editor: assets/characters/wear/work_apron/work_apron.mhclo: compiled the character wear "work_apron"
@@ -177,7 +178,9 @@ it whenever it is needed, after a clean or an engine update.
 ### Use it in a game {#game}
 
 - The in-game creator lists new items at the next **Play**.
-- **Build Game** ships them, with their licences in
+- **Build Game** (and `klyto-build`) compiles any item whose source
+  changed, stops with an error naming the source if one doesn't
+  compile, and ships them, with their licences in
   `licenses/project/character-items.txt` and their credits under
   **Character parts and wear**.
 
@@ -200,7 +203,9 @@ it whenever it is needed, after a clean or an engine update.
 An item that doesn't compile shows an error in the Console, naming its
 `.mhclo`, and in the asset's details in the **Assets** panel: **This
 character wear doesn't compile.** with the reason. If an earlier
-version of the item compiled, that one stays in use until you fix it.
+version of the item compiled, that one stays in use until you fix it
+(and while a change compiles: **The last good compile is in use
+meanwhile.**).
 
 **Skin shows through the garment.** The delete group doesn't cover that
 skin, or the garment sits too close to the body there. Add the vertices

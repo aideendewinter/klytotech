@@ -57,7 +57,10 @@ Where the editor keeps its files:
 
 Builds a game from a project: the same build as **File > Build Game...**
 in the editor, for scripts and CI. The result is described in
-[Game builds](reference/build#game-builds).
+[Game builds](reference/build#game-builds). Like the editor, it
+compiles the project's character part and wear sources in `assets/`
+that changed since their last compile; one that doesn't compile fails
+the build with an error naming its source.
 
 ```text
 klyto-build PROJECT [-o DIR] [--target linux|windows] [--debug] [--zip]
@@ -200,7 +203,7 @@ body parts. `zig build charbase` runs it with the engine's own lists and
 installs the result into `zig-out/share/klytotech/character`; the
 installed editor ships them. With `--base`, it compiles a project's own
 parts and wear against a base already built, as the editor does for
-sources in `assets/` (for a build machine that runs no editor). See
+sources in `assets/` (`klyto-build` compiles changed sources itself). See
 [Make a character part in
 Blender](look/blender-parts) and [Make clothes for
 characters](look/blender-clothes).
@@ -221,7 +224,7 @@ klyto-charbase --base DIR [--parts SRC] [--wear SRC] [--out DIR] [--emit-proxy-t
 | `--base DIR` | none | Reads an existing base from `DIR` instead of building one, for `--parts`, `--wear`, `--emit-proxy-table` or `--emit-part-guide`. Not with `OUT_DIR`, `--mh`, `--faceunits`, `--system`, `--wear-list` or `--licences`. |
 | `--wear SRC` | none | With `--base`: searches `SRC` and its folders for `.mhclo` files and compiles each (its file name is the item's id; an optional `licence` file beside it gives `licence:`, `author:`, `label:` and `kind:`) into `--out`. |
 | `--out DIR` | none | With `--base` and `--parts` or `--wear` (and needed by them): receives `parts/`, `wear/`, `licences.txt` (each item's label, author, licence and source) and `credits.txt` (a line per item). A project's folder is `.klyto/cooked/character/project/`. |
-| `--emit-part-guide FILE` | none | With `--base`: writes the template body, its rings and its joints as JSON, which the part scripts in `tools/blender/parts/` read. The editor can't write it. |
+| `--emit-part-guide FILE` | none | With `--base`: writes the template body, its rings and its joints as JSON, which the part scripts in `tools/blender/parts/` read. The editor writes the same file with **Tools > Export Part Guide...**. |
 
 It prints the vertex, face and target counts, the file sizes and a hash;
 the same packages give the same bytes on every platform. Exit codes: `0`
