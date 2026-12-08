@@ -334,7 +334,9 @@ terrain resolution=65 height-min=-32.0 height-max=96.0 {
   `clearance` (metres kept free of other plants), and optionally `mesh=`
   and `material=` (asset GUIDs), `wind`, `lod1`, `lod2`, `distance`, a
   `color` and a `stem` colour.
-- `wind strength= direction=`: the world's wind, when not the default.
+- `wind strength= direction=`: foliage sway, when not the default:
+  `strength` is **Foliage sway** (how much plants sway), `direction` the
+  way they sway while the world has no `wind` in its environment.
 
 ## .kzone {#kzone}
 
@@ -920,7 +922,9 @@ sheets and rules. Properties may be children or node properties.
 
 The editor's own theme is a `.kstyle` with `theme` nodes instead
 (`engine/editor/editor_theme.kstyle`; use a copy with
-`klyto-editor --theme FILE`):
+`klyto-editor --theme FILE`). `fonts` sets sizes only (`size`,
+`mono-size`, `icon-size`): the editor's fonts are always Inter and
+JetBrains Mono.
 
 ```kdl
 kstyle version=1
@@ -930,7 +934,7 @@ theme "Klytotech Dark" variant="dark" {
         accent "#ff8a2a"
     }
     rounding window=6.0 frame=4.0 tab=4.0
-    fonts ui="Inter" mono="JetBrains Mono" size=15.0 mono-size=14.0 icon-size=14.0
+    fonts size=15.0 mono-size=14.0 icon-size=14.0
 }
 ```
 
