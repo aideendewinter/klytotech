@@ -246,6 +246,10 @@ static uint32_t write_into(const KlySerialCtx *ctx, const KlyTypeDesc *d, const 
             const void *fp = (const unsigned char *)p + f->offset;
             const void *fb = base ? (const unsigned char *)base + f->offset : NULL;
             if (fb && values_equal(ctx, f->type_desc, fp, fb, f->count)) continue;
+            /* a hidden vector left empty (a script's timers) reads back
+             * empty without being written: files stay as they were */
+            if (!fb && f->hidden && f->count == 1 && f->type_desc->kind == KLY_KIND_VECTOR && !((const KlyVecRaw *)fp)->len)
+                continue;
             written += write_field(ctx, f, fp, fb, doc, node);
         }
         return written;
