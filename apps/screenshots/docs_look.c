@@ -1,5 +1,6 @@
 /* klyto-screenshots --set docs: the shots of docs/manual/look/ (framed as docs/manual/images/WANTED-look.md describes). */
 #include "shots.h"
+#include "kly/char_creator.h"
 #include "kly/character.h"
 #include "kly/editor_anim.h"
 #include "kly/editor_shader.h"
@@ -147,6 +148,220 @@ static void shot_characters(Ctx *c) {
         editor_capture(c, &e, "look-characters-randomized");
     }
     editor_close(&e);
+}
+
+/* The Character panel on Jac (an entity given a character, the jac
+ * preset applied, as walkthrough-character-panel), scrolled with the mouse
+ * wheel until the row `row` is just below the panel's top (top + below
+ * pixels). `edit`, if given, changes the character first. */
+static void panel_section(Ctx *c, const char *name, const char *row, float below, void (*edit)(Ed *, KlyEntity)) {
+    if (!wanted(c, name)) return;
+    Ed e;
+    if (!wt_editor(c, &e, name, "Main")) return;
+    KlyEntity ent = kly_editor_create_entity(e.ed, "Entity", kly_v3(17.0f, 0.2f, 14.0f));
+    if (ent) kly_editor_select(e.ed, ent);
+    kly_editor_show_panel(e.ed, "Character", true);
+    editor_frames(&e, 3);
+    if (!click(&e, "Add character")) fprintf(stderr, "klyto-screenshots: no Add character\n");
+    wt_settle(&e, 20);
+    if (!click(&e, "jac")) fprintf(stderr, "klyto-screenshots: no jac preset button\n");
+    if (edit) edit(&e, ent);
+    wt_aim(&e, kly_v3(17.0f, 1.3f, 11.0f), kly_v3(17.0f, 1.1f, 14.0f));
+    wt_settle(&e, 100);
+    KlyEditorRect top, r;
+    if (!kly_editor_ui_find(e.ed, "Randomize", &top)) fprintf(stderr, "klyto-screenshots: no Randomize\n");
+    float last = -1e9f;
+    for (int i = 0; i < 400 && kly_editor_ui_find(e.ed, row, &r) && r.y > top.y + below && r.y != last; ++i) {
+        last = r.y;
+        wt_wheel(&e, top.x + 100.0f, top.y + 200.0f, -1.0f);
+    }
+    if (!kly_editor_ui_find(e.ed, row, &r)) fprintf(stderr, "klyto-screenshots: %s: no row '%s'\n", name, row);
+    wt_settle(&e, 100);
+    editor_capture(c, &e, name);
+    editor_close(&e);
+}
+
+static void put_on_horns(Ed *e, KlyEntity ent) {
+    const KlyCharLibrary *lib = ed_char_library(e->ed);
+    KlyCharacter *ch = ent ? kly_get_mut(kly_editor_ecs(e->ed), ent, KlyCharacter) : NULL;
+    if (lib && ch && !kly_char_add_part(ch, lib, "horns")) fprintf(stderr, "klyto-screenshots: no horns part\n");
+    editor_frames(e, 2);
+}
+
+static void shot_panel_face(Ctx *c) { panel_section(c, "look-character-panel-face", "Face width", 40.0f, NULL); }
+static void shot_panel_hair(Ctx *c) { panel_section(c, "look-character-panel-hair", "Length", 40.0f, NULL); }
+static void shot_panel_clothing(Ctx *c) { panel_section(c, "look-character-panel-clothing", "T-shirt", 60.0f, NULL); }
+static void shot_panel_parts(Ctx *c) { panel_section(c, "look-character-panel-parts", "Parts", 10.0f, put_on_horns); }
+
+/* ---- characters in the game: Jac (the example's jac.kchar) in the
+ * Meadow, as the README lineup stands (z = 30, facing +z) ---- */
+
+typedef struct Person {
+    KlyVec3 pos;
+    float yaw;
+    const char *items[3]; /* parts and wear put on (NULL: none) */
+    bool bare;            /* the procedural garments taken off (worn clothes instead) */
+    int hair;             /* a hair style instead of Jac's (0: Jac's) */
+} Person;
+
+/* worn hair tinted towards Jac's dark brown */
+#define HAIR_TINT { 0.42f, 0.30f, 0.24f }
+
+static bool jac_look(Ctx *c, KlyCharacter *out) {
+    char p[1300];
+    snprintf(p, sizeof p, "%s/assets/characters/jac.kchar", c->example);
+    kly_char_init(out);
+    if (kly_char_load(out, p, NULL, NULL)) return true;
+    fprintf(stderr, "klyto-screenshots: can't read %s\n", p);
+    return false;
+}
+
+/* The people, with the stand clip; waits for the character base, then
+ * puts their items on. */
+static bool people(Ctx *c, KlyRuntime *rt, const Person *ps, int n, KlyEntity *out) {
+    KlyCharacter jac;
+    if (!jac_look(c, &jac)) return false;
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    for (int i = 0; i < n; ++i) {
+        out[i] = place(rt, "Outdoors", kly_iv3(0, 0, 0), ps[i].pos, kly_quat_axis_angle(kly_v3(0, 1, 0), ps[i].yaw));
+        KlyCharacter *ch = kly_ensure(ecs, out[i], KlyCharacter);
+        kly_char_copy(ch, &jac);
+        if (ps[i].bare) kly_vec_clear(&ch->garments);
+        if (ps[i].hair) ch->hair.style = ps[i].hair;
+        KlyAnimPlayer *pl = kly_ensure(ecs, out[i], KlyAnimPlayer);
+        pl->clip = STAND_CLIP_ID;
+        pl->speed = 1, pl->playing = true, pl->loop = true, pl->root_bone = -1;
+        pl->time = 0.4f * (float)i;
+    }
+    kly_char_fini(&jac);
+    kly_runtime_tick(rt);
+    for (int i = 0; i < 12000; ++i) {
+        KlyRuntimeCharStats st = kly_runtime_char_stats(rt);
+        if (st.base_loaded && !st.base_loading) break;
+        kly_thread_sleep_ms(10);
+    }
+    const KlyCharLibrary *lib = kly_runtime_char_library(rt);
+    for (int i = 0; i < n; ++i)
+        for (int k = 0; k < 3 && ps[i].items[k]; ++k) {
+            KlyCharacter *ch = kly_get_mut(ecs, out[i], KlyCharacter);
+            const char *id = ps[i].items[k];
+            bool ok = lib && ch &&
+                      (kly_char_library_find_part(lib, id) ? kly_char_add_part(ch, lib, id) : kly_char_add_wear(ch, lib, id));
+            if (!ok) fprintf(stderr, "klyto-screenshots: no part or wear '%s'\n", id);
+            const KlyCharWearDesc *w = lib ? kly_char_library_find_wear(lib, id) : NULL;
+            int32_t at = ch ? kly_char_find_wear(ch, id) : -1;
+            if (w && w->kind == KLY_CHAR_WEAR_HAIR && at >= 0) ch->wear.data[at].tint = (KlyVec3)HAIR_TINT;
+            int32_t pa = ch ? kly_char_find_part(ch, id) : -1;
+            if (pa >= 0 && !strcmp(id, "horns")) ch->parts.data[pa].params[0] = 0.8f; /* longer: they read at this distance */
+        }
+    return true;
+}
+
+static KlyRuntime *meadow(Ctx *c) {
+    KlyRuntime *rt = runtime(c);
+    if (!rt) { c->failed++; return NULL; }
+    start(rt, "Outdoors", kly_v3(32, 0.2f, 40));
+    pose_clips(rt);
+    return rt;
+}
+
+/* The four parts, one each: pointed ears, horns, goat legs, and the tail
+ * turned to show its side. */
+static void shot_parts(Ctx *c) {
+    KlyRuntime *rt = meadow(c);
+    if (!rt) return;
+    const Person ps[] = {
+        { { 30.6f, 0, 30 }, KLY_PI + 1.3f, { "ears_pointed" }, false, KLY_CHAR_HAIR_BUZZ },
+        { { 31.55f, 0, 30 }, KLY_PI + 0.05f, { "horns" }, false },
+        { { 32.5f, 0, 30 }, KLY_PI - 0.05f, { "goat_legs" }, false },
+        { { 33.45f, 0, 30 }, KLY_PI * 0.5f + 0.5f, { "tail" }, false },
+    };
+    KlyEntity e[4];
+    if (people(c, rt, ps, 4, e)) {
+        look(rt, "Outdoors", kly_iv3(0, 0, 0), "shot_cam", kly_v3(32.0f, 1.3f, 34.4f), kly_v3(32.0f, 0.95f, 30.0f), 38.0f);
+        capture(c, rt, "look-characters-parts", 1280, 720, 40);
+    } else {
+        c->failed++;
+    }
+    kly_runtime_destroy(rt);
+}
+
+/* Worn outfits and haircuts: a casual suit with short hair, a sports suit
+ * with a bob, Jac's own clothes with long hair. */
+static void shot_wear(Ctx *c) {
+    KlyRuntime *rt = meadow(c);
+    if (!rt) return;
+    const Person ps[] = {
+        { { 31.1f, 0, 30 }, KLY_PI + 0.1f, { "male_casualsuit06", "short03", "shoes02" }, true },
+        { { 32.0f, 0, 30 }, KLY_PI, { "female_sportsuit01", "bob02", "shoes03" }, true },
+        { { 32.9f, 0, 30 }, KLY_PI - 0.1f, { "long01" }, false },
+    };
+    KlyEntity e[3];
+    if (people(c, rt, ps, 3, e)) {
+        look(rt, "Outdoors", kly_iv3(0, 0, 0), "shot_cam", kly_v3(32.0f, 1.3f, 33.9f), kly_v3(32.0f, 0.95f, 30.0f), 38.0f);
+        capture(c, rt, "look-characters-wear", 1280, 720, 40);
+    } else {
+        c->failed++;
+    }
+    kly_runtime_destroy(rt);
+}
+
+/* Jac's face four times: neutral, smile, surprise, blink, with the weights
+ * the player creator's preview gives them (engine/charui/char_creator.c). */
+static void shot_expressions(Ctx *c) {
+    KlyRuntime *rt = meadow(c);
+    if (!rt) return;
+    Person ps[4];
+    memset(ps, 0, sizeof ps);
+    for (int i = 0; i < 4; ++i) ps[i] = (Person){ { 31.1f + 0.6f * (float)i, 0, 30 }, KLY_PI, { NULL }, false };
+    KlyEntity e[4];
+    if (!people(c, rt, ps, 4, e)) {
+        c->failed++;
+        kly_runtime_destroy(rt);
+        return;
+    }
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    for (int i = 0; i < 4; ++i) kly_get_mut(ecs, e[i], KlyAnimPlayer)->clip = kly_char_pose_clip_id(KLY_CHAR_POSE_REST);
+    static const struct { int who; const char *name; float w; } sets[] = {
+        { 1, "mouthSmileLeft", 0.85f }, { 1, "mouthSmileRight", 0.85f }, { 1, "cheekSquintLeft", 0.4f }, { 1, "cheekSquintRight", 0.4f },
+        { 2, "browInnerUp", 0.9f },     { 2, "eyeWideLeft", 0.8f },      { 2, "eyeWideRight", 0.8f },     { 2, "jawOpen", 0.35f },
+        { 2, "browOuterUpLeft", 0.7f }, { 2, "browOuterUpRight", 0.7f }, { 3, "eyeBlinkLeft", 1.0f },     { 3, "eyeBlinkRight", 1.0f },
+    };
+    KlyAnim *anim = kly_runtime_anim(rt);
+    /* the real bakes, refined (a stand-in's rig, replaced by the bake's,
+     * would drop the weights) */
+    for (int t = 0; t < 3000; ++t) {
+        kly_runtime_run_ticks(rt, 1);
+        KlyRuntimeCharStats st = kly_runtime_char_stats(rt);
+        if (!st.stand_ins && !st.refining && st.bakes >= 4) break;
+        kly_thread_sleep_ms(5);
+    }
+    kly_runtime_run_ticks(rt, 10);
+    bool ok = true;
+    for (size_t k = 0; k < KLY_ARRAY_COUNT(sets); ++k) ok = kly_anim_set_morph(anim, e[sets[k].who], sets[k].name, sets[k].w) && ok;
+    if (!ok) fprintf(stderr, "klyto-screenshots: look-characters-expressions: morphs not set\n");
+    look(rt, "Outdoors", kly_iv3(0, 0, 0), "shot_cam", kly_v3(32.0f, 1.52f, 31.55f), kly_v3(32.0f, 1.5f, 30.0f), 36.0f);
+    capture(c, rt, "look-characters-expressions", 1280, 480, 20);
+    kly_runtime_destroy(rt);
+}
+
+/* The player creator a script opens (kly_runtime_char_creator), over the
+ * Entrance Hall after the intro. */
+static void shot_game_creator(Ctx *c) {
+    KlyRuntime *rt = wt_game(c);
+    if (!rt) { c->failed++; return; }
+    kly_runtime_run_ticks(rt, 360);
+    wt_place(rt, kly_v3(19.0f, 0.2f, 17.0f), -KLY_PI * 0.5f);
+    if (!kly_runtime_char_creator(rt, wt_player(rt))) {
+        fprintf(stderr, "klyto-screenshots: look-characters-game-creator: the creator didn't open\n");
+        c->failed++;
+    }
+    for (int i = 0; i < 4; ++i) {
+        kly_runtime_run_ticks(rt, 1);
+        kly_runtime_ui_update(rt, 1.0f / 60.0f, 1280, 720);
+    }
+    wt_capture_still(c, rt, "look-characters-game-creator", 1280, 720);
+    kly_runtime_destroy(rt);
 }
 
 static void shot_blender_animated(Ctx *c) {
@@ -506,6 +721,14 @@ const Shot docs_look_shots[] = {
     { "look-sky-celestial-plane", shot_sky_celestial_plane },
     { "look-characters-panel", shot_characters },
     { "look-characters-randomized", shot_characters_rand },
+    { "look-character-panel-face", shot_panel_face },
+    { "look-character-panel-hair", shot_panel_hair },
+    { "look-character-panel-clothing", shot_panel_clothing },
+    { "look-character-panel-parts", shot_panel_parts },
+    { "look-characters-parts", shot_parts },
+    { "look-characters-wear", shot_wear },
+    { "look-characters-expressions", shot_expressions },
+    { "look-characters-game-creator", shot_game_creator },
     { "look-blender-animated-entity", shot_blender_animated },
     { "look-anim-graphs-greeter", shot_anim_graphs_greeter },
     { "look-cutscenes-cameras", shot_cutscenes_cameras },

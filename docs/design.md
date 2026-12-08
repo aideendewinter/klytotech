@@ -781,12 +781,9 @@ of another shape) are bound to the base, so they fit every body too.
 13,380 body vertices, all quads, watertight and exactly mirror-symmetric,
 with modelled toes, nostrils and ears, and hidden helper geometry (tights,
 skirt and hair proxies, eyes, teeth, tongue, eyelashes) that bound items
-follow. It replaced a procedurally generated body (a subdivided cage fitted
-to an implicit field of primitives), which kept failing on small anatomy:
-fused toes, nostril pockets with open edges, a thumb root whose change
-broke the mirror map and the skin weights, elbows and knees that lost
-volume in deep bends. An authored mesh settles those once, and parts let
-it carry bodies the human base doesn't have. The skeleton stays the
+follow. An authored mesh gets small anatomy right (separate toes,
+closed nostrils, a thumb root that keeps the mirror map and the skin
+weights), and parts let it carry bodies the human base doesn't have. The skeleton is the
 engine's own (the `J_*` joints, with twist bones), so one clip plays on
 every body. The MakeHuman assets are pinned dependencies read only when
 the engine is built: `klyto-charbase` compiles them into the base files,

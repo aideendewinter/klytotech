@@ -66,20 +66,23 @@ The panel has a section per group. Set:
 | Hair | Length | 0.30 |
 | Hair | Volume | 0.35 |
 | Hair | Fringe | 0.00 |
-| Hair | Hair darkness | 0.85 |
-| Hair | Hair warmth | 0.30 |
+| Hair | Hair darkness | 0.95 |
+| Hair | Hair warmth | 0.10 |
 | Hair | Eyebrows | 0.30 |
-| Eyes | Iris colour | 0.36, 0.24, 0.12 (a warm brown) |
+| Eyes | Iris colour | 92, 61, 31 (a warm brown) |
 
-A negative value moves a slider towards its left end.
+A negative value moves a slider towards its left end. To type a value,
+Ctrl+click the slider. Colours show their red, green and blue from 0 to
+255; click a number and type over it.
 
 ## Clothes
 
 1. Open **Clothing**. Add a **T-shirt**, **Trousers** and **Shoes**, in
    that order.
-2. Set the T-shirt's colour to a mid blue (`0.22`, `0.45`, `0.62`), the
-   trousers' to a dark brown (`0.25`, `0.22`, `0.2`) and the shoes' to an
-   off-white (`0.85`, `0.82`, `0.75`).
+2. Set **T-shirt colour** to a mid blue (`56`, `115`, `158`),
+   **Trousers colour** to a dark brown (`64`, `56`, `51`) and **Shoes
+   colour** to an off-white (`217`, `209`, `191`). Leave each fabric at
+   *Default*.
 3. Press `Ctrl+Shift+S` (**File > Save All**) to save the character.
 
 Every edit shows in the preview straight away, and each slider drag is one

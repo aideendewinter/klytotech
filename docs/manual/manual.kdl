@@ -52,6 +52,7 @@ section "look" myth="Bronze and Gold" plain="Look and content" {
     page "sky" "Sky, time of day and grading"
     page "lights" "Lights and shadows"
     page "characters" "The character creator"
+    page "character-panel" "The Character panel"
     page "blender" "Models from Blender"
     page "blender-animated" "Animated and skinned models"
     page "blender-parts" "Make a character part in Blender"

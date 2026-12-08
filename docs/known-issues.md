@@ -6,13 +6,34 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 ## Not implemented yet
 
 **Character creator** (`engine/character/`, `engine/character/build/`, `engine/charui/`, `runtime_char.c`, `ed_char.c`)
-- Anatomy on the MakeHuman base: the MakeHuman assets have no CC0 female
-  genital mesh, so a nude body shows no vulva; the penis is still the
-  generated part placed from the pubis landmark (`parts_genital`,
-  `char_parts.c`). The chest is MakeHuman's breast macro (cup from chest
-  size, firmness from chest shape, `humanoid_anatomy.kcbase`), gated as
-  before; it is never a live shape, so a chest slider re-bakes.
-  MakeHuman's helper genital shape and its penis targets are not used.
+- Anatomy: the MakeHuman assets have no CC0 female genital mesh, so a
+  nude body shows no vulva; the penis is a generated part placed from the
+  pubis landmark (`parts_genital`, `char_parts.c`). MakeHuman's helper
+  genital shape and its penis targets are not used. The chest is
+  MakeHuman's breast macro (cup from chest size, firmness from chest
+  shape, `humanoid_anatomy.kcbase`); it is never a live shape, so a chest
+  slider re-bakes.
+- Underwear cover: the bake can draw an underwear layer over bodies
+  without anatomy (`KlyCharGates.cover`, `KLY_CHAR_COVER_UNDERWEAR`), but
+  neither the runtime nor the editor ever sets it, so bodies are always
+  the smooth cover and the Character panel's **Underwear top** toggle
+  (`cover_top`) has no visible effect.
+- The editor can't preview a character's expressions: the Shape Keys and
+  Animation panels read the selected entity's `KlyAnimRig` and
+  `KlySkinnedMesh`, which character entities get only in the runtime,
+  and the Character panel has no expression control. Scripts have no
+  call to set a morph weight either (`kly_anim_set_morph` is engine C
+  API), so expressions are played from clips and graphs only.
+- The creator a script opens (`kly_open_character_creator`,
+  `kly_runtime_char_creator` in `runtime_ui.c`) is opened without a
+  preview ECS, presets or a parts and wear library: no 3D preview, no
+  presets, the Pose, Expression and View buttons are shown but do
+  nothing, and the Parts and Wear lists say none are installed. Only engine code that calls `kly_char_creator_open` itself
+  gets the full screen.
+- Two ways to point an ear: the **Ear point** slider (MakeHuman's pointed
+  ear target, `mh_sliders.inc`) and the **Pointed ears** part. Version 1
+  `.kchar` files with an ear point get the part as well and keep the
+  slider's value, so both apply.
 - Skeletal sliders: body fat and muscle drive MakeHuman's macro corners,
   and face width, face length and jaw width targets that scale the whole
   head; all of them move the skeleton, so they re-bake (as presentation,
@@ -25,12 +46,13 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   (BFIT), and a bake refines the best of its corners' shapes and their
   blend in one pass over each choice and one over the spread and
   strength together, on the left limbs only (the right take the same;
-  an interactive bake takes the blend until its refinement lands); the hip's and the arm's raise
-  correctives at 45, 90 and 135 (the arm forward at 45 and 90, the arm
-  back and the thigh out at 45), not fitted. All are blended by hat
-  weights. Up to 112.5 degrees the elbow's and knee's sections stay
-  within 10% of rest either side of the joint and within 0.87 to 1.22
-  across it (the plane bisecting the bones) on the test's four bodies
+  an interactive bake takes the blend until its refinement lands); the
+  hip's and the arm's raise correctives at 45, 90 and 135 (the arm
+  forward at 45 and 90, the arm back and the thigh out at 45), not
+  fitted. All are blended by hat weights. Up to 112.5 degrees the
+  elbow's and knee's sections stay within 10% of rest either side of the
+  joint and within 0.87 to 1.22 across it (the plane bisecting the
+  bones) on the test's four bodies
   (`character_bends_and_twists_keep_volume`). Past it the limb's halves
   are in contact: the flesh stops where they meet and spreads sideways
   (up to 2.5 times) instead of passing through, but not all the pressed
@@ -60,15 +82,17 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 - The forward raise's correctives are fitted in the bake's own model of
   the pose (the arm turned about the joint), without the shoulder
   rhythm's clavicle turn or the armpit's corrective that the secondary
-  motion adds, so what it scores is near the
-  drawn pose's sections, not them (the upper arm's quarter section in
-  the drawn pose at 90 degrees: 0.97 to 1.05 of rest on the eight test
-  bodies, from 0.79 to 0.99 before). The anterior armpit fold it leaves is a sharp crease
-  in the skin, not a muscle's rounded edge; and the body loses up to 0.9%
-  of its volume there.
+  motion adds, so what it scores is near the drawn pose's sections, not
+  them (the upper arm's quarter section in the drawn pose at 90 degrees:
+  0.97 to 1.05 of rest on the eight test bodies). The anterior armpit
+  fold it leaves is a sharp crease in the skin, not a muscle's rounded
+  edge; and the body loses up to 0.9% of its volume there.
 - A bend corrective's weight is undefined with its bone turned right
   round (its rest direction reversed: the arm through the head), where
   the swing's axis is; the weight jumps there.
+- Worn hair draws a pale patch on the crown (`short03`, `long01`) and
+  `bob02` draws nearly white at the default tint: the converted items'
+  textures, not tinted towards the hair colour.
 - Worn hair (`mhclo_part`, `char_wear_skin`): every vertex of a wear item
   takes the skin weights of the three body vertices its MakeHuman
   binding names, so hair bound to the face and neck follows them: a bob's
@@ -78,36 +102,31 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   skeleton at the body's presentation and height (`char_proxy_rest.inc`,
   regenerated with `klyto-charbase --emit-proxy-table`); they don't follow
   build or age.
-- Bake timings were measured on the procedural body (`character_bake_timings`,
-  ReleaseFast, a 4-core VM) and have not been measured on the MakeHuman
-  base, whose expressions carry about 1100 generated correctives
-  (`build/mh_expr_pairs.c`). Then, skeletal slider re-bakes with long hair
-  met the 8 ms goal only with workers (`kly_char_baker_set_jobs`), most of
-  it the push-out of garments, which redoes every vertex when the stature
-  changes (leg length rescales every morph). With live shape morphs a
-  skeletal re-bake also builds the live shapes' targets, their strand rig
-  and collider deltas and the garment corrective; interactive bakes
-  (`KlyCharBakeOptions.interactive`) leave every morph target's deltas,
-  the push-out in creases and the garment corrective to
+- Bake timings: the expressions carry about 1100 generated correctives
+  (`build/mh_expr_pairs.c`), and skeletal slider re-bakes with long hair
+  need workers (`kly_char_baker_set_jobs`) to stay near the frame;
+  `character_bake_timings` (ReleaseFast) measures them. With live shape
+  morphs a skeletal re-bake also builds the live shapes' targets, their
+  strand rig and collider deltas and the garment corrective; interactive
+  bakes (`KlyCharBakeOptions.interactive`) leave every morph target's
+  deltas, the push-out in creases and the garment corrective to
   `kly_char_baker_refine`, which lands the full bake's bytes in the
   background.
 - Expressions and live shapes lag a few frames during a slider drag: an
-  interactive bake (`KlyCharBakeOptions.interactive`) builds no morph
-  targets. While the output vertex layout is unchanged it keeps the last
-  bake's, so a smile or a live shape shows its deltas from the body
-  before the drag step (slightly off where the slider moved the body
-  under it); after an edit that changes the layout (a part, a garment, a
-  limb difference) expressions and live shapes show nothing until the
-  refinement lands. Garments in creases also miss the garment corrective
-  until then. The refinement runs once a frame passes without an edit and
-  takes about as long as a full skeletal re-bake, so they catch up a few
-  frames after the slider stops. Measured on the MakeHuman base (long
-  hair, T-shirt, pants and shoes, live shapes; four workers on a 4-core
-  VM under a load of about 7, roughly 1.5x slower than quiet), minimum
-  of nine: skeletal interactive re-bakes took 15-17 ms (27-31 before)
-  and 12-13 ms with goat legs and a tail (25-29 before), about 10-12
-  and 8-9 ms quiet; their refinements took 37-40 ms (28-30 before),
-  since they now build every morph target.
+  interactive bake builds no morph targets. While the output vertex
+  layout is unchanged it keeps the last bake's, so a smile or a live
+  shape shows its deltas from the body before the drag step (slightly
+  off where the slider moved the body under it); after an edit that
+  changes the layout (a part, a garment, a limb difference) expressions
+  and live shapes show nothing until the refinement lands. Garments in
+  creases also miss the garment corrective until then. The refinement
+  runs once a frame passes without an edit and takes about as long as a
+  full skeletal re-bake, so they catch up a few frames after the slider
+  stops. Measured (long hair, T-shirt, pants and shoes, live shapes;
+  four workers on a 4-core VM under a load of about 7, roughly 1.5x
+  slower than quiet), minimum of nine: skeletal interactive re-bakes
+  took 15-17 ms, and 12-13 ms with goat legs and a tail (about 10-12 and
+  8-9 ms quiet); their refinements took 37-40 ms.
 - Painted faces (`lighting.slang`'s contour and tempera, `char_skin.c`):
   the contour follows the smooth normal's turn from the eye and the depth
   gaps where one form passes in front of another; it draws no line between
