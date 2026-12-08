@@ -730,6 +730,23 @@ typedef enum KlyGameUiProp {
     KLY_GAME_UI_PROP_CHECKED,
 } KlyGameUiProp;
 
+/* An event one script sends another (kly/script.h's kly_send,
+ * kly_broadcast; on_event receives it). The sender fills in the payload
+ * fields it wants; name, sender and target are set by the runtime. Events
+ * are delivered within the tick they are sent in (kly/script.h's order),
+ * so none is pending between ticks: saves and replays need nothing more. */
+#define KLY_EVENT_TEXT_MAX 64u   /* name and text: longer ones are cut */
+typedef struct KlyScriptEvent {
+    const char *name;     /* the event's name */
+    KlyEntity sender;     /* the entity whose script sent it */
+    KlyEntity target;     /* the entity it was sent to; 0 when broadcast */
+    /* payload */
+    KlyEntity entity;
+    double value;
+    KlyVec3 vec;
+    const char *text;     /* "" none */
+} KlyScriptEvent;
+
 typedef struct KlyGameApi {
     uint32_t size, version;
     KlyRuntime *rt;
@@ -827,6 +844,26 @@ typedef struct KlyGameApi {
     bool (*add_force)(KlyRuntime *rt, KlyEntity e, KlyVec3 force, KlyVec3 torque);
     /* ---- character expressions (kly_runtime_char_set_expression) ---- */
     bool (*char_set_expression)(KlyRuntime *rt, KlyEntity e, const char *name, float weight);
+    /* ---- script timers, events and prefabs (kly/script.h's kly_timer_*,
+     * kly_send, kly_broadcast, kly_spawn_prefab) ----
+     * Timers belong to the calling script on s->entity (its script_timers
+     * field). timer_start: fires `ticks` ticks from now (at least 1), then
+     * every `period` ticks (0: once); returns the handle (0: no such
+     * script instance). timer_cancel: the timer `timer`, or (timer 0)
+     * every timer named `name` (NULL: every timer); returns how many.
+     * timer_left: ticks until the timer (or the first named one) fires,
+     * -1 when none runs. timer_fired: whether it (or one named `name`)
+     * fired this tick. event_send: queues an event for target's scripts,
+     * or for every script when broadcast; false when the name is empty or
+     * the tick's event limit is reached. spawn_prefab: a .kprefab asset's
+     * entities in near's zone (kly/prefab.h, kly_runtime_spawn_prefab). */
+    uint64_t (*timer_start)(KlyRuntime *rt, const KlyScript *s, uint64_t ticks, uint64_t period, const char *name);
+    uint32_t (*timer_cancel)(KlyRuntime *rt, const KlyScript *s, uint64_t timer, const char *name);
+    int64_t (*timer_left)(const KlyRuntime *rt, const KlyScript *s, uint64_t timer, const char *name);
+    bool (*timer_fired)(const KlyRuntime *rt, const KlyScript *s, uint64_t timer, const char *name);
+    bool (*event_send)(KlyRuntime *rt, const KlyScript *s, KlyEntity target, bool broadcast, const char *name,
+                       const KlyScriptEvent *payload);
+    KlyEntity (*spawn_prefab)(KlyRuntime *rt, uint64_t prefab, KlyEntity near, KlyVec3 pos);
 } KlyGameApi;
 
 const KlyGameApi *kly_runtime_game_api(const KlyRuntime *rt);
@@ -947,6 +984,13 @@ typedef struct KlyPlayerDesc {
      * modules can also add KlyCharacterBody to the player themselves. */
     bool walk;
 } KlyPlayerDesc;
+
+/* A .kprefab asset's entities (kly/prefab.h) in near's zone and world,
+ * the root at a zone-local position, GUIDs from the ECS's deterministic
+ * sequence; 0 when the asset isn't a prefab that loads (or there is no
+ * asset database). Parsed prefabs are kept until the asset cooks again.
+ * Works inside systems (deferred). What scripts call (kly_spawn_prefab). */
+KlyEntity kly_runtime_spawn_prefab(KlyRuntime *rt, uint64_t prefab, KlyEntity near, KlyVec3 pos);
 
 /* New game: spawns the player (Global save profile, KlyDynamic, KlyPlayer,
  * kinematic capsule, and the project's player character as a

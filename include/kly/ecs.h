@@ -101,6 +101,26 @@ typedef struct KlyName { char *name; } KlyName;
  * to the origin of the entity's zone. New values start at identity. */
 extern KlyTypeId KlyTransform__kly_type;
 
+/* A component script's timer (kly/script.h's kly_timer_*), one element of
+ * the hidden `timers` field every script has. A plain type (not a
+ * component), registered by every ECS after the built-in components, so
+ * script modules resolve it by name wherever they load (a game, the
+ * editor, a types-only host). Ticks are the game's (KlyScript.tick). */
+typedef struct KlyScriptTimer {
+    uint64_t id;         /* the handle: (tick it started + 1) << 12 | n */
+    uint64_t due;        /* the tick it fires in */
+    uint64_t period;     /* ticks between repeats; 0 = once */
+    uint64_t fired_tick; /* tick + 1 of its last firing (0 = never) */
+    uint32_t count;      /* times it fired */
+    uint32_t state;      /* KLY_SCRIPT_TIMER_* */
+    char *name;          /* "" or the name it was started with */
+} KlyScriptTimer;
+enum {
+    KLY_SCRIPT_TIMER_RUNNING = 0,
+    KLY_SCRIPT_TIMER_DONE = 1,      /* a one-shot that fired: gone at the next tick's timer pass */
+    KLY_SCRIPT_TIMER_CANCELLED = 2, /* gone at the next tick's timer pass */
+};
+
 /* ---- lifecycle ---- */
 
 typedef struct KlyEcsDesc {

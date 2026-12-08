@@ -554,6 +554,8 @@ void rt_modules_fini(KlyRuntime *rt);
 void rt_scripts_api_init(KlyGameApi *g);
 void rt_scripts_shutdown(KlyRuntime *rt); /* no more callbacks (the runtime is going away) */
 void rt_scripts_destroy(KlyRuntime *rt);  /* after the module host */
+/* A prefab asset cooked again: the next spawn reads the new one. */
+void rt_scripts_prefab_cooked(KlyRuntime *rt, uint64_t guid);
 
 /* runtime_ui.c */
 RtUi *rt_ui_create(KlyRuntime *rt, const KlyRuntimeFont *fonts, uint32_t font_count);

@@ -1,0 +1,127 @@
+/* Klytotech — prefabs (.kprefab): an entity and its children saved as an
+ * asset, made again by the editor (placed instances) and by scripts
+ * (kly_spawn_prefab).
+ *
+ * A .kprefab is KDL in the zone file's entity syntax, with ids of its own
+ * (1, 2, ... in file order) instead of GUIDs; the first entity is the root
+ * and the others are its children and their children, linked by ChildOf
+ * pairs to those ids:
+ *
+ *   kprefab version=1 name="lamp"
+ *   entity 1 {
+ *       KlyName name="lamp"
+ *       KlyTransform { pos 0.0 0.0 0.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0 }
+ *       KlyStaticMesh asset=0x5c1e3a0f9b2d4e71
+ *   }
+ *   entity 2 {
+ *       KlyName name="bulb"
+ *       KlyTransform { pos 0.0 1.6 0.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0 }
+ *       KlyLight intensity=4.0
+ *       pair "ChildOf" 1
+ *   }
+ *
+ * Entity references (KLY_ENTITY_REF fields, pairs) hold those ids and are
+ * made to point at the new entities; references to entities outside the
+ * prefab are not kept. The root is written at the origin (its position is
+ * where it is placed). Components are matched by name: one whose type
+ * isn't registered is skipped with a warning when the prefab is made.
+ *
+ * Instances the editor places carry a KlyPrefabLink (the prefab, which of
+ * its entities this one is, and the fields the instance overrides) and are
+ * saved in their zone whole, like any entity: a zone never needs the prefab
+ * to load, in the editor or in a game. The editor brings non-overridden
+ * fields up to date when the prefab changes. Instances a game makes
+ * (kly_spawn_prefab) have no link and are saved whole too, like any entity
+ * made while playing. */
+#ifndef KLY_PREFAB_H
+#define KLY_PREFAB_H
+
+#include "ecs.h"
+#include "kdl.h"
+#include "serial.h"
+
+KLY_EXTERN_C_BEGIN
+
+#define KLY_PREFAB_EXTENSION "kprefab"
+#define KLY_PREFAB_VERSION 1u
+#define KLY_COOKED_PREFAB 0x42465250u /* 'PRFB' */
+
+/* On an entity the editor placed from a prefab: `prefab` is the asset,
+ * `node` which of its entities this one is (0 = the root), `overrides`
+ * the fields set on this instance rather than taken from the prefab, one
+ * per line ("Component.field"; "+Component" / "-Component" for one added
+ * or removed; on the root "-#n" for a child n removed). */
+#define KLY_PREFAB_LINK_FIELDS(F)                                       \
+    F(uint64_t, prefab, KLY_ASSET_REF_OF("kprefab") KLY_READ_ONLY)      \
+    F(uint32_t, node, KLY_READ_ONLY)                                    \
+    F(KlyString, overrides, KLY_HIDDEN)
+KLY_COMPONENT(KlyPrefabLink, KLY_PREFAB_LINK_FIELDS)
+
+/* Registers KlyPrefabLink (idempotent). */
+void kly_prefab_register(KlyEcs *ecs);
+
+/* ---- a parsed prefab ---- */
+
+typedef struct KlyPrefab KlyPrefab;
+
+/* NULL (the reason in err, may be NULL) when the text isn't a prefab. */
+KlyPrefab *kly_prefab_parse(KlyStr text, KlyStrBuf *err);
+/* From a cooked file's bytes (kind KLY_COOKED_PREFAB). */
+KlyPrefab *kly_prefab_parse_cooked(const void *data, size_t size, KlyStrBuf *err);
+void kly_prefab_free(KlyPrefab *p);
+/* Its entities, the root first (index 0). */
+uint32_t kly_prefab_count(const KlyPrefab *p);
+/* The root's name (the header's name, "" none). */
+const char *kly_prefab_name(const KlyPrefab *p);
+/* The parent of entity i (-1: the root). */
+int32_t kly_prefab_parent(const KlyPrefab *p, uint32_t i);
+/* Entity i's KDL node (its components and pairs as children). */
+const KlyKdlNode *kly_prefab_node(const KlyPrefab *p, uint32_t i);
+/* Entity i's component `name` as its KDL node, NULL if it has none. */
+const KlyKdlNode *kly_prefab_component_node(const KlyPrefab *p, uint32_t i, const char *name);
+/* Reads entity i's component `id` into value (initialised for its type;
+ * the prefab's ids in entity fields go through remap, NULL: 0). False if
+ * entity i has no such component or it doesn't read. */
+bool kly_prefab_read_component(const KlyPrefab *p, KlyEcs *ecs, uint32_t i, KlyId id, void *value,
+                               KlyEntityRemapFn remap, void *remap_user);
+
+/* ---- making instances ---- */
+
+typedef struct KlyPrefabSpawnDesc {
+    KlyEntity zone;          /* the zone entity: (InZone, zone) on each (0: none) */
+    KlyEntity world;         /* the world entity: (InWorld, world) on each (0: none) */
+    KlyVec3 pos;             /* the root's position (zone-local, or in parent) */
+    KlyEntity parent;        /* the root goes under it (ChildOf; 0: top level) */
+    /* GUIDs: random authoring ones (the editor) instead of the ECS's
+     * deterministic sequence (kly_guid_next, a game). */
+    bool authoring;
+    uint64_t link;           /* non-zero: a KlyPrefabLink { link, i } on each */
+    KlyEntity *out;          /* optional: the entities, in the prefab's order */
+    uint32_t out_cap;
+} KlyPrefabSpawnDesc;
+/* Makes the prefab's entities in file order, each with a new GUID, and
+ * returns the root (0: none made). Works deferred (inside a system): the
+ * handles are provisional until the flush, and fields pointing between
+ * the new entities resolve then. Script components start as the file has
+ * them (their callbacks run as for any new component). */
+KlyEntity kly_prefab_spawn(KlyEcs *ecs, const KlyPrefab *p, const KlyPrefabSpawnDesc *d);
+
+/* ---- writing ---- */
+
+/* Writes root and its ChildOf descendants (children in GUID order, depth
+ * first) as a .kprefab: GUIDs, zone and world pairs, KlyPrefabLink and
+ * kept data are left out, the root at the origin. False if root is dead. */
+bool kly_prefab_write(KlyEcs *ecs, KlyEntity root, KlyStrBuf *out);
+/* The entities kly_prefab_write would write, in its order (up to cap;
+ * returns how many there are). */
+uint32_t kly_prefab_members(KlyEcs *ecs, KlyEntity root, KlyEntity *out, uint32_t cap);
+
+/* ---- the asset importer ----
+ * .kprefab files cook to their canonical text (parsed and written again,
+ * so byte-identical inputs give byte-identical output). Register before
+ * opening an asset database; returns the asset type. */
+int kly_prefab_register_importer(void);
+
+KLY_EXTERN_C_END
+
+#endif

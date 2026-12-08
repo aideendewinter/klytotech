@@ -9,6 +9,7 @@
 #include "kly/gamebuild.h"
 #include "kly/module.h"
 #include "kly/portal.h"
+#include "kly/prefab.h"
 #include "kly/timeline.h"
 
 #include <math.h>
@@ -1270,6 +1271,7 @@ uint32_t kly_runtime_poll_assets(KlyRuntime *rt) {
     KlyAssetType chr = (KlyAssetType)kly_char_register_importer();
     KlyAssetType graph = (KlyAssetType)kly_shader_graph_register_importers();
     KlyAssetType kmat = (KlyAssetType)kly_shader_graph_material_type();
+    KlyAssetType prefab = (KlyAssetType)kly_prefab_register_importer();
     uint32_t n = 0;
     bool graphs = false;
     KlyAssetEvent ev;
@@ -1281,6 +1283,8 @@ uint32_t kly_runtime_poll_assets(KlyRuntime *rt) {
         if (ev.type == KLY_ASSET_COOKED && kly_assets_info(rt->assets, ev.ref, &info) && (info.type == graph || info.type == kmat))
             graphs = true;
         if (ev.type == KLY_ASSET_COOKED) rt_anim_asset_cooked(rt, ev.ref); /* animated models, animation graphs */
+        if (ev.type == KLY_ASSET_COOKED && kly_assets_info(rt->assets, ev.ref, &info) && info.type == prefab)
+            rt_scripts_prefab_cooked(rt, ev.ref);
     }
     /* recooked shader graphs and materials: pipelines swap and the loaded
      * zones' parameter blocks are rebuilt (zones and HLODs alike) */
@@ -1654,6 +1658,7 @@ void kly_runtime_register_components(KlyEcs *ecs) {
     kly_agents_register_components(ecs);        /* KlyAgent (route tags are runtime-only) */
     register_start(ecs);                        /* after rt_char_create */
     kly_water_register(ecs);                    /* rt_water_init */
+    kly_prefab_register(ecs);                   /* KlyPrefabLink */
 }
 
 KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
@@ -1755,6 +1760,7 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
     }
     if (rt->project_path && (rt->desc.assets || rt->desc.cook_assets || rt->desc.renderer || layer_materials)) {
         kly_char_register_importer(); /* .kchar files are assets */
+        kly_prefab_register_importer(); /* .kprefab */
         kly_shader_graph_register_importers(); /* .kgraph and .kmat */
         /* graphs in neither cache cook without SPIR-V and compile in the
          * background (runtime_shaders.c): startup never waits for slangc */
@@ -1869,6 +1875,7 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
     register_start(rt->ecs); /* the player start and camera rig the editor places */
     /* water volumes and buoyancy (after the player start, for the same reason) */
     rt_water_init(rt);
+    kly_prefab_register(rt->ecs); /* KlyPrefabLink, on instances the editor placed (after water, the same way) */
     if (rt->assets && rt->desc.cook_assets && has_character_assets(rt)) rt_char_cook_base(rt);
 
     /* Game modules register their components and systems before any zone
