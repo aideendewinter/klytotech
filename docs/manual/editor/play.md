@@ -69,8 +69,8 @@ bottom. It opens by itself when the game fails to start or crashes.
 | Progress | What Play is doing: *Building game module ...*, *Cooking N assets*, *Starting: loading the zones*, ... |
 | Replay status | While recording, *Recording (saved when the session stops)*; after **Stop**, what the game reports: *Recorded N ticks: Replay plays them again*, or *The recording could not be saved* in red. After a replay, *Replay verified: N ticks match the recording*, or *Replay diverged at tick N: ...* with the component and entity that first differ (see [Deterministic replays](gameplay/replays)). |
 | Profiler | The tick, the time per tick in milliseconds, the number of entities, the frame time, and a graph of the last 30 seconds of tick times. |
-| **Game process N** | The game's process id, to attach a debugger ([Play](editor-tools/play#attaching-a-debugger)). |
-| **Watch** | Fields pinned from the Inspector's game view, with their values in the game ([Play](editor-tools/play#live-values-and-watch)). |
+| **Game process N** | The game's process id, to attach a debugger ([below](#attaching-a-debugger)). |
+| **Watch** | Fields pinned from the Inspector's game view, with their values in the game ([below](#live-values-and-watch)). |
 
 ### When it goes wrong
 
@@ -94,7 +94,7 @@ You can keep editing while the game runs. These changes reach it at once:
 While the game runs, the Inspector starts on **Game**: it shows the
 game's values of the selected entity, read-only, and editable while the
 game is paused. Those edits change only the game (see [Live values and
-Watch](editor-tools/play#live-values-and-watch)). Switch it to **Scene** to
+Watch](#live-values-and-watch)). Switch it to **Scene** to
 edit the scene.
 
 A recording keeps every edit that reaches the game, so **Replay** makes
@@ -114,6 +114,53 @@ unavailable until you press **Stop**: its bottom-right corner says
 the selected entity in the **Inspector** instead. The effect preview is
 hidden, the editor stops checking for
 files changed on disk, and a world can't be deleted.
+
+## Live values and Watch
+
+While the game runs, select an entity and the **Inspector** shows the
+game's values of its components and scripts, refreshed four times a
+second: where the game has moved it, a script's counters, what a
+component holds now. They are read-only while the game runs. The switch
+at the top of the Inspector goes back to **Scene**, the scene's values,
+which you can edit as before (see below).
+
+To keep an eye on a field without keeping its entity selected,
+right-click it in the Inspector's game view and choose **Watch
+Component.field**. The **Watch** list in the Play panel shows each pinned
+field as *entity  Component.field* and its value in the game. The bin
+button removes it. The list stays until you close the editor, so the
+same fields show the next time you play. A field whose entity is gone
+reads *(no Component)*.
+
+### Changing values while paused
+
+Pause the game (**F6**) and the Inspector's game values can be edited.
+Each change goes to the game, not the scene, before the next tick. It is
+a **debug edit**: when you are recording, the recording keeps it, and a
+**Replay** makes the same change at the same tick, so replays stay exact.
+The scene keeps its values. Use **Scene** in the Inspector to change the
+scene.
+
+## Attaching a debugger
+
+There are no breakpoints in the editor. The game is a separate process
+whose scripts and modules are built with debug information, so a native
+debugger can attach to it while it runs. The Play panel shows its id as
+**Game process N**:
+
+- Linux: `gdb -p N` (or `lldb -p N`), then `break Patrol_on_update` and
+  `continue`. On distributions that restrict attaching, run
+  `sudo sysctl kernel.yama.ptrace_scope=0` once, or start gdb with
+  `sudo`.
+- Windows: Visual Studio's **Debug > Attach to Process...**, the process
+  `klyto-editor.exe` with that id, then open the script's `.c` file and
+  set a breakpoint.
+
+While the debugger holds the game at a breakpoint, the game is frozen:
+the viewport keeps its last frame and the editor stays usable. Detach
+(or continue) before pressing **Stop**, or the editor waits a few
+seconds before ending the game. Scripts are rebuilt on save, so set the
+breakpoint again after a hot reload.
 
 ## Record and replay
 

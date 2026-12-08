@@ -41,7 +41,7 @@ build runs.
 | **Open Output Folder** | After a successful build: opens the game's folder. |
 | **Run** | After a successful build: starts the game. Greyed out for another system's build. |
 | Progress bar | The stage: *Cooking assets*, *Loading the project*, *Writing the game data*, *Compiling game modules*, *Copying the player and licences*, *Writing the zip*, then *Done*, *Failed* or *Cancelled*. |
-| Result | *Built <folder>* (and the zip), or *N errors: see Problems*. |
+| Result | *Built <folder>* (and the zip), *N errors: see Problems*, or *Cancelled* after **Cancel**. |
 | Log | Everything the build printed. |
 
 The build runs as a separate program, so the editor stays usable. When
@@ -65,7 +65,6 @@ build made. The full list is in [Build steps](reference/build#game-builds).
 
 ## Limitations
 
-- After **Cancel**, the panel reads *0 errors: see Problems*.
 - Closing the editor during a build stops it, leaving a partial folder.
 - The player program and the number of workers can only be chosen with
   `klyto-build` on the command line ([Command line](reference/cli#klyto-build)).

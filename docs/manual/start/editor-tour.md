@@ -165,3 +165,4 @@ More rough edges are in [Known issues](reference/known-issues).
 - [Make a new project](start/new-project): use these panels on a game of your own.
 - [Key ideas](start/concepts): zones, worlds and replays.
 - [The editor window](editor/layout): the start of the Editor reference.
+- See the reference: [The editor window](editor/layout), [Menus](editor/menus).

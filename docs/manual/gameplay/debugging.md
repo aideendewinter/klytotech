@@ -144,11 +144,11 @@ While stopped at a breakpoint the game is frozen, and the editor goes on
 working. Continue or detach before **Stop**. A hot reload loads a new
 copy of the script, so set its breakpoints again after saving. Some Linux
 systems only let a debugger attach to its own children; see
-[Play](editor-tools/play#attaching-a-debugger).
+[Play](editor/play#attaching-a-debugger).
 
 ## Next
 
-- [Console](editor-tools/console), [Code](editor-tools/code) and
-  [Play](editor-tools/play): every control of the panels used here.
+- See the reference: [Console](editor-tools/console), [Code](editor-tools/code) and
+  [Play mode](editor/play), every control of the panels used here.
 - [Deterministic replays](gameplay/replays): recording in depth.
 - [Hot reload](gameplay/hot-reload): fix the bug while the game runs.

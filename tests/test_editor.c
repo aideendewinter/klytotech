@@ -4,10 +4,15 @@
 #include "kly/camera.h"
 
 #include "kly/ecs.h"
+#include "kly/editor_code.h"
+#include "kly/editor_ext.h"
+#include "kly/editor_shader.h"
 #include "kly/editor_undo.h"
+#include "kly/graph.h"
 #include "kly/fs.h"
 #include "kly/physics.h"
 #include "kly/rhi.h"
+#include "kly/sound.h"
 #include "kly/world.h"
 
 /* Accent of the built-in dark theme (editor_theme.kstyle). */
@@ -1041,23 +1046,26 @@ KLY_TEST(editor_theme_argument_wins_without_overwriting_the_saved_choice) {
     edt_fini(&t);
 }
 
-/* A theme's fonts node sets sizes; font names are not part of the format
- * (ignored when present) and are not written. */
-KLY_TEST(editor_theme_fonts_are_sizes_only) {
+/* A theme's fonts node sets sizes and, with ui= and mono=, font files
+ * (kept and written back); left out, the built-in faces. */
+KLY_TEST(editor_theme_fonts_sizes_and_files) {
     EdTheme dark, light;
     const char *src = ed_theme_builtin_text();
     KlyStrBuf custom = { 0 };
     kly_sb_append(&custom, kly_str(src));
     kly_sb_append(&custom, kly_str("\ntheme \"Big\" variant=\"dark\" {\n    colors {\n"));
     for (int i = 0; i < ED_COL_COUNT; i++) kly_sb_appendf(&custom, "        %s \"#102030\"\n", ed_color_name((EdColor)i));
-    kly_sb_append(&custom, kly_str("    }\n    fonts ui=\"Comic Sans\" size=20.0\n}\n"));
+    kly_sb_append(&custom, kly_str("    }\n    fonts ui=\"fonts/Big.ttf\" size=20.0\n}\n"));
     KLY_REQUIRE(ed_theme_parse(&dark, kly_str(kly_sb_cstr(&custom)), false, NULL));
     KLY_EXPECT(strcmp(dark.name, "Big") == 0);
     KLY_EXPECT(dark.font_size == 20.0f);
+    KLY_EXPECT_STR(dark.ui_font, "fonts/Big.ttf");
+    KLY_EXPECT_STR(dark.mono_font, "");
     KLY_REQUIRE(ed_theme_parse(&light, kly_str(src), true, NULL));
+    KLY_EXPECT_STR(light.ui_font, "");
     KlyStrBuf out = { 0 };
     ed_theme_write(&dark, &light, &out);
-    KLY_EXPECT(strstr(kly_sb_cstr(&out), "ui=") == NULL);
+    KLY_EXPECT(strstr(kly_sb_cstr(&out), "ui=\"fonts/Big.ttf\"") != NULL);
     KLY_EXPECT(strstr(kly_sb_cstr(&out), "mono=") == NULL);
     KLY_EXPECT(strstr(kly_sb_cstr(&out), "size=20") != NULL);
     kly_sb_free(&out);
@@ -1300,5 +1308,258 @@ KLY_TEST(editor_zone_map_opens_the_links_panel) {
     KLY_REQUIRE(edt_click(&t, "zonemap.links_panel", false));
     edt_frames(&t, 3);
     KLY_EXPECT(kly_editor_panel_open(t.ed, "Links"));
+    edt_fini(&t);
+}
+
+/* ---- v1 fixes: Preferences' theme editor, the Console, the command
+ * palette, the Graph panel's steps in History, cross-zone reparenting ---- */
+
+/* Preferences: a colour changed live, saved as a .kstyle the next start
+ * reads; Use the built-in theme forgets it. */
+KLY_TEST(editor_preferences_theme_editor_saves_a_kstyle) {
+    EdT t;
+    KlyEditorDesc d = { 0 };
+    edt_init_desc(&t, "prefs_theme", 1280, 900, false, &d);
+    t.ed = kly_editor_create(&d);
+    KLY_REQUIRE(t.ed);
+    KLY_REQUIRE(kly_editor_run_command(t.ed, "tools.preferences"));
+    edt_frames(&t, 4);
+    KLY_EXPECT(kly_editor_panel_open(t.ed, "Preferences"));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "prefs.color.accent", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "prefs.save", NULL));
+    uint32_t before = kly_editor_theme_color(t.ed, "accent");
+    KLY_REQUIRE(kly_editor_theme_set_color(t.ed, "accent", 0x11aa33ffu));
+    KLY_EXPECT_EQ_U64(kly_editor_theme_color(t.ed, "accent"), 0x11aa33ffu);
+    KLY_EXPECT(!kly_editor_theme_set_color(t.ed, "no-such-colour", 0));
+    KLY_EXPECT(kly_editor_theme_color(t.ed, "accent") != before);
+    char path[700];
+    snprintf(path, sizeof path, "%s/mine.kstyle", t.dir);
+    KLY_REQUIRE(kly_editor_theme_save(t.ed, path));
+    size_t n = 0;
+    char *text = kly_fs_read(path, &n);
+    KLY_REQUIRE(text);
+    KLY_EXPECT(strstr(text, "#11aa33") != NULL);
+    KLY_EXPECT(strstr(text, "variant=\"light\"") != NULL);
+    kly_free(text);
+    char cfg[700];
+    snprintf(cfg, sizeof cfg, "%s/editor.kdl", d.config_dir);
+    text = kly_fs_read(cfg, &n);
+    KLY_REQUIRE(text);
+    KLY_EXPECT(strstr(text, "theme-file") != NULL);
+    kly_free(text);
+    kly_editor_destroy(t.ed);
+    /* the next start uses it */
+    t.ed = kly_editor_create(&d);
+    KLY_REQUIRE(t.ed);
+    KLY_EXPECT_EQ_U64(kly_editor_theme_color(t.ed, "accent"), 0x11aa33ffu);
+    /* Use the built-in theme */
+    kly_editor_show_panel(t.ed, "Preferences", true);
+    edt_frames(&t, 4);
+    KLY_REQUIRE(edt_scroll_to(&t, "prefs.builtin"));
+    KLY_REQUIRE(edt_click(&t, "prefs.builtin", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT_EQ_U64(kly_editor_theme_color(t.ed, "accent"), before);
+    kly_editor_destroy(t.ed);
+    t.ed = kly_editor_create(&d);
+    KLY_EXPECT_EQ_U64(kly_editor_theme_color(t.ed, "accent"), before);
+    edt_fini(&t);
+}
+
+/* The Console: lines kept whole, a history length kept in editor.kdl,
+ * level filters and search, Copy (the selected lines) and Copy All (the
+ * shown ones). */
+KLY_TEST(editor_console_history_filters_and_copy) {
+    EdT t;
+    KlyEditorDesc d = { 0 };
+    edt_init_desc(&t, "console", 1280, 900, false, &d);
+    t.ed = kly_editor_create(&d);
+    KLY_REQUIRE(t.ed);
+    uint32_t start = ed_console_count(t.ed);
+    char longline[3000];
+    memset(longline, 'x', sizeof longline - 1);
+    longline[sizeof longline - 1] = 0;
+    ed_console_add(t.ed, KLY_LOG_INFO, longline);
+    KlyStrBuf l = { 0 };
+    KLY_REQUIRE(ed_console_line(t.ed, ed_console_count(t.ed) - 1, NULL, &l));
+    KLY_EXPECT_EQ_INT((int)l.len, (int)sizeof longline - 1); /* not cut */
+    kly_sb_free(&l);
+    KLY_EXPECT_EQ_INT(ed_console_count(t.ed), start + 1);
+    /* the history: the oldest go first; kept */
+    ed_console_set_history(t.ed, 150);
+    for (int i = 0; i < 300; i++) ed_console_add(t.ed, KLY_LOG_DEBUG, "filler");
+    KLY_EXPECT_EQ_INT(ed_console_count(t.ed), 150);
+    char cfg[700];
+    snprintf(cfg, sizeof cfg, "%s/editor.kdl", d.config_dir);
+    size_t n = 0;
+    char *text = kly_fs_read(cfg, &n);
+    KLY_REQUIRE(text);
+    KLY_EXPECT(strstr(text, "console-lines 150") != NULL);
+    kly_free(text);
+    /* the panel: filters, search, Copy All, Copy */
+    ed_console_add(t.ed, KLY_LOG_ERROR, "the door is stuck");
+    ed_console_add(t.ed, KLY_LOG_WARN, "a lamp is dim");
+    ed_console_add(t.ed, KLY_LOG_INFO, "hello there");
+    kly_editor_show_panel(t.ed, "Console", true);
+    edt_frames(&t, 4);
+    KLY_REQUIRE(edt_click(&t, "console.level.debug", false)); /* hide the filler */
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "console.copy_all", false));
+    edt_frames(&t, 2);
+    const char *copied = ed_console_copied(t.ed);
+    KLY_EXPECT(strstr(copied, "[error] the door is stuck") != NULL);
+    KLY_EXPECT(strstr(copied, "[warn] a lamp is dim") != NULL);
+    KLY_EXPECT(strstr(copied, "filler") == NULL);
+    KLY_REQUIRE(edt_click(&t, "console.search", false));
+    kly_editor_ui_type(t.ed, "LAMP");
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "console.copy_all", false));
+    edt_frames(&t, 2);
+    copied = ed_console_copied(t.ed);
+    KLY_EXPECT(strstr(copied, "a lamp is dim") != NULL);
+    KLY_EXPECT(strstr(copied, "door") == NULL);
+    KLY_REQUIRE(edt_click(&t, "console.line.0", false));
+    edt_frames(&t, 2);
+    KLY_REQUIRE(edt_click(&t, "console.copy", false));
+    edt_frames(&t, 2);
+    KLY_EXPECT_STR(ed_console_copied(t.ed), "[warn] a lamp is dim\n");
+    kly_editor_destroy(t.ed);
+    /* the next start keeps 150 */
+    t.ed = kly_editor_create(&d);
+    KLY_EXPECT_EQ_INT(t.ed->console_history, 150);
+    edt_fini(&t);
+}
+
+/* Ctrl+Shift+P: every command, fuzzy-searched; Enter runs the best match. */
+KLY_TEST(editor_command_palette_runs_commands) {
+    EdT t;
+    edt_init(&t, "palette", 1280, 900, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Palette", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    edt_frames(&t, 2);
+    KLY_EXPECT(ed_fuzzy_score("rig set", "Rig Setup view.rig_setup") >= 0);
+    KLY_EXPECT(ed_fuzzy_score("svall", "File: Save All file.save_all") >= 0);
+    KLY_EXPECT(ed_fuzzy_score("zzq", "File: Save All file.save_all") < 0);
+    KLY_EXPECT(ed_fuzzy_score("save", "File: Save file.save") > ed_fuzzy_score("save", "Tools: Insert Keyframes anim.insert_keys") );
+    kly_editor_show_panel(t.ed, "Rig Setup", false);
+    edt_key(&t, KLY_KEY_P, KLY_MOD_CTRL | KLY_MOD_SHIFT);
+    edt_frames(&t, 3);
+    KLY_REQUIRE(t.ed->palette_open);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "palette.input", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "palette.item.edit.undo", NULL)); /* everything, before typing */
+    kly_editor_ui_type(t.ed, "rig setup");
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "palette.item.view.rig_setup", NULL));
+    KLY_EXPECT(!kly_editor_ui_find(t.ed, "palette.item.edit.undo", NULL));
+    edt_key(&t, KLY_KEY_RETURN, 0);
+    edt_frames(&t, 3);
+    KLY_EXPECT(!t.ed->palette_open);
+    KLY_EXPECT(kly_editor_panel_open(t.ed, "Rig Setup"));
+    /* Escape closes it without running anything */
+    KLY_REQUIRE(kly_editor_run_command(t.ed, "edit.command_palette"));
+    edt_frames(&t, 3);
+    KLY_EXPECT(t.ed->palette_open);
+    edt_key(&t, KLY_KEY_ESCAPE, 0);
+    edt_frames(&t, 3);
+    KLY_EXPECT(!t.ed->palette_open);
+    edt_fini(&t);
+}
+
+/* With a graph open, History lists the graph's own steps (Graph), and a
+ * click undoes them; Editor lists the editor's. */
+KLY_TEST(editor_history_lists_the_graph_steps) {
+    EdT t;
+    edt_init(&t, "history_graph", 1400, 900, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "GraphHistory", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KLY_REQUIRE(kly_editor_shader_graph_new(t.ed, "materials/glow.kgraph"));
+    kly_editor_show_panel(t.ed, "Shader Graph", true);
+    edt_frames(&t, 4);
+    KlyGraph *g = kly_editor_open_graph(t.ed);
+    KLY_REQUIRE(g);
+    uint32_t base = kly_graph_history_count(g);
+    KLY_REQUIRE(kly_graph_add_node(g, "input.uv", kly_v2(0, 200)));
+    KLY_REQUIRE(kly_graph_add_node(g, "noise.gradient", kly_v2(200, 200)));
+    KLY_EXPECT_EQ_INT(kly_graph_history_count(g), base + 2);
+    KLY_EXPECT_EQ_INT(kly_graph_history_depth(g), base + 2);
+    KLY_EXPECT(kly_graph_history_label(g, base) != NULL);
+    KLY_REQUIRE(kly_editor_run_command(t.ed, "edit.history"));
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "history.graph", false));
+    edt_frames(&t, 3);
+    char an[32];
+    snprintf(an, sizeof an, "history.%u", base + 1);
+    KLY_REQUIRE(edt_click(&t, an, false));
+    edt_frames(&t, 3);
+    KLY_EXPECT_EQ_INT(kly_graph_history_depth(g), base + 1);
+    KLY_EXPECT_EQ_INT(kly_graph_history_count(g), base + 2); /* still listed, to redo */
+    snprintf(an, sizeof an, "history.%u", base + 2);
+    KLY_REQUIRE(edt_click(&t, an, false));
+    edt_frames(&t, 3);
+    KLY_EXPECT_EQ_INT(kly_graph_history_depth(g), base + 2);
+    KLY_REQUIRE(edt_click(&t, "history.editor", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT(!t.ed->history_graph);
+    edt_fini(&t);
+}
+
+/* Dropping an entity on another zone's (locked) row is refused, saying why. */
+KLY_TEST(editor_outliner_refuses_a_parent_in_another_zone) {
+    EdT t;
+    edt_init(&t, "outliner_cross_zone", 1280, 800, false);
+    KlyEntity east_box;
+    two_zones(&t, &east_box);
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyEntity home = find_named(ecs, "Home Crate");
+    KLY_REQUIRE(home);
+    edt_frames(&t, 2);
+    KLY_REQUIRE(edt_click(&t, "outliner.zone.x+0001.y+0000.z+0000", false));
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_drag(&t, "Home Crate", "East Crate"));
+    edt_frames(&t, 2);
+    KLY_EXPECT(kly_target(ecs, home, KLY_ID(ChildOf), 0) == 0);
+    KLY_EXPECT(strstr(kly_editor_ui_message(t.ed), "a parent must be in its child's zone") != NULL);
+    KLY_EXPECT(!kly_editor_reparent(t.ed, home, east_box));
+    edt_fini(&t);
+}
+
+/* Add Component > Sound Emitter, selected: the viewport draws its min and
+ * max distance spheres at the entity (none when it isn't spatial or isn't
+ * selected). */
+KLY_TEST(editor_sound_emitter_spheres_in_the_viewport) {
+    EdT t;
+    edt_init(&t, "sound_gizmo", 1280, 1400, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Sounds", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyEntity e = kly_editor_create_entity(t.ed, "Radio", kly_v3(4, 1, 6));
+    KLY_REQUIRE(e);
+    kly_editor_select(t.ed, e);
+    kly_editor_show_panel(t.ed, "Inspector", true);
+    edt_frames(&t, 3);
+    KLY_EXPECT(t.ed->vp.sound_radius[1] == 0);
+    KLY_REQUIRE(edt_click(&t, "inspector.add_component", false));
+    edt_frames(&t, 3);
+    kly_editor_ui_type(t.ed, "sound");
+    edt_frames(&t, 3);
+    key(&t, KLY_KEY_RETURN, 0);
+    edt_frames(&t, 3);
+    KLY_REQUIRE(kly_has(ecs, e, KlySoundEmitter));
+    KLY_EXPECT_NEAR(t.ed->vp.sound_radius[0], 1.0, 1e-6);
+    KLY_EXPECT_NEAR(t.ed->vp.sound_radius[1], 30.0, 1e-6);
+    KLY_EXPECT_NEAR(t.ed->vp.sound_pos.x, 4.0, 1e-4);
+    KLY_EXPECT_NEAR(t.ed->vp.sound_pos.z, 6.0, 1e-4);
+    /* the fields drive them; 0 means the defaults (1 m, 100 m) */
+    KlySoundEmitter *se = kly_get_mut(ecs, e, KlySoundEmitter);
+    se->min_distance = 0;
+    se->max_distance = 0;
+    edt_frames(&t, 2);
+    KLY_EXPECT_NEAR(t.ed->vp.sound_radius[0], 1.0, 1e-6);
+    KLY_EXPECT_NEAR(t.ed->vp.sound_radius[1], 100.0, 1e-6);
+    se = kly_get_mut(ecs, e, KlySoundEmitter);
+    se->spatial = false;
+    edt_frames(&t, 2);
+    KLY_EXPECT(t.ed->vp.sound_radius[1] == 0);
+    se = kly_get_mut(ecs, e, KlySoundEmitter);
+    se->spatial = true;
+    kly_editor_select(t.ed, 0);
+    edt_frames(&t, 2);
+    KLY_EXPECT(t.ed->vp.sound_radius[1] == 0);
     edt_fini(&t);
 }

@@ -4,11 +4,13 @@
 #include "runtime_internal.h"
 #include "runtime_water.h"
 #include "kly/agents.h"
+#include "kly/audio.h"
 #include "kly/camera.h"
 #include "kly/char_anim.h"
 #include "kly/gamebuild.h"
 #include "kly/module.h"
 #include "kly/portal.h"
+#include "kly/settings.h"
 #include "kly/timeline.h"
 
 #include <math.h>
@@ -1558,6 +1560,12 @@ static bool load_input(KlyRuntime *rt) {
     return ok;
 }
 
+static void master_volume_changed(KlySettings *s, const char *key, double old_value, double new_value, void *user) {
+    (void)s, (void)key, (void)old_value;
+    KlyRuntime *rt = user;
+    if (rt->audio) kly_audio_bus_set_volume(rt->audio, KLY_AUDIO_MASTER, (float)(new_value / 100.0));
+}
+
 static void load_settings(KlyRuntime *rt) {
     rt->settings = kly_settings_create();
     kly_settings_register_engine_defaults(rt->settings);
@@ -1821,6 +1829,14 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
         return NULL;
     }
     if (rt->desc.audio) rt->audio = kly_audio_create(&(KlyAudioDesc){ 0 });
+    if (rt->audio && rt->settings) {
+        /* the player's master volume: the mixer's master bus (the game's
+         * own buses, which are simulation state, sit under it) */
+        double v = 100;
+        kly_setting_applied(rt->settings, "audio.master_volume", &v);
+        master_volume_changed(rt->settings, "audio.master_volume", v, v, rt);
+        kly_settings_on_change(rt->settings, "audio.master_volume", master_volume_changed, rt);
+    }
     rt_game_api_init(rt);
     rt->modules = kly_module_host_create(&(KlyModuleHostDesc){ .ecs = rt->ecs, .first_module_id = RT_GAME_MODULE_BASE,
                                                                .user = &rt->game_api, .zone_generators = rt->zonegen });

@@ -31,6 +31,7 @@
 #include "kly/log.h"
 #include "kly/portal.h"
 #include "kly/runtime.h"
+#include "kly/sound.h"
 #include "kly/world.h"
 
 #include <float.h>
@@ -323,6 +324,7 @@ static void extract(KlyEditor *ed) {
     kly_vec_clear(&s->zones);
     kly_vec_clear(&s->boxes);
     kly_vec_clear(&g_pick);
+    ed->vp.sound_radius[0] = ed->vp.sound_radius[1] = 0;
     kly_vec_clear(&s->meshes);
     kly_vec_clear(&s->skins);
     kly_vec_clear(&s->skin_matrices);
@@ -395,6 +397,15 @@ static void extract(KlyEditor *ed) {
                     uint32_t c = entity_color(ed, e);
                     bool selected = e == ed->selected;
                     if (selected) c = mix_rgba(c, accent, 0.55f);
+                    const KlySoundEmitter *se = selected ? kly_get(ed->ecs, e, KlySoundEmitter) : NULL;
+                    if (se && se->spatial) {
+                        /* its spheres (overlays): where the game hears it */
+                        ed->vp.sound_pos = kly_v3_add(z.offset, kly_v3(full.m[12], full.m[13], full.m[14]));
+                        float lo = se->min_distance > 0 ? se->min_distance : 1.0f;
+                        float hi = se->max_distance > 0 ? se->max_distance : 100.0f;
+                        ed->vp.sound_radius[0] = lo;
+                        ed->vp.sound_radius[1] = KLY_MAX(hi, lo);
+                    }
                     KlyMat4 pick = m;
                     const KlyStaticMesh *sm = kly_get(ed->ecs, e, KlyStaticMesh);
                     KlyAabb skb;
@@ -777,6 +788,27 @@ static void overlays(KlyEditor *ed, ImDrawList *dl) {
                     float t = 2.0f * KLY_PI * (float)k / 48.0f;
                     KlyVec3 q = kly_v3_add(c, kly_v3_add(kly_v3_scale(u, range * cosf(t)), kly_v3_scale(v, range * sinf(t))));
                     line3(ed, dl, prev, q, rc, 1.0f, 4.0f);
+                    prev = q;
+                }
+            }
+        }
+    }
+    /* The selected Sound Emitter (spatial): full volume inside the solid
+     * sphere (min distance), silent past the dashed one (max distance);
+     * each as three circles. */
+    if (ed->vp.sound_radius[1] > 0) {
+        ImU32 sc = tc(ed, ED_COL_ACCENT);
+        static const KlyVec3 sax[3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+        for (int s = 0; s < 2; s++) {
+            float rad = ed->vp.sound_radius[s];
+            ImU32 col = ed_alpha(sc, s ? 0.45f : 0.8f);
+            for (int a = 0; a < 3; a++) {
+                KlyVec3 u = sax[a], v = sax[(a + 1) % 3], c = ed->vp.sound_pos;
+                KlyVec3 prev = kly_v3_add(c, kly_v3_scale(u, rad));
+                for (int k = 1; k <= 64; k++) {
+                    float t = 2.0f * KLY_PI * (float)k / 64.0f;
+                    KlyVec3 q = kly_v3_add(c, kly_v3_add(kly_v3_scale(u, rad * cosf(t)), kly_v3_scale(v, rad * sinf(t))));
+                    line3(ed, dl, prev, q, col, s ? 1.0f : 1.5f, s ? 6.0f : 0);
                     prev = q;
                 }
             }

@@ -57,7 +57,7 @@ Right-click an asset for its menu:
 | --- | --- |
 | **Open** | As double-click. |
 | **Reimport...** | Selects it and asks before cooking it again, as **Reimport** below. |
-| **Delete** | Moves the file, with its `.kmeta` sidecar, to the project's trash, `.klyto/trash/` (keeping its path under `assets/`). The toast says *Deleted PATH (moved to .klyto/trash; Undo puts it back)*. One undo step: undo puts the file back with the same GUID, so everything that used it finds it again. A `.gltf` leaves the buffers and images it names where they are. |
+| **Delete** | Moves the file, with its `.kmeta` sidecar, to the project's trash, `.klyto/trash/` (keeping its path under `assets/`). The toast says *Deleted PATH (moved to .klyto/trash; Undo puts it back)*. One undo step: undo puts the file back with the same GUID, so everything that used it finds it again. A `.gltf` takes the files it names with it: its `.bin` buffers and image files (with their `.kmeta` sidecars), and the toast says *Deleted PATH and N files it uses*; undo puts them all back. Files another `.gltf` in the same folder also names stay, as do files outside the `.gltf`'s folder tree. |
 
 Entities and fields that use a deleted asset keep pointing at it and show
 nothing until it is back. Empty `.klyto/trash/` in your file manager when
@@ -97,6 +97,7 @@ stays in use.*, and the importer's message.
 | `.ktiles` | **Tileset** |
 | `.kui`, `.kstyle`, `.kstrings` | **UI Layout** |
 | `.kspline`, `.ktimeline` | **Splines**, **Timeline** |
+| `.kanim` | **Animation** and **Dope Sheet**, on the selected entity |
 | `.gltf`, `.glb` | Nothing: *Drag ... onto the viewport to place it* |
 | Images, audio, `.blend` and other files | Nothing: *No editor is registered for ...* |
 

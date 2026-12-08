@@ -53,8 +53,15 @@ panel: every step, oldest first, by its name
 is highlighted; steps you undid are greyed below it. Click a step to undo
 or redo, one step at a time, until it is the newest one done; click
 **Start (nothing done)** at the top to undo everything. The panel says
-*Nothing to undo yet.* when the history is empty. Edits in the **Graph**
-panel, undone there while it has focus, aren't listed.
+*Nothing to undo yet.* when the history is empty.
+
+With a graph open in the **Graph** panel, **Editor** and **Graph** at the
+top choose which history the panel lists: **Graph** shows the graph's own
+steps the same way (*Start (graph opened)* undoes them all; *No graph
+edits yet.* when there are none), and clicking a step undoes or redoes
+the graph. The panel switches to **Graph** by itself when the Graph
+panel was the one you used last, and back to **Editor** when you use
+another panel. A subgraph opened on its own lists its own steps.
 
 :::shot editor-history
 The History panel beside the viewport on the Entrance Hall: Create Lantern, Move, Rename and a greyed Move that was undone, with Rename highlighted

@@ -331,6 +331,12 @@ bool kly_graph_can_undo(const KlyGraph *g);
 bool kly_graph_can_redo(const KlyGraph *g);
 const char *kly_graph_undo_label(const KlyGraph *g); /* NULL if nothing to undo */
 void kly_graph_clear_history(KlyGraph *g);
+/* The whole history, for listing it: count steps, oldest first; the first
+ * `depth` are applied (undo takes them back), the rest undone (redo puts
+ * them back). label(i) is step i's name. */
+uint32_t kly_graph_history_count(const KlyGraph *g);
+uint32_t kly_graph_history_depth(const KlyGraph *g);
+const char *kly_graph_history_label(const KlyGraph *g, uint32_t i);
 
 /* ---- .kgraph text ---- */
 

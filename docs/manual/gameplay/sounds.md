@@ -27,11 +27,18 @@ Distance**).
 
 ### Pick the sound
 Drag a sound from the Assets panel onto the **Sound** field, or click the
-field and pick one. Tick **Loop**.
+field and pick one. Tick **Loop**. While the entity is selected, the
+viewport shows two spheres around it: the solid one is **Min Distance**,
+the dashed one **Max Distance**.
 
 ### Play
 Press **F5** and walk towards the crate and away: the hum gets louder and
 quieter, and moves between your ears as you turn.
+:::
+
+:::shot editor-sound-emitter
+A Sound Emitter on an entity in the Entrance Hall, selected: the Inspector shows its Sound, Bus, Volume, Pitch, Loop, Autoplay, Spatial and distance fields; the viewport shows its 2 m and 6 m spheres
+caption: A **Sound Emitter** in the Inspector, and its distance spheres in the viewport.
 :::
 
 The emitter's fields:
@@ -45,7 +52,7 @@ The emitter's fields:
 | **Loop** | Plays until stopped. Without it, the sound plays once each time it starts. |
 | **Autoplay** | Starts when the game starts, or when the entity is made. |
 | **Spatial** | Heard from the entity's position. Off, it sounds the same in both ears (music, a radio in your hand). |
-| **Min Distance**, **Max Distance** | Full volume inside the first; quieter with distance up to the second. |
+| **Min Distance**, **Max Distance** | Full volume inside the first; quieter with distance up to the second. 0 means 1 m and 100 m. The viewport draws both as spheres around the selected entity (solid: min, dashed: max) when **Spatial** is on. |
 | **Playing** | Whether it plays now (shown while the game runs). |
 
 A script starts or stops an emitter with `kly_sound_emitter_play(s, e)`
@@ -123,6 +130,12 @@ of threads, and the handles are the same numbers. What you hear is not:
 the speakers never change the game, and a game running without sound
 (a test, a server) behaves the same.
 
+The player's **Master volume** (the options screen's **Audio** section,
+and **Project Settings > Default player settings > Audio** for the
+starting value) scales everything the game plays. It is a setting, not
+part of the game: it is never saved with a game or recorded in a replay,
+and scripts' bus volumes sit under it.
+
 A [save](gameplay/saves) keeps the looping sounds that play and the bus
 volumes; after loading, each loop plays on from where it was in the
 sound. A one-shot that was playing when you saved isn't played again.
@@ -133,7 +146,11 @@ sound. A one-shot that was playing when you saved isn't played again.
 `kly_sound_play_desc`, `volume` must be set: 0 is silent there.
 
 **A spatial sound is silent.** The camera is further than **Max
-Distance**, or in another world.
+Distance** (select the entity to see its spheres), or in another world.
+
+**Everything is quiet.** **Master volume** is low in the player's
+settings (in the editor: **Project Settings > Default player settings >
+Audio**, which Play uses).
 
 **The music stops after a load.** It was started in `on_update` every
 time the game started: start it in `on_start` (which a loaded game

@@ -11,8 +11,11 @@
 #define KLY_MODULE_STATIC
 #include "runtime_fixtures.h"
 
+#include "kly/audio.h"
 #include "kly/module.h"
 #include "kly/script.h"
+#include "kly/settings.h"
+#include "kly/sound.h"
 
 #include "fixtures/scripts_io/Jukebox.c"
 #include "fixtures/scripts_io/SaveMenu.c"
@@ -391,4 +394,42 @@ KLY_TEST(replay_of_a_session_that_saved_and_loaded_is_verified_without_the_files
     kly_runtime_replay_stop(rt);
     KLY_EXPECT(!kly_fs_exists(dir));
     kly_runtime_destroy(rt);
+}
+
+/* The player's master volume (Audio > Master volume) is the mixer's master
+ * bus: it starts from the settings, follows a change at once, and is not
+ * game state (the sound hash and the digest don't move). */
+KLY_TEST(master_volume_setting_drives_the_master_bus_only) {
+    char root[512];
+    io_project(rf_dir("master-volume", root, sizeof root), NULL);
+    rf_write(root, "settings.default", "audio.master_volume 60.0\n");
+    char dir[600];
+    saves_dir(root, dir, sizeof dir);
+    uint64_t hash[2], digest[2];
+    for (int run = 0; run < 2; run++) {
+        KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 1, .settings_path = "",
+                                                               .save_dir = dir, .static_modules = &io_module,
+                                                               .static_module_count = 1, .audio = true });
+        KLY_REQUIRE(rt != NULL);
+        KlyAudio *au = kly_runtime_audio(rt);
+        KLY_REQUIRE(au != NULL);
+        KlySettings *st = kly_runtime_settings(rt);
+        KLY_EXPECT(kly_audio_bus_volume(au, KLY_AUDIO_MASTER) == 0.6f);
+        kly_runtime_new_game(rt);
+        if (run == 1) {
+            KLY_REQUIRE(kly_setting_set_float(st, "audio.master_volume", 25.0));
+            KLY_EXPECT(kly_audio_bus_volume(au, KLY_AUDIO_MASTER) == 0.25f);
+        }
+        kly_runtime_run_ticks(rt, 20);
+        hash[run] = kly_runtime_sound_hash(rt);
+        KlyStateDigest d = { 0 };
+        kly_runtime_digest(rt, KLY_DIGEST_ALL, &d);
+        digest[run] = d.hash;
+        kly_digest_free(&d);
+        /* the game's own buses are untouched */
+        KLY_EXPECT(kly_runtime_sound_bus_volume(rt, KLY_SOUND_MUSIC) == 1.0f);
+        kly_runtime_destroy(rt);
+    }
+    KLY_EXPECT_EQ_U64(hash[0], hash[1]);
+    KLY_EXPECT_EQ_U64(digest[0], digest[1]);
 }

@@ -479,3 +479,4 @@ round the root.
   running Blender from scripts.
 - [Reference > File formats](reference/formats#kpart): every node of
   `part.kpart`.
+- See the reference: [Assets](editor/assets).

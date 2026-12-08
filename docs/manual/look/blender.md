@@ -300,3 +300,4 @@ modifiers; apply them, or export the glTF yourself.
 - [Build rooms with the tile tools](worlds/rooms): kit pieces as tiles.
 - [Reference > File formats](reference/formats#kmeta): the `.kmeta` file
   each asset gets.
+- See the reference: [Assets](editor/assets).

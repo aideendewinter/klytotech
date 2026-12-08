@@ -950,9 +950,10 @@ sheets and rules. Properties may be children or node properties.
 
 The editor's own theme is a `.kstyle` with `theme` nodes instead
 (`engine/editor/editor_theme.kstyle`; use a copy with
-`klyto-editor --theme FILE`). `fonts` sets sizes only (`size`,
-`mono-size`, `icon-size`): the editor's fonts are always Inter and
-JetBrains Mono.
+`klyto-editor --theme FILE`, or save one from the Preferences panel).
+`fonts` sets sizes (`size`, `mono-size`, `icon-size`) and, optionally,
+font files: `ui="FILE"` and `mono="FILE"`, relative to the theme file
+(left out, the built-in Inter and JetBrains Mono).
 
 ```kdl
 kstyle version=1
@@ -987,7 +988,11 @@ starts and written like a game's.
 settings version=1 preset="high"
 render.shadows.quality "medium"
 interface.language "fr"
+audio.master_volume 60.0
 ```
+
+`audio.master_volume` is the player's master volume, 0 to 100 (%,
+default 100); no preset changes it.
 
 Choices are stored by option name, so reordering options never changes
 a saved setting.

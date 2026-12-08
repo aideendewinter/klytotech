@@ -12,6 +12,7 @@
 #include "runtime_fixtures.h"
 
 #include "../engine/editor/ed_code.h"
+#include "../engine/editor/ed_internal.h"
 #include "kly/ecs.h"
 #include "kly/editor_code.h"
 #include "kly/editor_modules.h"
@@ -874,4 +875,176 @@ KLY_TEST(code_editor_save_hot_reloads_and_errors_are_markers) {
     float x1 = kly_get(pe, kly_entity_by_guid(pe, MARKER_GUID), KlyTransform)->pos.x;
     KLY_EXPECT_NEAR(x1 - x0, 3.0, 1e-3); /* (speed 1 + boost 2) m/s for a second */
     kly_runtime_destroy(rt);
+}
+
+/* Regular-expression search: classes, groups, anchors, alternation, lazy
+ * repeats; replacements with $1; an invalid pattern matches nothing. */
+KLY_TEST(code_doc_regex_find_and_replace) {
+    EdCodeDoc d;
+    ed_code_doc_init(&d);
+    set(&d, "kly_speed_get(a);\nkly_turn_get(b); x = 12 + 345;\n// done");
+    const uint32_t R = ED_CODE_FIND_REGEX, RC = ED_CODE_FIND_REGEX | ED_CODE_FIND_CASE;
+    KLY_EXPECT_EQ_INT(ed_code_count(&d, "kly_\\w+_get\\(", R), 2);
+    KLY_EXPECT_EQ_INT(ed_code_count(&d, "\\d+", R), 2);
+    KLY_EXPECT_EQ_INT(ed_code_count(&d, "^kly", R), 2);
+    KLY_EXPECT_EQ_INT(ed_code_count(&d, ";$", R), 2);
+    KLY_EXPECT_EQ_INT(ed_code_count(&d, "speed|turn", R), 2);
+    KLY_EXPECT_EQ_INT(ed_code_count(&d, "[a-c]\\)", R), 2);
+    KLY_EXPECT_EQ_INT(ed_code_count(&d, "\\bx\\b", R), 1);
+    KLY_EXPECT_EQ_INT(ed_code_count(&d, "KLY", RC), 0);
+    KLY_EXPECT_EQ_INT(ed_code_count(&d, "KLY", R), 2); /* case-insensitive without Aa */
+    KLY_EXPECT_EQ_INT(ed_code_count(&d, "x*", R), 1);  /* never an empty match */
+    KLY_EXPECT_EQ_INT(ed_code_count(&d, "\\d{3}", R), 1);
+    KLY_EXPECT_EQ_INT(ed_code_count(&d, "(?:ab", R), 0); /* invalid */
+    KLY_EXPECT(!ed_code_regex_valid("(?:ab"));
+    KLY_EXPECT(!ed_code_regex_valid("*a"));
+    KLY_EXPECT(ed_code_regex_valid("a(b|c)*?d"));
+    /* greedy and lazy */
+    EdCodePos a, b;
+    KLY_REQUIRE(ed_code_find(&d, "k.*\\(", R, (EdCodePos){ 0, 0 }, false, &a, &b));
+    KLY_EXPECT(a.col == 0 && b.col == 14);
+    KLY_REQUIRE(ed_code_find(&d, "\\d+?", R, (EdCodePos){ 1, 0 }, false, &a, &b));
+    KLY_EXPECT_EQ_INT(b.col - a.col, 1);
+    /* replace with groups: one undo step */
+    KLY_EXPECT_EQ_INT(ed_code_replace_all(&d, "kly_(\\w+)_get\\((\\w)\\)", "get_$1($2, $$)", R), 2);
+    EXPECT_DOC(&d, "get_speed(a, $);\nget_turn(b, $); x = 12 + 345;\n// done");
+    ed_code_undo(&d);
+    EXPECT_DOC(&d, "kly_speed_get(a);\nkly_turn_get(b); x = 12 + 345;\n// done");
+    /* one replacement: the selected match */
+    KlyStrBuf rep = { 0 };
+    KLY_REQUIRE(ed_code_find(&d, "(\\d+) \\+ (\\d+)", R, (EdCodePos){ 0, 0 }, false, &a, &b));
+    KLY_REQUIRE(ed_code_replacement(&d, "(\\d+) \\+ (\\d+)", R, a, b, "$2 + $1 ($0)", &rep));
+    KLY_EXPECT_STR(kly_sb_cstr(&rep), "345 + 12 (12 + 345)");
+    kly_sb_free(&rep);
+    /* a pathological pattern gives up rather than hang */
+    set(&d, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab");
+    KLY_EXPECT_EQ_INT(ed_code_count(&d, "(a*)*c", R), 0);
+    ed_code_doc_free(&d);
+}
+
+/* Word wrap breaks after a space, else after punctuation, else mid-word;
+ * Up and Down move a row at a time, keeping the cell within the row. */
+KLY_TEST(code_doc_word_wrap_and_rows) {
+    uint32_t st[16];
+    /* "alpha beta gamma" at 12: "alpha beta " / "gamma" */
+    KLY_EXPECT_EQ_INT(ed_code_wrap_line(kly_str("alpha beta gamma"), 12, st, 16), 2);
+    KLY_EXPECT_EQ_INT(st[0], 0);
+    KLY_EXPECT_EQ_INT(st[1], 11);
+    /* fits: one row; width 0: one row */
+    KLY_EXPECT_EQ_INT(ed_code_wrap_line(kly_str("alpha"), 12, st, 16), 1);
+    KLY_EXPECT_EQ_INT(ed_code_wrap_line(kly_str("alpha beta gamma"), 0, st, 16), 1);
+    /* no space: after punctuation */
+    KLY_EXPECT_EQ_INT(ed_code_wrap_line(kly_str("kly_get(self,other)"), 10, st, 16), 3);
+    KLY_EXPECT(st[1] == 8 && st[2] == 13); /* after "(", after "," */
+    /* no break at all: mid-word, at the width */
+    KLY_EXPECT_EQ_INT(ed_code_wrap_line(kly_str("abcdefghijklmnopqrstuvwxy"), 10, st, 16), 3);
+    KLY_EXPECT(st[1] == 10 && st[2] == 20);
+    /* tabs count their cells; never a break inside the indentation */
+    KLY_EXPECT_EQ_INT(ed_code_wrap_line(kly_str("\tab cd ef"), 8, st, 16), 2);
+    KLY_EXPECT_EQ_INT(st[1], 7);
+    KLY_EXPECT_EQ_INT(ed_code_wrap_line(kly_str("\t\tabcdefgh"), 10, st, 16), 2);
+    KLY_EXPECT_EQ_INT(st[1], 10);
+    /* the count when cap is short */
+    KLY_EXPECT_EQ_INT(ed_code_wrap_line(kly_str("aa bb cc dd ee ff"), 3, st, 1), 6);
+
+    EdCodeDoc d;
+    ed_code_doc_init(&d);
+    set(&d, "alpha beta gamma\nxy\nalpha beta gamma");
+    uint32_t want = UINT32_MAX;
+    /* from "beta" (col 8, row 0 cell 8) down: row 1 of the same line */
+    EdCodePos p = ed_code_row_move(&d, (EdCodePos){ 0, 8 }, 12, 1, &want);
+    KLY_EXPECT_EQ_INT(want, 8);
+    KLY_EXPECT(p.line == 0 && p.col == 16); /* "gamma" is 5 cells: its end */
+    p = ed_code_row_move(&d, p, 12, 1, &want);
+    KLY_EXPECT(p.line == 1 && p.col == 2);
+    p = ed_code_row_move(&d, p, 12, 1, &want);
+    KLY_EXPECT(p.line == 2 && p.col == 8); /* the wanted cell, back on a long row */
+    p = ed_code_row_move(&d, p, 12, -3, &want);
+    KLY_EXPECT(p.line == 0 && p.col == 8);
+    /* past the end of a row that breaks: its last cell, not the next row */
+    p = ed_code_row_move(&d, (EdCodePos){ 0, 14 }, 12, -1, &(uint32_t){ 11 });
+    KLY_EXPECT(p.line == 0 && p.col == 10);
+    p = ed_code_row_move(&d, (EdCodePos){ 2, 3 }, 12, -1, &(uint32_t){ 20 });
+    KLY_EXPECT(p.line == 1 && p.col == 2);
+    /* unwrapped: a line at a time */
+    want = UINT32_MAX;
+    p = ed_code_row_move(&d, (EdCodePos){ 0, 8 }, 0, 1, &want);
+    KLY_EXPECT(p.line == 1 && p.col == 2);
+    p = ed_code_row_move(&d, p, 0, 5, &want);
+    KLY_EXPECT(p.line == 2 && p.col == 8);
+    ed_code_doc_free(&d);
+}
+
+/* The panel: the regex check box through the API flag; word wrap (toolbar,
+ * Alt+Z, kept in editor.kdl); {column} for an external editor; Ctrl+Shift+P
+ * reaches the palette while the text has the keys. */
+KLY_TEST(code_panel_regex_wrap_column_and_passthrough) {
+    char root[512];
+    rf_line_project(rf_dir("edcode-v1", root, sizeof root));
+    rf_write(root, "scripts/Mover.c", MOVER_SRC);
+    EdT t;
+    edt_init(&t, "edcode_v1", 1280, 800, false);
+    KLY_REQUIRE(kly_editor_open_project(t.ed, root));
+    KLY_REQUIRE(kly_editor_open_source(t.ed, "scripts/Mover.c", 1));
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_code_find(t.ed, "kly_\\w+", KLY_EDITOR_FIND_REGEX) > 0);
+    KLY_EXPECT_EQ_INT(kly_editor_code_find(t.ed, "kly_\\w+", 0), 0); /* as plain text */
+    /* word wrap */
+    KLY_EXPECT(!kly_editor_code_wrap(t.ed));
+    KLY_REQUIRE(edt_click(&t, "code.wrap", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_code_wrap(t.ed));
+    focus_text(&t);
+    key(&t, KLY_KEY_Z, KLY_MOD_ALT);
+    KLY_EXPECT(!kly_editor_code_wrap(t.ed));
+    key(&t, KLY_KEY_Z, KLY_MOD_ALT);
+    KLY_EXPECT(kly_editor_code_wrap(t.ed));
+    KLY_EXPECT(!kly_editor_code_dirty(t.ed, 0)); /* Alt+Z typed nothing */
+    /* a long line wraps: the cursor at its end is below its first row */
+    kly_editor_code_set_cursor(t.ed, 1, 1);
+    char longline[400];
+    memset(longline, 'w', sizeof longline - 2);
+    longline[sizeof longline - 2] = '\n';
+    longline[sizeof longline - 1] = 0;
+    KLY_REQUIRE(kly_editor_code_insert(t.ed, longline));
+    edt_frames(&t, 3);
+    KLY_REQUIRE(kly_editor_code_undo(t.ed));
+    /* Ctrl+Shift+P while the text has the keys */
+    focus_text(&t);
+    key(&t, KLY_KEY_P, KLY_MOD_CTRL | KLY_MOD_SHIFT);
+    edt_frames(&t, 2);
+    KLY_EXPECT(t.ed->palette_open);
+    key(&t, KLY_KEY_ESCAPE, 0);
+    /* {column}: a problem's column reaches the external editor */
+#if !defined(_WIN32)
+    char marker[700];
+    snprintf(marker, sizeof marker, "%s/opened.txt", root);
+    char cmd[900];
+    snprintf(cmd, sizeof cmd, "printf '%%s:%%s:%%s' \"{file}\" {line} {column} > '%s'", marker);
+    kly_editor_code_set_external(t.ed, cmd);
+    KLY_REQUIRE(kly_editor_open_source_at(t.ed, "scripts/Mover.c", 7, 13));
+    char *got = NULL;
+    for (int i = 0; i < 400 && !(got && got[0]); i++) {
+        kly_free(got);
+        kly_thread_sleep_ms(10);
+        got = kly_fs_read(marker, NULL);
+    }
+    KLY_REQUIRE(got != NULL);
+    KLY_EXPECT(strstr(got, "scripts/Mover.c:7:13") != NULL);
+    kly_free(got);
+    kly_editor_code_set_external(t.ed, NULL);
+#endif
+    /* the built-in editor puts its cursor at the column */
+    KLY_REQUIRE(kly_editor_open_source_at(t.ed, "scripts/Mover.c", 3, 5));
+    uint32_t line, col;
+    kly_editor_code_cursor(t.ed, &line, &col);
+    KLY_EXPECT_EQ_INT(line, 3);
+    KLY_EXPECT_EQ_INT(col, 5);
+    char cfg[600];
+    snprintf(cfg, sizeof cfg, "%s/config", t.dir);
+    edt_fini(&t);
+    KlyEditor *ed = kly_editor_create(&(KlyEditorDesc){ .config_dir = cfg, .no_game_modules = true });
+    KLY_REQUIRE(ed != NULL);
+    KLY_EXPECT(kly_editor_code_wrap(ed));
+    kly_editor_destroy(ed);
 }

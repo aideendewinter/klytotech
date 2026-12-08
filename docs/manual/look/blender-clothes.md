@@ -238,3 +238,4 @@ editor didn't find its character base: install the engine with its
   and other parts.
 - [Script Blender for the pipeline](look/blender-scripts): running
   Blender without opening it.
+- See the reference: [Assets](editor/assets).

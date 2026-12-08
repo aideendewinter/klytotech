@@ -8,6 +8,8 @@
 #include "ed_code.h"
 
 #include <stdio.h>
+#include <ctype.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define TAB_CELLS 4u
@@ -214,6 +216,84 @@ uint32_t ed_code_x_to_col(KlyStr line, uint32_t x) {
 
 bool ed_code_ident_char(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || (unsigned char)c >= 0x80;
+}
+
+uint32_t ed_code_wrap_line(KlyStr l, uint32_t width, uint32_t *starts, uint32_t cap) {
+    if (cap) starts[0] = 0;
+    uint32_t n = 1;
+    if (!width) return 1;
+    uint32_t x = 0, i = 0, start = 0, space = 0, punct = 0; /* the last breaks after a space / punctuation */
+    bool text = false; /* past the indentation (no break inside it) */
+    while (i < l.len) {
+        char ch = l.ptr[i];
+        uint32_t w = ch == '\t' ? (x / TAB_CELLS + 1) * TAB_CELLS - x : 1;
+        if (x + w - start > width && x > start) {
+            uint32_t at = space > start ? space : punct > start ? punct : x;
+            if (n < cap) starts[n] = at;
+            n++;
+            start = at;
+            continue; /* the same character against the new row */
+        }
+        x += w;
+        i = ed_code_next_col(l, i);
+        if (ch == ' ' || ch == '\t') {
+            if (text) space = x;
+        } else {
+            text = true;
+            if (!ed_code_ident_char(ch)) punct = x;
+        }
+    }
+    return n;
+}
+
+/* A line's row starts (kly_alloc'd; *n rows). */
+static uint32_t *row_starts(KlyStr l, uint32_t width, uint32_t *n) {
+    uint32_t one = 0;
+    *n = ed_code_wrap_line(l, width, &one, 1);
+    uint32_t *s = kly_alloc(sizeof(uint32_t) * *n);
+    ed_code_wrap_line(l, width, s, *n);
+    return s;
+}
+
+static uint32_t row_holding(const uint32_t *starts, uint32_t n, uint32_t x) {
+    uint32_t r = 0;
+    while (r + 1 < n && starts[r + 1] <= x) r++;
+    return r;
+}
+
+EdCodePos ed_code_row_move(const EdCodeDoc *d, EdCodePos p, uint32_t width, int32_t rows, uint32_t *want) {
+    uint32_t lines = ed_code_doc_line_count(d), n;
+    KlyStr l = ed_code_doc_line(d, p.line);
+    uint32_t *st = row_starts(l, width, &n);
+    uint32_t x = ed_code_col_to_x(l, p.col), r = row_holding(st, n, x);
+    if (*want == UINT32_MAX) *want = x - st[r];
+    for (; rows > 0; rows--) {
+        if (r + 1 < n) r++;
+        else if (p.line + 1 < lines) {
+            p.line++;
+            l = ed_code_doc_line(d, p.line);
+            kly_free(st);
+            st = row_starts(l, width, &n);
+            r = 0;
+        } else break;
+    }
+    for (; rows < 0; rows++) {
+        if (r) r--;
+        else if (p.line) {
+            p.line--;
+            l = ed_code_doc_line(d, p.line);
+            kly_free(st);
+            st = row_starts(l, width, &n);
+            r = n - 1;
+        } else break;
+    }
+    /* the wanted cell, kept on this row */
+    uint32_t tx = st[r] + *want;
+    if (r + 1 < n && tx >= st[r + 1]) tx = st[r + 1] - 1;
+    p.col = ed_code_x_to_col(l, tx);
+    while (r + 1 < n && p.col && ed_code_col_to_x(l, p.col) >= st[r + 1]) p.col = ed_code_prev_col(l, p.col);
+    kly_free(st);
+    return p;
 }
 
 static int char_class(char c) { return c == ' ' || c == '\t' ? 0 : ed_code_ident_char(c) ? 1 : 2; }
@@ -710,33 +790,439 @@ void ed_code_toggle_comment(EdCodeDoc *d) {
 
 static char lower(char c) { return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c; }
 
-static bool match_at(KlyStr l, uint32_t at, const char *w, size_t wn, uint32_t flags) {
-    if (at + wn > l.len) return false;
-    if (flags & ED_CODE_FIND_CASE) {
-        if (memcmp(l.ptr + at, w, wn) != 0) return false;
-    } else {
-        for (size_t i = 0; i < wn; i++)
-            if (lower(l.ptr[at + i]) != lower(w[i])) return false;
+/* ---- a small regular-expression matcher (search with ED_CODE_FIND_REGEX)
+ *
+ * Within one line: literals, `.`, classes `[a-z_]` `[^...]`, escapes
+ * \d \w \s \D \W \S \b and escaped punctuation, anchors ^ $, groups ( )
+ * (?: ) with alternation |, and the quantifiers * + ? {m} {m,} {m,n}, greedy
+ * or lazy (a trailing ?). Backtracking, by continuations; groups capture for
+ * the replacement's $1 .. $9 ($0 or $&: the whole match). */
+
+enum { RX_CHAR, RX_ANY, RX_CLASS, RX_GROUP, RX_BOL, RX_EOL, RX_WORDB, RX_NWORDB };
+#define RX_MAX_NODES 256
+#define RX_MAX_SEQS 128
+#define RX_CAPS 10
+
+typedef struct RxNode {
+    uint8_t type;
+    bool lazy;
+    uint16_t min, max;       /* max 0xffff = unbounded */
+    uint8_t c;               /* RX_CHAR */
+    int16_t cap;             /* RX_GROUP: capture index, -1 none */
+    uint16_t alt_first, alt_count; /* RX_GROUP: its alternatives (seqs) */
+    uint8_t set[32];         /* RX_CLASS (and RX_CHAR folded when case-insensitive) */
+} RxNode;
+
+typedef struct RxSeq {
+    uint16_t first, count;   /* nodes */
+} RxSeq;
+
+typedef struct EdRx {
+    RxNode nodes[RX_MAX_NODES];
+    RxSeq seqs[RX_MAX_SEQS];
+    uint16_t alts[RX_MAX_SEQS]; /* alternative lists: indices into seqs */
+    uint32_t nn, ns, na;
+    uint16_t top_first, top_count; /* the top level's alternatives */
+    int ncaps;
+    bool icase, ok;
+    /* matching */
+    const char *s;
+    uint32_t len, end, steps;
+    uint32_t cap[RX_CAPS][2];
+} EdRx;
+
+static void set_add(uint8_t *set, int c) { set[(unsigned)c >> 3] |= (uint8_t)(1u << (c & 7)); }
+static bool set_has(const uint8_t *set, int c) { return (set[(unsigned)c >> 3] >> (c & 7)) & 1; }
+static bool rx_word(int c) { return ed_code_ident_char((char)c); }
+
+static void set_escape(uint8_t *set, char e, bool *done) {
+    *done = true;
+    switch (e) {
+    case 'd': for (int c = '0'; c <= '9'; c++) set_add(set, c); break;
+    case 'w': for (int c = 0; c < 256; c++) if (rx_word(c)) set_add(set, c); break;
+    case 's': set_add(set, ' '), set_add(set, '\t'), set_add(set, '\r'), set_add(set, '\f'), set_add(set, '\v'); break;
+    case 'D': case 'W': case 'S': {
+        uint8_t t[32] = { 0 };
+        bool d;
+        set_escape(t, (char)(e + 32), &d);
+        for (int i = 0; i < 32; i++) set[i] |= (uint8_t)~t[i];
+        break;
     }
-    if (flags & ED_CODE_FIND_WORD) {
-        if (at > 0 && ed_code_ident_char(l.ptr[at - 1])) return false;
-        if (at + wn < l.len && ed_code_ident_char(l.ptr[at + wn])) return false;
+    case 't': set_add(set, '\t'); break;
+    case 'n': set_add(set, '\n'); break;
+    default: *done = false;
+    }
+}
+
+typedef struct RxParse {
+    EdRx *rx;
+    const char *p;
+    int depth;
+} RxParse;
+
+static int rx_alternatives(RxParse *ps, int16_t cap); /* returns the alts index of the first, -1 on error */
+
+static bool rx_atom(RxParse *ps, RxNode *n) {
+    EdRx *rx = ps->rx;
+    memset(n, 0, sizeof *n);
+    n->min = n->max = 1;
+    n->cap = -1;
+    char c = *ps->p++;
+    switch (c) {
+    case '.': n->type = RX_ANY; return true;
+    case '^': n->type = RX_BOL; return true;
+    case '$': n->type = RX_EOL; return true;
+    case '(': {
+        int16_t cap = -1;
+        if (ps->p[0] == '?' && ps->p[1] == ':') ps->p += 2;
+        else if (rx->ncaps + 1 < RX_CAPS) cap = (int16_t)(++rx->ncaps);
+        if (++ps->depth > 32) return false;
+        int first = rx_alternatives(ps, cap);
+        ps->depth--;
+        if (first < 0 || *ps->p != ')') return false;
+        ps->p++;
+        n->type = RX_GROUP;
+        n->cap = cap;
+        n->alt_first = (uint16_t)first;
+        n->alt_count = (uint16_t)(rx->na - (uint32_t)first); /* its own come last, after nested groups' */
+        return true;
+    }
+    case '[': {
+        n->type = RX_CLASS;
+        bool neg = *ps->p == '^';
+        if (neg) ps->p++;
+        bool firstc = true;
+        while (*ps->p && (*ps->p != ']' || firstc)) {
+            firstc = false;
+            int a = (unsigned char)*ps->p++;
+            if (a == '\\' && *ps->p) {
+                bool done;
+                set_escape(n->set, *ps->p, &done);
+                if (done) {
+                    ps->p++;
+                    continue;
+                }
+                a = (unsigned char)*ps->p++;
+            }
+            int b = a;
+            if (ps->p[0] == '-' && ps->p[1] && ps->p[1] != ']') {
+                ps->p++;
+                b = (unsigned char)*ps->p++;
+                if (b == '\\' && *ps->p) b = (unsigned char)*ps->p++;
+            }
+            for (int k = a; k <= b; k++) set_add(n->set, k);
+        }
+        if (*ps->p != ']') return false;
+        ps->p++;
+        if (neg)
+            for (int i = 0; i < 32; i++) n->set[i] = (uint8_t)~n->set[i];
+        break;
+    }
+    case '\\': {
+        char e = *ps->p;
+        if (!e) return false;
+        ps->p++;
+        if (e == 'b' || e == 'B') {
+            n->type = e == 'b' ? RX_WORDB : RX_NWORDB;
+            return true;
+        }
+        bool done;
+        n->type = RX_CLASS;
+        set_escape(n->set, e, &done);
+        if (!done) {
+            n->type = RX_CHAR;
+            n->c = (uint8_t)e;
+        }
+        break;
+    }
+    case 0: case '*': case '+': case '?': case '{': case ')': case '|': return false;
+    default: n->type = RX_CHAR; n->c = (uint8_t)c; break;
+    }
+    if (n->type == RX_CHAR) {
+        set_add(n->set, n->c);
+        if (rx->icase) set_add(n->set, (unsigned char)lower((char)n->c)), set_add(n->set, toupper(n->c));
+        n->type = RX_CLASS;
+    } else if (n->type == RX_CLASS && rx->icase) {
+        for (int k = 'a'; k <= 'z'; k++)
+            if (set_has(n->set, k) || set_has(n->set, k - 32)) set_add(n->set, k), set_add(n->set, k - 32);
     }
     return true;
 }
 
-bool ed_code_is_match(const EdCodeDoc *d, const char *what, uint32_t flags, EdCodePos a, EdCodePos b) {
-    size_t wn = strlen(what);
-    if (!wn || a.line != b.line || b.col != a.col + wn || a.line >= d->lines.len) return false;
-    return match_at(lstr(d, a.line), a.col, what, wn, flags);
+static bool rx_quant(RxParse *ps, RxNode *n) {
+    char q = *ps->p;
+    if (q == '*') n->min = 0, n->max = 0xffff, ps->p++;
+    else if (q == '+') n->min = 1, n->max = 0xffff, ps->p++;
+    else if (q == '?') n->min = 0, n->max = 1, ps->p++;
+    else if (q == '{' && ps->p[1] >= '0' && ps->p[1] <= '9') {
+        char *e;
+        unsigned long a = strtoul(ps->p + 1, &e, 10), b = a;
+        if (*e == ',') {
+            if (e[1] == '}') b = 0xffff, e++;
+            else b = strtoul(e + 1, &e, 10);
+        }
+        if (*e != '}' || a > 1000 || b < a || (b > 1000 && b != 0xffff)) return false;
+        n->min = (uint16_t)a, n->max = (uint16_t)b;
+        ps->p = e + 1;
+    } else {
+        return true;
+    }
+    if (n->type == RX_BOL || n->type == RX_EOL || n->type == RX_WORDB || n->type == RX_NWORDB) return false;
+    if (*ps->p == '?') n->lazy = true, ps->p++;
+    return true;
 }
 
-/* First match in line i at or after col (and before end), forward. */
-static bool find_in(const EdCodeDoc *d, uint32_t i, uint32_t from, uint32_t to, const char *w, size_t wn, uint32_t flags,
-                    uint32_t *at) {
+/* One alternative: atoms up to | or ) or the end. */
+static int rx_sequence(RxParse *ps) {
+    EdRx *rx = ps->rx;
+    RxNode tmp[64];
+    uint32_t k = 0;
+    while (*ps->p && *ps->p != '|' && *ps->p != ')') {
+        if (k >= 64 || !rx_atom(ps, &tmp[k]) || !rx_quant(ps, &tmp[k])) return -1;
+        k++;
+    }
+    if (rx->ns >= RX_MAX_SEQS || rx->nn + k > RX_MAX_NODES) return -1;
+    RxSeq *sq = &rx->seqs[rx->ns];
+    sq->first = (uint16_t)rx->nn;
+    sq->count = (uint16_t)k;
+    memcpy(&rx->nodes[rx->nn], tmp, sizeof(RxNode) * k);
+    rx->nn += k;
+    return (int)rx->ns++;
+}
+
+static int rx_alternatives(RxParse *ps, int16_t cap) {
+    (void)cap;
+    EdRx *rx = ps->rx;
+    /* sequences first (nested groups add theirs), then the list */
+    int seqs[64];
+    int n = 0;
+    for (;;) {
+        int sq = rx_sequence(ps);
+        if (sq < 0 || n >= 64) return -1;
+        seqs[n++] = sq;
+        if (*ps->p != '|') break;
+        ps->p++;
+    }
+    if (rx->na + (uint32_t)n > RX_MAX_SEQS) return -1;
+    int first = (int)rx->na;
+    for (int i = 0; i < n; i++) rx->alts[rx->na++] = (uint16_t)seqs[i];
+    return first;
+}
+
+static bool rx_compile(EdRx *rx, const char *pattern, bool icase) {
+    memset(rx, 0, sizeof *rx);
+    rx->icase = icase;
+    RxParse ps = { rx, pattern, 0 };
+    int first = rx_alternatives(&ps, 0);
+    rx->ok = first >= 0 && *ps.p == 0;
+    rx->top_first = (uint16_t)(first < 0 ? 0 : first);
+    rx->top_count = (uint16_t)(first < 0 ? 0 : rx->na - (uint32_t)first);
+    return rx->ok;
+}
+
+/* Continuations: what follows a node once it matched. */
+typedef struct RxCont {
+    uint8_t kind;            /* 0 the rest of a sequence, 1 a group's next repetition */
+    const RxSeq *seq;
+    uint32_t idx;
+    const RxNode *group;     /* kind 1 */
+    uint32_t done, start;    /* kind 1: repetitions so far, where this one started */
+    const struct RxCont *next;
+} RxCont;
+
+static bool rx_seq(EdRx *rx, const RxSeq *sq, uint32_t i, uint32_t pos, const RxCont *k);
+
+static bool rx_cont(EdRx *rx, uint32_t pos, const RxCont *k);
+
+/* Tries the group's alternatives once more from pos (repetition `done`). */
+static bool rx_group_once(EdRx *rx, const RxNode *g, uint32_t done, uint32_t pos, const RxCont *after) {
+    RxCont rep = { .kind = 1, .group = g, .done = done + 1, .start = pos, .next = after };
+    for (uint32_t a = 0; a < g->alt_count; a++) {
+        const RxSeq *sq = &rx->seqs[rx->alts[g->alt_first + a]];
+        if (rx_seq(rx, sq, 0, pos, &rep)) return true;
+    }
+    return false;
+}
+
+/* A group repeated `done` times so far, ending at pos: more, or on. */
+static bool rx_group_rep(EdRx *rx, const RxNode *g, uint32_t done, uint32_t pos, uint32_t last_start, const RxCont *after) {
+    bool more = done < g->max && !(done > g->min && pos == last_start); /* an empty repetition ends it */
+    bool on = done >= g->min;
+    if (g->lazy) {
+        if (on && rx_cont(rx, pos, after)) return true;
+        return more && rx_group_once(rx, g, done, pos, after);
+    }
+    if (more && rx_group_once(rx, g, done, pos, after)) return true;
+    return on && rx_cont(rx, pos, after);
+}
+
+static bool rx_cont(EdRx *rx, uint32_t pos, const RxCont *k) {
+    if (!k) {
+        rx->end = pos;
+        return true;
+    }
+    if (k->kind == 0) return rx_seq(rx, k->seq, k->idx, pos, k->next);
+    /* a group repetition ended at pos: capture it, then repeat or go on */
+    const RxNode *g = k->group;
+    uint32_t save[2] = { 0, 0 };
+    if (g->cap > 0) {
+        save[0] = rx->cap[g->cap][0], save[1] = rx->cap[g->cap][1];
+        rx->cap[g->cap][0] = k->start, rx->cap[g->cap][1] = pos;
+    }
+    if (rx_group_rep(rx, g, k->done, pos, k->start, k->next)) return true;
+    if (g->cap > 0) rx->cap[g->cap][0] = save[0], rx->cap[g->cap][1] = save[1];
+    return false;
+}
+
+static bool rx_one(const EdRx *rx, const RxNode *n, uint32_t pos) {
+    if (pos >= rx->len) return false;
+    unsigned char ch = (unsigned char)rx->s[pos];
+    return n->type == RX_ANY || set_has(n->set, ch);
+}
+
+static bool rx_seq(EdRx *rx, const RxSeq *sq, uint32_t i, uint32_t pos, const RxCont *k) {
+    if (++rx->steps > 100000u) return false; /* a pathological pattern: no match rather than a hang */
+    if (i == sq->count) return rx_cont(rx, pos, k);
+    const RxNode *n = &rx->nodes[sq->first + i];
+    switch (n->type) {
+    case RX_BOL: return pos == 0 && rx_seq(rx, sq, i + 1, pos, k);
+    case RX_EOL: return pos == rx->len && rx_seq(rx, sq, i + 1, pos, k);
+    case RX_WORDB:
+    case RX_NWORDB: {
+        bool a = pos > 0 && rx_word((unsigned char)rx->s[pos - 1]), b = pos < rx->len && rx_word((unsigned char)rx->s[pos]);
+        return ((a != b) == (n->type == RX_WORDB)) && rx_seq(rx, sq, i + 1, pos, k);
+    }
+    case RX_GROUP: {
+        RxCont after = { .kind = 0, .seq = sq, .idx = i + 1, .next = k };
+        return rx_group_rep(rx, n, 0, pos, UINT32_MAX, &after);
+    }
+    default: {
+        uint32_t c = 0;
+        while (c < n->max && rx_one(rx, n, pos + c)) c++;
+        if (c < n->min) return false;
+        if (n->lazy) {
+            for (uint32_t t = n->min; t <= c; t++)
+                if (rx_seq(rx, sq, i + 1, pos + t, k)) return true;
+        } else {
+            for (uint32_t t = c + 1; t-- > n->min;)
+                if (rx_seq(rx, sq, i + 1, pos + t, k)) return true;
+        }
+        return false;
+    }
+    }
+}
+
+/* A match starting exactly at `at`: its length (the first alternative that
+ * matches, greedy within it). */
+static bool rx_match_at(EdRx *rx, KlyStr l, uint32_t at, uint32_t *len) {
+    rx->s = l.ptr;
+    rx->len = (uint32_t)l.len;
+    rx->steps = 0;
+    memset(rx->cap, 0, sizeof rx->cap);
+    for (uint32_t a = 0; a < rx->top_count; a++) {
+        const RxSeq *sq = &rx->seqs[rx->alts[rx->top_first + a]];
+        if (rx_seq(rx, sq, 0, at, NULL)) {
+            *len = rx->end - at;
+            rx->cap[0][0] = at, rx->cap[0][1] = rx->end;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* What a search looks for: a literal, or a compiled pattern. */
+typedef struct Finder {
+    const char *w;
+    size_t wn;
+    uint32_t flags;
+    EdRx *rx; /* ED_CODE_FIND_REGEX */
+} Finder;
+
+static bool finder_init(Finder *f, const char *what, uint32_t flags) {
+    memset(f, 0, sizeof *f);
+    f->w = what;
+    f->wn = strlen(what);
+    f->flags = flags;
+    if (!f->wn || strchr(what, '\n')) return false;
+    if (flags & ED_CODE_FIND_REGEX) {
+        f->rx = kly_alloc(sizeof *f->rx);
+        if (!rx_compile(f->rx, what, !(flags & ED_CODE_FIND_CASE))) {
+            kly_free(f->rx);
+            f->rx = NULL;
+            return false;
+        }
+    }
+    return true;
+}
+
+static void finder_free(Finder *f) {
+    kly_free(f->rx);
+    f->rx = NULL;
+}
+
+/* A match starting at `at` in line l, and its length (never empty). */
+static bool find_at(Finder *f, KlyStr l, uint32_t at, uint32_t *len) {
+    uint32_t n;
+    if (f->rx) {
+        if (at > l.len || !rx_match_at(f->rx, l, at, &n) || !n) return false;
+    } else {
+        n = (uint32_t)f->wn;
+        if (at + n > l.len) return false;
+        if (f->flags & ED_CODE_FIND_CASE) {
+            if (memcmp(l.ptr + at, f->w, n) != 0) return false;
+        } else {
+            for (size_t i = 0; i < n; i++)
+                if (lower(l.ptr[at + i]) != lower(f->w[i])) return false;
+        }
+    }
+    if (f->flags & ED_CODE_FIND_WORD) {
+        if (at > 0 && ed_code_ident_char(l.ptr[at - 1])) return false;
+        if (at + n < l.len && ed_code_ident_char(l.ptr[at + n])) return false;
+    }
+    *len = n;
+    return true;
+}
+
+EdCodeFinder *ed_code_finder_new(const char *what, uint32_t flags) {
+    Finder *f = kly_alloc(sizeof *f);
+    if (!finder_init(f, what, flags)) {
+        finder_free(f);
+        kly_free(f);
+        return NULL;
+    }
+    return (EdCodeFinder *)f;
+}
+
+bool ed_code_finder_at(EdCodeFinder *f, KlyStr line, uint32_t at, uint32_t *len) { return f && find_at((Finder *)f, line, at, len); }
+
+void ed_code_finder_free(EdCodeFinder *f) {
+    if (!f) return;
+    finder_free((Finder *)f);
+    kly_free(f);
+}
+
+bool ed_code_regex_valid(const char *pattern) {
+    EdRx *rx = kly_alloc(sizeof *rx);
+    bool ok = pattern[0] && rx_compile(rx, pattern, false);
+    kly_free(rx);
+    return ok;
+}
+
+bool ed_code_is_match(const EdCodeDoc *d, const char *what, uint32_t flags, EdCodePos a, EdCodePos b) {
+    Finder f;
+    bool ok = false;
+    uint32_t n;
+    if (finder_init(&f, what, flags) && a.line == b.line && a.line < d->lines.len && b.col > a.col)
+        ok = find_at(&f, lstr(d, a.line), a.col, &n) && a.col + n == b.col;
+    finder_free(&f);
+    return ok;
+}
+
+/* First match in line i starting at or after col (and at or before to). */
+static bool find_in(const EdCodeDoc *d, uint32_t i, uint32_t from, uint32_t to, Finder *f, uint32_t *at, uint32_t *len) {
     KlyStr l = lstr(d, i);
-    for (uint32_t c = from; c + wn <= l.len && c <= to; c++)
-        if (match_at(l, c, w, wn, flags)) {
+    for (uint32_t c = from; c < l.len && c <= to; c++)
+        if (find_at(f, l, c, len)) {
             *at = c;
             return true;
         }
@@ -744,12 +1230,11 @@ static bool find_in(const EdCodeDoc *d, uint32_t i, uint32_t from, uint32_t to, 
 }
 
 /* Last match in line i starting before `before`. */
-static bool rfind_in(const EdCodeDoc *d, uint32_t i, uint32_t before, const char *w, size_t wn, uint32_t flags, uint32_t *at) {
+static bool rfind_in(const EdCodeDoc *d, uint32_t i, uint32_t before, Finder *f, uint32_t *at, uint32_t *len) {
     KlyStr l = lstr(d, i);
-    if (l.len < wn) return false;
-    uint32_t c = (uint32_t)KLY_MIN((size_t)before, l.len - wn + 1);
+    uint32_t c = (uint32_t)KLY_MIN((size_t)before, l.len);
     while (c-- > 0)
-        if (match_at(l, c, w, wn, flags)) {
+        if (find_at(f, l, c, len)) {
             *at = c;
             return true;
         }
@@ -758,70 +1243,121 @@ static bool rfind_in(const EdCodeDoc *d, uint32_t i, uint32_t before, const char
 
 bool ed_code_find(const EdCodeDoc *d, const char *what, uint32_t flags, EdCodePos from, bool backwards, EdCodePos *a,
                   EdCodePos *b) {
-    size_t wn = strlen(what);
-    if (!wn || strchr(what, '\n')) return false;
+    Finder f;
+    if (!finder_init(&f, what, flags)) {
+        finder_free(&f);
+        return false;
+    }
     from = ed_code_clamp(d, from);
-    uint32_t n = d->lines.len, at = 0;
-    for (uint32_t k = 0; k <= n; k++) {
+    uint32_t n = d->lines.len, at = 0, len = 0;
+    bool found = false;
+    for (uint32_t k = 0; k <= n && !found; k++) {
         uint32_t i = backwards ? (from.line + n - k % n) % n : (from.line + k) % n;
         bool hit;
         if (!backwards) {
             uint32_t start = k == 0 ? from.col : 0;
             uint32_t to = k == n ? (from.col ? from.col - 1 : 0) : UINT32_MAX;
             if (k == n && from.col == 0) break;
-            hit = find_in(d, i, start, to, what, wn, flags, &at);
+            hit = find_in(d, i, start, to, &f, &at, &len);
         } else {
             uint32_t before = k == 0 ? from.col : UINT32_MAX;
-            hit = rfind_in(d, i, before, what, wn, flags, &at);
+            hit = rfind_in(d, i, before, &f, &at, &len);
             if (hit && k == n && at < from.col) hit = false;
         }
         if (hit) {
             *a = (EdCodePos){ i, at };
-            *b = (EdCodePos){ i, at + (uint32_t)wn };
-            return true;
+            *b = (EdCodePos){ i, at + len };
+            found = true;
         }
     }
-    return false;
+    finder_free(&f);
+    return found;
 }
 
 uint32_t ed_code_count(const EdCodeDoc *d, const char *what, uint32_t flags) {
-    size_t wn = strlen(what);
-    if (!wn || strchr(what, '\n')) return 0;
+    Finder f;
     uint32_t n = 0;
-    for (uint32_t i = 0; i < d->lines.len; i++) {
-        KlyStr l = lstr(d, i);
-        for (uint32_t c = 0; c + wn <= l.len;) {
-            if (match_at(l, c, what, wn, flags)) {
-                n++;
-                c += (uint32_t)wn;
-            } else {
-                c++;
+    if (finder_init(&f, what, flags)) {
+        for (uint32_t i = 0; i < d->lines.len; i++) {
+            KlyStr l = lstr(d, i);
+            uint32_t len;
+            for (uint32_t c = 0; c < l.len;) {
+                if (find_at(&f, l, c, &len)) n++, c += len;
+                else c++;
             }
         }
     }
+    finder_free(&f);
     return n;
 }
 
+/* The replacement for the match the finder just made: `with`, and with a
+ * pattern $0 / $& (the match) and $1 .. $9 (its groups); $$ is a $. */
+static void expand(const Finder *f, KlyStr l, const char *with, KlyStrBuf *out) {
+    kly_sb_clear(out);
+    if (!f->rx) {
+        kly_sb_append_c(out, with);
+        return;
+    }
+    for (const char *p = with; *p; p++) {
+        if (p[0] == '$' && p[1] == '$') {
+            kly_sb_append_char(out, '$');
+            p++;
+        } else if (p[0] == '$' && ((p[1] >= '0' && p[1] <= '9') || p[1] == '&')) {
+            int g = p[1] == '&' ? 0 : p[1] - '0';
+            if (g <= f->rx->ncaps && f->rx->cap[g][1] >= f->rx->cap[g][0] && f->rx->cap[g][1] <= l.len)
+                kly_sb_append(out, (KlyStr){ l.ptr + f->rx->cap[g][0], f->rx->cap[g][1] - f->rx->cap[g][0] });
+            p++;
+        } else {
+            kly_sb_append_char(out, *p);
+        }
+    }
+}
+
+bool ed_code_replacement(const EdCodeDoc *d, const char *what, uint32_t flags, EdCodePos a, EdCodePos b, const char *with,
+                         KlyStrBuf *out) {
+    Finder f;
+    bool ok = false;
+    uint32_t n;
+    if (finder_init(&f, what, flags) && a.line == b.line && a.line < d->lines.len) {
+        KlyStr l = lstr(d, a.line);
+        ok = find_at(&f, l, a.col, &n) && a.col + n == b.col;
+        if (ok) expand(&f, l, with, out);
+    }
+    finder_free(&f);
+    return ok;
+}
+
 uint32_t ed_code_replace_all(EdCodeDoc *d, const char *what, const char *with, uint32_t flags) {
-    size_t wn = strlen(what), rn = strlen(with);
-    if (!wn || strchr(what, '\n')) return 0;
+    Finder f;
+    if (!finder_init(&f, what, flags)) {
+        finder_free(&f);
+        return 0;
+    }
     uint32_t n = 0;
+    KlyStrBuf rep = { 0 };
     lines_edit_begin(d);
     for (uint32_t i = 0; i < d->lines.len; i++) {
-        for (uint32_t c = 0; c + wn <= d->lines.data[i].len;) {
-            if (match_at(lstr(d, i), c, what, wn, flags)) {
-                ed_code_replace(d, (EdCodePos){ i, c }, (EdCodePos){ i, c + (uint32_t)wn }, with, rn);
-                shift(&d->cur, i, c, -(int)wn);
-                shift(&d->anchor, i, c, -(int)wn);
+        uint32_t len;
+        for (uint32_t c = 0; c < d->lines.data[i].len;) {
+            if (find_at(&f, lstr(d, i), c, &len)) {
+                expand(&f, lstr(d, i), with, &rep);
+                size_t rn = rep.len;
+                bool nl = rn && memchr(rep.data, '\n', rn) != NULL;
+                ed_code_replace(d, (EdCodePos){ i, c }, (EdCodePos){ i, c + len }, rn ? rep.data : "", rn);
+                shift(&d->cur, i, c, -(int)len);
+                shift(&d->anchor, i, c, -(int)len);
                 if (rn) shift(&d->cur, i, c, (int)rn), shift(&d->anchor, i, c, (int)rn);
                 c += (uint32_t)rn;
                 n++;
-                if (strchr(with, '\n')) break; /* the rest of this line moved on */
+                if (nl) break; /* the rest of this line moved on */
             } else {
                 c++;
             }
         }
     }
+    kly_sb_free(&rep);
+    finder_free(&f);
     d->cur = ed_code_clamp(d, d->cur);
     d->anchor = ed_code_clamp(d, d->anchor);
     ed_code_end(d);

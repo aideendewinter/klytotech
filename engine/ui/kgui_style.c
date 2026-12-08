@@ -78,6 +78,13 @@ bool kly_gui_prop_from_name(const char *name, KlyGuiProp *out) {
     return false;
 }
 
+uint32_t kly_gui_prop_values(KlyGuiProp p, const char **names, uint32_t cap) {
+    if ((unsigned)p >= KLY_GUI_PROP_COUNT || g_props[p].kind != PK_ENUM) return 0;
+    const PropInfo *pi = &g_props[p];
+    for (uint32_t i = 0; i < pi->const_count && i < cap; ++i) names[i] = pi->consts[i].name;
+    return pi->const_count;
+}
+
 const char *gui_enum_name(KlyGuiProp p, int v) {
     const PropInfo *pi = &g_props[p];
     for (uint32_t i = 0; i < pi->const_count; ++i)

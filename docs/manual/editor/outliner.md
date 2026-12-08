@@ -55,12 +55,16 @@ stays where it is in the world: its position, rotation and scale are
 changed to match its new parent. An entity can't go under itself or one
 of its own children (*An entity can't go under itself or its own
 children*), and entities can only be moved within the active zone.
+Dropping onto an entity of another zone (a locked row) is refused with
+*"NAME" is in zone ID: a parent must be in its child's zone (each zone
+is saved and streamed on its own)*: a parent in another zone could be
+unloaded while its child stays.
 
 ## What it can't do
 
 The Outliner has no multiple selection, no duplicate and no reordering of
 rows (they stay in the order the entities were made), and can't move an
-entity to another zone. See [Known issues](reference/known-issues).
+entity to another zone (above). See [Known issues](reference/known-issues).
 
 ## Undo, selection and play mode
 

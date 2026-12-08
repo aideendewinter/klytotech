@@ -384,6 +384,10 @@ bool kly_editor_new_graph(KlyEditor *ed, const char *type) {
     return true;
 }
 
+/* The graph whose undo stack the History panel lists (the one on the
+ * canvas), or NULL with no graph open. */
+KlyGraph *ed_graph_history(KlyEditor *ed) { return ed->graph_view ? shown(ed->graph_view) : NULL; }
+
 /* Undo / redo routed to the graph while its panel has focus. */
 bool ed_graph_undo(KlyEditor *ed, bool redo);
 bool ed_graph_undo(KlyEditor *ed, bool redo) {

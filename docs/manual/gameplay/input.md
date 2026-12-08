@@ -172,5 +172,5 @@ replays](gameplay/replays).
 
 - [Physics queries and triggers](gameplay/physics): push what's in front
   of the player.
-- [Input Map](editor-tools/input-map): every field of the panel.
+- See the reference: [Input Map](editor-tools/input-map), every field of the panel.
 - [Deterministic replays](gameplay/replays): why scripts read actions only.

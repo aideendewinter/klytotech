@@ -76,7 +76,9 @@ A new component starts with zero values, except a **Rigid Body**, which
 has gravity and may sleep, a **Water** component, which is a 10 × 10 m
 pool 2 m deep, and a **Sound Emitter**, which plays its sound at full
 volume when the game starts, heard from 1 m out to 30 m (see [Play sounds
-from scripts](gameplay/sounds)). There are no prefabs.
+from scripts](gameplay/sounds)). While an entity with a spatial Sound
+Emitter is selected, the viewport draws its **Min Distance** (solid) and
+**Max Distance** (dashed) as spheres around it. There are no prefabs.
 
 ## Fields
 
