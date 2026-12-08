@@ -110,8 +110,9 @@ so its UI never waits):
 writes `FILE.blend.export/` beside it: one `.kanim` per clip (this
 add-on's conversion, +Y up, played on the object using the action; one
 per slot for a layered action with several, see "Layered actions") and
-`FILE.glb` (Blender's own glTF exporter: meshes, materials, armatures and
-skins, +Y up, no animation), which the asset database and the animation
+`FILE.glb` (Blender's own glTF exporter: meshes, materials, armatures,
+skins and the actions as the model's animations, +Y up, custom properties
+as extras, modifiers not applied), which the asset database and the animation
 library import like any other source. A `.stamp` there (size, mtime,
 content hash, the script's hash) skips files exported before. Blender is
 `$KLY_BLENDER`, else `blender` on PATH (3.6 or newer); without it the

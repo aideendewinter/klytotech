@@ -1435,6 +1435,7 @@ uint32_t ed_graph_selected_node(KlyEditor *ed, KlyGraph **graph);
  * one (*type_title: its type's title, shown after it), else that title. */
 void ed_graph_node_title(KlyEditor *ed, const KlyGraph *g, uint32_t node, char *out, size_t cap, const char **type_title);
 EdGraphView *ed_graph_view_create(KlyEditor *ed);
+void ed_graph_add_reroute(const KlyGraphType *t);
 void ed_graph_view_destroy(EdGraphView *v);
 /* Diagnostics beyond the graph's own validation (a graph type's compiler):
  * badged on their nodes too. Not owned; NULL clears. */

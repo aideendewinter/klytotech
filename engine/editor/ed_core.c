@@ -331,7 +331,7 @@ KlyEditor *kly_editor_create(const KlyEditorDesc *desc) {
     ed->graph_types = kly_types_create();
     ed->graphs = kly_graph_registry_create(ed->graph_types);
     kly_anim_graph_type_register(ed->graphs); /* .kgraph state machines and blend trees */
-    kly_shader_graph_register(ed->graphs);    /* .kgraph materials (ed_shader.c) */
+    ed_graph_add_reroute(kly_shader_graph_register(ed->graphs)); /* .kgraph materials (ed_shader.c); reroutes before any graph loads */
     ed->graph_view = ed_graph_view_create(ed);
     ed_shader_init(ed);
     ed->play = ed_play_create(ed);

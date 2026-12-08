@@ -127,3 +127,58 @@ Shots the look/ pages need that are not captured yet. Each is framed in `example
 - Shows: the same view and tick as look-hud-before, with the HUD the guide's steps make: `ui/hud.kui` with `Tired` and `You died` warnings (bound with bind-prop `visible`) after `#deaths`, then a `meter` row (`Stamina` label, a slider bound to `player.Stamina.value` with bind-prop `value`, width 160) before `#credits`; `ui/hud.kstyle` with the four rules of the guide's table; the script `scripts/Stamina.c` from docs/manual/snippets/look-hud-stamina.c. The bar part-empty after Jac walks for 1.5 s.
 - Needs: as look-hud-example (game UI on, scripts built), on the example's copy (put back after).
 - Captured: docs_look.c shot_hud_after
+
+## look-blender-location
+
+- Page: look/blender
+- Shows: the **Blender Location** dialog over the editor: the line ".blend files in assets/ are exported through Blender. Leave the path empty to find it.", the path field (its hint the Blender found, or "not found: type its path"), **Detect**, the `Using ...` or `Blender not found` line, **Save** and **Cancel**.
+- Panels: default layout behind the dialog; examples/jac, world Main, zone x+0000.y+0000.z+0000.
+- State: run the command `tools.blender` (Tools > Blender Location...).
+- Captured: docs_look.c shot_blender_location
+
+## look-blender-imported
+
+- Page: look/blender
+- Shows: the kit's crate model placed on the floor of the Entrance Hall's sitting room and selected (its gizmo and the Inspector's Transform and Static Mesh); the Assets panel open on the `kit` folder with `crate.gltf` selected, its details (GUID, Type Model, Cook Cooked, Path, Rename / Move, Reimport, Open) showing.
+- Panels: Viewport, Outliner, Inspector, Assets.
+- State: `kly_editor_place_asset` with `kit/crate.gltf` at zone position (17, 0.2, 14); double-click the folder tile `assets.folder.kit`, click `asset.kit/crate.gltf`. Camera from (17, 1.8, 11) towards (17, 0.6, 14).
+- Captured: docs_look.c shot_blender_imported
+
+## look-blender-part
+
+- Page: look/blender-parts
+- Shows: the Character panel scrolled to its **Parts** section on a new default character: **Horns** ticked with the **Horns length** and **Horns curl** sliders and **Horns colour**, and **Pointed ears**, **Tail** and **Goat legs** listed with their kinds (`Add-on`, `Replaces ear l`, ...); the character in the viewport wearing the horns.
+- Panels: Viewport, Outliner, Inspector, Character.
+- State: as look-characters-panel (an entity at (17, 0.2, 14), **Add character**), then `kly_char_add_part(..., "horns")`; the Character panel scrolled until the Parts header is near its top. Needs the character base (the install's or `KLY_CHAR_BASE_DIR`).
+- Captured: docs_look.c shot_blender_part
+
+## look-blender-wear
+
+- Page: look/blender-clothes
+- Shows: the Character panel scrolled to its **Wear** section: **Female sportsuit 01** and **Shoes 02** ticked, each with its tint, the hair items listed as `Hair`; the character in the viewport dressed in them.
+- Panels and state: as look-blender-part, with `kly_char_add_wear` for `female_sportsuit01` and `shoes02` instead of the part, scrolled to Wear.
+- Captured: docs_look.c shot_blender_wear
+
+## look-shader-graph-editor
+
+- Page: look/shader-graphs
+- Shows: the Graph panel on `materials/portal_glow.kgraph` (the `glow` and `pulse_rate` parameters, Time, the `pulse` subgraph, the Custom Slang bands, the Multiply nodes and the PBR Output) with a swatch under each node and the minimap; the Shader Graph panel beside it with **Compile**, **Live**, the status, the preview sphere and Parameters.
+- Panels: Graph (the Viewport hidden: they share a dock), Shader Graph, Outliner, Inspector.
+- State: `kly_editor_shader_graph_open`, compiled when `KLY_SLANGC` is set, node previews waited for.
+- Recapture once previews render offscreen: the Shader Graph panel's preview sphere and the GPU node swatches (Time, the subgraph, Custom Slang) are still empty in the capture.
+- Captured: docs_look.c shot_shader_graph_editor
+
+## look-shader-node-menu
+
+- Page: look/shader-graphs
+- Shows: as look-shader-graph-editor, with the **Add node** search open on empty canvas (a right click left of the minimap): the search box and the first categories (Input, Constant, Parameter) with their nodes.
+- Captured: docs_look.c shot_shader_node_menu
+
+## look-shader-material-panel
+
+- Page: look/shader-graphs
+- Shows: the Material panel on `materials/portal_glow.kmat`: **New material**, the material picker, GUID, **Shader graph** (portal_glow.kgraph), **Edit graph**, the Sphere / Plane / Cube radios and the preview, and the `glow` and `pulse_rate` parameters; the viewport behind framing the portal with the frame selected.
+- Panels: Viewport, Outliner, Inspector, Material.
+- State: `kly_editor_material_open` on the material's GUID; portal_to_meadow selected; camera as look-shader-inspector-material.
+- Recapture once previews render offscreen: the preview still reads "Rendering preview..." in the capture.
+- Captured: docs_look.c shot_shader_material_panel
