@@ -419,6 +419,7 @@ typedef struct Src {
     bool blend;     /* a blend triangle: */
     uint32_t blend_tri[3];
     float blend_from, blend_to; /* distances over the part from its seam: the triangle's weight 0 to 1 */
+    char author[KLY_CHAR_WEAR_TEXT_MAX], licence[KLY_CHAR_WEAR_TEXT_MAX]; /* the licence node's ("": none) */
 } Src;
 
 /* Each part vertex's distance from the seam (body_of set) along the
@@ -526,6 +527,12 @@ static bool read_kpart(const char *path, const char *dir_id, uint32_t nv, Src *s
                 if (!(p->min < p->max) || !(p->def >= p->min && p->def <= p->max)) why = "param: min < max, the default within";
                 d->param_count++;
             }
+        } else if (!strcmp(n->name, "licence") || !strcmp(n->name, "license")) {
+            /* the part's licence and author, for a game's credits (not in the file) */
+            const char *au = kly_kdl_as_str(kly_kdl_get_prop(n, "author"), "");
+            if (!a0 || !a0[0] || strlen(a0) >= sizeof s->licence || strlen(au) >= sizeof s->author)
+                why = "licence: a licence name (and author=), each under 128 bytes";
+            else snprintf(s->licence, sizeof s->licence, "%s", a0), snprintf(s->author, sizeof s->author, "%s", au);
         } else if (!strcmp(n->name, "follow")) {
             s->follow = kly_kdl_as_bool(kly_kdl_get_arg(n, 0), false);
         } else if (!strcmp(n->name, "bind")) {
@@ -668,13 +675,20 @@ static bool check_closed(const CharBase *b, const CharPartFile *f, const uint8_t
     return true;
 }
 
-static bool compile_part(const CharBase *b, const Body *body, const char *dir, const char *dir_id, KlyStrBuf *out, PcErr *e) {
+static bool compile_part(const CharBase *b, const Body *body, const char *dir, const char *dir_id, KlyStrBuf *out,
+                         PartSourceInfo *info, PcErr *e) {
     Src s;
     memset(&s, 0, sizeof s);
     CharPartFile *f = &s.f;
     KlyStrBuf p = { 0 };
     kly_path_join(&p, dir, "part.kpart");
     bool ok = read_kpart(kly_sb_cstr(&p), dir_id, b->nv, &s, e);
+    if (ok && info) {
+        snprintf(info->id, sizeof info->id, "%s", f->desc.id);
+        snprintf(info->label, sizeof info->label, "%s", f->desc.label);
+        snprintf(info->author, sizeof info->author, "%s", s.author);
+        snprintf(info->licence, sizeof info->licence, "%s", s.licence);
+    }
     f->desc.core_hash = b->hash;
     size_t gn = 0;
     uint8_t *gd = NULL;
@@ -1045,14 +1059,24 @@ static bool compile_part(const CharBase *b, const Body *body, const char *dir, c
 }
 
 bool part_compile(const CharBase *b, const char *dir, KlyStrBuf *out, char *err, size_t errn) {
+    return part_compile_ex(b, dir, out, NULL, err, errn);
+}
+
+bool part_compile_ex(const CharBase *b, const char *dir, KlyStrBuf *out, PartSourceInfo *info, char *err, size_t errn) {
     PcErr e = { err, errn };
     if (errn) err[0] = 0;
+    if (info) memset(info, 0, sizeof *info);
+    /* (a trailing separator names the same folder) */
+    char trimmed[1024];
+    snprintf(trimmed, sizeof trimmed, "%s", dir);
+    for (size_t n = strlen(trimmed); n > 1 && (trimmed[n - 1] == '/' || trimmed[n - 1] == '\\'); --n) trimmed[n - 1] = 0;
+    dir = trimmed;
     KlyStr name = kly_path_filename(kly_str(dir));
     char id[KLY_CHAR_PART_ID_MAX];
     snprintf(id, sizeof id, "%.*s", (int)(name.len < sizeof id ? name.len : sizeof id - 1), name.ptr);
     Body body;
     body_init(&body, b);
-    bool ok = compile_part(b, &body, dir, id, out, &e);
+    bool ok = compile_part(b, &body, dir, id, out, info, &e);
     body_free(&body);
     return ok;
 }
@@ -1072,7 +1096,7 @@ int32_t part_compile_dir(const CharBase *b, const char *src, const char *out_dir
         kly_path_join(&dir, src, names.data[i]);
         if (!kly_fs_is_dir(kly_sb_cstr(&dir))) continue;
         kly_sb_clear(&bytes);
-        ok = compile_part(b, &body, kly_sb_cstr(&dir), names.data[i], &bytes, &e);
+        ok = compile_part(b, &body, kly_sb_cstr(&dir), names.data[i], &bytes, NULL, &e);
         if (!ok) break;
         kly_sb_clear(&path);
         kly_path_join(&path, out_dir, names.data[i]);

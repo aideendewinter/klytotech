@@ -375,8 +375,10 @@ pub fn build(b: *std.Build) void {
                 // (tests/char_base.h).
                 if (listed(char_base_suites, suite)) run.addPrefixedDirectoryArg("--char-base=", charbase_dir);
                 // test_charbase reads the MakeHuman packages (tests/test_main.c
-                // sets KLY_TEST_MH, KLY_TEST_MH_FACEUNITS, KLY_TEST_MH_SYSTEM).
-                if (std.mem.eql(u8, suite, "charbase")) addMakeHumanTestArgs(b, run);
+                // sets KLY_TEST_MH, KLY_TEST_MH_FACEUNITS, KLY_TEST_MH_SYSTEM);
+                // test_editor_char imports a starter clothing item from the
+                // system package as a project's own.
+                if (std.mem.eql(u8, suite, "charbase") or std.mem.eql(u8, suite, "editor_char")) addMakeHumanTestArgs(b, run);
                 // Suites that build game modules (and the story module) find
                 // zig through $ZIG: default it to the zig running this build so
                 // they run rather than skip under a plain `zig build test`.
@@ -617,6 +619,10 @@ fn addEditorLib(b: *std.Build, target: std.Build.ResolvedTarget, o: EngineOption
     mod.addIncludePath(b.path("engine"));
     mod.addCSourceFiles(.{ .files = &editor_module.files, .flags = o.cflags });
     for (editor_module.uses) |dep| tp.use(mod, dep);
+    // The editor compiles a project's own character parts and wear on
+    // import (ed_charsrc.c): the tool library klyto-charbase links, in the
+    // editor only (never the runtime library or the players).
+    mod.linkLibrary(addCharBuild(b, target, o.cflags));
     mod.linkLibrary(eng.lib);
     eng.media.use(mod);
     return b.addLibrary(.{ .name = "klytotech_editor", .root_module = mod });

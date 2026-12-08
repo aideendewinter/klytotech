@@ -26,7 +26,7 @@ Header: `u32 magic "KCB2"`, `u32 KLY_CHAR_BASE_VERSION`, `u64 source hash`. The 
 
 Vertex numbering: the `nv` render-visible body vertices come first, then the `nh` hidden helper vertices (tights, skirt, hair, eyes, teeth, tongue, eyelashes, genital). MakeHuman's `joint-*` cubes are dropped after their means are taken. Faces only reference body vertices. Helpers exist so bindings can follow them through every target.
 
-Chunk tags are four bytes, padded with spaces: `TOPO`, `UV␣␣`, `SKEL`, `SKIN`, `COR␣`, `RING`, `TGTS`, `FILD` (the `FIELD` chunk). `COR`, `RING` and `FIELD` are optional: without `RING` the limb cuts are off (limbs stay whole). The engine reads only these files; it no longer generates a base.
+Chunk tags are four bytes, padded with spaces: `TOPO`, `UV␣␣`, `SKEL`, `SKIN`, `COR␣`, `RING`, `TGTS`, `FILD` (the `FIELD` chunk), `SYSM`, `STEX`, `MHMP` (the `MHMAP` chunk), `BFIT`. `COR`, `RING`, `FIELD`, `SYSM`, `STEX`, `MHMAP` and `BFIT` are optional: without `RING` the limb cuts are off (limbs stay whole). The engine reads only these files; it no longer generates a base.
 
 | Tag | Contents |
 | --- | --- |
@@ -40,6 +40,7 @@ Chunk tags are four bytes, padded with spaces: `TOPO`, `UV␣␣`, `SKEL`, `SKIN
 | `FIELD` | Head-and-neck signed distance grid: `f32×3 origin, f32 cell, u32 nx, ny, nz`, then `nx·ny·nz` `i16` distances in units of `cell / 256`. |
 | `SYSM` | System meshes (optional, after `FIELD`): `u32 mesh_count`; per mesh `u8 id` (`SYS_*`, ascending), `u8 part kind` (`PART_*`), `u8 material` (`MAT_*`), `u8 0`, `u16 joint` (`J_*`); per axis `u32 a, b, f32 d0` (the offset scale); `u32 nv`, per vertex `u32 a, b, c, f32 wa, wb, wc, f32×3 offset` (BIND_MHCLO, base vertices) and `f32 u, v`; `u32 ntri` and `3·ntri` vertex indices. |
 | `STEX` | System mesh textures (optional, after `SYSM`): `u32 count`; per texture `u8 id` (`SYS_*`, ascending, a mesh `SYSM` has), `u32 length` and the PNG file's bytes (under 8 MB). Today only the eyelashes' (their alpha draws the lashes). |
+| `MHMP` | The MakeHuman vertex map (optional, after `STEX`; the `MHMAP` chunk): `u32 n`, MakeHuman's `base.obj` vertex count, then per original vertex `i32` its index here (a body or helper vertex, `< nv + nh`), or −1 for a vertex the importer dropped (the `joint-*` cubes). With it a MakeHuman `.mhclo` (whose bindings name original vertices) converts against a cooked base alone, without the MakeHuman packages: the editor compiles a project's own clothes this way (`mh_wear_convert_item`), and the starter wear is converted the same way from the base as read back. |
 | `BFIT` | Limb bend correctives' fitted shapes per macro corner (optional, last): `u32 corner_count`, `u32 bend_count` (`CHAR_BEND_COUNT`; a reader with another count ignores the chunk), then per corner `u8 gender, age, muscle, weight` (the corner on each axis: gender 0 female, 1 male; age 0 baby, 1 child, 2 young, 3 old; muscle and weight 0 least, 1 average, 2 most) and per bend `f32 reach, crease, gain, spread` (zeros for bends not fitted: all but the elbows', knees' and forward raises'). The importer fits them (`char_bend_fit_table`): it bakes the body at each corner (both genders; the child, young and old ages; the three muscle and weight levels) and fits each left elbow, knee and forward raise sample on it, the right's the same. A bake starts from the corners' shapes and their blend by its macro weights, keeps the best on its own body and refines it in a pass over the choices; an interactive bake takes the blend alone until its refinement. Without the chunk each bake fits its own from the default shape. The core's hash (which wear and parts files are checked against) covers the bytes before this chunk. |
 
 **CharTarget record:**
@@ -147,7 +148,7 @@ In the bake:
 
 ## Wear: `wear/<id>.kwear` ("KCW1")
 
-Converted from MakeHuman `.mhclo` files listed in `tools/charbase/wear.list`.
+Converted from MakeHuman `.mhclo` files listed in `tools/charbase/wear.list`, or from a project's own (below).
 
 Header: `u32 magic "KCW1"`, `u32 version` (`KLY_CHAR_BASE_VERSION`), `u64 core hash`, then the id as a string (under `KLY_CHAR_WEAR_ID_MAX` bytes). `kly_char_wear_write_head` writes the header and `META`.
 
@@ -170,6 +171,13 @@ The chunks follow in the order below. `VERT`, `SCAL` and `TRIS` are required; un
 - **Textures:** the textures the asset's `.mhmat` names (`diffuseTexture`, `normalmapTexture`, `transparencymapTexture`) are copied beside the item as `<id>_diffuse.png`, `<id>_normal.png` and `<id>_opacity.png`. Ambient occlusion maps are not copied.
 - **Credits:** the label, author and licence come from the package's `manifest.json`. `share/klytotech/licenses/makehuman-assets.txt` names the packages the base is built from, then lists the system meshes the base carries (eyes, teeth, tongue, eyelashes) and every converted item, each with its author, licence, source path and the copyright lines of its `.mhclo` header. Game builds ship it with the rest of `share/klytotech/licenses`.
 - **Size:** the whole set, textures included, stays within 30 MB (checked by `test_charbase`).
+
+**A project's own items:** the editor compiles part and wear sources in a project's `assets/` folder as it imports them (`engine/editor/ed_charsrc.c`), with the same code and against the base it bakes with; `klyto-charbase --base DIR --parts SRC --wear SRC --out DIR` does the same outside the editor.
+- **Sources:** a folder holding `part.kpart` and its glb is a part (the folder's name is its id). A `.mhclo` with its OBJ, `.mhmat` and textures is a wear item; its file name is its id (`a-z`, `0-9`, `_`). It converts through the base's `MHMAP` chunk, so no MakeHuman package is needed.
+- **Licences:** a part's `licence "NAME" author="WHO"` node; a wear item's `licence` file beside its `.mhclo`, with `licence:`, `author:`, and optionally `label:` and `kind:` (`clothing`, `hair`, `eyebrows`, `eyelashes`) lines. Its other lines are copied into the licences text. Without `kind:`, a `tag` naming hair, eyebrows or eyelashes, or the item's folder or its parent named `hair`, `eyebrows` or `eyelashes`, gives the kind; else it is clothing. An item without a licence still compiles, with the licence "not given" and a warning.
+- **Output:** `.klyto/cooked/character/project/` (`KLY_CHAR_PROJECT_ITEMS_DIR`) holds `parts/<id>.kpb` and `wear/<id>.kwear` with its textures. It also holds `licences.txt` (each item's label, kind, id, author, licence and source, and a `.mhclo`'s copyright lines), `credits.txt` (one line per item) and `sources.kdl` (the editor's record of what it compiled: each source's fingerprint, id and last error).
+- **When it compiles:** after every asset scan that saw a change. A source compiles again when a file in its folder changed, when the base changed (its core hash) or when the compilers' versions (`PART_COMPILE_VERSION`, `MH_WEAR_VERSION`) changed. A failed compile keeps the last good output and reports why in the console and the asset's details. A removed source takes its output with it.
+- **Who reads it:** the editor's library, the runtime's library (so the in-game creator) and a game build all list this folder before the rest, so a project's item wins over an installed one with the same id. A game build copies the cooked character folder, adds `licences.txt` to the game's `licenses/project/character-items.txt`, and adds the credit lines to its copy of the project's credits under "Character parts and wear".
 
 **In the bake:** a baker given a library (`kly_char_baker_set_library`) reads each worn item's file and textures when first worn.
 - **Placement:** the item's vertices are placed by their bindings on the body and its helpers, and follow the shape morphs the same way.
