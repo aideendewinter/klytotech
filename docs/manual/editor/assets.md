@@ -23,7 +23,7 @@ caption: The **Assets** panel.
 | Control | What it does |
 | --- | --- |
 | **Search assets** | Finds assets whose path contains the text (upper and lower case alike), in every folder. |
-| Type filter | **All types**, **Models**, **Images**, **Audio** or **Other** (files of no known type). Materials, characters and graphs show only under **All types**. |
+| Type filter | **All types**, **Models**, **Images**, **Audio** or **Other** (everything else: materials, characters, graphs and files of no known type). |
 | **New Script** | Makes a script (`scripts/NAME.c`, a component to add to entities) or a header for scripts to share. |
 | Summary | How many assets there are, how many are cooked, how many are cooking, and how many failed. |
 
@@ -67,8 +67,8 @@ Below the tiles, for the selected asset:
 | **Cook** | Cooking, Cooked, Cook failed or Not cooked. |
 | **Cooked** | The cooked version's key. |
 | **Path** | The path under `assets/`. Type a new one and press **Rename / Move**. |
-| **Rename / Move** | *Moves the file with its .kmeta sidecar, so its GUID and every reference to it are kept (a .gltf takes the buffers and images it names along)*. Folders are made as needed. |
-| **Reimport** | Cooks the asset again. |
+| **Rename / Move** | *Moves the file with its .kmeta sidecar, so its GUID and every reference to it are kept (a .gltf takes the buffers and images it names along). Undo moves it back.* Folders are made as needed. One undo step. |
+| **Reimport** | Reads the file and its settings again and cooks it if they changed. It first asks *Cook NAME again from its file? This can't be undone; if the cook fails, the last good cook stays in use.*: press **Reimport now** or **Cancel**. |
 | **Open** | As double-click. |
 
 When the cook failed: *The importer rejected this file. The last good cook
@@ -121,9 +121,11 @@ let the editor find it. The choice is kept for every project.
 
 ## Undo and play mode
 
-Importing, **Rename / Move** and **Reimport** are file operations, not
-undo steps. Placing a model from the panel is one undo step. The panel
-works while the game runs.
+**Rename / Move** is one undo step: undo moves the file (with its sidecar
+and the files a `.gltf` took along) back to where it was, and redo moves
+it again. Importing and **Reimport** are not undo steps; **Reimport** asks
+before it cooks. Placing a model from the panel is one undo step. The
+panel works while the game runs.
 
 ## Next
 

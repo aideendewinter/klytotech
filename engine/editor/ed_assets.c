@@ -29,8 +29,9 @@
  * into small textures, cached by GUID and cook key, see ed_gpu.c), cook
  * status badges, search (across folders) and a type filter. The selected
  * asset's details show its GUID, cook state and errors, and offer Rename,
- * Move and Reimport; renames and moves carry the sidecar along, so the GUID
- * (and every reference to it) survives. Dragging a model tile onto the
+ * Move (an undo step) and Reimport (after a confirmation); renames and
+ * moves carry the sidecar along, so the GUID (and every reference to it)
+ * survives. Dragging a model tile onto the
  * viewport places it in the active zone (clamped to the placement limit,
  * one undo step). Double-clicking an asset of an extension's asset type
  * opens it in that type's editor. */
@@ -107,6 +108,8 @@ struct EdAssets {
     uint64_t selected;
     char rename[256];
     uint64_t rename_for;
+    uint64_t reimport_ask;     /* Reimport pressed: waiting for its confirmation */
+    bool undoing_move;         /* a move run by undo / redo records no new step */
     char status[256];
 };
 
@@ -466,6 +469,26 @@ static bool plan_model_files(KlyEditor *ed, const KlyAssetInfo *info, const char
     return ok;
 }
 
+/* Rename / Move as an undo step: undo moves the file back (with its
+ * sidecar and the files a .gltf carried), redo moves it again. The asset
+ * is found by its path at the time, so it works whatever its GUID. */
+typedef struct MoveCmd {
+    KlyEditor *ed;
+    char from[512], to[512];
+} MoveCmd;
+
+static void move_cmd_run(MoveCmd *c, const char *from, const char *to) {
+    EdAssets *a = c->ed->assets;
+    if (!a || !a->db) return;
+    uint64_t g = kly_assets_find(a->db, from);
+    if (!g) return;
+    a->undoing_move = true;
+    kly_editor_asset_move(c->ed, g, to);
+    a->undoing_move = false;
+}
+static void move_cmd_undo(void *d) { move_cmd_run(d, ((MoveCmd *)d)->to, ((MoveCmd *)d)->from); }
+static void move_cmd_redo(void *d) { move_cmd_run(d, ((MoveCmd *)d)->from, ((MoveCmd *)d)->to); }
+
 bool kly_editor_asset_move(KlyEditor *ed, uint64_t guid, const char *new_path) {
     EdAssets *a = ed->assets;
     KlyAssetInfo info;
@@ -519,6 +542,14 @@ bool kly_editor_asset_move(KlyEditor *ed, uint64_t guid, const char *new_path) {
     else
         snprintf(a->status, sizeof a->status, same ? "Moved %s to %s (GUID kept)" : "Moved %s to %s", old_path, new_path);
     ed_toast(ed, "%s", a->status);
+    if (ed->undo && !a->undoing_move) {
+        MoveCmd *c = KLY_NEW(MoveCmd);
+        c->ed = ed;
+        snprintf(c->from, sizeof c->from, "%s", old_path);
+        snprintf(c->to, sizeof c->to, "%s", new_path);
+        kly_undo_push(ed->undo, &(KlyUndoCommandDesc){ .label = "Rename / Move asset", .redo = move_cmd_redo,
+                                                       .undo = move_cmd_undo, .free = kly_free, .data = c });
+    }
     return same;
 }
 
@@ -780,7 +811,9 @@ static bool passes_filter(int filter, const KlyAssetInfo *info) {
     case FILTER_MODELS: return info->type == KLY_ASSET_MODEL;
     case FILTER_IMAGES: return info->type == KLY_ASSET_IMAGE;
     case FILTER_AUDIO: return info->type == KLY_ASSET_AUDIO;
-    case FILTER_OTHER: return info->type == KLY_ASSET_UNKNOWN;
+    /* everything else: materials, characters, graphs and files of no known type */
+    case FILTER_OTHER:
+        return info->type != KLY_ASSET_MODEL && info->type != KLY_ASSET_IMAGE && info->type != KLY_ASSET_AUDIO;
     default: return true;
     }
 }
@@ -1084,11 +1117,24 @@ static void details(KlyEditor *ed) {
         a->rename_for = 0;
     }
     kui_tooltip("Moves the file with its .kmeta sidecar, so its GUID and every reference to it are kept (a .gltf takes "
-                "the buffers and images it names along)");
+                "the buffers and images it names along). Undo moves it back.");
     igSameLine(0, -1);
-    if (kui_button(KUI_ICON_REDO " Reimport")) kly_editor_asset_reimport(ed, info.ref);
+    if (kui_button(KUI_ICON_REDO " Reimport")) a->reimport_ask = info.ref;
+    ed_kui_anchor("asset.reimport");
+    kui_tooltip("Reads the file and its settings again and cooks it if they changed. Not an undo step.");
     igSameLine(0, -1);
     if (kui_button(KUI_ICON_FOLDER_OPEN " Open")) open_asset(ed, &info);
+    if (a->reimport_ask == info.ref) {
+        kui_text_accent(KUI_ICON_WARNING " Cook %s again from its file? This can't be undone; if the cook fails, the "
+                        "last good cook stays in use.", base_name(info.path));
+        if (kui_button(KUI_ICON_REDO " Reimport now")) {
+            kly_editor_asset_reimport(ed, info.ref);
+            a->reimport_ask = 0;
+        }
+        ed_kui_anchor("asset.reimport_confirm");
+        igSameLine(0, -1);
+        if (kui_button("Cancel##reimport")) a->reimport_ask = 0;
+    }
     if (a->status[0]) kui_text_dim("%s", a->status);
 }
 
