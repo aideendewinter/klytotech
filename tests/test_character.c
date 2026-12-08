@@ -2395,7 +2395,7 @@ KLY_TEST(character_live_shapes_keep_the_stature) {
         bool can = false;
         if (tg->kind == TK_SHAPE && tg->param >= 0 && tg->param < SP_SHAPE_COUNT) {
             uint32_t fl = kly_char_param_info((uint32_t)tg->param)->flags;
-            can = (fl & KLY_CHAR_PARAM_MORPH) && !(fl & KLY_CHAR_PARAM_SKELETAL);
+            can = (fl & KLY_CHAR_PARAM_MORPH) && !(fl & (KLY_CHAR_PARAM_SKELETAL | KLY_CHAR_PARAM_RETIRED));
         }
         if (!can) continue;
         live++;
@@ -2531,7 +2531,8 @@ KLY_TEST(character_live_shapes_place_the_parts) {
             const KlyCharParamInfo *pi = kly_char_param_info(i);
             bool face = pi->group >= KLY_CHAR_GROUP_FACE && pi->group <= KLY_CHAR_GROUP_CHEEKS;
             face = face || !strcmp(pi->id, "fat_face");
-            if (!face || !(pi->flags & KLY_CHAR_PARAM_MORPH) || (pi->flags & KLY_CHAR_PARAM_SKELETAL)) {
+            /* a retired shape (ear_point) is never live: kly_char_set refuses it */
+            if (!face || !(pi->flags & KLY_CHAR_PARAM_MORPH) || (pi->flags & (KLY_CHAR_PARAM_SKELETAL | KLY_CHAR_PARAM_RETIRED))) {
                 kly_char_fini(&k);
                 continue;
             }
