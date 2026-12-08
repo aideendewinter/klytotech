@@ -1,11 +1,11 @@
 ---
 title: Project Settings
-summary: Every section of Project Settings - the project, streaming, the default player settings, game modules, worlds and world pairs.
+summary: Every section of Project Settings - the project, streaming, physics layers, the default player settings, game modules, worlds and world pairs.
 ---
 
 **Project Settings** holds what belongs to the whole game: its title and
 version, where a new game starts, the player's character, how zones
-stream, the settings players start with, the game modules, the worlds
+stream, the physics layers, the settings players start with, the game modules, the worlds
 and which worlds are paired. Each world's own settings are in **World
 Settings**.
 
@@ -53,6 +53,32 @@ as "default".
 | **Full budget** | Memory for zones loaded in full (0: no limit). The zone the player is in is never dropped. | MiB |
 | **Prefetch budget** | Memory for zones loaded ahead of need. | MiB |
 | **LOD budget** | Memory for far versions. | MiB |
+
+## Physics layers
+
+Names for the game's physics layers, and which layers collide. A Rigid
+Body's **Layer** and **Collides With** in the Inspector list these names,
+and scripts find a layer with `kly_layer(s, "Enemies")` (see [Physics
+queries and triggers](gameplay/physics#layers)).
+
+| Field | What it does |
+| --- | --- |
+| **Layer 6** to **Layer 15** | The game layers' names, `User6` to `User15` until you name them. Names must be unique and not empty. Layers 0 to 5 are built in: *Auto*, *Static*, *Dynamic*, *Kinematic*, *Sensor* and *Character*. |
+| The grid | A checkbox for each pair of layers, from *Static* to the last game layer: ticked, bodies on those two layers collide; unticked, they pass through each other. Pairs that never collide (*Static* with *Static* or *Sensor*, *Sensor* with *Sensor*, *Character* with *Character*) are greyed out. Hover a box for the pair's names. |
+
+The section is stored in `project.kproj` as a `physics-layers` node with
+only what differs from the defaults:
+
+```kdl
+physics-layers {
+    name 6 "Enemies"
+    name 7 "Pickups"
+    ignore "Enemies" "Pickups"
+}
+```
+
+Each change is one undo step. The game reads the layers when it starts,
+so a change reaches a running game the next time you press Play.
 
 ## Default player settings
 

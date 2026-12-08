@@ -791,6 +791,7 @@ void rt_ui_tick_begin(KlyRuntime *rt) {
             rt_char_preview(rt, strtoull(e->id, NULL, 16), e->action, e->value, e->text);
         if (e->type == KLY_GAME_UI_CHARACTER && e->value != 0) /* the creator's Done */
             rt_char_apply_text(rt, strtoull(e->id, NULL, 16), e->text);
+        if (e->type == KLY_GAME_UI_REBIND) rt_rebind_tick_event(rt, e->id, e->value, e->action, e->text); /* a listen's answer */
         if (e->type != KLY_GAME_UI_CHANGED || !e->id[0]) continue;
         value_set(rt, e->id, KLY_GAME_UI_PROP_VALUE, e->value);
         value_set(rt, e->id, KLY_GAME_UI_PROP_CHECKED, e->value != 0 ? 1.0f : 0.0f);

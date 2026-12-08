@@ -274,7 +274,8 @@ static void finish_job(EdModules *m) {
             console(ed, KLY_LOG_ERROR, "[modules] %s did not build%s:", x->name,
                     x->id ? " (the loaded version stays)" : "; its components are kept as written");
             if (b->output.len) ed_console_add(ed, KLY_LOG_ERROR, kly_sb_cstr(&b->output));
-            ed_toast(ed, "Game module %s did not build (see the Console)", x->name);
+            ed_toast(ed, "Game module %s did not build (see Problems)", x->name);
+            kly_editor_show_panel(ed, "Problems", true); /* as a failed Build Game does */
             continue;
         }
         if (b->output.len) ed_console_add(ed, KLY_LOG_WARN, kly_sb_cstr(&b->output)); /* warnings */

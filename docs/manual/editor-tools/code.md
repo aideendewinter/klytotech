@@ -51,8 +51,9 @@ The build status reads one of:
 | *Built, N warnings* | Built and loaded, with warnings. |
 | *Built: hot reloaded* | Built and loaded, no warnings. |
 
-The counts include problems from the last **Build Game**, so a failed
-game build can show *Build failed* here too.
+The counts are your scripts' and game modules' own errors and warnings.
+Problems from a **Build Game** show in the Problems panel and the Build
+Game panel, not here.
 
 ## Tabs
 

@@ -439,7 +439,17 @@ static void refresh_markers(KlyEditor *ed) {
 
 /* The build state of the modules for the panel's header. */
 static void build_status(KlyEditor *ed, char *out, size_t cap, int *level) {
-    uint32_t errors = 0, n = kly_editor_problem_count(ed, &errors);
+    /* the modules' own diagnostics: a Build Game's problems are its panel's */
+    uint32_t errors = 0, n = 0;
+    for (uint32_t i = 0; i < kly_editor_module_count(ed); i++) {
+        const KlyModuleDiagnostic *d = NULL;
+        uint32_t nd = kly_editor_module_diagnostics(ed, i, &d);
+        for (uint32_t k = 0; k < nd; k++) {
+            if (d[k].severity == KLY_DIAG_NOTE) continue;
+            n++;
+            errors += d[k].severity == KLY_DIAG_ERROR;
+        }
+    }
     *level = 0;
     if (!kly_editor_module_count(ed)) {
         snprintf(out, cap, "No scripts built yet");

@@ -129,8 +129,9 @@ the same; Klytotech has no variable-rate `Update`.
 | Spawn and destroy | `kly_spawn(s, original, pos)` (a copy of an entity, like Instantiate, placed in this entity's zone; `original` 0 makes an empty one), `kly_destroy(s, e)` |
 | Measure | `kly_distance(s, a, b)` (works across zones), `kly_world_pos(s, e, &world, &pos)` |
 | Read input | `kly_action(s, "move_x")` (an axis, -1 to 1), `kly_action_down(s, "jump")` (held), `kly_action_pressed(s, "jump")` (pressed this tick). Actions are set up in the **Input Map** panel. |
+| Let the player rebind | `kly_input_listen(s, "jump", 0, 0)` (the next control pressed), `kly_input_rebound`, `kly_input_rebind`, `kly_input_reset`, `kly_input_binding_label` (see [Input](#input)) |
 | Roll random numbers | `kly_random(s)` (0 to 1), `kly_random_range(s, lo, hi)`, `kly_random_int(s, lo, hi)` (both ends included), `kly_random_chance(s, p)`, `kly_random_u32(s)`: the same every run (seeded from the world seed, the entity, the script, the tick and the callback); never `rand()` |
-| Ask physics | `kly_raycast(s, origin, dir, max_distance, &hit)`, `kly_overlap_sphere(s, center, radius, out, max)` |
+| Ask physics | `kly_raycast(s, origin, dir, max_distance, &hit)`, `kly_raycast_all`, `kly_sphere_cast`, `kly_capsule_cast`, `kly_box_cast`, `kly_overlap_sphere(s, center, radius, out, max)`, `kly_overlap_box`, `kly_overlap_capsule`, `kly_layer(s, "Enemies")` |
 | Read the sky and the sea | `kly_sky_date(s, &date)` (the world's calendar: year, month, day, intercalary days, the hour as its units), `kly_sky_sun(s, &body)` (the brightest sun that is up), `kly_sky_moon(s, i, &body)` (phase, lit fraction, whether it is up), `kly_sky_state(s, &state)` (every body seen from here), `kly_sky_system(s, &desc)` (calendar names, suns, moons), `kly_tide(s, &tide)` (the sea level under this entity and whether it rises); the same in every replay. False when the world has no celestial sky ([Sky](look/sky#suns-moons-and-stars)). |
 | Push a body | `kly_add_force(s, e, force, torque)`: on a dynamic body for the next physics step |
 | Ask about water and wind | `kly_water_at(s, e, &info)` (the ocean or a Water volume at e: its surface, how deep e is, the water's flow), `kly_in_water(s, e)`, `kly_sea_level(s)` (with the tide), `kly_wind(s, e)` (m/s) |
@@ -220,7 +221,23 @@ along a ray from `origin` (relative to this entity's zone) in direction
 `dir` (normalised for you), up to `max_distance` metres, ignoring this
 entity. On a hit it fills a `KlyHit`: `entity` (0 for terrain and tiles),
 `point`, `normal` and `distance`. The player's character controller isn't
-a body, so rays pass through it.
+a body, so `kly_raycast` passes through it.
+
+Every hit, and shapes: `kly_raycast_all(s, origin, dir, max, &filter,
+hits, cap)`, `kly_sphere_cast(s, centre, radius, dir, max, &filter, hits,
+cap)`, `kly_capsule_cast` and `kly_box_cast` (with a rotation), or
+`kly_shape_cast` with a `KlyCastShape`. They write up to `cap` hits,
+nearest first, each entity once; equal distances are ordered by entity
+GUID, with terrain and tiles last. They return how many there are. The
+filter (`NULL` for the default) has `.mask`, the `KLY_LAYER_BIT()`s of the
+layers to see (0: every layer but Sensor), and `.characters`, which adds
+character controllers such as the player (on the Character layer).
+`kly_overlap(s, shape, centre, &filter, out, cap)`, `kly_overlap_box` and
+`kly_overlap_capsule` return the entities touching a shape, by GUID.
+`kly_layer(s, "Enemies")` is a game layer named in **Project Settings >
+Physics layers** (-1 if none). A Rigid Body's **Collides With** (`mask`)
+limits what it collides with. See [Physics queries and
+triggers](gameplay/physics#every-hit-shapes-and-layers).
 
 `kly_overlap_sphere(s, centre, radius, out, max)` writes up to `max`
 entities whose bodies overlap the sphere and returns how many there are
@@ -229,8 +246,26 @@ entities whose bodies overlap the sphere and returns how many there are
 `kly_add_force(s, e, force, torque)` pushes a dynamic body during the
 next physics step only; to change its speed by `v` at once, push with
 `mass * v / s->dt`. Contacts arrive as `on_trigger_*` (sensors) and
-`on_collision_*` (solid bodies) after the physics step. There are no
-shape casts or layer masks for queries.
+`on_collision_*` (solid bodies) after the physics step.
+
+## Input
+
+Scripts read actions (`kly_action`, `kly_action_down`,
+`kly_action_pressed`), never keys. An options screen lets the player
+change the bindings:
+
+| To... | Use |
+| --- | --- |
+| Take the next control the player presses | `kly_input_listen(s, "jump", slot, sources)`: Escape cancels; `sources` is `KLY_LISTEN_KEYS`, `KLY_LISTEN_MOUSE_BUTTONS`, `KLY_LISTEN_MOUSE_MOTION`, `KLY_LISTEN_MOUSE_WHEEL`, `KLY_LISTEN_GAMEPAD_BUTTONS`, `KLY_LISTEN_GAMEPAD_AXES` or 0 for all |
+| Know it ended | `kly_input_rebound(s, &action, &bound)` in a later tick; `kly_input_listening(s, &action)` meanwhile |
+| Set or remove a binding | `kly_input_rebind(s, "jump", slot, &binding)` (`NULL` removes) |
+| Go back to the project's bindings | `kly_input_reset(s, "jump")`, `NULL` for all |
+| Show them | `kly_input_binding`, `kly_input_binding_count`, `kly_input_binding_label` (`"Space"`, `"Mouse Left"`) |
+
+The bindings are saved to the player's `input.user` with their settings,
+not in saved games. A recording keeps the bindings it started with and
+each listen's answer, so replays are exact; a replay never writes
+`input.user`. See [Respond to input](gameplay/input#let-players-rebind).
 
 ## Game UI
 
@@ -345,9 +380,11 @@ and its replay reads it from there, never touching the files. See
 - `kly_print`, `kly_warn` and `kly_error` write to the **Console**,
   labelled with the script's name (`[play] [Door] ...` while playing),
   and to a built game's log.
-- `KLY_READ_ONLY` fields show in the Inspector. While the game runs, the
-  Inspector shows the scene, not the game's values; the **Play** panel
-  shows the selected entity's live transform.
+- While the game runs, the **Inspector** shows the selected entity's
+  components and script fields as the game has them, four times a
+  second; right-click a field to **Watch** it in the **Play** panel.
+  While paused, those values can be edited (a debug edit, which a
+  recording keeps). `KLY_READ_ONLY` fields show but can't be typed into.
 - **Pause / Resume** (**F6**) and **Step** (**F7**, one tick) in the
   **Play** menu; **Play and Record** and **Replay Last Recording**
   replay a session exactly.
@@ -355,7 +392,9 @@ and its replay reads it from there, never touching the files. See
   stop the game on undefined behaviour (a `NULL` read, a signed
   overflow). A crash ends only the game; the **Play** panel shows a stack
   trace and **Restart**.
-- There are no breakpoints in the editor.
+- There are no breakpoints in the editor: attach gdb, lldb or Visual
+  Studio to the game's process (its id is in the **Play** panel), then
+  break on a callback such as `Door_on_update`.
 
 See [Debug a script](gameplay/debugging).
 

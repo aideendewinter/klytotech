@@ -614,6 +614,13 @@ bool kly_editor_set_project_content(KlyEditor *ed, bool nudity, bool young_ages)
 /* Whether bodies without anatomy wear underwear instead of the smooth
  * cover (KlyProjectContent.underwear): one undo step. */
 bool kly_editor_set_project_underwear(KlyEditor *ed, bool underwear);
+/* The project's physics layers (kly/physics.h, project.kproj's
+ * physics-layers; Project Settings > Physics Layers): names for the game
+ * layers and the layer pairs that never collide. set: one undo step;
+ * false (with the settings error) for an empty or repeated name. */
+struct KlyPhysicsLayers;
+void kly_editor_physics_layers(const KlyEditor *ed, struct KlyPhysicsLayers *out);
+bool kly_editor_set_physics_layers(KlyEditor *ed, const struct KlyPhysicsLayers *layers);
 /* How the game streams its zones (kly_project_set_streaming): one undo
  * step; false (with the settings error) when a value is out of range. */
 struct KlyProjectStreaming;
@@ -687,11 +694,17 @@ bool kly_editor_input_set_action(KlyEditor *ed, uint32_t action, KlyActionKind k
 bool kly_editor_input_add_binding(KlyEditor *ed, uint32_t action, const KlyBinding *b);
 bool kly_editor_input_set_binding(KlyEditor *ed, uint32_t action, uint32_t i, const KlyBinding *b);
 bool kly_editor_input_remove_binding(KlyEditor *ed, uint32_t action, uint32_t i);
-/* Live capture: the next key, mouse button or wheel, or gamepad button or
- * axis the editor is fed becomes binding i of the action (i = its binding
- * count: a new binding), one undo step; Escape cancels. */
+/* Live capture: the next key, mouse button or wheel, gamepad button or
+ * axis, or mouse motion (100 pixels along x or y: mouse-axis x or y,
+ * scale 0.1 signed by the direction) the editor is fed becomes binding i
+ * of the action (i = its binding count: a new binding), one undo step;
+ * Escape cancels. */
 bool kly_editor_input_capture(KlyEditor *ed, uint32_t action, uint32_t i);
 bool kly_editor_input_capturing(const KlyEditor *ed);
+/* An action back to the default map's bindings, kind and clamp (move_x,
+ * move_z, move_y, jump, look_x), or to no bindings (any other action);
+ * one undo step. */
+bool kly_editor_input_reset_action(KlyEditor *ed, uint32_t action);
 
 /* ---- default player settings (Project Settings) ------------------------------------------
  * The project's settings.default (kly/runtime.h, KLY_SETTINGS_DEFAULT_FILE):
