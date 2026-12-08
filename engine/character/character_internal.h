@@ -391,6 +391,11 @@ typedef struct CharBase {
     uint32_t bfit_n;
     uint8_t (*bfit_corner)[4];
     float (*bfit)[4];
+    /* KCB2 MHMAP chunk: MakeHuman's base.obj vertex i is vertex mh_map[i]
+     * here (-1: dropped, a joint cube), for mh_no original vertices; NULL
+     * without it. What a .mhclo's bindings convert through (mh_wear.c). */
+    uint32_t mh_no;
+    int32_t *mh_map;
 } CharBase;
 
 /* Centres of rotation of a bake's vertices (char_centers.c): body render

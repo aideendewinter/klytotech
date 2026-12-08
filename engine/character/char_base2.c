@@ -19,11 +19,11 @@
 #define TAG(a, b, c, d) ((uint32_t)(a) | (uint32_t)(b) << 8 | (uint32_t)(c) << 16 | (uint32_t)(d) << 24)
 
 /* Chunks in file order. */
-enum { C_TOPO, C_UV, C_SKEL, C_SKIN, C_COR, C_RING, C_TGTS, C_FIELD, C_SYSM, C_STEX, C_BFIT, C_COUNT };
+enum { C_TOPO, C_UV, C_SKEL, C_SKIN, C_COR, C_RING, C_TGTS, C_FIELD, C_SYSM, C_STEX, C_MHMAP, C_BFIT, C_COUNT };
 static const uint32_t g_tags[C_COUNT] = {
     TAG('T', 'O', 'P', 'O'), TAG('U', 'V', ' ', ' '), TAG('S', 'K', 'E', 'L'), TAG('S', 'K', 'I', 'N'),
     TAG('C', 'O', 'R', ' '), TAG('R', 'I', 'N', 'G'), TAG('T', 'G', 'T', 'S'), TAG('F', 'I', 'L', 'D'),
-    TAG('S', 'Y', 'S', 'M'), TAG('S', 'T', 'E', 'X'), TAG('B', 'F', 'I', 'T'),
+    TAG('S', 'Y', 'S', 'M'), TAG('S', 'T', 'E', 'X'), TAG('M', 'H', 'M', 'P'), TAG('B', 'F', 'I', 'T'),
 };
 
 #define MAX_VERTS 4000000u
@@ -315,6 +315,16 @@ static void put_sysm(KlyBinWriter *w, const CharBase *b) {
     chunk_end(w, at);
 }
 
+/* The MakeHuman vertex map, if the base has one: u32 n (base.obj's
+ * vertices), then per original vertex i32 its index here (-1: dropped). */
+static void put_mhmap(KlyBinWriter *w, const CharBase *b) {
+    if (!b->mh_map || !b->mh_no) return;
+    uint32_t at = chunk_begin(w, C_MHMAP);
+    kly_bin_u32(w, b->mh_no);
+    for (uint32_t i = 0; i < b->mh_no; ++i) kly_bin_u32(w, (uint32_t)b->mh_map[i]);
+    chunk_end(w, at);
+}
+
 #define BFIT_MAX_CORNERS 256u
 
 /* The limb bend correctives' fitted shapes, if the base has them: u32
@@ -398,6 +408,7 @@ static bool write_core(const CharBase *b, KlyBinWriter *w, size_t *hashed) {
     if (!put_targets(w, b, 0, b->nt)) return false;
     put_sysm(w, b);
     put_stex(w, b);
+    put_mhmap(w, b);
     *hashed = w->bytes.len;
     put_bfit(w, b);
     return true;
@@ -848,6 +859,29 @@ static bool read_stex(CharBase *b, Span s) {
     return !r.failed && kly_bin_remaining(&r) == 0;
 }
 
+/* The MHMAP chunk: every entry -1 or a body or helper vertex, each of
+ * those named at most once. */
+static bool read_mhmap(CharBase *b, Span s) {
+    KlyBinReader r = kly_bin_reader(s.p, s.size);
+    uint32_t n = kly_bin_read_u32(&r), nvh = b->nv + b->nh;
+    if (r.failed || n == 0 || n > MAX_VERTS || kly_bin_remaining(&r) != (size_t)n * 4) return false;
+    int32_t *map = kly_alloc(sizeof(int32_t) * n);
+    uint8_t *used = kly_calloc(nvh ? nvh : 1, 1);
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < n; ++i) {
+        map[i] = (int32_t)kly_bin_read_u32(&r);
+        ok = map[i] == -1 || (map[i] >= 0 && (uint32_t)map[i] < nvh && !used[map[i]]);
+        if (ok && map[i] >= 0) used[map[i]] = 1;
+    }
+    kly_free(used);
+    if (!ok || r.failed) {
+        kly_free(map);
+        return false;
+    }
+    b->mh_map = map, b->mh_no = n;
+    return true;
+}
+
 /* A BFIT chunk: one for another bend table (its bend count not ours) is
  * left unread (the bakes fit their own). */
 static bool read_bfit(CharBase *b, Span s) {
@@ -929,6 +963,7 @@ CharBase *char_base2_load(const void *data, size_t size) {
     ok = ok && (!c[C_RING].present || read_rings(b, c[C_RING]));
     ok = ok && (!c[C_SYSM].present || read_sysm(b, c[C_SYSM]));
     ok = ok && (!c[C_STEX].present || read_stex(b, c[C_STEX]));
+    ok = ok && (!c[C_MHMAP].present || read_mhmap(b, c[C_MHMAP]));
     ok = ok && (!c[C_BFIT].present || read_bfit(b, c[C_BFIT]));
     /* FIELD: not written (the field is built from the body on load) */
     ok = ok && read_targets(b, c[C_TGTS], CORE_KINDS, 0, &added);

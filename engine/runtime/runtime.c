@@ -1299,6 +1299,13 @@ uint32_t kly_runtime_poll_assets(KlyRuntime *rt) {
 /* Whether the project has any character assets (then its cooked folder
  * also gets the base files). */
 static bool has_character_assets(const KlyRuntime *rt) {
+    /* the project's own parts and wear (the editor compiled them there) */
+    KlyStrBuf own = { 0 };
+    rt_cooked_dir(rt, &own);
+    kly_sb_append_c(&own, "/character/" KLY_CHAR_PROJECT_ITEMS_DIR);
+    bool items = kly_fs_is_dir(kly_sb_cstr(&own));
+    kly_sb_free(&own);
+    if (items) return true;
     KlyAssetType chr = (KlyAssetType)kly_char_register_importer();
     for (uint32_t i = 0, n = kly_assets_count(rt->assets); i < n; ++i) {
         KlyAssetInfo info;

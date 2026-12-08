@@ -674,6 +674,45 @@ KLY_TEST(charbase_kcb2_rejects_corruption_small) {
     bytes_free(&core, &anat, &young);
 }
 
+/* The MakeHuman vertex map (MHMAP): written when the base has one, read
+ * back the same, covered by the core's hash; a map naming a vertex twice
+ * or past the helpers is refused; a base without one reads without. */
+KLY_TEST(charbase_kcb2_mhmap_small) {
+    CharBase *b = small_base();
+    KlyCharBytes plain = { 0 }, core = { 0 };
+    KLY_REQUIRE(char_base2_save(b, &plain, NULL, NULL));
+    CharBase *l = char_base2_load(plain.data, plain.len);
+    KLY_REQUIRE(l);
+    KLY_EXPECT(l->mh_map == NULL && l->mh_no == 0);
+    uint64_t plain_hash = l->hash;
+    kly_char_base_free((KlyCharBase *)l);
+    static const int32_t map[13] = { 0, 1, -1, 2, 3, 4, 5, -1, 6, 7, 8, 9, -1 };
+    b->mh_no = 13;
+    b->mh_map = kly_alloc(sizeof map);
+    memcpy(b->mh_map, map, sizeof map);
+    KLY_REQUIRE(char_base2_save(b, &core, NULL, NULL));
+    l = char_base2_load(core.data, core.len);
+    KLY_REQUIRE(l);
+    KLY_EXPECT(l->mh_no == 13 && l->mh_map && memcmp(l->mh_map, map, sizeof map) == 0);
+    KLY_EXPECT(l->hash != plain_hash);
+    /* saved again: the same bytes */
+    KlyCharBytes again = { 0 };
+    KLY_EXPECT(char_base2_save(l, &again, NULL, NULL) && same_bytes(&core, &again));
+    kly_vec_free(&again);
+    kly_char_base_free((KlyCharBase *)l);
+    /* refused: a vertex named twice, one past the helpers, one below -1 */
+    static const int32_t bad[3] = { 2, 10, -2 };
+    for (int k = 0; k < 3; ++k) {
+        b->mh_map[4] = bad[k];
+        KlyCharBytes x = { 0 };
+        KLY_EXPECT(char_base2_save(b, &x, NULL, NULL) && char_base2_load(x.data, x.len) == NULL);
+        kly_vec_free(&x);
+    }
+    kly_char_base_free((KlyCharBase *)b);
+    kly_vec_free(&plain);
+    kly_vec_free(&core);
+}
+
 /* ---- the MakeHuman base ---- */
 
 KLY_TEST(charbase_mh_reindex) {
@@ -2017,7 +2056,7 @@ KLY_TEST_SLOW(charbase_mh_wear) {
     uint64_t hash = core->hash;
     MhWearOut w;
     char err[512] = "";
-    bool ok = mh_wear_convert(&s->build, hash, sys, g_wear_test_list, sizeof g_wear_test_list - 1, &w, err, sizeof err);
+    bool ok = mh_wear_convert(s->build.base, hash, sys, g_wear_test_list, sizeof g_wear_test_list - 1, &w, err, sizeof err);
     if (!ok) kly_test_fail(__FILE__, __LINE__, "wear conversion: %s", err);
     KLY_REQUIRE(ok);
     /* the files: each item's .kwear and its textures (PNG) */
@@ -2168,7 +2207,7 @@ KLY_TEST_SLOW(charbase_mh_wear_bake) {
     const KlyCharBase *base = (const KlyCharBase *)core;
     MhWearOut w;
     char err[512] = "";
-    bool ok = mh_wear_convert(&s->build, core->hash, sys, g_wear_test_list, sizeof g_wear_test_list - 1, &w, err, sizeof err);
+    bool ok = mh_wear_convert(s->build.base, core->hash, sys, g_wear_test_list, sizeof g_wear_test_list - 1, &w, err, sizeof err);
     if (!ok) kly_test_fail(__FILE__, __LINE__, "wear conversion: %s", err);
     KLY_REQUIRE(ok);
     /* the library: the files under <tmp>/wear_bake/wear, and a part that
@@ -3558,4 +3597,221 @@ KLY_TEST(charbase_mh_expression_correctives) {
     kly_log_info("expression correctives: %u of one shape, %u of pairs", single, pair);
     KLY_EXPECT(single > 0 && pair > 50 && single + pair < 2000);
     KLY_EXPECT_EQ_INT(unmatched, 0);
+}
+
+/* ---- a project's own parts and wear against a cooked base ---- */
+
+/* The rebuilt base carries the importer's vertex map (MHMAP): the build's
+ * own, read back the same from the core file, and the same in
+ * klyto-charbase's files (the suites' base). */
+KLY_TEST_SLOW(charbase_mh_map_round_trip) {
+    NEED_MH(s);
+    const CharBase *b = s->build.base;
+    KLY_REQUIRE(b->mh_map && b->mh_no == s->build.obj.nv);
+    KLY_EXPECT(memcmp(b->mh_map, s->build.map, sizeof(int32_t) * b->mh_no) == 0);
+    CharBase *core = char_base2_load(s->core.data, s->core.len);
+    KLY_REQUIRE(core);
+    KLY_EXPECT(core->mh_no == b->mh_no && core->mh_map && memcmp(core->mh_map, b->mh_map, sizeof(int32_t) * b->mh_no) == 0);
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < core->mh_no; ++i) kept += core->mh_map[i] >= 0;
+    KLY_EXPECT_EQ_U64(kept, core->nv + core->nh);
+    const char *dir = env_dir("KLY_TEST_CHAR_BASE");
+    if (dir) {
+        char p[700];
+        snprintf(p, sizeof p, "%s/%s", dir, kly_char_base_file_names[0]);
+        CharBase *built = (CharBase *)kly_char_base_read(p);
+        KLY_REQUIRE(built);
+        KLY_EXPECT(built->mh_no == core->mh_no && built->mh_map &&
+                   memcmp(built->mh_map, core->mh_map, sizeof(int32_t) * core->mh_no) == 0);
+        kly_char_base_free((KlyCharBase *)built);
+    }
+    kly_char_base_free((KlyCharBase *)core);
+}
+
+static bool same_file(const MhWearOut *a, const MhWearOut *b, const char *name) {
+    const MhWearFile *x = NULL, *y = NULL;
+    for (uint32_t i = 0; i < a->files.len; ++i)
+        if (!strcmp(a->files.data[i].name, name)) x = &a->files.data[i];
+    for (uint32_t i = 0; i < b->files.len; ++i)
+        if (!strcmp(b->files.data[i].name, name)) y = &b->files.data[i];
+    return x && y && x->bytes.len == y->bytes.len && !memcmp(x->bytes.data, y->bytes.data, x->bytes.len);
+}
+
+static void copy_dir_files(const char *src, const char *dst) {
+    KLY_REQUIRE(kly_fs_mkdirs(dst));
+    KlyPathList names = { 0 };
+    KLY_REQUIRE(kly_fs_list(src, &names));
+    for (uint32_t i = 0; i < names.len; ++i) {
+        char a[900], b[900];
+        snprintf(a, sizeof a, "%s/%s", src, names.data[i]);
+        snprintf(b, sizeof b, "%s/%s", dst, names.data[i]);
+        if (kly_fs_is_dir(a)) continue;
+        size_t n = 0;
+        char *d = kly_fs_read(a, &n);
+        KLY_REQUIRE(d);
+        KLY_CHECK(kly_fs_write(b, d, n));
+        kly_free(d);
+    }
+    kly_fs_list_free(&names);
+}
+
+/* A starter item (shoes02) converted against the cooked base alone (the
+ * core file read back: its MHMAP, no MakeHuman build), as the editor does
+ * on import, gives the full build's bytes: the .kwear and its texture.
+ * Copied into a project folder with a licence file that says what the
+ * manifest says, it converts to the same bytes again; its licence lines
+ * name it and its copyright holders. */
+KLY_TEST_SLOW(charbase_mh_wear_from_cooked_base) {
+    NEED_MH(s);
+    const char *sys = env_dir("KLY_TEST_MH_SYSTEM");
+    if (!sys) return;
+    CharBase *core = char_base2_load(s->core.data, s->core.len);
+    KLY_REQUIRE(core && core->mh_map);
+    static const char list[] = "shoes02 clothing clothes/shoes02/shoes02\n";
+    MhWearOut full;
+    char err[512] = "";
+    bool ok = mh_wear_convert(s->build.base, core->hash, sys, list, sizeof list - 1, &full, err, sizeof err);
+    if (!ok) kly_test_fail(__FILE__, __LINE__, "full build: %s", err);
+    KLY_REQUIRE(ok);
+    /* the same item from the cooked base, described as the manifest does */
+    char dir[700];
+    snprintf(dir, sizeof dir, "%s/assets/clothes/shoes02", sys);
+    if (!kly_fs_is_dir(dir)) snprintf(dir, sizeof dir, "%s/clothes/shoes02", sys);
+    MhWearItem it = { .id = "shoes02", .kind = KLY_CHAR_WEAR_CLOTHING, .label = "Shoes 02", .author = "core-assets", .licence = "CC0" };
+    MhWearOut one = { 0 };
+    ok = mh_wear_convert_item(core, core->hash, dir, "shoes02", &it, &one, err, sizeof err);
+    if (!ok) kly_test_fail(__FILE__, __LINE__, "from the cooked base: %s", err);
+    KLY_REQUIRE(ok);
+    KLY_EXPECT_EQ_U64(one.files.len, full.files.len);
+    KLY_EXPECT(same_file(&full, &one, "shoes02.kwear") && same_file(&full, &one, "shoes02_diffuse.png"));
+    /* klyto-charbase's own file for it: the same bytes as well */
+    const char *built = env_dir("KLY_TEST_CHAR_BASE");
+    if (built) {
+        char p[800];
+        snprintf(p, sizeof p, "%s/wear/shoes02.kwear", built);
+        size_t n = 0;
+        char *d = kly_fs_read(p, &n);
+        if (d) {
+            const MhWearFile *f = &one.files.data[0];
+            for (uint32_t i = 0; i < one.files.len; ++i)
+                if (!strcmp(one.files.data[i].name, "shoes02.kwear")) f = &one.files.data[i];
+            KLY_EXPECT(n == f->bytes.len && !memcmp(d, f->bytes.data, n));
+        }
+        kly_free(d);
+    }
+    /* as a project's own: a folder with a licence file */
+    char proj[700];
+    snprintf(proj, sizeof proj, "%s/own_wear/shoes02", kly_test_tmpdir());
+    kly_fs_remove_tree(proj);
+    copy_dir_files(dir, proj);
+    char lic[800];
+    snprintf(lic, sizeof lic, "%s/licence", proj);
+    static const char text[] = "# what the manifest says\nlabel: Shoes 02\nauthor: core-assets\nlicence: CC0\nhttps://example.org/shoes\n";
+    KLY_CHECK(kly_fs_write(lic, text, sizeof text - 1));
+    MhWearItem src;
+    KlyStrBuf extra = { 0 };
+    char note[256];
+    KLY_REQUIRE(mh_wear_source(proj, "shoes02", &src, &extra, note, sizeof note, err, sizeof err));
+    KLY_EXPECT(!note[0] && src.kind == KLY_CHAR_WEAR_CLOTHING);
+    KLY_EXPECT_STR(src.label, "Shoes 02");
+    KLY_EXPECT_STR(src.licence, "CC0");
+    KLY_EXPECT_STR(kly_sb_cstr(&extra), "https://example.org/shoes\n");
+    MhWearOut own = { 0 };
+    KLY_REQUIRE(mh_wear_convert_item(core, core->hash, proj, "shoes02", &src, &own, err, sizeof err));
+    KLY_EXPECT(same_file(&full, &own, "shoes02.kwear") && same_file(&full, &own, "shoes02_diffuse.png"));
+    KlyStrBuf entry = { 0 };
+    char clo[800];
+    snprintf(clo, sizeof clo, "%s/shoes02.mhclo", proj);
+    mh_wear_licence_entry(&entry, src.label, mh_wear_kind_name(src.kind), src.id, src.author, src.licence, "assets/x/shoes02.mhclo", clo,
+                          kly_sb_cstr(&extra));
+    KLY_EXPECT(strstr(kly_sb_cstr(&entry), "Shoes 02 (clothing): shoes02") && strstr(kly_sb_cstr(&entry), "Copyright") &&
+               strstr(kly_sb_cstr(&entry), "  https://example.org/shoes\n"));
+    /* without the licence file: converts, licence "not given", a note */
+    KLY_CHECK(kly_fs_remove(lic));
+    KLY_REQUIRE(mh_wear_source(proj, "shoes02", &src, NULL, note, sizeof note, err, sizeof err));
+    KLY_EXPECT(note[0] && !strcmp(src.licence, "not given"));
+    /* an id that isn't one: refused with the reason */
+    KLY_EXPECT(!mh_wear_source(proj, "Shoes-02", &src, NULL, note, sizeof note, err, sizeof err) && strstr(err, "id"));
+    /* a base without the map: refused, not mis-bound */
+    int32_t *map = core->mh_map;
+    core->mh_map = NULL;
+    MhWearOut none = { 0 };
+    KLY_EXPECT(!mh_wear_convert_item(core, core->hash, proj, "shoes02", &src, &none, err, sizeof err) && strstr(err, "MHMAP"));
+    core->mh_map = map;
+    mh_wear_out_free(&none);
+    kly_sb_free(&entry);
+    kly_sb_free(&extra);
+    mh_wear_out_free(&own);
+    mh_wear_out_free(&one);
+    mh_wear_out_free(&full);
+    kly_char_base_free((KlyCharBase *)core);
+}
+
+/* A part source copied into a project folder (the engine's tail) compiles
+ * to the bytes the committed one does and says what its licence node
+ * says; broken sources report why: a mesh that isn't there, an unknown
+ * node, a folder not named for the part, a ring of the base that the part
+ * doesn't close. */
+KLY_TEST_SLOW(charbase_part_source_errors) {
+    NEED_MH(s);
+    char src[600], err[512];
+    repo_path("assets/character/parts/tail", src, sizeof src);
+    if (!kly_fs_is_dir(src)) return;
+    CharBase *core = char_base2_load(s->core.data, s->core.len);
+    KLY_REQUIRE(core && char_base2_load_extra(core, s->anat.data, s->anat.len) && char_base2_load_extra(core, s->young.data, s->young.len));
+    KlyStrBuf want = { 0 }, got = { 0 };
+    KLY_REQUIRE(part_compile(core, src, &want, err, sizeof err));
+    char dir[700], kpart[800];
+    snprintf(dir, sizeof dir, "%s/own_parts/tail", kly_test_tmpdir());
+    kly_fs_remove_tree(dir);
+    copy_dir_files(src, dir);
+    snprintf(kpart, sizeof kpart, "%s/part.kpart", dir);
+    size_t n = 0;
+    char *orig = kly_fs_read(kpart, &n);
+    KLY_REQUIRE(orig);
+    KlyStrBuf t = { 0 };
+    kly_sb_append(&t, (KlyStr){ orig, n });
+    kly_sb_append_c(&t, "licence \"CC-BY 4.0\" author=\"Someone\"\n");
+    KLY_CHECK(kly_fs_write(kpart, t.data, t.len));
+    PartSourceInfo info;
+    KLY_REQUIRE(part_compile_ex(core, dir, &got, &info, err, sizeof err));
+    KLY_EXPECT(got.len == want.len && !memcmp(got.data, want.data, want.len));
+    KLY_EXPECT_STR(info.id, "tail");
+    KLY_EXPECT_STR(info.label, "Tail");
+    KLY_EXPECT_STR(info.licence, "CC-BY 4.0");
+    KLY_EXPECT_STR(info.author, "Someone");
+    /* a mesh that isn't there */
+    kly_sb_clear(&t);
+    kly_sb_append(&t, (KlyStr){ orig, n });
+    char *m = strstr(t.data, "\"tail.glb\"");
+    KLY_REQUIRE(m);
+    memcpy(m, "\"tale.glb\"", 10);
+    KLY_CHECK(kly_fs_write(kpart, t.data, t.len));
+    kly_sb_clear(&got);
+    KLY_EXPECT(!part_compile_ex(core, dir, &got, &info, err, sizeof err) && strstr(err, "tale.glb") && strstr(err, "glTF"));
+    /* an unknown node, with its line */
+    kly_sb_clear(&t);
+    kly_sb_append(&t, (KlyStr){ orig, n });
+    kly_sb_append_c(&t, "wings 2\n");
+    KLY_CHECK(kly_fs_write(kpart, t.data, t.len));
+    KLY_EXPECT(!part_compile_ex(core, dir, &got, &info, err, sizeof err) && strstr(err, "unknown node") && strstr(err, "line"));
+    /* a ring the part's seam doesn't run (the waist for the tail's sacrum) */
+    kly_sb_clear(&t);
+    kly_sb_append(&t, (KlyStr){ orig, n });
+    kly_sb_append_c(&t, "ring \"waist\"\n");
+    KLY_CHECK(kly_fs_write(kpart, t.data, t.len));
+    KLY_EXPECT(!part_compile_ex(core, dir, &got, &info, err, sizeof err) && err[0]);
+    kly_log_info("tail with the waist ring: %s", err);
+    /* a folder not named for the part */
+    KLY_CHECK(kly_fs_write(kpart, orig, n));
+    char moved[800];
+    snprintf(moved, sizeof moved, "%s/own_parts/tail2", kly_test_tmpdir());
+    kly_fs_remove_tree(moved);
+    KLY_REQUIRE(kly_fs_rename(dir, moved));
+    KLY_EXPECT(!part_compile_ex(core, moved, &got, &info, err, sizeof err) && strstr(err, "directory's name"));
+    kly_free(orig);
+    kly_sb_free(&t);
+    kly_sb_free(&want);
+    kly_sb_free(&got);
+    kly_char_base_free((KlyCharBase *)core);
 }

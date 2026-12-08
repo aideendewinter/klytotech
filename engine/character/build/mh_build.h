@@ -278,12 +278,46 @@ typedef struct MhWearOut {
     KlyStrBuf licences;  /* share/klytotech/licenses/makehuman-assets.txt */
     uint64_t total;      /* bytes in files */
 } MhWearOut;
+/* Bump when an item converts to other bytes (the editor's fingerprints). */
+#define MH_WEAR_VERSION 1u
+/* One item's description: id (a-z, 0-9, _), kind (KlyCharWearKind), and
+ * the label, author and licence ("": the .mhclo's name, "MakeHuman" and
+ * "CC0", filled in by the conversion). */
+typedef struct MhWearItem {
+    char id[KLY_CHAR_WEAR_ID_MAX];
+    int kind;
+    char label[KLY_CHAR_LABEL_MAX], author[KLY_CHAR_WEAR_TEXT_MAX], licence[KLY_CHAR_WEAR_TEXT_MAX];
+} MhWearItem;
 /* Converts the items of a wear list ("<id> <kind> <asset>" lines, '#'
  * comments; kind clothing, hair, eyebrows or eyelashes; asset the .mhclo
- * path under the system package's assets folder, without extension) for
- * the base mb, whose core file hashes to core_hash. */
-bool mh_wear_convert(const MhBuild *mb, uint64_t core_hash, const char *system_dir, const char *list, size_t list_len,
+ * path under the system package's assets folder, without extension)
+ * against base b (its MakeHuman vertex map, MHMAP), whose core file
+ * hashes to core_hash; the licences text lists the base's sources and
+ * every item. */
+bool mh_wear_convert(const CharBase *b, uint64_t core_hash, const char *system_dir, const char *list, size_t list_len,
                      MhWearOut *out, char *err, size_t errn);
+/* One item, dir/<stem>.mhclo with its OBJ, material and textures, against
+ * base b alone (its MHMAP chunk): the .kwear and textures appended to
+ * out's files (not its licences). The same item and base give the same
+ * bytes as mh_wear_convert. */
+bool mh_wear_convert_item(const CharBase *b, uint64_t core_hash, const char *dir, const char *stem, MhWearItem *it, MhWearOut *out,
+                          char *err, size_t errn);
+/* A project's own item, dir/<stem>.mhclo, described: its id the stem; its
+ * label, author, licence and kind from a `licence` file beside it
+ * ("licence:", "author:", "label:", "kind:" lines; its other lines appended
+ * to extra), the kind else from a tag (hair, eyebrow, eyelash) or the
+ * folder's or its parent's name, else clothing. Without a licence the
+ * licence is "not given" and note says so. False (err) for an id that
+ * isn't one, a missing .mhclo or an unknown kind. */
+bool mh_wear_source(const char *dir, const char *stem, MhWearItem *it, KlyStrBuf *extra, char *note, size_t noten, char *err,
+                    size_t errn);
+/* An item's lines in a licences text: label, kind, id, author, licence,
+ * source, the copyright lines of the .mhclo's header (mhclo_path, may be
+ * NULL) and extra's lines (may be NULL), then a blank line. */
+void mh_wear_licence_entry(KlyStrBuf *out, const char *label, const char *kind, const char *id, const char *author,
+                           const char *licence, const char *source, const char *mhclo_path, const char *extra);
+const char *mh_wear_kind_name(int kind);
+int mh_wear_kind_find(const char *name); /* -1 if none */
 void mh_wear_out_free(MhWearOut *o);
 
 /* The jaw's motion fitted to the lower teeth's helper vertices (KCB2
@@ -336,9 +370,20 @@ extern const uint32_t mh_joint_def_count;
 
 /* ---- parts (part_compile.c) ---- */
 
+/* Bump when a part compiles to other bytes (the editor's fingerprints). */
+#define PART_COMPILE_VERSION 1u
+/* What a part source says of itself besides its geometry: its id (the
+ * folder's name), label, and the author and licence of its `licence`
+ * node ("" when it has none). */
+typedef struct PartSourceInfo {
+    char id[KLY_CHAR_PART_ID_MAX], label[KLY_CHAR_LABEL_MAX];
+    char author[KLY_CHAR_WEAR_TEXT_MAX], licence[KLY_CHAR_WEAR_TEXT_MAX];
+} PartSourceInfo;
 /* The part in dir (assets/character/parts/<id>: part.kpart and the glb it
  * names) compiled against base b: its KCP2 bytes appended to out. */
 bool part_compile(const CharBase *b, const char *dir, KlyStrBuf *out, char *err, size_t errn);
+/* part_compile, and what the source says of itself into info (may be NULL). */
+bool part_compile_ex(const CharBase *b, const char *dir, KlyStrBuf *out, PartSourceInfo *info, char *err, size_t errn);
 /* Every part directory under src, in name order, compiled into
  * out_dir/<id>.kpb: how many, or -1 (err set). A missing src has none. */
 int32_t part_compile_dir(const CharBase *b, const char *src, const char *out_dir, char *err, size_t errn);

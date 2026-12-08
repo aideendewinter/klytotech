@@ -241,13 +241,19 @@ static bool cook_base(KlyRuntime *rt, const RtChar *c) {
     return ok;
 }
 
-/* The library of the parts and wear beside the base files (built for
- * this core base), opened once on the tick's thread; the bakers only read
- * it. Listed in id order, so every machine resolves the same items. */
+/* The library of the project's own parts and wear (compiled by the
+ * editor into the cooked character folder's project/) and those beside
+ * the base files (built for this core base), opened once on the tick's
+ * thread; the bakers only read it. Listed in id order, so every machine
+ * resolves the same items. */
 static const KlyCharLibrary *char_library(RtChar *c) {
     if (!c->lib && c->base && c->dir[0]) {
-        const char *dirs[1] = { c->dir };
-        c->lib = kly_char_library_open(dirs, 1, kly_char_base_hash(c->base));
+        KlyStrBuf own = { 0 };
+        cooked_char_dir(c->rt, &own);
+        kly_sb_append_c(&own, "/" KLY_CHAR_PROJECT_ITEMS_DIR);
+        const char *dirs[2] = { kly_sb_cstr(&own), c->dir };
+        c->lib = kly_char_library_open(dirs, 2, kly_char_base_hash(c->base));
+        kly_sb_free(&own);
     }
     return c->lib;
 }

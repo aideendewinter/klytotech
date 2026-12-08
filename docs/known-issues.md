@@ -78,6 +78,14 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   skeleton at the body's presentation and height (`char_proxy_rest.inc`,
   regenerated with `klyto-charbase --emit-proxy-table`); they don't follow
   build or age.
+- A project's own parts and wear (`ed_charsrc.c`) compile on the editor's
+  UI thread when their sources change, so a large clothing item holds a
+  frame for a moment. A game running in Play keeps the library it started
+  with: items compiled while it runs appear in the in-game creator at the
+  next Play. `klyto-build` (the command-line game build) ships what the
+  editor last compiled into `.klyto/cooked/character/project` and doesn't
+  compile sources itself; for CI, run `klyto-charbase --base DIR --parts
+  SRC --wear SRC --out DIR` into that folder first.
 - Bake timings were measured on the procedural body (`character_bake_timings`,
   ReleaseFast, a 4-core VM) and have not been measured on the MakeHuman
   base, whose expressions carry about 1100 generated correctives

@@ -733,7 +733,7 @@ edited by hand.
 
 | File | Magic | What it holds |
 | --- | --- | --- |
-| `humanoid.kcbase` | `KCB2` | The base body: its mesh and UVs, the skeleton, skin weights and centres of rotation, the rings parts attach to, the body and face shape targets, the 52 expressions and their correctives, and the eyes, teeth, tongue and eyelashes. Built from the MakeHuman base mesh and assets (CC0). |
+| `humanoid.kcbase` | `KCB2` | The base body: its mesh and UVs, the skeleton, skin weights and centres of rotation, the rings parts attach to, the body and face shape targets, the 52 expressions and their correctives, the eyes, teeth, tongue and eyelashes, and MakeHuman's vertex numbering (so MakeHuman clothes convert against it). Built from the MakeHuman base mesh and assets (CC0). |
 | `humanoid_anatomy.kcbase` | `KCA2` | The anatomy targets (the chest form). Read only when a character needs them. |
 | `humanoid_young.kcbase` | `KCY2` | The targets for ages under 11. Read only when **Allow young ages** is on and a character is that young. |
 | `parts/<id>.kpb` | `KCP2` | A body part (pointed ears, horns, a tail), compiled from a `.kpart` source and its mesh. The **Parts** list in the Character panel is these files. |
@@ -742,6 +742,15 @@ edited by hand.
 Each parts and wear file names the base it was made for and isn't
 drawn on any other. The byte layouts are in
 `docs/character-formats.md` in the engine's source.
+
+A project's own parts and wear are compiled by the editor from their
+sources in the project's `assets/` folder (a folder with `part.kpart` and
+its glb; a MakeHuman `.mhclo` with its mesh and textures) into
+`.klyto/cooked/character/project/` (`parts/`, `wear/`, `licences.txt`,
+`credits.txt` and `sources.kdl`). They are listed before the installed
+ones, and a game build ships them and adds their licences and credits.
+A clothing item's licence is a `licence` file beside its `.mhclo`, with
+`licence:` and `author:` lines (and optionally `label:` and `kind:`).
 
 ### .kpart {#kpart}
 
@@ -785,6 +794,7 @@ A part with settings and bones of its own adds, for example,
 | `bone NAME parent= chain=` | A bone of the part's own (at most 16), its parent a standard joint or an earlier bone. Bones with the same `chain` swing as a chain, like long hair. |
 | `override JOINT` | A standard joint the part moves (goat legs move the foot to the fetlock and the toe to the hoof). It keeps its name, so clips still play. |
 | `color R G B` | Optional: the default of the part's own colour (sRGB, 0 to 1), for `material=#true` or the triangles from `extras.ownFrom` on. |
+| `licence NAME author=` | Optional: the part's licence and author, for a game's licences and credits (`licence "CC0 1.0" author="Your Name"`). A project's part without one compiles with a warning. |
 
 The glb holds a mesh named `part`: one indexed triangle primitive with
 `POSITION` (metres, +Y up, +Z front, the body's left at +X), optionally

@@ -703,24 +703,50 @@ static uint64_t panel_scene(KlyEditor *ed, EdChar *c, KlyEntity e) {
     return ed_gpu_panel_scene_texture(ed->gpu, s);
 }
 
-/* The parts and wear library: the project's cooked files first, then the
- * generated ones (KLY_CHAR_BASE_DIR or the editor install's share). */
-static const KlyCharLibrary *load_library(KlyEditor *ed, EdChar *c) {
-    if (c->lib) return c->lib;
-    char cooked[700], installed[700];
+/* The parts and wear library: the project's own items (compiled from its
+ * assets by ed_charsrc.c), then its cooked files, then the generated ones
+ * (KLY_CHAR_BASE_DIR or the editor install's share). */
+static KlyCharLibrary *open_library(KlyEditor *ed) {
+    char project[760], cooked[700], installed[700];
     snprintf(cooked, sizeof cooked, "%s/.klyto/cooked/character", ed->root);
+    snprintf(project, sizeof project, "%s/" KLY_CHAR_PROJECT_ITEMS_DIR, cooked);
     const char *env = getenv("KLY_CHAR_BASE_DIR");
     if ((!env || !env[0]) && kly_module_install_path("share/klytotech/character", true, installed, sizeof installed))
         env = installed;
-    const char *dirs[2] = { cooked, env && env[0] ? env : NULL };
-    c->lib = kly_char_library_open(dirs, dirs[1] ? 2u : 1u, 0);
-    /* the bakers made before it draw its wear from now on */
+    const char *dirs[3] = { project, cooked, env && env[0] ? env : NULL };
+    return kly_char_library_open(dirs, dirs[2] ? 3u : 2u, 0);
+}
+
+/* Every baker draws from c->lib from now on (and re-bakes: the same ids
+ * may name other files). */
+static void library_to_bakers(EdChar *c) {
     if (c->baker) kly_char_baker_set_library(c->baker, c->lib);
     kly_vec_foreach(EdCharView *, vp, &c->views) if ((*vp)->baker) kly_char_baker_set_library((*vp)->baker, c->lib);
+}
+
+static const KlyCharLibrary *load_library(KlyEditor *ed, EdChar *c) {
+    if (c->lib) return c->lib;
+    c->lib = open_library(ed);
+    /* the bakers made before it draw its wear from now on */
+    library_to_bakers(c);
     return c->lib;
 }
 
 const KlyCharLibrary *ed_char_library(KlyEditor *ed) { return load_library(ed, state_of(ed)); }
+
+void ed_char_library_reload(KlyEditor *ed) {
+    EdChar *c = ed->chr;
+    if (!c || !c->lib) return; /* opened when first used */
+    KlyCharLibrary *old = c->lib;
+    c->lib = open_library(ed);
+    library_to_bakers(c); /* (stops their refinements, which read the old one) */
+    kly_char_library_close(old);
+    /* every character bakes again at its next update */
+    c->baked_hash = 0;
+    kly_vec_foreach(EdCharView *, vp, &c->views) (*vp)->hash = 0;
+}
+
+KlyCharBase *ed_char_base(KlyEditor *ed) { return load_base(ed, state_of(ed)); }
 
 /* ---- widgets ---- */
 

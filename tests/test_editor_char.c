@@ -803,3 +803,205 @@ KLY_TEST(editor_char_parts_and_wear_end_to_end) {
     kly_char_fini(&capped);
     edt_fini(&t);
 }
+
+/* ---- a project's own parts and wear, compiled on import ---- */
+
+static void copy_tree(const char *src, const char *dst) {
+    kly_fs_mkdirs(dst);
+    KlyPathList names = { 0 };
+    if (!kly_fs_list(src, &names)) return;
+    kly_vec_foreach(char *, n, &names) {
+        KlyStrBuf s = { 0 }, d = { 0 };
+        kly_path_join(&s, src, *n);
+        kly_path_join(&d, dst, *n);
+        if (kly_fs_is_dir(kly_sb_cstr(&s))) {
+            copy_tree(kly_sb_cstr(&s), kly_sb_cstr(&d));
+        } else {
+            size_t size;
+            char *data = kly_fs_read(kly_sb_cstr(&s), &size);
+            if (data) KLY_CHECK(kly_fs_write(kly_sb_cstr(&d), data, size));
+            kly_free(data);
+        }
+        kly_sb_free(&s);
+        kly_sb_free(&d);
+    }
+    kly_fs_list_free(&names);
+}
+
+static void repo_dir(const char *rel, char *out, size_t cap) {
+    KlyStr tests = kly_path_dirname(kly_str(__FILE__));
+    KlyStr repo = kly_path_dirname(tests);
+    snprintf(out, cap, "%.*s%s%s", (int)repo.len, repo.ptr, repo.len ? "/" : "", rel);
+}
+
+/* Appends a line to a file. */
+static void append_line(const char *path, const char *line) {
+    size_t n = 0;
+    char *d = kly_fs_read(path, &n);
+    KLY_REQUIRE(d);
+    KlyStrBuf sb = { 0 };
+    kly_sb_append(&sb, (KlyStr){ d, n });
+    kly_sb_appendf(&sb, "%s\n", line);
+    KLY_CHECK(kly_fs_write(path, sb.data, sb.len));
+    kly_sb_free(&sb);
+    kly_free(d);
+}
+
+/* Reimports the asset at rel (relative to assets/): what a changed file
+ * gets at the next poll, whatever the file system's mtime resolution. */
+static void reimport(KlyEditor *ed, const char *rel) {
+    uint64_t guid = kly_assets_find(kly_editor_assets(ed), rel);
+    KLY_REQUIRE(guid);
+    KLY_EXPECT(kly_editor_asset_reimport(ed, guid));
+}
+
+/* A part source folder (the engine's horns, with a licence line) dropped
+ * into a project's assets compiles against the project's base on the next
+ * poll into .klyto/cooked/character/project, shows in the Character
+ * panel's Parts at once (no restart) with the label its .kpart gives, and
+ * its licence lands in the project's licences and credits. Changing the
+ * source compiles it again and the panel follows; a broken source reports
+ * its error (the asset's status and the console) and keeps the last good
+ * part; a removed source takes its part away. With the MakeHuman system
+ * package (--system=), a starter clothing item copied in with a licence
+ * file shows under Wear the same way. */
+KLY_TEST(editor_char_imports_part_and_wear_sources) {
+    EdT t;
+    edt_init(&t, "char_import", 1400, 2400, true);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Chars", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KlyEditor *ed = t.ed;
+    const char *root = kly_editor_project_root(ed);
+    install_base(root);
+    char src[700], dst[900], kpart[1000], out[1000];
+    repo_dir("assets/character/parts/horns", src, sizeof src);
+    KLY_REQUIRE(kly_fs_is_dir(src));
+    snprintf(dst, sizeof dst, "%s/assets/characters/parts/horns", root);
+    copy_tree(src, dst);
+    snprintf(kpart, sizeof kpart, "%s/part.kpart", dst);
+    append_line(kpart, "licence \"CC0 1.0\" author=\"Test Author\"");
+    kly_editor_assets_poll(ed);
+    EdCharSrc *cs = ed_asset_charsrc(ed);
+    KLY_REQUIRE(cs);
+    EdCharSrcStatus st;
+    KLY_REQUIRE(ed_charsrc_status(cs, "characters/parts/horns/part.kpart", &st));
+    if (st.error) kly_log_info("horns: %s", st.error);
+    KLY_EXPECT(st.compiled && !st.wear && st.error == NULL && st.note == NULL);
+    KLY_EXPECT_STR(st.id, "horns");
+    snprintf(out, sizeof out, "%s/.klyto/cooked/character/project/parts/horns.kpb", root);
+    KLY_EXPECT(kly_fs_exists(out));
+    /* the library: the project's own part, read from where it compiled to */
+    const KlyCharLibrary *lib = ed_char_library(ed);
+    const KlyCharPartDesc *d = kly_char_library_find_part(lib, "horns");
+    KLY_REQUIRE(d);
+    KLY_EXPECT(strstr(d->path, "/project/parts/horns.kpb") != NULL);
+    KLY_EXPECT(d->core_hash == kly_char_base_hash(ed_char_base(ed)));
+    /* its licence and credit line */
+    char lic[1000];
+    snprintf(lic, sizeof lic, "%s/.klyto/cooked/character/project/" KLY_CHAR_PROJECT_LICENCES_FILE, root);
+    size_t n = 0;
+    char *text = kly_fs_read(lic, &n);
+    KLY_REQUIRE(text);
+    KLY_EXPECT(strstr(text, "Horns (part): horns") && strstr(text, "Test Author") && strstr(text, "CC0 1.0"));
+    kly_free(text);
+    /* in the panel at once */
+    KlyEntity e = kly_editor_create_entity(ed, "Villager", kly_v3(4, 0, 4));
+    KLY_REQUIRE(e);
+    kly_editor_select(ed, e);
+    KLY_REQUIRE(kly_editor_show_panel(ed, "Character", true));
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "Add character", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT(edt_scroll_to(&t, "Horns"));
+    KLY_REQUIRE(edt_click(&t, "Horns", false));
+    edt_frames(&t, 3);
+    const KlyCharacter *c = kly_get(kly_editor_ecs(ed), e, KlyCharacter);
+    KLY_REQUIRE(c && c->parts.len == 1);
+    KLY_EXPECT_STR(c->parts.data[0].id, "horns");
+    uint32_t failures0 = 0;
+    uint32_t compiles0 = ed_charsrc_stats(cs, &failures0, NULL);
+    /* a nothing-changed poll compiles nothing */
+    kly_editor_assets_poll(ed);
+    KLY_EXPECT_EQ_U64(ed_charsrc_stats(cs, NULL, NULL), compiles0);
+    /* the source changed: it compiles again and the panel shows the new label */
+    size_t kn = 0;
+    char *orig = kly_fs_read(kpart, &kn);
+    KLY_REQUIRE(orig);
+    KlyStrBuf ed_text = { 0 };
+    kly_sb_append(&ed_text, (KlyStr){ orig, kn });
+    char *at = strstr(ed_text.data, "label=\"Horns\"");
+    KLY_REQUIRE(at);
+    memcpy(at, "label=\"Hornz\"", 13);
+    KLY_CHECK(kly_fs_write(kpart, ed_text.data, ed_text.len));
+    kly_sb_free(&ed_text);
+    reimport(ed, "characters/parts/horns/part.kpart");
+    KLY_EXPECT(ed_charsrc_stats(cs, NULL, NULL) == compiles0 + 1);
+    lib = ed_char_library(ed);
+    d = kly_char_library_find_part(lib, "horns");
+    KLY_REQUIRE(d);
+    KLY_EXPECT_STR(d->label, "Hornz");
+    edt_frames(&t, 3);
+    KLY_EXPECT(edt_scroll_to(&t, "Hornz"));
+    /* the character wearing it re-bakes with the new file (its view is the new library's) */
+    KLY_EXPECT(ed_char_view_bake(ed, e, NULL, NULL, NULL) != NULL);
+    /* broken: an unknown node; the error shows, the last good part stays */
+    append_line(kpart, "wings 2");
+    reimport(ed, "characters/parts/horns/part.kpart");
+    KLY_REQUIRE(ed_charsrc_status(cs, "characters/parts/horns/part.kpart", &st));
+    KLY_EXPECT(!st.compiled && st.has_output && st.error && strstr(st.error, "unknown node"));
+    uint32_t failures = 0;
+    ed_charsrc_stats(cs, &failures, NULL);
+    KLY_EXPECT_EQ_U64(failures, failures0 + 1);
+    KLY_EXPECT(kly_fs_exists(out));
+    KLY_EXPECT(kly_char_library_find_part(ed_char_library(ed), "horns") != NULL);
+    /* the asset's details say why */
+    kly_editor_show_panel(ed, "Assets", true);
+    edt_frames(&t, 2);
+    /* a replace part whose ring doesn't exist: an error naming the ring node */
+    KLY_CHECK(kly_fs_write(kpart, orig, kn));
+    append_line(kpart, "ring \"tail_tip\"");
+    reimport(ed, "characters/parts/horns/part.kpart");
+    KLY_REQUIRE(ed_charsrc_status(cs, "characters/parts/horns/part.kpart", &st));
+    KLY_EXPECT(!st.compiled && st.error && strstr(st.error, "ring"));
+    /* fixed again, then removed: its part goes */
+    KLY_CHECK(kly_fs_write(kpart, orig, kn));
+    kly_free(orig);
+    reimport(ed, "characters/parts/horns/part.kpart");
+    KLY_REQUIRE(ed_charsrc_status(cs, "characters/parts/horns/part.kpart", &st));
+    KLY_EXPECT(st.compiled && !st.error);
+    KLY_EXPECT(kly_fs_remove_tree(dst));
+    kly_editor_assets_poll(ed);
+    KLY_EXPECT(!ed_charsrc_status(cs, "characters/parts/horns/part.kpart", &st));
+    KLY_EXPECT(!kly_fs_exists(out));
+    KLY_EXPECT(kly_char_library_find_part(ed_char_library(ed), "horns") == NULL);
+    edt_frames(&t, 3);
+    /* a starter clothing item as the project's own (needs the system package) */
+    const char *sys = getenv("KLY_TEST_MH_SYSTEM");
+    if (sys && sys[0]) {
+        char clo[700], wdst[900], file[1000];
+        snprintf(clo, sizeof clo, "%s/assets/clothes/shoes02", sys);
+        if (!kly_fs_is_dir(clo)) snprintf(clo, sizeof clo, "%s/clothes/shoes02", sys);
+        KLY_REQUIRE(kly_fs_is_dir(clo));
+        snprintf(wdst, sizeof wdst, "%s/assets/characters/wear/test_shoes", root);
+        copy_tree(clo, wdst);
+        /* the item's id is its .mhclo's name */
+        snprintf(file, sizeof file, "%s/shoes02.mhclo", wdst);
+        char to[1000];
+        snprintf(to, sizeof to, "%s/test_shoes.mhclo", wdst);
+        KLY_REQUIRE(kly_fs_rename(file, to));
+        snprintf(file, sizeof file, "%s/licence", wdst);
+        static const char licence[] = "label: Test shoes\nauthor: core-assets\nlicence: CC0\n";
+        KLY_CHECK(kly_fs_write(file, licence, sizeof licence - 1));
+        kly_editor_assets_poll(ed);
+        KLY_REQUIRE(ed_charsrc_status(cs, "characters/wear/test_shoes/test_shoes.mhclo", &st));
+        if (st.error) kly_log_info("test_shoes: %s", st.error);
+        KLY_EXPECT(st.compiled && st.wear && !st.note);
+        const KlyCharWearDesc *w = kly_char_library_find_wear(ed_char_library(ed), "test_shoes");
+        KLY_REQUIRE(w);
+        KLY_EXPECT_STR(w->label, "Test shoes");
+        KLY_EXPECT(w->kind == KLY_CHAR_WEAR_CLOTHING && w->diffuse[0]);
+        KLY_EXPECT(strstr(w->path, "/project/wear/test_shoes.kwear") != NULL);
+        edt_frames(&t, 3);
+        KLY_EXPECT(edt_scroll_to(&t, "Test shoes"));
+    }
+    edt_fini(&t);
+}

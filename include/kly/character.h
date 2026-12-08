@@ -65,7 +65,7 @@ KLY_EXTERN_C_BEGIN
 #define KLY_CHAR_MIN_AGE 6.0f   /* lowest age when KlyCharGates.young_ages is set */
 #define KLY_CHAR_MAX_AGE 90.0f
 #define KLY_CHAR_FILE_VERSION 2 /* 2: parts and wear */
-#define KLY_CHAR_BASE_VERSION 19 /* base file version: bump on any output change */
+#define KLY_CHAR_BASE_VERSION 20 /* base file version: bump on any output change */
 
 /* ---- parameters ------------------------------------------------------------
  * Continuous parameters, one float field each. The X-macro lists are the
@@ -505,6 +505,17 @@ KlyCharLibrary *kly_char_library_create(void);
 uint32_t kly_char_library_scan(KlyCharLibrary *lib, const char *dir, uint64_t core_hash);
 /* create, then scan each directory in order. */
 KlyCharLibrary *kly_char_library_open(const char *const *dirs, uint32_t dir_count, uint64_t core_hash);
+/* A project's own parts and wear, compiled by the editor from their sources
+ * under assets/ (or by klyto-charbase --base DIR --parts/--wear SRC --out
+ * DIR): a library folder (parts/, wear/) inside the cooked character
+ * folder, <cooked>/character/project, listed before the rest (an id there
+ * wins), with every item's author and licence (licences.txt) and a credit
+ * line each (credits.txt) that a game build adds to its licences and
+ * credits. */
+#define KLY_CHAR_PROJECT_ITEMS_DIR "project"
+#define KLY_CHAR_PROJECT_LICENCES_FILE "licences.txt"
+#define KLY_CHAR_PROJECT_CREDITS_FILE "credits.txt"
+
 void kly_char_library_close(KlyCharLibrary *lib);
 
 uint32_t kly_char_library_part_count(const KlyCharLibrary *lib);

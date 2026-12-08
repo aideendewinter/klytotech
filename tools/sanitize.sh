@@ -164,14 +164,11 @@ compile() { # source (absolute), object[, kind]: queued in the pool when stale
 }
 for s in "${srcs[@]}"; do compile "$root/$s" "$out/obj/${s//\//_}.o"; done
 # The MakeHuman importer (build.zig's charbuild_files: tool-only, not in the
-# engine library) for test_charbase, which drives it on external files.
+# engine library): test_charbase drives it on external files, and the
+# editor (linked into every suite here) compiles a project's own parts and
+# wear with it.
 mapfile -t cb_srcs < <(sed -n '/^const charbuild_files/,/};/p' "$root/build.zig" | grep -oE '"engine/[^"]+\.c"' | tr -d '"')
-cb_objs=()
-for s in "${cb_srcs[@]}"; do
-    compile "$root/$s" "$out/obj/${s//\//_}.o"
-    unset 'objs[-1]'
-    cb_objs+=("$out/obj/${s//\//_}.o")
-done
+for s in "${cb_srcs[@]}"; do compile "$root/$s" "$out/obj/${s//\//_}.o"; done
 for s in "${kly_dep_c[@]}" "${kly_dep_cxx[@]}"; do compile "$s" "$out/obj/deps/$(basename "$s").o"; done
 # ---- Jolt and the physics backend ----
 # The wrapper is compiled under the sanitizers like the rest. Jolt itself is
@@ -221,10 +218,9 @@ logs="$out/logs"
 rm -rf "$logs"
 mkdir -p "$logs"
 run_suite() { # suite: build, run, then print its output whole
-    local suite="$1" exe="$out/test_$1" log="$logs/$1.log" st=0 extra=()
-    [[ "$suite" == charbase ]] && extra=("${cb_objs[@]}")
+    local suite="$1" exe="$out/test_$1" log="$logs/$1.log" st=0
     {
-        "$cc" "${flags[@]}" "$root/tests/test_$suite.c" "$root/tests/test_main.c" "${extra[@]}" "${objs[@]}" \
+        "$cc" "${flags[@]}" "$root/tests/test_$suite.c" "$root/tests/test_main.c" "${objs[@]}" \
             "${tp_libs[@]}" -o "$exe" "${libs[@]}" &&
         # The Vulkan loader unloads the drivers at vkDestroyInstance; memory a
         # driver still points at from its own globals then looks leaked

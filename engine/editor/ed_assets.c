@@ -100,6 +100,10 @@ struct EdAssets {
     KlyVec(EdDrop) drops;
     char blender[512];         /* the editor's Blender preference ("" = detected) */
     char blender_run[512];     /* the one the export thread runs (copied at its start) */
+    /* character parts and wear compiled from their sources (ed_charsrc.c):
+     * looked at after a scan that saw a change */
+    EdCharSrc *charsrc;
+    bool charsrc_dirty;
     /* panel */
     char folder[256];
     char search[96];
@@ -181,6 +185,8 @@ EdAssets *ed_asset_db_open(KlyEditor *ed) {
     }
     a->generation = 1;
     a->list_generation = 1;
+    a->charsrc = ed_charsrc_create();
+    a->charsrc_dirty = true; /* the sources as the project opens: compiled at the first update */
     if (a->db) blend_start(a); /* .blend files through Blender: picked up by a later poll */
     return a;
 }
@@ -191,6 +197,7 @@ void ed_asset_db_close(EdAssets *a) {
     kly_free(a->root);
     if (a->db) kly_assets_close(a->db); /* waits for cooks in flight */
     kly_jobs_destroy(a->jobs);
+    ed_charsrc_destroy(a->charsrc);
     kly_vec_free(&a->failed);
     kly_vec_free(&a->drops);
     kly_fs_list_free(&a->scripts);
@@ -250,7 +257,22 @@ static uint32_t drain_events(KlyEditor *ed) {
     }
     if (regen) a->generation++;
     if (n) ed->asset_scan_frame = 0; /* pickers rescan */
+    if (n) a->charsrc_dirty = true;
     return n;
+}
+
+/* The character part and wear sources, compiled when a scan saw a change. */
+static void charsrc_update(KlyEditor *ed) {
+    EdAssets *a = ed->assets;
+    if (!a->charsrc_dirty) return;
+    a->charsrc_dirty = false;
+    ed_charsrc_sync(ed, a->charsrc, a->db, false);
+}
+
+EdCharSrc *ed_asset_charsrc(const KlyEditor *ed) { return ed->assets ? ed->assets->charsrc : NULL; }
+
+void ed_asset_charsrc_update(KlyEditor *ed) {
+    if (ed->assets && ed->assets->db) charsrc_update(ed);
 }
 
 static void place_drops(KlyEditor *ed);
@@ -268,6 +290,7 @@ void ed_asset_db_update(KlyEditor *ed) {
         kly_assets_update(a->db); /* collect finished cooks */
     }
     drain_events(ed);
+    charsrc_update(ed);
     ed_gpu_set_assets(ed->gpu, a->db, a->generation);
     place_drops(ed);
 }
@@ -278,6 +301,7 @@ uint32_t kly_editor_assets_poll(KlyEditor *ed) {
     blend_join(a); /* never scan a half-written export */
     kly_assets_poll(a->db);
     uint32_t n = drain_events(ed);
+    charsrc_update(ed);
     ed_gpu_set_assets(ed->gpu, a->db, a->generation);
     return n;
 }
@@ -288,6 +312,7 @@ void ed_asset_db_collect(KlyEditor *ed) {
     if (!a || !a->db) return;
     kly_assets_update(a->db);
     drain_events(ed);
+    charsrc_update(ed);
     ed_gpu_set_assets(ed->gpu, a->db, a->generation);
 }
 
@@ -305,6 +330,7 @@ void kly_editor_assets_wait(KlyEditor *ed) {
     kly_assets_poll(a->db);
     kly_assets_wait(a->db);
     drain_events(ed);
+    charsrc_update(ed);
     ed_gpu_set_assets(ed->gpu, a->db, a->generation);
 }
 
@@ -525,8 +551,14 @@ bool kly_editor_asset_move(KlyEditor *ed, uint64_t guid, const char *new_path) {
 bool kly_editor_asset_reimport(KlyEditor *ed, uint64_t guid) {
     EdAssets *a = ed->assets;
     if (!a || !a->db || !kly_assets_reimport(a->db, guid)) return false;
+    KlyAssetInfo info;
+    if (kly_assets_info(a->db, guid, &info)) {
+        ed_charsrc_forget(a->charsrc, info.path); /* a part or wear source compiles again */
+        a->charsrc_dirty = true;
+    }
     kly_assets_poll(a->db);
     drain_events(ed);
+    charsrc_update(ed);
     return true;
 }
 
@@ -1050,6 +1082,30 @@ static void list_project_files(KlyEditor *ed, KlyPathList *out) {
     }
 }
 
+/* A character part or wear source (ed_charsrc.c): what it compiled to, or
+ * why it didn't. */
+static void charsrc_details(EdAssets *a, const KlyAssetInfo *info) {
+    EdCharSrcStatus st;
+    if (!ed_charsrc_status(a->charsrc, info->path, &st)) return;
+    const char *what = st.wear ? "wear" : "part";
+    if (st.compiled) kui_text_dim("Character %s \"%s\": compiled into the Character panel's %s.", what, st.id, st.wear ? "Wear" : "Parts");
+    else if (!st.error) kui_text_dim("Character %s source: not compiled yet.", what);
+    ed_kui_anchor("asset.charsrc");
+    if (st.error) {
+        kui_text_error(KUI_ICON_ERROR " This character %s doesn't compile.%s", what,
+                       st.has_output ? " The last good compile stays in use." : "");
+        igPushTextWrapPos(0);
+        kui_text_dim("%s", st.error);
+        igPopTextWrapPos();
+        ed_kui_anchor("asset.charsrc_error");
+    }
+    if (st.note) {
+        igPushTextWrapPos(0);
+        kui_text_accent(KUI_ICON_WARNING " %s", st.note);
+        igPopTextWrapPos();
+    }
+}
+
 static void details(KlyEditor *ed) {
     EdAssets *a = ed->assets;
     KlyAssetInfo info;
@@ -1077,6 +1133,7 @@ static void details(KlyEditor *ed) {
         ed_kui_anchor("asset.cook_error");
     }
     if (info.warnings) kui_text_accent(KUI_ICON_WARNING " %u importer warning(s) in the last cook", info.warnings);
+    charsrc_details(a, &info);
     if (kui_button(KUI_ICON_TAG " Rename / Move")) {
         char to[256];
         snprintf(to, sizeof to, "%s", a->rename);
