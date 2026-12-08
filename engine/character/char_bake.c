@@ -395,6 +395,12 @@ struct KlyCharBaker {
     KlyVec(KlyVec2) tan_uv;
     KlyVec(TanTri) tan_tri;
     U32Vec tan_vstart, tan_vlist; /* each vertex's triangles (not skipped), ascending */
+    /* the morph stage's bind index (ms_begin), kept with what it was made
+     * from: each bound or strand part's place, kind and bindings */
+    uint32_t *bi_start, *bi_list;
+    uint64_t bi_hash;
+    KlyVec(uint8_t) bi_from;
+    bool bi_valid;
     uint32_t fk_gen, rk_gen;
     bool head_still;
     /* the wear library and the items read from it (wcache: every item worn
@@ -902,6 +908,9 @@ void kly_char_baker_destroy(KlyCharBaker *bk) {
     kly_vec_free(&bk->tan_tri);
     kly_vec_free(&bk->tan_vstart);
     kly_vec_free(&bk->tan_vlist);
+    kly_free(bk->bi_start);
+    kly_free(bk->bi_list);
+    kly_vec_free(&bk->bi_from);
     kly_free(bk->live_prev);
     kly_vec_free(&bk->morph_target);
     kly_vec_free(&bk->o_pos);
@@ -1652,6 +1661,41 @@ static uint32_t part_bind_reads(const CharPart *p, uint32_t i, uint32_t out[9]) 
         if (!seen) out[n++] = vs[k];
     }
     return n;
+}
+
+/* What the bind index reads (build_bind_index): the number of parts, then
+ * each bound or strand part's index, place, binding count, kind, scale,
+ * bindings, second bindings and their blend, as bytes. With `store`, kept
+ * as the baker's (bi_from); else whether they are the kept ones. */
+static bool bind_from_same(KlyCharBaker *bk, const uint32_t *part_first, bool store) {
+    if (!store && !bk->bi_valid) return false;
+    size_t at = 0;
+    bool same = true;
+#define BI_(ptr, n)                                                                                                    \
+    do {                                                                                                               \
+        size_t n_ = (n);                                                                                               \
+        if (store) {                                                                                                   \
+            kly_vec_resize(&bk->bi_from, (uint32_t)(at + n_));                                                         \
+            if (n_) memcpy(bk->bi_from.data + at, (ptr), n_);                                                          \
+        } else if (at + n_ > bk->bi_from.len || (n_ && memcmp(bk->bi_from.data + at, (ptr), n_) != 0))                \
+            same = false;                                                                                              \
+        at += n_;                                                                                                      \
+    } while (0)
+    if (store) kly_vec_clear(&bk->bi_from);
+    uint32_t np = bk->parts.len;
+    BI_(&np, sizeof np);
+    for (uint32_t pi = 0; pi < np && same; ++pi) {
+        const CharPart *p = &bk->parts.data[pi];
+        if (p->kind != PART_BOUND && p->kind != PART_STRAND) continue;
+        uint32_t head[6] = { pi, part_first[pi], (uint32_t)p->kind, p->bind.len, p->bind2.len, p->blend.len };
+        BI_(head, sizeof head);
+        BI_(&p->mscale, sizeof p->mscale);
+        BI_(p->bind.data, sizeof(CharBind) * p->bind.len);
+        BI_(p->bind2.data, sizeof(CharBind) * p->bind2.len);
+        BI_(p->blend.data, sizeof(float) * p->blend.len);
+    }
+#undef BI_
+    return same && at == bk->bi_from.len;
 }
 
 /* Builds the welded -> bound part vertex index (each part vertex listed
@@ -3231,8 +3275,58 @@ static void bend_chains_job(void *arg) {
  * leg too.
  * Bound parts (garments) follow their skin. Deterministic: fixed order,
  * the module's own trigonometry. */
-static void joint_bend_morphs(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *part_first, bool quick) {
+static uint32_t chunks_begin(KlyCharBaker *bk, const MorphScratch *ms, MorphScratch *cms, uint32_t n, uint32_t out_nv);
+
+/* Bend corrective c (into ms's arrays; its scratch clean before and after). */
+static void bend_one(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *part_first, uint32_t c) {
     float S = bk->scale;
+    CharBend bd;
+    char_bend(c, &bd);
+    kly_vec_clear(&ms->sup);
+    if (bd.kind != CB_TUBE) {
+        if (bd.kind == CB_AXILLA) axilla_morph(bk, ms, c);
+        else clavicle_morph(bk, ms, c);
+        bend_emit(bk, ms, part_first, c);
+        return;
+    }
+    Tube t;
+    tube_init(bk, c, &t);
+    /* (the hips and the shoulder's other raises: not fitted) */
+    const KlyVec3 *d = bk->bend_own[c];
+    for (int i = 0; i < BEND_CHAINS; ++i)
+        for (uint32_t k = 0; k < bk->bchain[i].n; ++k)
+            if (bk->bchain[i].c[k] == c) d = bk->bchain[i].d[k];
+    for (uint32_t k = 0; k < t.n; ++k)
+        if (kly_v3_len2(d[k]) >= 1e-12f * S * S) bend_record(bk, ms, bk->bend_v[t.i0 + k], d[k]);
+    bend_emit(bk, ms, part_first, c);
+}
+
+/* The bend correctives on the workers: each made into arrays of its own
+ * with a chunk's scratch (each reads the body, the chains' fits and the
+ * bind index only), then appended in bend order: what making them one
+ * after another into ms's arrays gives. */
+typedef struct BendOut {
+    MorphVec om;
+    U32Vec idx, tgt;
+    V3Vec pos, nrm;
+} BendOut;
+typedef struct BendJob {
+    KlyCharBaker *bk;
+    MorphScratch *cms;
+    const uint32_t *part_first;
+    BendOut *out;
+} BendJob;
+static void bend_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    BendJob *j = ctx;
+    MorphScratch *x = &j->cms[chunk];
+    for (uint32_t c = begin; c < end; ++c) {
+        BendOut *o = &j->out[c];
+        x->om = &o->om, x->oidx = &o->idx, x->opos = &o->pos, x->onrm = &o->nrm, x->otarget = &o->tgt;
+        bend_one(j->bk, x, j->part_first, c);
+    }
+}
+
+static void joint_bend_morphs(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *part_first, uint32_t out_nv, bool quick) {
     /* the elbows, knees and forward raises (bend_chains; a bake with a
      * job system started them on a worker) */
     if (bk->bend_started) {
@@ -3245,26 +3339,43 @@ static void joint_bend_morphs(KlyCharBaker *bk, MorphScratch *ms, const uint32_t
     /* (pending: a chain at the table's blend) */
     bk->bend_quick = false;
     for (int i = 0; i < BEND_CHAINS; ++i) bk->bend_quick = bk->bend_quick || (bk->bchain[i].quick_made && !bk->no_fit);
+    if (!bk->jobs) {
+        for (uint32_t c = 0; c < CHAR_BEND_COUNT; ++c) bend_one(bk, ms, part_first, c);
+        return;
+    }
+    MorphScratch cms[MORPH_CHUNKS];
+    uint32_t nchunks = chunks_begin(bk, ms, cms, CHAR_BEND_COUNT, out_nv);
+    BendOut out[CHAR_BEND_COUNT];
+    memset(out, 0, sizeof out);
+    BendJob j = { bk, cms, part_first, out };
+    kly_job_parallel_for(bk->jobs, CHAR_BEND_COUNT, (CHAR_BEND_COUNT + nchunks - 1) / nchunks, bend_chunk, &j);
+    for (uint32_t c = 0; c < nchunks; ++c) {
+        kly_vec_free(&cms[c].sup);
+        kly_vec_free(&cms[c].ring);
+        kly_vec_free(&cms[c].faces);
+        kly_vec_free(&cms[c].touched);
+        kly_vec_free(&cms[c].marked);
+        kly_vec_free(&cms[c].sort_tmp);
+    }
     for (uint32_t c = 0; c < CHAR_BEND_COUNT; ++c) {
-        CharBend bd;
-        char_bend(c, &bd);
-        kly_vec_clear(&ms->sup);
-        if (bd.kind != CB_TUBE) {
-            if (bd.kind == CB_AXILLA) axilla_morph(bk, ms, c);
-            else clavicle_morph(bk, ms, c);
-            bend_emit(bk, ms, part_first, c);
-            continue;
+        BendOut *o = &out[c];
+        uint32_t base = ms->oidx->len;
+        for (uint32_t i = 0; i < o->om.len; ++i) {
+            KlyCharMorph m = o->om.data[i];
+            m.indices = (const uint32_t *)((uintptr_t)m.indices + base); /* (an offset until morph_fixup) */
+            kly_vec_push(ms->om, m);
         }
-        Tube t;
-        tube_init(bk, c, &t);
-        /* (the hips and the shoulder's other raises: not fitted) */
-        const KlyVec3 *d = bk->bend_own[c];
-        for (int i = 0; i < BEND_CHAINS; ++i)
-            for (uint32_t k = 0; k < bk->bchain[i].n; ++k)
-                if (bk->bchain[i].c[k] == c) d = bk->bchain[i].d[k];
-        for (uint32_t k = 0; k < t.n; ++k)
-            if (kly_v3_len2(d[k]) >= 1e-12f * S * S) bend_record(bk, ms, bk->bend_v[t.i0 + k], d[k]);
-        bend_emit(bk, ms, part_first, c);
+        for (uint32_t i = 0; i < o->idx.len; ++i) {
+            kly_vec_push(ms->oidx, o->idx.data[i]);
+            kly_vec_push(ms->opos, o->pos.data[i]);
+            kly_vec_push(ms->onrm, o->nrm.data[i]);
+        }
+        for (uint32_t i = 0; i < o->tgt.len; ++i) kly_vec_push(ms->otarget, o->tgt.data[i]);
+        kly_vec_free(&o->om);
+        kly_vec_free(&o->idx);
+        kly_vec_free(&o->tgt);
+        kly_vec_free(&o->pos);
+        kly_vec_free(&o->nrm);
     }
 }
 
@@ -6466,14 +6577,37 @@ static void ms_begin(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *part_fi
     for (uint32_t v = 0; v < out_nv; ++v) ms->part_of[v] = UINT32_MAX;
     for (uint32_t pi = 0; pi < bk->parts.len; ++pi)
         for (uint32_t i = 0; i < bk->parts.data[pi].p.len; ++i) ms->part_of[part_first[pi] + i] = pi;
-    build_bind_index(bk, ms, part_first, b->nv + b->nh); /* (parts may bind to helpers) */
-    ms->bind_key = kly_hash_combine(array_hash(ms->bind_start, sizeof(uint32_t) * (b->nv + b->nh + 1)),
-                                    array_hash(ms->bind_list, sizeof(uint32_t) * ms->bind_start[b->nv + b->nh]));
+    /* the bind index (parts may bind to helpers), made again only when what
+     * it reads changed */
+    uint32_t nvh = b->nv + b->nh;
+    if (!bind_from_same(bk, part_first, false)) {
+        MorphScratch t = { 0 };
+        build_bind_index(bk, &t, part_first, nvh);
+        kly_free(bk->bi_start);
+        kly_free(bk->bi_list);
+        bk->bi_start = t.bind_start, bk->bi_list = t.bind_list;
+        bk->bi_hash = kly_hash_combine(array_hash(t.bind_start, sizeof(uint32_t) * (nvh + 1)), array_hash(t.bind_list, sizeof(uint32_t) * t.bind_start[nvh]));
+        bind_from_same(bk, part_first, true);
+        bk->bi_valid = true;
+    }
+#ifndef NDEBUG
+    else {
+        /* (a kept index is what making it gives) */
+        MorphScratch t = { 0 };
+        build_bind_index(bk, &t, part_first, nvh);
+        KLY_ASSERT(memcmp(t.bind_start, bk->bi_start, sizeof(uint32_t) * (nvh + 1)) == 0);
+        KLY_ASSERT(memcmp(t.bind_list, bk->bi_list, sizeof(uint32_t) * t.bind_start[nvh]) == 0);
+        kly_free(t.bind_start);
+        kly_free(t.bind_list);
+    }
+#endif
+    ms->bind_start = bk->bi_start, ms->bind_list = bk->bi_list;
+    ms->bind_key = bk->bi_hash;
 }
 
 static void ms_end(MorphScratch *ms) {
-    kly_free(ms->bind_start);
-    kly_free(ms->bind_list);
+    /* (the bind index is the baker's: bk->bi_*) */
+    ms->bind_start = ms->bind_list = NULL;
     kly_vec_free(&ms->touched);
     kly_vec_free(&ms->marked);
     kly_vec_free(&ms->sup);
@@ -6616,7 +6750,7 @@ static void refine_run(KlyCharBaker *bk) {
     if (!atomic_load(&bk->r_cancel)) {
         if (any_live) live_garment_corrective(bk, &ms, part_first, out_nv);
         legs_press_morph(bk, &ms, out_nv);
-        joint_bend_morphs(bk, &ms, part_first, false);
+        joint_bend_morphs(bk, &ms, part_first, out_nv, false);
         part_param_morphs(bk, &ms, part_first, out_nv);
         morph_fixup(bk, &bk->r_morph, &bk->r_midx, &bk->r_mpos, &bk->r_mnrm, &bk->r_target);
     }
@@ -7297,7 +7431,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     if (opt.interactive) {
         bk->tail_start = bk->o_morph.len;
         legs_press_morph(bk, &ms, out_nv);
-        joint_bend_morphs(bk, &ms, part_first, true);
+        joint_bend_morphs(bk, &ms, part_first, out_nv, true);
         if (bk->bend_quick) bk->pending = true;
     }
     /* the parts pushed out */
@@ -7427,7 +7561,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         bk->tail_start = bk->o_morph.len;
         if (live_push) live_garment_corrective(bk, &ms, part_first, out_nv);
         legs_press_morph(bk, &ms, out_nv);
-        joint_bend_morphs(bk, &ms, part_first, false);
+        joint_bend_morphs(bk, &ms, part_first, out_nv, false);
         if (bk->bend_quick) bk->pending = true;
     }
     part_param_morphs(bk, &ms, part_first, out_nv);
