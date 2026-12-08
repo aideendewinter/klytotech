@@ -856,6 +856,10 @@ float char_garment_field(const CharRest *bd, KlyCharGarmentKind kind, int part, 
 void char_flare_uv(int which, float s, float t, KlyVec2 *uv);
 /* Evaluates an attachment on a posed body into a bound part. */
 void attach_eval(const CharAttach *a, const CharPose *ps, CharPart *out);
+/* Whether a garment's shell vertex bound by bd may be filled out over
+ * the chest (chest_fill: a top's vertex within reach of the nipples'
+ * landmarks, plus margin) on body ps. */
+bool attach_chest_near(const CharAttach *a, const CharPose *ps, const CharBind *bd, float margin);
 /* Vertex i's position as attach_eval places it. */
 KlyVec3 attach_eval_point(const CharAttach *a, const CharPose *ps, uint32_t i);
 /* The same for n vertices idx (a shoe made once for all of them). */

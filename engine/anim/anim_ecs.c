@@ -538,9 +538,35 @@ static void rebind(KlyAnim *a, RigState *s, const KlyAnimRig *rc, const KlyAnimP
     uint64_t skel_id = rc ? rc->skeleton : 0;
     const KlySkeleton *skel = skel_id ? kly_anim_library_skeleton(a->lib, skel_id) : NULL;
     if (skel != s->skel || !s->rig) {
+        /* morphs set by name (kly_anim_set_morph: expressions from game
+         * code) follow the rig to its new skeleton (a re-baked character's)
+         * by name, in their old order; the old indices mean nothing there */
+        uint32_t keep_n = 0;
+        char **keep_name = NULL;
+        float *keep_w = NULL;
+        if (s->rig && s->morph_override_count) {
+            keep_name = KLY_NEW_ARRAY(char *, s->morph_override_count);
+            keep_w = KLY_NEW_ARRAY(float, s->morph_override_count);
+            for (uint32_t i = 0; i < s->morph_override_count && i < kly_rig_morph_count(s->rig); i++)
+                if (!isnan(s->morph_override[i]))
+                    keep_name[keep_n] = kly_strdup(kly_rig_morph_name(s->rig, i)), keep_w[keep_n++] = s->morph_override[i];
+        }
         kly_rig_destroy(s->rig);
         s->rig = kly_rig_create(&(KlyRigDesc){ skel, NULL, 0 });
         s->skel = skel;
+        for (uint32_t i = 0; i < s->morph_override_count; i++) s->morph_override[i] = NAN;
+        for (uint32_t k = 0; k < keep_n; k++) {
+            uint32_t i = kly_rig_add_morph(s->rig, keep_name[k]);
+            if (i >= s->morph_override_count) {
+                s->morph_override = (float *)kly_realloc(s->morph_override, sizeof(float) * (i + 1));
+                for (uint32_t j = s->morph_override_count; j <= i; j++) s->morph_override[j] = NAN;
+                s->morph_override_count = i + 1;
+            }
+            s->morph_override[i] = keep_w[k];
+            kly_free(keep_name[k]);
+        }
+        kly_free(keep_name);
+        kly_free(keep_w);
         uint32_t nb = kly_skeleton_bone_count(skel);
         s->model = (KlyMat4 *)kly_realloc(s->model, sizeof(KlyMat4) * (nb ? nb : 1));
         s->present_model = (KlyMat4 *)kly_realloc(s->present_model, sizeof(KlyMat4) * (nb ? nb : 1));
