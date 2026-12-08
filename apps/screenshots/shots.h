@@ -24,7 +24,7 @@ typedef struct Ctx {
 typedef struct Shot { const char *name; void (*fn)(Ctx *); } Shot;
 
 extern const Shot docs_start_shots[], docs_walkthrough_shots[], docs_worlds_shots[], docs_gameplay_shots[],
-    docs_look_shots[], docs_ship_shots[], docs_hero_shots[];
+    docs_look_shots[], docs_ship_shots[], docs_hero_shots[], docs_editor_shots[];
 
 bool wanted(const Ctx *c, const char *name);
 /* Writes c->out/NAME.png from RGBA pixels (alpha made opaque). */

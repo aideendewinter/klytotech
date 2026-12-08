@@ -737,9 +737,13 @@ static void draw_panels(KlyEditor *ed) {
 static void shortcuts(KlyEditor *ed) {
     ImGuiIO *io = igGetIO_Nil();
     if (io->WantTextInput || ed->code_keys) return; /* a text field or the code editor has the keys */
+    /* While the right button flies the viewport camera, W A S D E Q move
+     * it: plain letter keys don't also switch the gizmo. */
+    bool flying = igIsMouseDown_Nil(ImGuiMouseButton_Right);
     for (uint32_t i = 0; i < ed->commands.len; i++) {
         EdCommand *c = &ed->commands.data[i];
         if (!c->key) continue;
+        if (flying && !c->mods && c->key >= ImGuiKey_A && c->key <= ImGuiKey_Z) continue;
         if (igIsKeyChordPressed_Nil((ImGuiKeyChord)(c->key | (int)c->mods))) {
             char name[64];
             snprintf(name, sizeof name, "%s", c->name);
@@ -837,13 +841,13 @@ bool kly_editor_frame(KlyEditor *ed, float dt, uint32_t width, uint32_t height) 
         if (ed->queued.data[i].type == KLY_EVENT_WINDOW_FOCUS_GAINED) ed_files_poll_soon(ed); /* back from another app */
         if (ed_platform_feed(ed, &ed->queued.data[i])) close_asked = true;
     }
-    kly_vec_clear(&ed->queued);
     if (close_asked && !ed_prompt_open(ed)) kly_editor_request_quit(ed); /* asks first when anything is unsaved */
     ed->tooltip[0] = 0;
     ed_code_frame_begin(ed);
 
     ed_ext_update(ed);
-    ed_play_update(ed);
+    ed_play_update(ed);          /* forwards this frame's input to the game while its viewport has the mouse */
+    kly_vec_clear(&ed->queued); /* after the play session has seen them */
     ed_modules_update(ed);
     ed_gamebuild_update(ed);
     if (ed->project) ed_gen_update(ed);

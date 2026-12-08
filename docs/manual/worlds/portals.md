@@ -173,6 +173,8 @@ Inspector.
 | The view through the portal is a flat colour | Too many portals on screen for the player's settings; raise them or the portal's **Quality**. |
 | *portal face ... is not planar* when importing | Flatten the face in your modelling tool. |
 
+See the reference: [Portals and Links](editor/portals) lists every control.
+
 ## Next
 
 - [Author a world shift](worlds/shifts): move between two overlaid worlds without a doorway.

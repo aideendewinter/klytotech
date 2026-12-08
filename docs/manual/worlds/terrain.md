@@ -226,6 +226,8 @@ for writing and adding scripts.
 | A layer doesn't show its material | The material isn't compiled yet; the layer draws its colour until it is. |
 | Plants float or are buried after sculpting | Foliage doesn't follow the ground on its own: press **Scatter foliage**. |
 
+See the reference: [Terrain](editor/terrain) lists every control.
+
 ## Next
 
 - [Scatter foliage](worlds/foliage): grass, flowers and trees on the layers you painted.

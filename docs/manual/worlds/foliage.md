@@ -175,6 +175,8 @@ changes what is drawn; the game plays the same.
 | A renamed type lost its plants | Plants are saved under the type's name. Scatter again, or rename it back. |
 | Plants float or are buried | Press **Scatter foliage** after sculpting. |
 
+See the reference: [Foliage](editor/foliage) lists every control.
+
 ## Next
 
 - [Sculpt and paint terrain](worlds/terrain): paint the layers foliage grows on.

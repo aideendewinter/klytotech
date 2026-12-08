@@ -778,7 +778,8 @@ int main(int argc, char **argv) {
         if (wanted(&c, shots[i].name)) shots[i].fn(&c);
     /* the manual's shots (docs/manual/images), one table per section */
     const Shot *sets[] = { docs_start_shots, docs_walkthrough_shots, docs_worlds_shots,
-                           docs_gameplay_shots, docs_look_shots, docs_ship_shots, docs_hero_shots };
+                           docs_gameplay_shots, docs_look_shots, docs_ship_shots, docs_hero_shots,
+                           docs_editor_shots };
     int ran = 0;
     for (size_t k = 0; k < sizeof sets / sizeof sets[0] && docs && !c.look; ++k)
         for (const Shot *s = sets[k]; s->name; ++s)

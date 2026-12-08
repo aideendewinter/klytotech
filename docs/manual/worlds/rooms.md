@@ -215,6 +215,8 @@ The tileset file format and how tiles are chosen are in
 | **Failed cells** above 0 | The tileset has no tile that fits there. Reroll the area, place a tile by hand, or add a tile that fits to the tileset. |
 | The tileset panel refuses a change with a message | The change would make the tileset invalid; the message says why. |
 
+See the reference: [Build and Tileset](editor/build) lists every control.
+
 ## Next
 
 - [Make a world of zones](worlds/zones): the zones your rooms are saved in.

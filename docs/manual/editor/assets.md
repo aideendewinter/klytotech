@@ -1,0 +1,132 @@
+---
+title: Assets
+summary: The Assets panel, importing files, renaming and moving assets, what opens each file type, and the Blender location.
+---
+
+The **Assets** panel browses your project's `assets/` folder, like Unity's
+Project window: folders, thumbnails, a search box and a type filter. Your
+scripts, UI files and tilesets are listed too. Files you save from other
+programs (Blender, an image editor) show up on their own and are cooked in
+the background.
+
+:::shot editor-assets
+The Assets panel along the bottom on the kit folder, the crate model selected with its GUID, cook state, path and the Rename / Move, Reimport and Open buttons below
+caption: The **Assets** panel.
+:::
+
+## Open it
+
+**View > Assets**. It is open in the default layout, along the bottom.
+
+## The toolbar
+
+| Control | What it does |
+| --- | --- |
+| **Search assets** | Finds assets whose path contains the text (upper and lower case alike), in every folder. |
+| Type filter | **All types**, **Models**, **Images**, **Audio** or **Other** (files of no known type). Materials, characters and graphs show only under **All types**. |
+| **New Script** | Makes a script (`scripts/NAME.c`, a component to add to entities) or a header for scripts to share. |
+| Summary | How many assets there are, how many are cooked, how many are cooking, and how many failed. |
+
+Under it, the folder you're in as a path: click **assets** or a folder in
+it to go back up.
+
+## Tiles
+
+Folders come first, then the folder's assets; at the top level, then your
+scripts, then the files of `ui/` and `tilesets/`.
+
+| Tile | Click | Double-click |
+| --- | --- | --- |
+| Folder | | Opens it. |
+| Asset | Selects it and shows its details. | Opens it in its editor (below). |
+| Script | | Opens it in the **Code** panel. |
+| UI file or tileset | | Opens it in **UI Layout** or **Tileset**. |
+
+Models, images and materials show a thumbnail once cooked; other files
+show an icon. A badge in the corner shows **~** while the file cooks,
+**!** in red when the cook failed, and **w** when it cooked with warnings.
+Hover an asset for its path, type and state.
+
+Drag an asset to use it: a model onto the [viewport](editor/viewport#drop-assets)
+to place it, a material onto a mesh in the viewport, or any asset onto a
+matching field in the [Inspector](editor/inspector).
+
+Folders exist only when they hold files: there is no **New Folder**, and
+an empty folder isn't shown. The panel has no context menu, no delete and
+no multiple selection: delete and organise files in your file manager, or
+move them with **Rename / Move**.
+
+## Details
+
+Below the tiles, for the selected asset:
+
+| Row | What it shows or does |
+| --- | --- |
+| **GUID** | The asset's permanent ID, with a copy button. Zones and fields refer to assets by it. |
+| **Type** | Model, Image, Audio or File. |
+| **Cook** | Cooking, Cooked, Cook failed or Not cooked. |
+| **Cooked** | The cooked version's key. |
+| **Path** | The path under `assets/`. Type a new one and press **Rename / Move**. |
+| **Rename / Move** | *Moves the file with its .kmeta sidecar, so its GUID and every reference to it are kept (a .gltf takes the buffers and images it names along)*. Folders are made as needed. |
+| **Reimport** | Cooks the asset again. |
+| **Open** | As double-click. |
+
+When the cook failed: *The importer rejected this file. The last good cook
+stays in use.*, and the importer's message.
+
+## What opens each file
+
+| File | Opens in |
+| --- | --- |
+| `.c`, `.h` | **Code** |
+| `.kmat` | **Material** |
+| `.kgraph` | **Shader Graph** for a material graph, **Graph** for an animation graph |
+| `.kfx` | **Effects** |
+| `.kchar` | **Character** |
+| `.ktiles` | **Tileset** |
+| `.kui`, `.kstyle`, `.kstrings` | **UI Layout** |
+| `.kspline`, `.ktimeline` | **Splines**, **Timeline** |
+| `.gltf`, `.glb` | Nothing: *Drag ... onto the viewport to place it* |
+| Images, audio, `.blend` and other files | Nothing: *No editor is registered for ...* |
+
+Editor extensions can register editors for their own file types.
+
+## Import {#import}
+
+**File > Import Assets...** copies files from anywhere into the project.
+The dialog filters **Models, images, audio and tilesets**, **glTF
+models**, **Blender files**, **Images**, **Audio**, **Tilesets** and
+**All files**; pick several at once.
+
+- A `.gltf` goes into a folder of its own, `assets/NAME/`, with the
+  buffers and images it names.
+- A `.ktiles` goes into `tilesets/`; a font (`.ttf`, `.otf`) into
+  `ui/fonts/`.
+- Anything else goes into `assets/`. A file whose name is taken gets
+  `_2`, `_3`, ... added.
+
+You can also drag files from your file manager onto the editor window:
+they go into the folder the Assets panel shows, and a model dropped onto
+the viewport is placed there once it has cooked.
+
+The model formats are glTF (`.gltf`, `.glb`) and Blender (`.blend`);
+images are PNG, JPEG, TGA, HDR and KTX2; audio is WAV, Ogg, FLAC and MP3.
+
+### Blender files
+
+A `.blend` file in `assets/` is exported through Blender in the background
+(see [Import from Blender](look/blender)). **Tools > Blender Location...**
+sets where Blender is: type its path or press **Detect**; leave it empty to
+let the editor find it. The choice is kept for every project.
+
+## Undo and play mode
+
+Importing, **Rename / Move** and **Reimport** are file operations, not
+undo steps. Placing a model from the panel is one undo step. The panel
+works while the game runs.
+
+## Next
+
+- [Import from Blender](look/blender).
+- [Viewport](editor/viewport) and [Inspector](editor/inspector): where you
+  use assets.
