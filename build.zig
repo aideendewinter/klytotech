@@ -175,6 +175,7 @@ pub fn build(b: *std.Build) void {
             "apps/screenshots/docs_gameplay.c",    "apps/screenshots/docs_look.c",
             "apps/screenshots/docs_ship.c",        "apps/screenshots/docs_hero.c",
             "apps/screenshots/docs_editor.c",
+            "apps/screenshots/docs_tools.c",
         }, .flags = cflags });
         mod.linkLibrary(editor);
         mod.linkLibrary(engine);

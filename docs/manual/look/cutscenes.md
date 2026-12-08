@@ -389,3 +389,4 @@ start.
 - The [`.ktimeline`](reference/formats#ktimeline) and
   [`.kspline`](reference/formats#kspline) file formats are in Reference >
   File formats.
+- See the reference: [Timeline](editor-tools/timeline), [Cameras](editor-tools/cameras), [Splines](editor-tools/splines).
