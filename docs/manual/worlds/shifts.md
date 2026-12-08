@@ -215,6 +215,8 @@ the same ticks, and a game saved mid-shift resumes mid-shift.
 | A cue plays no sound | The name doesn't match a sound's path under `assets/` (without `assets/`, with or without the extension). Check it in the **Assets** panel. |
 | The shift never starts | The destination spot has no zone in the other world, so it never loads. Pick a spot inside a zone. |
 
+See the reference: [Effects](editor/effects) lists every control.
+
 ## Next
 
 - [Link worlds with a portal](worlds/portals): move between worlds through a doorway instead.

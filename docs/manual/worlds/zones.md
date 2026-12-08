@@ -278,6 +278,8 @@ a zone that went away.
 | *Placement blocked at the ... face* | Make the neighbouring zone active to place things further out. |
 | *The active cell has no zone yet: create it first* | Press **Create zone** in Zone Settings before using it as the start zone. |
 
+See the reference: [Zone Map and Zone Settings](editor/zones) lists every control.
+
 ## Next
 
 - [Sculpt and paint terrain](worlds/terrain): ground for an outdoor world.

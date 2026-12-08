@@ -132,6 +132,8 @@ Scripts ask what an entity is in with `kly_water_at`, or simply
 See [Scripts and components](gameplay/components) for how a script is
 made.
 
+See the reference: [Water](editor/water) lists every control.
+
 ## Next
 
 - [Scatter foliage](worlds/foliage): the plants the wind sways.
