@@ -8,6 +8,7 @@
 #include "runtime_fixtures.h"
 #include "kly/editor_kui.h"
 #include "kly/editor_modules.h"
+#include "kly/char_build.h"
 #include "kly/gamebuild.h"
 #include "kly/module.h"
 
@@ -30,6 +31,7 @@ KLY_TEST(build_child_entry) {
         argv[argc++] = s;
         s = nl ? nl + 1 : NULL;
     }
+    kly_char_build_register_game_build_step(); /* as the editor's --build-game */
     int code = kly_game_build_main(argc, argv);
     fflush(stdout);
     fflush(stderr);

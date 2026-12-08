@@ -6,6 +6,7 @@
 #include "char_base.h"
 #include "char_parts_stub.h"
 #include "editor/ed_internal.h"
+#include "character/build/mh_build.h"
 #include "kly/anim.h"
 #include "kly/assets.h"
 #include "kly/char_anim.h"
@@ -847,18 +848,34 @@ static void append_line(const char *path, const char *line) {
     kly_free(d);
 }
 
+/* Waits for the character source compiles out: they run on a cook
+ * worker, and an editor frame takes a finished batch (the library swaps
+ * then). */
+static void settle(EdT *t) {
+    EdCharSrc *cs = ed_asset_charsrc(t->ed);
+    for (int i = 0; i < 30000 && ed_charsrc_busy(cs); ++i) {
+        edt_frames(t, 1);
+        if (ed_charsrc_busy(cs)) kly_thread_sleep_ms(2);
+    }
+    KLY_EXPECT(!ed_charsrc_busy(cs));
+}
+
 /* Reimports the asset at rel (relative to assets/): what a changed file
- * gets at the next poll, whatever the file system's mtime resolution. */
-static void reimport(KlyEditor *ed, const char *rel) {
-    uint64_t guid = kly_assets_find(kly_editor_assets(ed), rel);
+ * gets at the next poll, whatever the file system's mtime resolution;
+ * then waits for its compile. */
+static void reimport(EdT *t, const char *rel) {
+    uint64_t guid = kly_assets_find(kly_editor_assets(t->ed), rel);
     KLY_REQUIRE(guid);
-    KLY_EXPECT(kly_editor_asset_reimport(ed, guid));
+    KLY_EXPECT(kly_editor_asset_reimport(t->ed, guid));
+    settle(t);
 }
 
 /* A part source folder (the engine's horns, with a licence line) dropped
- * into a project's assets compiles against the project's base on the next
- * poll into .klyto/cooked/character/project, shows in the Character
- * panel's Parts at once (no restart) with the label its .kpart gives, and
+ * into a project's assets compiles against the project's base after the
+ * next poll, on a cook worker (the source shows as compiling and the panel
+ * keeps its library meanwhile), into .klyto/cooked/character/project; when
+ * the batch is in it shows in the Character panel's Parts (no restart)
+ * with the label its .kpart gives, and
  * its licence lands in the project's licences and credits. Changing the
  * source compiles it again and the panel follows; a broken source reports
  * its error (the asset's status and the console) and keeps the last good
@@ -883,7 +900,14 @@ KLY_TEST(editor_char_imports_part_and_wear_sources) {
     EdCharSrc *cs = ed_asset_charsrc(ed);
     KLY_REQUIRE(cs);
     EdCharSrcStatus st;
+    /* compiling on a worker: the source says so, the panel keeps its
+     * library (no horns yet) until the batch is taken */
     KLY_REQUIRE(ed_charsrc_status(cs, "characters/parts/horns/part.kpart", &st));
+    KLY_EXPECT(st.compiling && ed_charsrc_busy(cs));
+    KLY_EXPECT(kly_char_library_find_part(ed_char_library(ed), "horns") == NULL);
+    settle(&t);
+    KLY_REQUIRE(ed_charsrc_status(cs, "characters/parts/horns/part.kpart", &st));
+    KLY_EXPECT(!st.compiling);
     if (st.error) kly_log_info("horns: %s", st.error);
     KLY_EXPECT(st.compiled && !st.wear && st.error == NULL && st.note == NULL);
     KLY_EXPECT_STR(st.id, "horns");
@@ -921,6 +945,7 @@ KLY_TEST(editor_char_imports_part_and_wear_sources) {
     uint32_t compiles0 = ed_charsrc_stats(cs, &failures0, NULL);
     /* a nothing-changed poll compiles nothing */
     kly_editor_assets_poll(ed);
+    KLY_EXPECT(!ed_charsrc_busy(cs));
     KLY_EXPECT_EQ_U64(ed_charsrc_stats(cs, NULL, NULL), compiles0);
     /* the source changed: it compiles again and the panel shows the new label */
     size_t kn = 0;
@@ -933,7 +958,7 @@ KLY_TEST(editor_char_imports_part_and_wear_sources) {
     memcpy(at, "label=\"Hornz\"", 13);
     KLY_CHECK(kly_fs_write(kpart, ed_text.data, ed_text.len));
     kly_sb_free(&ed_text);
-    reimport(ed, "characters/parts/horns/part.kpart");
+    reimport(&t, "characters/parts/horns/part.kpart");
     KLY_EXPECT(ed_charsrc_stats(cs, NULL, NULL) == compiles0 + 1);
     lib = ed_char_library(ed);
     d = kly_char_library_find_part(lib, "horns");
@@ -945,7 +970,7 @@ KLY_TEST(editor_char_imports_part_and_wear_sources) {
     KLY_EXPECT(ed_char_view_bake(ed, e, NULL, NULL, NULL) != NULL);
     /* broken: an unknown node; the error shows, the last good part stays */
     append_line(kpart, "wings 2");
-    reimport(ed, "characters/parts/horns/part.kpart");
+    reimport(&t, "characters/parts/horns/part.kpart");
     KLY_REQUIRE(ed_charsrc_status(cs, "characters/parts/horns/part.kpart", &st));
     KLY_EXPECT(!st.compiled && st.has_output && st.error && strstr(st.error, "unknown node"));
     uint32_t failures = 0;
@@ -959,17 +984,18 @@ KLY_TEST(editor_char_imports_part_and_wear_sources) {
     /* a replace part whose ring doesn't exist: an error naming the ring node */
     KLY_CHECK(kly_fs_write(kpart, orig, kn));
     append_line(kpart, "ring \"tail_tip\"");
-    reimport(ed, "characters/parts/horns/part.kpart");
+    reimport(&t, "characters/parts/horns/part.kpart");
     KLY_REQUIRE(ed_charsrc_status(cs, "characters/parts/horns/part.kpart", &st));
     KLY_EXPECT(!st.compiled && st.error && strstr(st.error, "ring"));
     /* fixed again, then removed: its part goes */
     KLY_CHECK(kly_fs_write(kpart, orig, kn));
     kly_free(orig);
-    reimport(ed, "characters/parts/horns/part.kpart");
+    reimport(&t, "characters/parts/horns/part.kpart");
     KLY_REQUIRE(ed_charsrc_status(cs, "characters/parts/horns/part.kpart", &st));
     KLY_EXPECT(st.compiled && !st.error);
     KLY_EXPECT(kly_fs_remove_tree(dst));
     kly_editor_assets_poll(ed);
+    settle(&t);
     KLY_EXPECT(!ed_charsrc_status(cs, "characters/parts/horns/part.kpart", &st));
     KLY_EXPECT(!kly_fs_exists(out));
     KLY_EXPECT(kly_char_library_find_part(ed_char_library(ed), "horns") == NULL);
@@ -992,6 +1018,7 @@ KLY_TEST(editor_char_imports_part_and_wear_sources) {
         static const char licence[] = "label: Test shoes\nauthor: core-assets\nlicence: CC0\n";
         KLY_CHECK(kly_fs_write(file, licence, sizeof licence - 1));
         kly_editor_assets_poll(ed);
+        settle(&t);
         KLY_REQUIRE(ed_charsrc_status(cs, "characters/wear/test_shoes/test_shoes.mhclo", &st));
         if (st.error) kly_log_info("test_shoes: %s", st.error);
         KLY_EXPECT(st.compiled && st.wear && !st.note);
@@ -1003,5 +1030,41 @@ KLY_TEST(editor_char_imports_part_and_wear_sources) {
         edt_frames(&t, 3);
         KLY_EXPECT(edt_scroll_to(&t, "Test shoes"));
     }
+    edt_fini(&t);
+}
+
+/* Character panel > Parts > Export Part Guide... (and Tools > Export Part
+ * Guide...): the project's base's guide, the same JSON klyto-charbase
+ * --emit-part-guide writes; by default to <project>/characters/
+ * part_guide.json. Without a native dialog the command asks for a typed
+ * path, offering that default. */
+KLY_TEST(editor_char_exports_the_part_guide) {
+    EdT t;
+    edt_init(&t, "char_guide", 1280, 800, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Guide", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KlyEditor *ed = t.ed;
+    install_base(kly_editor_project_root(ed));
+    char path[1000];
+    ed_char_part_guide_path(ed, path, sizeof path);
+    KLY_EXPECT(strstr(path, "/characters/part_guide.json") != NULL);
+    KLY_REQUIRE(ed_char_export_part_guide(ed, NULL));
+    size_t n = 0;
+    char *text = kly_fs_read(path, &n);
+    KLY_REQUIRE(text && n > 1000);
+    KLY_EXPECT(text[0] == '{');
+    /* the same bytes as the base's guide written directly */
+    KlyStrBuf want = { 0 };
+    part_guide_write((const CharBase *)ed_char_base(ed), &want);
+    KLY_EXPECT(want.len == n && !memcmp(want.data, text, n));
+    kly_sb_free(&want);
+    kly_free(text);
+    /* elsewhere */
+    char other[1000];
+    snprintf(other, sizeof other, "%s/out/guide.json", t.dir);
+    KLY_EXPECT(ed_char_export_part_guide(ed, other) && kly_fs_exists(other));
+    /* the command asks where */
+    KLY_EXPECT(kly_editor_run_command(ed, "character.export_part_guide"));
+    edt_frames(&t, 2);
+    KLY_EXPECT(kly_editor_prompt(ed) == KLY_EDITOR_PROMPT_PATH);
     edt_fini(&t);
 }
