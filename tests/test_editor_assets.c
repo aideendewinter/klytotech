@@ -702,7 +702,7 @@ KLY_TEST(editor_assets_other_filter_lists_materials_characters_and_graphs) {
     kly_editor_show_panel(t.ed, "Assets", true);
     edt_frames(&t, 3);
     KLY_REQUIRE(edt_click(&t, "assets.filter", false));
-    edt_frames(&t, 2);
+    edt_frames(&t, 3); /* a combo's popup is placed on its second frame */
     KLY_REQUIRE(edt_click(&t, "Other", false));
     edt_frames(&t, 3);
     char an[300];
@@ -745,9 +745,12 @@ KLY_TEST(editor_assets_move_is_undoable_and_reimport_confirms) {
     KLY_REQUIRE(edt_click(&t, "asset.logo.png", false));
     edt_frames(&t, 2);
     KLY_EXPECT(!anchor(&t, "asset.reimport_confirm"));
+    /* the details are below the tiles: scrolled into the panel first */
+    KLY_REQUIRE(edt_scroll_to(&t, "asset.reimport"));
     KLY_REQUIRE(edt_click(&t, "asset.reimport", false));
     edt_frames(&t, 2);
     KLY_EXPECT(anchor(&t, "asset.reimport_confirm"));
+    KLY_REQUIRE(edt_scroll_to(&t, "asset.reimport_confirm"));
     KLY_REQUIRE(edt_click(&t, "asset.reimport_confirm", false));
     edt_frames(&t, 2);
     KLY_EXPECT(!anchor(&t, "asset.reimport_confirm"));
