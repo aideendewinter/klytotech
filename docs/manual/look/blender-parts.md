@@ -1,8 +1,8 @@
 ---
 title: Make a character part in Blender
-summary: Model horns, ears, tails or legs for the character creator with a Blender script, compile them against the character base, and try them on in the Character panel.
+summary: Model horns, ears, tails or legs for the character creator with a Blender script, save them into your project's assets, and try them on in the Character panel.
 time: 1 hour
-needs: Blender 3.6 or newer; a source checkout of Klytotech (see Reference > Build steps); The character creator
+needs: Blender 3.6 or newer; The character creator
 ---
 
 The **Parts** list in the [Character panel](look/characters) holds body
@@ -18,13 +18,12 @@ The Character panel with a character selected, the Parts section expanded: Horns
 caption: Parts in the Character panel. A part with settings shows a slider for each, and a part with its own material a colour.
 :::
 
-:::warn
-**Parts are made outside the editor, from a source checkout.** The
-editor can't create or compile a part yet. You write the part as a
-Blender script, run it from a terminal, and compile it with
-`klyto-charbase`, the tool that builds the character base; the editor
-then has to be restarted to list it. This page gives every command.
-See [Known issues](reference/known-issues).
+:::note
+**Everything you need comes with the editor.** The Character panel
+writes the **guide** (below), **Help > Open Blender Scripts Folder**
+opens the part scripts and their library, `partlib.py`, and the editor
+compiles a part from its folder in your project's `assets/` like any
+other asset.
 :::
 
 ## How a part fits every body {#how}
@@ -36,8 +35,8 @@ its vertices is stored relative to the body's surface, and every time a
 character is baked the part is rebuilt on that character's body.
 
 To make that possible, parts are made against the **template body**,
-the shape every character starts from. `klyto-charbase` writes the
-template out as a **guide**, and the part scripts read it:
+the shape every character starts from. The editor writes the template
+out as a **guide**, and the part scripts read it:
 
 - the template's vertices and faces (metres, +Y up, the body's front at
   +Z and its left at +X);
@@ -95,8 +94,9 @@ by mirroring it. Pointed ears, horns and goat legs are made this way.
 
 ## The example scripts {#examples}
 
-The engine's parts are made by the scripts in `tools/blender/parts/` of
-the source:
+The engine's parts are made by the scripts in the `parts/` folder of
+the editor's Blender scripts folder (**Help > Open Blender Scripts
+Folder**, `share/klytotech/blender/parts/` in the install):
 
 | Script | Part | What to learn from it |
 | --- | --- | --- |
@@ -112,7 +112,8 @@ Read the one closest to what you want to make before you start.
 ## What a part is made of {#files}
 
 A part is a folder named after its id (lower-case letters, digits and
-`_`), holding two files:
+`_`), anywhere under your project's `assets/` folder (for example
+`assets/characters/parts/horns/`). It holds two files:
 
 - **`part.kpart`**: a short text file that says what kind of part it
   is, its rings, settings, bones and conflicts.
@@ -131,6 +132,21 @@ joints "Head"
 
 `partlib.py`'s `write_kpart` and `write_glb` write both for you. Every
 node is described in [Reference > File formats](reference/formats#kpart).
+
+### Licence {#licence}
+
+Give your part a licence and an author, so a game that uses it credits
+you properly:
+
+```kdl
+licence "CC0 1.0" author="Your Name"
+```
+
+(`license` works too.) A part without one still compiles, with its
+licence "not given" and a warning in the console and in the asset's
+details. A game build lists every part's licence in
+`licenses/project/character-items.txt` and credits it under
+**Character parts and wear**.
 
 ### Parameters as morph targets {#params}
 
@@ -214,24 +230,21 @@ You'll write an add-on part: one horn in the middle of the forehead,
 with a `length` setting and its own colour.
 
 :::steps
-### Build the character base
-In your source checkout, build the editor and the character base (the
-second command downloads the MakeHuman assets the first time):
+### Export the guide
+Open your project in the editor and open **View > Character**. Under
+**Parts**, click **Export Part Guide...** (or choose **Tools > Export
+Part Guide...**) and save it where it suggests,
+`characters/part_guide.json` in your project. The Console says where it
+went.
 
-```sh
-zig build
-zig build charbase
-```
+The guide is the template body, its rings and joints, from the
+character base this editor uses. A part fits only the base its guide
+came from, so export the guide again after an engine update.
 
-The base goes into `zig-out/share/klytotech/character`, and the tool
-into `zig-out/bin/klyto-charbase`.
-
-### Write out the guide
-```sh
-zig-out/bin/klyto-charbase --base zig-out/share/klytotech/character --emit-part-guide guide.json
-```
-
-`guide.json` is the template body, its rings and joints.
+### Find the scripts
+Choose **Help > Open Blender Scripts Folder**. Its `parts/` folder
+holds `partlib.py` and the engine's own part scripts. Note its path:
+the script below needs it.
 
 ### Write the script
 Save this as `brow_horn.py`, anywhere:
@@ -243,7 +256,7 @@ import os
 import sys
 
 args = sys.argv[sys.argv.index("--") + 1:]
-sys.path.insert(0, args[0])             # tools/blender/parts, for partlib
+sys.path.insert(0, args[0])             # the Blender scripts folder's parts/, for partlib
 from mathutils import Vector
 import partlib as P
 
@@ -314,6 +327,7 @@ P.write_kpart(os.path.join(out_dir, "part.kpart"), {
     "script": "brow_horn", "id": "brow_horn", "label": "Brow horn", "kind": "addon",
     "material": True, "color": (0.85, 0.8, 0.7), "mesh": "brow_horn.glb",
     "anchors": [anchor], "params": [("length", 0.0, 1.0, 0.3)], "joints": ["Head"],
+    "licence": ("CC0 1.0", "Your Name"),
 })
 print("brow_horn: %d vertices, %d triangles" % (count, len(tris)))
 ```
@@ -322,43 +336,35 @@ The horn is a tube of rings bridged together, capped at the base and
 closed in a point at the tip. Every vertex is weighted to `Head`, the
 `fit` vertices tell the compiler where the part sits on the template,
 and the anchor triangle makes the horn ride the skull as one piece.
+Put your own name in the `licence` line.
 
-### Run it in Blender
-Blender runs the script without opening a window:
-
-```sh
-blender -b --factory-startup --python-exit-code 1 --python brow_horn.py -- tools/blender/parts guide.json assets/character/parts/brow_horn
-```
-
-It prints `brow_horn: 206 vertices, 408 triangles`, and
-writes `part.kpart` and `brow_horn.glb` into
-`assets/character/parts/brow_horn/`. On Windows, give Blender Windows
-paths. (`write_kpart` heads the file with two comment lines naming the
-engine's own credits file; edit them to suit your part.)
-
-### Look at it in Blender
-Open Blender, choose **File > Import > glTF 2.0** and pick
-`brow_horn.glb` to check the shape. Its **Shape Keys** show the
-`length` setting. Change the script, not the mesh: the script is the
-source.
-
-### Compile it
-Build the base again. It compiles every folder in
-`assets/character/parts/`, yours included:
+### Run it into your project
+Blender runs the script without opening a window. From your
+project's folder, give it the scripts' `parts/` folder, the guide, and
+a folder in `assets/` (here `BLENDER_SCRIPTS` stands for the path of
+the folder **Help > Open Blender Scripts Folder** opened):
 
 ```sh
-zig build charbase
+blender -b --factory-startup --python-exit-code 1 --python brow_horn.py -- BLENDER_SCRIPTS/parts characters/part_guide.json assets/characters/parts/brow_horn
 ```
 
-A part that doesn't fit stops the build with a message naming it (see
-Troubleshooting below). The compiled part is
-`zig-out/share/klytotech/character/parts/brow_horn.kpb`.
+It prints `brow_horn: 206 vertices, 408 triangles`, and writes
+`part.kpart` and `brow_horn.glb` into
+`assets/characters/parts/brow_horn/`. On Windows, give Blender Windows
+paths.
 
-### Put it in your project
-Copy `brow_horn.kpb` into your project's
-`.klyto/cooked/character/parts/` folder (create the folder if it
-isn't there). Then quit and restart the editor: it
-reads the parts list once per session.
+### Watch it compile
+A moment later the editor's asset scan sees the new folder and compiles
+the part against its character base, in the background. While it
+compiles, the asset's details say **Compiling the character part
+"brow_horn"...**. Then the Console shows:
+
+```text
+editor: assets/characters/parts/brow_horn/part.kpart: compiled the character part "brow_horn"
+```
+
+In the **Assets** panel, select `part.kpart`: its details say it
+compiled into the Character panel's Parts.
 
 ### Try it on
 Select a character in the viewport and open **View > Character**.
@@ -369,16 +375,37 @@ horn colour**.
 Now try it on different bodies: drag **Height**, **Body fat** and the head's
 sliders, or click **Randomize** a few times. The horn should stay on the
 forehead and keep its shape on every one.
+
+### Change it
+Change the script (make the horn longer: `LEN = (0.06, 0.16)`) and run
+it again. The editor compiles the part again, and characters wearing it
+re-bake with the new horn. Change the script, not the mesh: the script
+is the source.
 :::
 
+To look at the mesh in Blender, choose **File > Import > glTF 2.0** and
+pick `brow_horn.glb`; its **Shape Keys** show the `length` setting.
+
 :::note
-**Keep the part's source.** The project's `.klyto/cooked/` folder is
-the editor's working copy and can be cleared. Keep
-`assets/character/parts/brow_horn/` and the script, and copy the
-compiled part again after a clean or an engine update. A part compiled
-for one version of the character base isn't drawn on another
-(`Not installed` shows next to it): compile it again.
+**Keep the part's source with your project.** The folder in `assets/`
+is the part: the compiled copy in `.klyto/cooked/` is made again from
+it whenever it is needed, after a clean or an engine update. Keep the
+script too. If an engine update changes the character base, write the
+guide again and run the script again.
 :::
+
+## Use it in a game {#game}
+
+Parts in your project's `assets/` are part of the game like any other
+asset:
+
+- The in-game creator lists new parts at the next **Play**.
+- **Build Game** (and `klyto-build`) compiles any part whose source
+  changed, stops with an error naming the source if one doesn't
+  compile, and ships them, with their licences in
+  `licenses/project/character-items.txt` and their credits under
+  **Character parts and wear**.
+- Deleting the part's folder removes the part from the Character panel.
 
 ## Make a replace part {#replace}
 
@@ -406,11 +433,16 @@ the faces they replace, so the faces point outwards.
 
 ## Troubleshooting {#troubleshooting}
 
-These come from `zig build charbase` and name the part.
+A part that doesn't compile shows an error in the Console, naming its
+source, and in the asset's details in the **Assets** panel: **This
+character part doesn't compile.** with the reason. If an earlier
+version of the part compiled, that one stays in use until you fix it
+(and while a change compiles: **The last good compile is in use
+meanwhile.**).
 
 **The seam doesn't fit: a vertex misses the body by more than 0.5 mm.**
-The part was made from a guide of a different base. Write the guide
-again and run the script again.
+The part was made from a guide of a different base than the editor's.
+Write the guide again from the editor's base and run the script again.
 
 **A ring vertex isn't matched, or a loop edge isn't run by one
 triangle.** The part's open edge isn't exactly on the ring. Copy the
@@ -424,9 +456,14 @@ from the ring's loop in the order `g.loop` gives.
 **A setting moves a seam vertex.** Settings can't move the seam; keep
 the morph target's offsets at zero there.
 
-**The part isn't in the Character panel.** Restart the editor. Check
-that the `.kpb` is in the project's `.klyto/cooked/character/parts/`
-folder and was compiled with the same engine version.
+**The part isn't in the Character panel.** Check the Console for an
+error naming it. Check that the folder is under the project's
+`assets/` and holds `part.kpart` and the glb it names, and that no
+other part has the same id.
+
+**The editor says it can't compile without a character base.** The
+editor didn't find its character base, the install's
+`share/klytotech/character` folder: install the editor again.
 
 **The part shows on the template but floats or sinks on other bodies.**
 An add-on without anchors binds each vertex to its nearest face, so

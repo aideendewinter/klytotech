@@ -771,8 +771,10 @@ A clothing item's licence is a `licence` file beside its `.mhclo`, with
 ### .kpart {#kpart}
 
 A part's source: `part.kpart` and a binary glTF mesh, in a folder named
-for the part's id (`a-z`, `0-9` and `_`). `klyto-charbase --parts DIR`
-compiles each folder in `DIR` into `parts/<id>.kpb` against the base. The
+for the part's id (`a-z`, `0-9` and `_`). The editor compiles one
+anywhere in a project's `assets/` (see [Make a character part in
+Blender](look/blender-parts)); `klyto-charbase --parts DIR` compiles each
+folder in `DIR` into `parts/<id>.kpb` against the base. The
 engine's own parts are in `assets/character/parts/` in its source, made
 by the Blender scripts in `tools/blender/parts/`.
 

@@ -57,7 +57,10 @@ Where the editor keeps its files:
 
 Builds a game from a project: the same build as **File > Build Game...**
 in the editor, for scripts and CI. The result is described in
-[Game builds](reference/build#game-builds).
+[Game builds](reference/build#game-builds). Like the editor, it
+compiles the project's character part and wear sources in `assets/`
+that changed since their last compile; one that doesn't compile fails
+the build with an error naming its source.
 
 ```text
 klyto-build PROJECT [-o DIR] [--target linux|windows] [--debug] [--zip]
@@ -198,14 +201,16 @@ Compiles the character creator's base files from the MakeHuman assets
 (CC0 packages pinned in `build.zig.zon`), with the starter wear and the
 body parts. `zig build charbase` runs it with the engine's own lists and
 installs the result into `zig-out/share/klytotech/character`; the
-installed editor ships them. See [Make a character part in
+installed editor ships them. With `--base`, it compiles a project's own
+parts and wear against a base already built, as the editor does for
+sources in `assets/` (`klyto-build` compiles changed sources itself). See
+[Make a character part in
 Blender](look/blender-parts) and [Make clothes for
 characters](look/blender-clothes).
 
 ```text
-klyto-charbase OUT_DIR --mh DIR --faceunits DIR --system DIR [--wear-list FILE --licences DIR] [--parts DIR] [--emit-proxy-table FILE]
-klyto-charbase --base DIR --emit-proxy-table FILE
-klyto-charbase --base DIR --emit-part-guide FILE
+klyto-charbase OUT_DIR --mh DIR --faceunits DIR --system DIR [--wear-list FILE [--licences DIR]] [--parts DIR] [--emit-proxy-table FILE]
+klyto-charbase --base DIR [--parts SRC] [--wear SRC] [--out DIR] [--emit-proxy-table FILE] [--emit-part-guide FILE]
 ```
 
 | Argument | Default | What it does |
@@ -214,15 +219,18 @@ klyto-charbase --base DIR --emit-part-guide FILE
 | `--mh`, `--faceunits`, `--system` | required | The MakeHuman package, its face units and its system assets. |
 | `--wear-list FILE` | none | Converts the listed MakeHuman clothes and hair from the `--system` package into `OUT_DIR/wear/` (`<id>.kwear` and its textures). One item per line, `<id> <kind> <asset>`: an id of `a-z`, `0-9` and `_`; a kind of `clothing`, `hair`, `eyebrows` or `eyelashes`; the `.mhclo` path under the package's `assets/` folder without the extension. `#` starts a comment. The engine's list is `tools/charbase/wear.list`. At most 16 items are worn at once. |
 | `--licences DIR` | none | With `--wear-list`: writes `DIR/makehuman-assets.txt`, crediting the base's packages, the system meshes and every converted item (label, author and licence from the package's `manifest.json`). |
-| `--parts DIR` | none | Compiles each part folder in `DIR` (`<id>/part.kpart` and its glb) against the base being built, into `OUT_DIR/parts/<id>.kpb`. The engine's parts are `assets/character/parts/`. A part that doesn't fit the base stops the build with a message naming it. |
+| `--parts DIR` | none | Building a base: compiles each part folder in `DIR` (`<id>/part.kpart` and its glb) against it, into `OUT_DIR/parts/<id>.kpb`. The engine's parts are `assets/character/parts/`. With `--base`: one part folder, or a folder of them, compiled against that base into `--out`. A part that doesn't fit the base stops the run with a message naming it. |
 | `--emit-proxy-table FILE` | none | Also writes the stand-ins' rest table (`engine/character/char_proxy_rest.inc`, committed) from the base. |
-| `--base DIR` | none | Reads an existing base from `DIR` instead of compiling one; only with `--emit-proxy-table` or `--emit-part-guide`. |
-| `--emit-part-guide FILE` | none | With `--base`: writes the template body, its rings and its joints as JSON, which the part scripts in `tools/blender/parts/` read. |
+| `--base DIR` | none | Reads an existing base from `DIR` instead of building one, for `--parts`, `--wear`, `--emit-proxy-table` or `--emit-part-guide`. Not with `OUT_DIR`, `--mh`, `--faceunits`, `--system`, `--wear-list` or `--licences`. |
+| `--wear SRC` | none | With `--base`: searches `SRC` and its folders for `.mhclo` files and compiles each (its file name is the item's id; an optional `licence` file beside it gives `licence:`, `author:`, `label:` and `kind:`) into `--out`. |
+| `--out DIR` | none | With `--base` and `--parts` or `--wear` (and needed by them): receives `parts/`, `wear/`, `licences.txt` (each item's label, author, licence and source) and `credits.txt` (a line per item). A project's folder is `.klyto/cooked/character/project/`. |
+| `--emit-part-guide FILE` | none | With `--base`: writes the template body, its rings and its joints as JSON, which the part scripts in `tools/blender/parts/` read. The editor writes the same file with **Tools > Export Part Guide...**. |
 
 It prints the vertex, face and target counts, the file sizes and a hash;
 the same packages give the same bytes on every platform. Exit codes: `0`
 written, `1` failed (a missing package, an unwritable file, a wear item or
-part that doesn't convert), `2` usage error.
+part that doesn't convert), `2` usage error, including a combination of
+options that doesn't go together, with a message saying why.
 
 ### klyto-screenshots {#klyto-screenshots}
 

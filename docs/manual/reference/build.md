@@ -260,7 +260,7 @@ stop unless its version matches `build.zig.zon`.
 | `tools/gen-jolt-sources.sh [JoltPhysics dir]` | Regenerates the Jolt source list after a version bump. |
 | `tools/ci-prune-zig-cache.sh CACHE_DIR [MAX_MB]` | CI: trims a zig cache before it is saved. |
 | `tools/dist/` | Packaging the install tree: `make-appimage.sh`, `make-installer.sh`, `make-zip.py`, signing, and `smoke-test.sh` (checks an install as a user gets it, running `klyto-editor --self-test`). |
-| `tools/blender/` | The Blender add-on that exports `.kanim` clips, and `blend_export.py`, which imports `.blend` files (see [Import from Blender](look/blender)). |
+| `tools/blender/` | The Blender add-on that exports `.kanim` clips, `blend_export.py`, which imports `.blend` files (see [Import from Blender](look/blender)), and `parts/`, the character part scripts (see [Make a character part in Blender](look/blender-parts)). An install has them in `share/klytotech/blender/` (**Help > Open Blender Scripts Folder**). |
 | `tools/zig-env.sh`, `tools/caches.sh` | Sourced by the others. |
 
 Variables the scripts read:
