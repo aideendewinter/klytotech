@@ -44,6 +44,7 @@ section "gameplay" myth="The Bellows" plain="Gameplay code" {
     page "physics" "Physics queries and triggers"
     page "spawning" "Spawn and destroy entities"
     page "timers" "Timers and sequences"
+    page "sounds" "Play sounds from scripts"
     page "debugging" "Debug a script"
     page "hot-reload" "Hot reload"
     page "replays" "Deterministic replays"

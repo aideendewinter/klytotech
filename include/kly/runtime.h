@@ -102,8 +102,10 @@
 #include "platform.h"
 #include "portal.h"
 #include "save.h"
+#include "save_slots.h"
 #include "shift.h"
 #include "settings.h"
+#include "sound.h"
 #include "stream.h"
 #include "tiles.h"
 #include "water.h"
@@ -417,6 +419,9 @@ typedef struct KlyRuntimeDesc {
      * KLY_SETTINGS_DEFAULT_FILE (the editor's unsaved ones in Play); NULL =
      * the file, "" = none. */
     const char *settings_default_text;
+    /* Save slots (kly/save_slots.h): the directory they are kept in; NULL
+     * = <project>/.klyto/saves, "" = none (requests fail). */
+    const char *save_dir;
 } KlyRuntimeDesc;
 
 /* NULL (logged) if the project can't be loaded. */
@@ -827,6 +832,19 @@ typedef struct KlyGameApi {
     bool (*add_force)(KlyRuntime *rt, KlyEntity e, KlyVec3 force, KlyVec3 torque);
     /* ---- character expressions (kly_runtime_char_set_expression) ---- */
     bool (*char_set_expression)(KlyRuntime *rt, KlyEntity e, const char *name, float weight);
+    /* ---- sounds (kly/sound.h; kly/script.h's kly_sound_*) ----
+     * sound_play: kly_runtime_sound_play. sound_set: what 0 stops, 1 sets
+     * the volume, 2 the pitch (kly_runtime_sound_stop, _set_volume,
+     * _set_pitch), 3 asks whether a loop still plays (value unused).
+     * sound_bus: sets a bus's volume when volume >= 0, returns it. */
+    KlySound (*sound_play)(KlyRuntime *rt, KlyEntity from, const KlySoundDesc *desc);
+    bool (*sound_set)(KlyRuntime *rt, KlySound s, uint32_t what, float value);
+    float (*sound_bus)(KlyRuntime *rt, uint32_t bus, float volume);
+    /* ---- save slots (kly/save_slots.h; kly/script.h's kly_save_game,
+     * kly_load_game, kly_save_list, kly_save_status) ---- */
+    bool (*save_request)(KlyRuntime *rt, uint32_t op, const char *slot, const char *meta);
+    uint32_t (*save_slots)(KlyRuntime *rt, KlySaveSlot *out, uint32_t cap);
+    void (*save_status)(const KlyRuntime *rt, KlySaveStatus *out);
 } KlyGameApi;
 
 const KlyGameApi *kly_runtime_game_api(const KlyRuntime *rt);
@@ -981,7 +999,11 @@ uint32_t kly_runtime_instantiated(const KlyRuntime *rt, KlyZoneKey *out, uint32_
  * lockstep rounds a load runs, without advancing time), so the runtime
  * that saved and one that loads the save continue identically; a session
  * being recorded notes the settle and its replay repeats it. Call between
- * ticks. */
+ * ticks. Game code saves and loads through save slots instead
+ * (kly/save_slots.h), at the end of a tick; a load made here also counts
+ * as a finished load for kly_runtime_save_status (slot ""), so the next
+ * tick's scripts see that the game was loaded. The sound chunk keeps the
+ * looping sounds and bus volumes (kly/sound.h). */
 bool kly_runtime_save(KlyRuntime *rt, const char *path);
 bool kly_runtime_load(KlyRuntime *rt, const char *path, KlySaveReport *report);
 void kly_runtime_save_mem(KlyRuntime *rt, KlyBinWriter *out);
