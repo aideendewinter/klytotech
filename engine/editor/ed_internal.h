@@ -533,6 +533,7 @@ typedef struct EdViewport {
     bool show_grid;
     bool show_sky;             /* the world's sky behind the scene instead of the theme's background */
     bool show_lights;          /* the scene's KlyLights light the viewport (on by default) */
+    float speed_shown;         /* seconds left showing the fly speed (changed with the wheel) */
     uint32_t bake_probes;      /* frames left that capture every light probe (kly_editor_bake_probes) */
     /* the Environment panel's sky preview: seconds after the celestial
      * system's start the viewport shows (not saved; 0 = the start) */

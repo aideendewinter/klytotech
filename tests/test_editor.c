@@ -1213,3 +1213,47 @@ KLY_TEST(editor_history_panel_lists_and_jumps) {
     KLY_EXPECT(!kly_editor_undo_to(t.ed, kly_undo_count(u) + 1));
     edt_fini(&t);
 }
+
+/* The wheel with the right button held changes the fly speed (and doesn't
+ * move the camera); without it, it moves the camera. */
+KLY_TEST(editor_fly_speed_on_the_wheel) {
+    EdT t;
+    edt_init(&t, "flyspeed", 1280, 800, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Fly", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    kly_editor_show_panel(t.ed, "Viewport", true);
+    edt_frames(&t, 3);
+    KlyEditorRect r;
+    KLY_REQUIRE(kly_editor_ui_find(t.ed, "viewport.image", &r));
+    float x = r.x + r.w * 0.5f, y = r.y + r.h * 0.5f;
+    KLY_EXPECT_NEAR(kly_editor_fly_speed(t.ed), 20.0, 1e-4);
+    KlyEvent m = { .type = KLY_EVENT_MOUSE_MOTION };
+    m.motion.x = x;
+    m.motion.y = y;
+    kly_editor_feed(t.ed, &m);
+    edt_frames(&t, 1);
+    KlyEvent d = { .type = KLY_EVENT_MOUSE_BUTTON_DOWN };
+    d.button.button = KLY_MOUSE_RIGHT;
+    d.button.x = x;
+    d.button.y = y;
+    d.button.clicks = 1;
+    kly_editor_feed(t.ed, &d);
+    edt_frames(&t, 1);
+    KlyEvent w = { .type = KLY_EVENT_MOUSE_WHEEL };
+    w.wheel.y = 2.0f;
+    kly_editor_feed(t.ed, &w);
+    edt_frames(&t, 1);
+    KLY_EXPECT_NEAR(kly_editor_fly_speed(t.ed), 20.0 * 1.2 * 1.2, 1e-3);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "viewport.fly_speed", NULL));
+    w.wheel.y = -40.0f; /* clamped at 1 m/s */
+    kly_editor_feed(t.ed, &w);
+    edt_frames(&t, 1);
+    KLY_EXPECT_NEAR(kly_editor_fly_speed(t.ed), 1.0, 1e-4);
+    d.type = KLY_EVENT_MOUSE_BUTTON_UP;
+    kly_editor_feed(t.ed, &d);
+    edt_frames(&t, 1);
+    w.wheel.y = 1.0f; /* without the button: the camera moves, the speed stays */
+    kly_editor_feed(t.ed, &w);
+    edt_frames(&t, 1);
+    KLY_EXPECT_NEAR(kly_editor_fly_speed(t.ed), 1.0, 1e-4);
+    edt_fini(&t);
+}

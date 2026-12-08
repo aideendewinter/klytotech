@@ -30,9 +30,11 @@ The camera moves while the mouse is over the viewport.
 | Left Shift (right button held) | Fly four times as fast. |
 | Middle button, drag | Pan. |
 | Wheel | Move forward and back, 3 m a notch. |
+| Wheel (right button held) | Change the fly speed: each notch up flies a fifth faster, each notch down a fifth slower, from 1 to 500 m/s. The viewport shows the new speed for a moment. |
 | F | **Focus Selection**: puts the selection 8 m in front of the camera, keeping its direction. |
 
-The fly speed is 20 m/s (80 with Shift) and can't be changed. The field of
+The fly speed starts at 20 m/s (four times that with Shift) and stays as
+you set it until the editor closes. The field of
 view is 60 degrees. Switching to another zone of the same world keeps the
 camera where it is; switching world moves it over the new zone.
 

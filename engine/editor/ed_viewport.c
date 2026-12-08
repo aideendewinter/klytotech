@@ -683,8 +683,16 @@ static void camera_input(KlyEditor *ed, float dt) {
         float k = 0.05f;
         c->pos = kly_v3_add(c->pos, kly_v3_add(kly_v3_scale(r, -io->MouseDelta.x * k), kly_v3_scale(u, io->MouseDelta.y * k)));
     }
-    if (io->MouseWheel != 0.0f) c->pos = kly_v3_add(c->pos, kly_v3_scale(cam_forward(c), io->MouseWheel * 3.0f));
+    if (io->MouseWheel != 0.0f && igIsMouseDown_Nil(ImGuiMouseButton_Right)) {
+        /* while flying the wheel sets the fly speed: a fifth per notch */
+        c->speed = KLY_CLAMP(c->speed * powf(1.2f, io->MouseWheel), 1.0f, 500.0f);
+        ed->vp.speed_shown = 1.5f;
+    } else if (io->MouseWheel != 0.0f) {
+        c->pos = kly_v3_add(c->pos, kly_v3_scale(cam_forward(c), io->MouseWheel * 3.0f));
+    }
 }
+
+float kly_editor_fly_speed(const KlyEditor *ed) { return ed->vp.cam.speed; }
 
 /* ---- panel ---- */
 
@@ -858,6 +866,14 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
     ed_kui_anchor("viewport.sky");
     igPopStyleVar(1);
     ed_ext_viewport_tools(ed);
+    if (vp->speed_shown > 0.0f) { /* the fly speed, a moment after the wheel changed it */
+        char sp[48];
+        snprintf(sp, sizeof sp, "Fly speed %.0f m/s", vp->cam.speed);
+        ImDrawList_AddText_Vec2(dl, ed_v2(pos.x + 10, pos.y + vp->h - 24), tc(ed, ED_COL_TEXT), sp, NULL);
+        ed_kui_anchor_rect("viewport.fly_speed", pos.x + 10, pos.y + vp->h - 24, 140, 18);
+        vp->speed_shown -= igGetIO_Nil()->DeltaTime;
+    }
+
 
     /* Input. */
     EdAnim *anim = ed_anim(ed);
