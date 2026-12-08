@@ -3732,7 +3732,9 @@ KLY_TEST_SLOW(charbase_mh_wear_from_cooked_base) {
     KLY_EXPECT(note[0] && !strcmp(src.licence, "not given"));
     /* an id that isn't one: refused with the reason */
     KLY_EXPECT(!mh_wear_source(proj, "Shoes-02", &src, NULL, note, sizeof note, err, sizeof err) && strstr(err, "id"));
-    /* a base without the map: refused, not mis-bound */
+    /* a base without the map: refused, not mis-bound (a valid item again:
+     * the refused source above left src cleared) */
+    KLY_REQUIRE(mh_wear_source(proj, "shoes02", &src, NULL, note, sizeof note, err, sizeof err));
     int32_t *map = core->mh_map;
     core->mh_map = NULL;
     MhWearOut none = { 0 };

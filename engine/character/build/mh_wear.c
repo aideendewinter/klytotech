@@ -180,9 +180,10 @@ bool mh_wear_convert_item(const CharBase *b, uint64_t core_hash, const char *dir
     KlyStrBuf path = { 0 }, bytes = { 0 };
     uint8_t *del = NULL;
     U32Vec hide = { 0 };
+    /* the base first: without its map no item converts, whatever it is */
+    if (!b->mh_map || !b->mh_no) FAIL("the base has no MakeHuman vertex map (MHMAP): build it again with klyto-charbase");
     if (!kly_char_id_valid(id, KLY_CHAR_WEAR_ID_MAX)) FAIL("bad id \"%s\" (a-z, 0-9 and _)", id);
     if (it->kind < 0 || it->kind >= KLY_CHAR_WEAR_KIND_COUNT) FAIL("%s: unknown kind", id);
-    if (!b->mh_map || !b->mh_no) FAIL("the base has no MakeHuman vertex map (MHMAP): build it again with klyto-charbase");
     if (!mh_asset_read(dir, stem, b->mh_map, b->mh_no, b->v0, NULL, &a, err, errn)) goto fail;
     if (!mh_asset_mesh(b, &a, NULL, -1, -1, &m)) FAIL("%s: no faces", id);
     /* hidden body faces: any corner in delete_verts */
