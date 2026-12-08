@@ -244,7 +244,7 @@ static inline bool edt_scroll_to_bottom_panel(EdT *t, const char *anchor) {
         if (r.y >= top && r.y + r.h <= bottom) return true;
         KlyEvent ev = { .type = KLY_EVENT_MOUSE_MOTION };
         ev.motion.x = r.x + r.w * 0.5f;
-        ev.motion.y = (top + bottom) * 0.5f;
+        ev.motion.y = bottom - 4; /* the panel's lowest row: under a child region at its top (the Assets grid) */
         kly_editor_feed(t->ed, &ev);
         KlyEvent w = { .type = KLY_EVENT_MOUSE_WHEEL };
         w.wheel.y = r.y + r.h > bottom ? -0.25f : 0.25f;

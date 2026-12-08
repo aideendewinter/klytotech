@@ -610,7 +610,22 @@ KLY_TEST(editor_files_reference_pickers) {
     KLY_REQUIRE(edt_click(&t, "inspector.pick.TestRefs.target", false));
     edt_frames(&t, 2);
     KLY_EXPECT(ed_ref_picking_entity(t.ed));
-    KLY_REQUIRE(edt_click(&t, other_name, false));
+    /* the Outliner scrolled to the selected (new, last) row: back to the top */
+    KlyEditorRect row;
+    KLY_REQUIRE(kly_editor_ui_find(t.ed, "outliner.Refs", &row));
+    KlyEvent mv = { .type = KLY_EVENT_MOUSE_MOTION };
+    mv.motion.x = row.x + 20;
+    mv.motion.y = row.y + row.h * 0.5f;
+    kly_editor_feed(t.ed, &mv);
+    for (int i = 0; i < 12; i++) {
+        KlyEvent wh = { .type = KLY_EVENT_MOUSE_WHEEL };
+        wh.wheel.y = 5.0f;
+        kly_editor_feed(t.ed, &wh);
+        edt_frames(&t, 1);
+    }
+    char other_row[160];
+    snprintf(other_row, sizeof other_row, "outliner.%s", other_name);
+    KLY_REQUIRE(edt_click(&t, other_row, false));
     edt_frames(&t, 3);
     KLY_EXPECT_EQ_U64(kly_get(ecs, e, TestRefs)->target, kly_entity_guid(ecs, other));
     KLY_EXPECT_EQ_U64(kly_editor_selected(t.ed), e); /* the pick didn't select */
@@ -621,7 +636,7 @@ KLY_TEST(editor_files_reference_pickers) {
     /* Entity handle: the same, stored as the handle. */
     KLY_REQUIRE(edt_click(&t, "inspector.pick.TestRefs.handle", false));
     edt_frames(&t, 2);
-    KLY_REQUIRE(edt_click(&t, other_name, false));
+    KLY_REQUIRE(edt_click(&t, other_row, false));
     edt_frames(&t, 3);
     KLY_EXPECT_EQ_U64(kly_get(ecs, e, TestRefs)->handle, other);
     /* Zone: the pick button, then a cell of the Zone Map. */
