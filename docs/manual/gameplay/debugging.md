@@ -14,7 +14,7 @@ them, the **Problems** panel for code that doesn't build, **Pause** and
 native debugger to the game's process (the end of this page).
 
 :::shot gameplay-play-running
-Play mode running the example: the Play panel in state Running with its profiler graph and the Stop, Pause and Step buttons, and the Console with the play session's lines
+Play mode running the example: the Play panel in state Running with its profiler graph, the Stop, Pause and Step buttons, the game process id and a Watch list of two fields, and the Console with the play session's lines
 caption: The Play panel and the Console while the game runs.
 :::
 

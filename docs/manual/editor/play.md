@@ -9,7 +9,7 @@ ends the game, never the editor, and stopping it never changes your
 scene.
 
 :::shot gameplay-play-running
-The viewport showing the running game inside a green frame, the Play panel below with Running, the profiler line and the Watch list
+The viewport showing the running game inside a green frame, the Play panel beside it with Running, the profiler line and the Watch list
 caption: The example running in the viewport, and the **Play** panel.
 :::
 

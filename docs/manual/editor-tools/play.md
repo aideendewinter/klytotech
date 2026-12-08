@@ -9,7 +9,7 @@ edits, but nothing it does changes your scene, and if your code crashes
 only the game stops. The **Play** panel shows what it is doing.
 
 :::shot gameplay-play-running
-Play mode running the example: the viewport framed in green, the Play panel in state Running with its profiler graph and the Stop, Pause and Step buttons, and the Console with the session's lines
+Play mode running the example: the viewport framed in green, the Play panel in state Running with its profiler graph, the Stop, Pause and Step buttons, the game process id and a Watch list of two fields, and the Console with the session's lines
 caption: The Play panel while the game runs.
 :::
 
