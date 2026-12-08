@@ -548,6 +548,52 @@ void kly_editor_assets_wait(KlyEditor *ed);
  * zone (created on first edit), clamped to its placement limit, one undo
  * step. Returns the entity (selected) or 0. */
 KlyEntity kly_editor_place_asset(KlyEditor *ed, uint64_t guid, KlyVec3 local_pos);
+
+/* ---- Prefabs (kly/prefab.h) ----
+ * An instance placed in the editor is flattened into its zone, each of its
+ * entities carrying a KlyPrefabLink. Its overrides (fields that differ from
+ * the prefab, components added or removed, children removed) are worked
+ * out after every edit; the root's position, rotation and name are always
+ * its own. When the prefab changes, instances keep their overrides and take
+ * the rest. */
+
+/* Outliner > Create Prefab...: writes `root` and its children to path (under
+ * assets/, ".kprefab" added when missing), and links them to it as its
+ * first instance (one undo step). False when the file exists or can't be
+ * written. */
+bool kly_editor_create_prefab(KlyEditor *ed, KlyEntity root, const char *path, uint64_t *out_guid);
+/* What dropping a prefab from Assets on the viewport does: an instance with
+ * its root at a zone-local point of the active zone, one undo step.
+ * Returns the root (selected) or 0. */
+KlyEntity kly_editor_place_prefab(KlyEditor *ed, uint64_t prefab, KlyVec3 local_pos);
+/* The root of the instance entity e belongs to (0: not part of one). */
+KlyEntity kly_editor_prefab_root(KlyEditor *ed, KlyEntity e);
+/* e's overrides, one per line ("Comp.field", "+Comp" added, "-Comp"
+ * removed, "-#n" child n removed, on the root); returns how many. */
+uint32_t kly_editor_prefab_overrides(KlyEditor *ed, KlyEntity e, KlyStrBuf *out);
+/* Back to the prefab's values, one undo step: a field of a component, the
+ * whole component (field NULL), or (component NULL) all of e's overrides;
+ * on the root with component NULL, the whole instance with its removed
+ * children. True when anything changed. */
+bool kly_editor_prefab_revert(KlyEditor *ed, KlyEntity e, const char *component, const char *field);
+/* Inspector > Apply: writes the instance as the prefab; every other
+ * instance takes the change (keeping its own overrides). */
+bool kly_editor_prefab_apply(KlyEditor *ed, KlyEntity instance);
+/* Nested prefabs: how many prefab levels e is part of (1: an instance of a
+ * prefab that holds no other; 2: also part of a prefab that one holds...),
+ * the root of its level's instance (0: the outermost), and Apply to that
+ * level's prefab: the prefabs holding it take the change in turn. */
+uint32_t kly_editor_prefab_levels(KlyEditor *ed, KlyEntity e);
+KlyEntity kly_editor_prefab_level_root(KlyEditor *ed, KlyEntity e, uint32_t level);
+bool kly_editor_prefab_apply_level(KlyEditor *ed, KlyEntity instance, uint32_t level);
+/* Inspector > Unpack: the instance's entities stay, unlinked (undoable). */
+bool kly_editor_prefab_unpack(KlyEditor *ed, KlyEntity instance);
+/* Opening a prefab (double-click in Assets): an instance placed where the
+ * view looks, to edit; Save Prefab writes it, Close Prefab removes it. */
+bool kly_editor_open_prefab(KlyEditor *ed, uint64_t prefab);
+uint64_t kly_editor_open_prefab_guid(const KlyEditor *ed); /* 0: none open */
+bool kly_editor_save_prefab(KlyEditor *ed);
+void kly_editor_close_prefab(KlyEditor *ed);
 /* Renames / moves an asset (new path relative to assets/) with its .kmeta
  * sidecar, so its GUID is kept. */
 bool kly_editor_asset_move(KlyEditor *ed, uint64_t guid, const char *new_path);

@@ -19,6 +19,7 @@
 #include "kly/kdl.h"
 #include "kly/material.h"
 #include "kly/module.h"
+#include "kly/prefab.h"
 #include "kly/runtime.h"
 #include "kly/shader_graph.h"
 #include "kly/shift_fx.h"
@@ -375,6 +376,7 @@ static bool compile_sources(Gb *g, KlyAssetDb *db) {
 static bool cook(Gb *g) {
     const char *project = g->d->project;
     kly_char_register_importer();
+    kly_prefab_register_importer(); /* .kprefab: cooked and shipped like any asset */
     int graph_type = kly_shader_graph_register_importers();
     KlyStrBuf dir = { 0 };
     kly_path_join(&dir, project, ".klyto/shaders");

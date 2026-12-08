@@ -5,13 +5,19 @@ time: 20 minutes
 needs: Scripts and components (gameplay/components)
 ---
 
-Klytotech has no prefab asset yet. To make things at run time, a script
-copies an entity that is already in the zone, its **template**, with
-`kly_spawn`: the copy gets every component of the original, with its
-values, and a GUID of its own. It's Unity's `Instantiate`, with an entity
-in the scene standing in for the prefab.
+There are two ways to make things at run time. `kly_spawn_prefab` makes
+an instance of a [prefab](gameplay/prefabs), an asset holding an entity
+and its children. `kly_spawn` copies an entity that is already in the
+zone, its **template**: the copy gets every component of the original,
+with its values, and a GUID of its own. It's Unity's `Instantiate`, with
+an entity in the scene standing in for the prefab.
 
-In this guide you make a spawner that drops a crate every two seconds
+Use a prefab for anything with children, anything several zones spawn,
+or anything that should start from the same values every time. Use a
+template for a quick copy of something already in the zone, current
+values and all.
+
+In this guide you make a spawner that copies a crate every two seconds
 near itself, and a script that removes an entity after a while.
 
 
@@ -88,18 +94,25 @@ that removes it.
 walked away. Don't treat it as "killed": if a script needs to know, set a
 field before calling `kly_destroy`.
 
-## Limitations
+## Templates or prefabs
 
-- There is no prefab asset, so templates live in a zone, and a template
-  in a zone that isn't loaded can't be copied. Keep templates in the zone
-  that spawns them.
-- `kly_spawn` copies one entity, not its children.
+- A template lives in a zone, and a template in a zone that isn't loaded
+  can't be copied. Keep templates in the zone that spawns them, or make
+  them prefabs, which load from assets wherever they are spawned.
+- `kly_spawn` copies one entity, not its children; `kly_spawn_prefab`
+  makes the prefab's root and all its children.
+- A copy has the template's current values; a prefab instance has the
+  values saved in the prefab.
+- Neither copies timers: a new entity's scripts start with none.
 
-See [Known issues](reference/known-issues).
+To turn the crate into a prefab instead, right-click `crate_template` in
+the Outliner, choose **Create Prefab...**, and spawn it with
+`kly_spawn_prefab(s, prefab, at)` (see [Prefabs](gameplay/prefabs#spawn-a-prefab-from-a-script)).
 
 ## Next
 
-- [Timers and sequences](gameplay/timers): the `timer` pattern above, and
-  more.
+- [Timers, sequences and events](gameplay/timers): timers that fire a
+  callback, instead of counting in a field.
+- [Prefabs](gameplay/prefabs): make, place and spawn prefabs.
 - [Saves](gameplay/saves): which spawned entities a save keeps.
 - [Scripting reference](gameplay/scripting#the-script-api): every call.

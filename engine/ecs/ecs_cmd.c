@@ -120,6 +120,42 @@ static bool resolve_id(const KlyEcs *ecs, const CmdBuf *b, const KlyEntity *reso
     return true;
 }
 
+/* KlyEntity fields of a staged value that hold a provisional handle of
+ * this buffer get the entity created for it (0 if it was never created or
+ * has died), so a value set while deferred can name an entity made in the
+ * same scope (a prefab's entities pointing at each other). */
+static void resolve_value_refs(const KlyEcs *ecs, const CmdBuf *b, const KlyEntity *resolved, const KlyTypeDesc *t,
+                               void *p, uint32_t depth) {
+    if (!t || depth > 32) return;
+    switch (t->kind) {
+    case KLY_KIND_PRIMITIVE: {
+        if (t->id != KLY_TYPE_ENTITY) return;
+        KlyEntity e = *(KlyEntity *)p;
+        if ((e & KLY_ENTITY_PROVISIONAL) && ((e >> PROV_BUF_SHIFT) & PROV_BUF_MASK) == b->buffer_id)
+            *(KlyEntity *)p = resolve_entity(ecs, b, resolved, e);
+        return;
+    }
+    case KLY_KIND_VECTOR: {
+        KlyVecRaw *v = p;
+        const KlyTypeDesc *el = t->elem_desc;
+        for (uint32_t i = 0; el && i < v->len; ++i)
+            resolve_value_refs(ecs, b, resolved, el, (unsigned char *)v->data + (size_t)i * el->size, depth + 1);
+        return;
+    }
+    case KLY_KIND_STRUCT:
+        for (uint32_t i = 0; i < t->field_count; ++i) {
+            const KlyFieldDesc *f = &t->fields[i];
+            const KlyTypeDesc *ft = f->type_desc;
+            if (!ft || (ft->kind == KLY_KIND_PRIMITIVE && ft->id != KLY_TYPE_ENTITY)) continue;
+            uint32_t n = f->count ? f->count : 1;
+            for (uint32_t k = 0; k < n; ++k)
+                resolve_value_refs(ecs, b, resolved, ft, (unsigned char *)p + f->offset + (size_t)k * ft->size, depth + 1);
+        }
+        return;
+    default: return;
+    }
+}
+
 static void drop_staged(KlyEcs *ecs, Cmd *c) {
     if (c->kind != CMD_SET || !c->data) return;
     const KlyTypeDesc *type = ecs_id_type(ecs, c->id);
@@ -153,6 +189,7 @@ static void apply_buffer(KlyEcs *ecs, CmdBuf *b) {
         case CMD_ADD: ecs_add_now(ecs, e, id); break;
         case CMD_REMOVE: ecs_remove_now(ecs, e, id); break;
         case CMD_SET:
+            if (b->provisional_count && c->data) resolve_value_refs(ecs, b, resolved, ecs_id_type(ecs, c->id), c->data, 0);
             ecs_set_move_now(ecs, e, id, c->data);
             c->data = NULL; /* moved (or destroyed) */
             break;

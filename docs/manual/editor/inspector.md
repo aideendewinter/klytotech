@@ -29,6 +29,9 @@ that node's properties instead.
 | **Zone** | The zone it belongs to. |
 | **Parent** | Its parent's name, when it has one (read-only). |
 
+An entity of a [prefab](gameplay/prefabs) instance has a **prefab bar**
+under these rows; see [Prefabs](#prefabs).
+
 An entity of another zone is locked: *Locked: this entity belongs to zone
 ...*, with **Make this zone active**. Its fields are greyed and can't be
 changed.
@@ -78,7 +81,7 @@ pool 2 m deep, and a **Sound Emitter**, which plays its sound at full
 volume when the game starts, heard from 1 m out to 30 m (see [Play sounds
 from scripts](gameplay/sounds)). While an entity with a spatial Sound
 Emitter is selected, the viewport draws its **Min Distance** (solid) and
-**Max Distance** (dashed) as spheres around it. There are no prefabs.
+**Max Distance** (dashed) as spheres around it.
 
 ## Fields
 
@@ -132,6 +135,31 @@ Fields that can be animated have a key icon: grey when the open clip
 doesn't animate the field, green when it does, yellow when there is a key
 at the time cursor. Click it to add or update a key; the editor makes a
 clip for the entity if it has none. See the **Animation** panel.
+
+## Prefabs {#prefabs}
+
+On an entity of a prefab instance, the prefab bar reads *Prefab
+prefabs/NAME.kprefab* (and *Part of an instance* on a child) and counts
+the entity's **overrides**: fields whose value differs from the
+prefab's, and components added or removed. The root's position, rotation
+and name are never overrides.
+
+| Control | What it does |
+| --- | --- |
+| Arrow by a field's name | Shown on an overridden field, at the end of its name: sets it back to the prefab's value. |
+| **Revert** in a component's header | Shown when the component has overrides: all its fields back to the prefab's; a component the instance added is removed. |
+| **Select Root** | On a child: selects the instance's root. |
+| **Open** | Opens the prefab to edit (as double-clicking it in Assets). |
+| **Apply** | Writes this instance to the prefab file. Every other instance takes the change and keeps its own overrides. |
+| **▾** beside Apply | On an entity of a [nested prefab](gameplay/prefabs#prefabs-inside-prefabs): Apply to one of the prefabs it is part of, outermost first. |
+| **Revert All** | Every override of this entity; on the root, of the whole instance, bringing back children you deleted. |
+| **Unpack** | Removes the link: the entities stay as they are. |
+
+While a prefab is open to edit, the bar reads *Editing prefab ...* with
+**Save Prefab** (writes it, and updates every instance) and **Close
+Prefab** (removes the instance you edited). Reverting and unpacking are
+undo steps; saving a prefab changes its file, which undo doesn't take
+back.
 
 ## Undo, selection and play mode
 

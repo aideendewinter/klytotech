@@ -20,6 +20,7 @@
  * a save keeps it. The runtime only keeps what it derives every tick
  * (instance lists, contact notes) and the character contacts of the last
  * step (to tell enter from stay). */
+#include "kly/prefab.h"
 #include "kly/rng.h"
 #include "kly/script.h"
 
@@ -79,6 +80,24 @@ typedef struct RtCharPrev {
     RtTouchVec touches;        /* sorted by (key, other) */
 } RtCharPrev;
 
+/* A queued event (kly_send, kly_broadcast): delivered in the tick it was
+ * sent (sent_tick), so none waits across a tick boundary. */
+typedef struct RtEvent {
+    uint64_t sent_tick;
+    KlyEntity sender, target;
+    bool broadcast;
+    KlyEntity entity;
+    double value;
+    KlyVec3 vec;
+    char name[KLY_EVENT_TEXT_MAX];
+    char text[KLY_EVENT_TEXT_MAX];
+} RtEvent;
+
+/* A timer due in this tick's pass. */
+typedef struct RtDue {
+    uint64_t due, id;
+} RtDue;
+
 typedef struct RtFindQuery {
     KlyId id;
     KlyQuery *q;
@@ -99,7 +118,18 @@ struct RtScripts {
     KlyVec(RtNote) notes;
     KlyVec(KlyShiftEvent) shift_events;
     KlyVec(RtCharPrev) chars;  /* character contacts of the last step */
+    /* events sent this tick and not delivered yet (kly_send) */
+    KlyVec(RtEvent) events;
+    uint64_t events_tick;      /* tick + 1 the sent count is for */
+    uint32_t events_sent;
+    bool events_full_warned;
+    KlyVec(RtDue) due;         /* the timer pass's scratch */
+    KlyMap prefabs;            /* asset GUID -> KlyPrefab *, parsed on first spawn */
+    uint64_t prefab_loading[16]; /* the nested prefabs being loaded (loops) */
+    uint32_t prefab_loading_n;
 };
+
+static RtScripts *scripts_of(KlyRuntime *rt);
 
 /* ---- helpers ---- */
 
@@ -137,7 +167,8 @@ static void resort(RtScripts *S) {
 }
 
 /* Which callback a context is for: part of its random seed. */
-enum { SALT_REMOVED = 1, SALT_SHIFT, SALT_AWAKE, SALT_START, SALT_STEP, SALT_CONTACT = 16 };
+enum { SALT_REMOVED = 1, SALT_SHIFT, SALT_AWAKE, SALT_START, SALT_STEP, SALT_CONTACT = 16, SALT_TIMER = 32,
+       SALT_EVENT = 33 };
 
 /* salt tells the callbacks of one tick apart (and the contacts and shift
  * events within one): with the world seed, the entity's GUID, the script
@@ -258,6 +289,234 @@ static void step_pass(RtScripts *S, RtScriptGroup *g, Pass pass) {
     }
 }
 
+/* ---- timers (kly_timer_*) ---- */
+
+typedef KlyVec(KlyScriptTimer) TimerVec;
+
+static TimerVec *timers_of(const RtScript *rs, uint8_t *v) { return (TimerVec *)(void *)(v + rs->def->timers_offset); }
+
+/* Done and cancelled timers go once nothing in this tick can ask about
+ * them (kly_timer_fired) and no new handle can repeat theirs. */
+static void timers_prune(TimerVec *tv, uint64_t tick) {
+    uint32_t w = 0;
+    for (uint32_t i = 0; i < tv->len; i++) {
+        KlyScriptTimer *t = &tv->data[i];
+        bool gone = t->state != KLY_SCRIPT_TIMER_RUNNING && (t->id >> 12) != tick + 1 && t->fired_tick != tick + 1;
+        if (gone) {
+            kly_free(t->name);
+            continue;
+        }
+        tv->data[w++] = *t;
+    }
+    tv->len = w;
+}
+
+static KlyScriptTimer *timer_by_id(TimerVec *tv, uint64_t id) {
+    for (uint32_t i = 0; i < tv->len; i++)
+        if (tv->data[i].id == id) return &tv->data[i];
+    return NULL;
+}
+
+static int due_cmp(const void *a, const void *b) {
+    const RtDue *x = a, *y = b;
+    if (x->due != y->due) return x->due < y->due ? -1 : 1;
+    return x->id < y->id ? -1 : x->id > y->id;
+}
+
+/* Fires the timers due in this tick: script by script, entity by entity
+ * (GUID), and on one entity by (due tick, handle), which is start order. */
+static void timer_pass(RtScripts *S, RtScriptGroup *g) {
+    uint64_t tick = S->rt->tick;
+    kly_vec_foreach(RtScript *, p, &S->order) {
+        RtScript *rs = *p;
+        if (!in_group(rs, g)) continue;
+        gather(S, rs);
+        for (uint32_t i = 0; i < rs->inst.len; i++) {
+            KlyEntity e = rs->inst.data[i];
+            uint8_t *v = value_of(S, rs, e);
+            if (!v) continue;
+            TimerVec *tv = timers_of(rs, v);
+            if (!tv->len) continue;
+            timers_prune(tv, tick);
+            if (!running(rs, v)) continue; /* held: fires once the script runs again */
+            kly_vec_clear(&S->due);
+            kly_vec_foreach(KlyScriptTimer, t, tv) if (t->state == KLY_SCRIPT_TIMER_RUNNING && t->due <= tick)
+                kly_vec_push(&S->due, (RtDue){ t->due, t->id });
+            if (S->due.len > 1) qsort(S->due.data, S->due.len, sizeof(RtDue), due_cmp);
+            for (uint32_t k = 0; k < S->due.len; k++) {
+                if (!running(rs, v)) break; /* a callback disabled it */
+                KlyScriptTimer *t = timer_by_id(tv, S->due.data[k].id);
+                if (!t || t->state != KLY_SCRIPT_TIMER_RUNNING || t->due > tick) continue; /* cancelled meanwhile */
+                t->count++;
+                t->fired_tick = tick + 1;
+                if (t->period) {
+                    t->due += t->period;
+                    if (t->due <= tick) /* it was held: missed beats fire as this one, the beat stays */
+                        t->due += ((tick - t->due) / t->period + 1) * t->period;
+                } else {
+                    t->state = KLY_SCRIPT_TIMER_DONE;
+                }
+                KlyTimerEvent ev = { .timer = t->id, .name = t->name ? t->name : "", .count = t->count,
+                                     .repeating = t->period != 0 };
+                if (!rs->def->on_timer) continue;
+                /* the name stays valid: nothing frees a timer during the pass */
+                KlyScript s = call_ctx(S, rs, e, kly_hash_combine(SALT_TIMER, t->id));
+                rs->def->on_timer(&s, v, &ev);
+            }
+        }
+    }
+}
+
+static const RtScript *script_of_def(const RtScripts *S, const KlyScriptDef *def) {
+    if (!S || !def) return NULL;
+    kly_vec_foreach(RtScript *, p, &S->all) if ((*p)->def == def) return *p;
+    kly_vec_foreach(RtScript *, p, &S->all) if ((*p)->def && strcmp((*p)->name, def->name) == 0) return *p;
+    return NULL;
+}
+
+/* The calling script's timers on its entity (NULL: no such instance). */
+static TimerVec *call_timers(const KlyRuntime *rt, const KlyScript *s) {
+    if (!s || !s->entity || (s->entity & KLY_ENTITY_PROVISIONAL)) return NULL;
+    const RtScript *rs = script_of_def(rt->scripts, s->def);
+    if (!rs || !rs->def || !kly_entity_alive(rt->ecs, s->entity)) return NULL;
+    uint8_t *v = kly_get_mut_id(rt->ecs, s->entity, rs->id);
+    return v ? timers_of(rs, v) : NULL;
+}
+
+static bool timer_match(const KlyScriptTimer *t, uint64_t id, const char *name) {
+    if (id) return t->id == id;
+    return !name || strcmp(t->name ? t->name : "", name) == 0;
+}
+
+static uint64_t api_timer_start(KlyRuntime *rt, const KlyScript *s, uint64_t ticks, uint64_t period, const char *name) {
+    TimerVec *tv = call_timers(rt, s);
+    if (!tv) return 0;
+    uint64_t tick = rt->tick, n = 1;
+    timers_prune(tv, tick);
+    kly_vec_foreach(KlyScriptTimer, t, tv) if ((t->id >> 12) == tick + 1 && (t->id & 0xFFFu) >= n) n = (t->id & 0xFFFu) + 1;
+    if (n > 0xFFFu) {
+        kly_log_error("script %s: more than 4095 timers started on one entity in one tick", s->def->name);
+        return 0;
+    }
+    KlyScriptTimer t = { .id = ((tick + 1) << 12) | n, .due = tick + (ticks ? ticks : 1), .period = period,
+                         .name = kly_strdup(name ? name : "") };
+    kly_vec_push(tv, t);
+    return t.id;
+}
+
+static uint32_t api_timer_cancel(KlyRuntime *rt, const KlyScript *s, uint64_t timer, const char *name) {
+    TimerVec *tv = call_timers(rt, s);
+    uint32_t n = 0;
+    if (tv)
+        kly_vec_foreach(KlyScriptTimer, t, tv) if (t->state == KLY_SCRIPT_TIMER_RUNNING && timer_match(t, timer, name)) {
+            t->state = KLY_SCRIPT_TIMER_CANCELLED;
+            n++;
+        }
+    return n;
+}
+
+static int64_t api_timer_left(const KlyRuntime *rt, const KlyScript *s, uint64_t timer, const char *name) {
+    TimerVec *tv = call_timers(rt, s);
+    int64_t best = -1;
+    if (tv)
+        kly_vec_foreach(KlyScriptTimer, t, tv) if (t->state == KLY_SCRIPT_TIMER_RUNNING && timer_match(t, timer, name)) {
+            int64_t left = t->due > rt->tick ? (int64_t)(t->due - rt->tick) : 0;
+            if (best < 0 || left < best) best = left;
+        }
+    return best;
+}
+
+static bool api_timer_fired(const KlyRuntime *rt, const KlyScript *s, uint64_t timer, const char *name) {
+    TimerVec *tv = call_timers(rt, s);
+    if (tv)
+        kly_vec_foreach(KlyScriptTimer, t, tv) if (t->fired_tick == rt->tick + 1 && timer_match(t, timer, name)) return true;
+    return false;
+}
+
+/* ---- events (kly_send, kly_broadcast) ---- */
+
+static void copy_text(char *dst, const char *src) {
+    size_t n = src ? strlen(src) : 0;
+    if (n >= KLY_EVENT_TEXT_MAX) n = KLY_EVENT_TEXT_MAX - 1;
+    if (n) memcpy(dst, src, n);
+    dst[n] = 0;
+}
+
+static bool api_event_send(KlyRuntime *rt, const KlyScript *s, KlyEntity target, bool broadcast, const char *name,
+                           const KlyScriptEvent *payload) {
+    if (!name || !name[0] || (!broadcast && !target)) return false;
+    RtScripts *S = scripts_of(rt);
+    if (S->events_tick != rt->tick + 1) {
+        S->events_tick = rt->tick + 1;
+        S->events_sent = 0;
+        S->events_full_warned = false;
+    }
+    if (S->events_sent >= KLY_EVENT_MAX_PER_TICK) {
+        if (!S->events_full_warned)
+            kly_log_warn("scripts: more than %u events sent in tick %llu; the rest are dropped", KLY_EVENT_MAX_PER_TICK,
+                         (unsigned long long)rt->tick);
+        S->events_full_warned = true;
+        return false;
+    }
+    S->events_sent++;
+    RtEvent ev = { .sent_tick = rt->tick, .sender = s ? s->entity : 0, .target = broadcast ? 0 : target,
+                   .broadcast = broadcast };
+    if (payload) {
+        ev.entity = payload->entity;
+        ev.value = payload->value;
+        ev.vec = payload->vec;
+        copy_text(ev.text, payload->text);
+    }
+    copy_text(ev.name, name);
+    kly_vec_push(&S->events, ev);
+    return true;
+}
+
+static void deliver_event(RtScripts *S, const RtEvent *re, uint64_t index) {
+    KlyEcs *ecs = S->rt->ecs;
+    KlyScriptEvent ev = { .name = re->name, .sender = re->sender, .target = re->target, .entity = re->entity,
+                    .value = re->value, .vec = re->vec, .text = re->text };
+    uint64_t salt = kly_hash_combine(SALT_EVENT, index);
+    if (!re->broadcast) {
+        if ((re->target & KLY_ENTITY_PROVISIONAL) || !kly_entity_alive(ecs, re->target)) return;
+        kly_vec_foreach(RtScript *, p, &S->order) {
+            RtScript *rs = *p;
+            if (!rs->def || !rs->def->on_event) continue;
+            uint8_t *v = value_of(S, rs, re->target);
+            if (!v || !running(rs, v)) continue;
+            KlyScript s = call_ctx(S, rs, re->target, salt);
+            rs->def->on_event(&s, v, &ev);
+        }
+        return;
+    }
+    kly_vec_foreach(RtScript *, p, &S->order) {
+        RtScript *rs = *p;
+        if (!rs->def || !rs->def->on_event) continue;
+        gather(S, rs);
+        for (uint32_t i = 0; i < rs->inst.len; i++) {
+            KlyEntity e = rs->inst.data[i];
+            if (!kly_entity_alive(ecs, e)) continue;
+            uint8_t *v = value_of(S, rs, e);
+            if (!v || !running(rs, v)) continue;
+            KlyScript s = call_ctx(S, rs, e, salt);
+            rs->def->on_event(&s, v, &ev);
+        }
+    }
+}
+
+/* Delivers the queue in send order, events sent meanwhile included; ones
+ * left from an earlier tick (sent from an on_destroy after the tick's last
+ * delivery) are dropped, so no event outlives its tick. */
+static void dispatch_events(RtScripts *S) {
+    uint64_t tick = S->rt->tick;
+    for (uint32_t i = 0; i < S->events.len; i++) {
+        RtEvent ev = S->events.data[i]; /* a copy: sends during delivery grow the queue */
+        if (ev.sent_tick != tick) continue;
+        deliver_event(S, &ev, i);
+    }
+    kly_vec_clear(&S->events);
+}
+
 static void update_system(KlyIter *it) {
     RtScriptGroup *g = it->ctx;
     RtScripts *S = g->owner;
@@ -303,8 +562,10 @@ static void update_system(KlyIter *it) {
             if (d->on_start) d->on_start(&s, v);
         }
     }
+    timer_pass(S, g);
     step_pass(S, g, PASS_FIXED);
     step_pass(S, g, PASS_UPDATE);
+    dispatch_events(S);
 }
 
 static void late_system(KlyIter *it) {
@@ -463,13 +724,15 @@ static void deliver_note(RtScripts *S, RtScriptGroup *g, const RtNote *n, bool f
 static void contacts_system(KlyIter *it) {
     RtScriptGroup *g = it->ctx;
     RtScripts *S = g->owner;
-    if (!S->want_contacts) return;
-    compute_notes(S);
-    for (uint32_t i = 0; i < S->notes.len; i++) {
-        RtNote n = S->notes.data[i];
-        deliver_note(S, g, &n, false);
-        deliver_note(S, g, &n, true);
+    if (S->want_contacts) {
+        compute_notes(S);
+        for (uint32_t i = 0; i < S->notes.len; i++) {
+            RtNote n = S->notes.data[i];
+            deliver_note(S, g, &n, false);
+            deliver_note(S, g, &n, true);
+        }
     }
+    dispatch_events(S);
 }
 
 /* ---- registration ---- */
@@ -630,6 +893,7 @@ static KlyEntity api_spawn(KlyRuntime *rt, KlyEntity original, KlyEntity near, K
                 uint8_t *copy_v = kly_alloc(type->size);
                 memcpy(copy_v, v, type->size);
                 copy_v[rs->def->flags_offset] = 0;
+                memset(copy_v + rs->def->timers_offset, 0, sizeof(KlyVecRaw)); /* timers stay with the original */
                 kly_set_id(ecs, e, id, copy_v);
                 kly_free(copy_v);
             } else if (v) {
@@ -648,6 +912,83 @@ static KlyEntity api_spawn(KlyRuntime *rt, KlyEntity original, KlyEntity near, K
     t.pos = pos;
     kly_set_id(ecs, e, KLY_ID(KlyTransform), &t);
     return e;
+}
+
+/* ---- prefabs (kly_spawn_prefab) ---- */
+
+static const KlyPrefab *prefab_of(KlyRuntime *rt, uint64_t guid);
+
+/* A nested prefab for kly_prefab_resync: loaded (and brought up to date
+ * itself) unless it is one being loaded, which would be a loop. */
+static const KlyPrefab *nested_source(void *user, uint64_t guid, uint64_t *hash) {
+    KlyRuntime *rt = user;
+    RtScripts *S = scripts_of(rt);
+    for (uint32_t i = 0; i < S->prefab_loading_n; i++)
+        if (S->prefab_loading[i] == guid) {
+            kly_log_error("prefab %016llx holds itself (through its nested prefabs)", (unsigned long long)guid);
+            return NULL;
+        }
+    KlyAssetInfo info;
+    *hash = rt->assets && kly_assets_info(rt->assets, guid, &info) ? info.content_hash : 0;
+    return prefab_of(rt, guid);
+}
+
+static const KlyPrefab *prefab_of(KlyRuntime *rt, uint64_t guid) {
+    RtScripts *S = scripts_of(rt);
+    uint64_t v;
+    if (kly_map_get(&S->prefabs, guid, &v)) return (const KlyPrefab *)(uintptr_t)v;
+    KlyMappedFile f;
+    if (!rt->assets || !kly_assets_map(rt->assets, guid, &f)) return NULL;
+    KlyStrBuf err = { 0 };
+    KlyPrefab *p = kly_prefab_parse_cooked(f.data, f.size, &err);
+    kly_cooked_unmap(&f);
+    if (!p) kly_log_error("prefab %016llx: %s", (unsigned long long)guid, kly_sb_cstr(&err));
+    kly_sb_free(&err);
+    /* the cook guard: a nested prefab changed since this one was written
+     * (edited outside the editor) is re-synced here, with a warning */
+    if (p && S->prefab_loading_n < KLY_ARRAY_COUNT(S->prefab_loading)) {
+        S->prefab_loading[S->prefab_loading_n++] = guid;
+        KlyStrBuf text = { 0 }, log = { 0 };
+        KlyAssetInfo info;
+        const char *path = kly_assets_info(rt->assets, guid, &info) ? info.path : kly_prefab_name(p);
+        KlyPrefabResyncDesc d = { .source = nested_source, .user = rt, .name = path };
+        if (kly_prefab_resync(p, rt->ecs, &d, &text, &log)) {
+            KlyPrefab *fresh = kly_prefab_parse((KlyStr){ text.data, text.len }, NULL);
+            if (fresh) {
+                kly_prefab_free(p);
+                p = fresh;
+            }
+            if (log.len) kly_log_warn("%.*s", (int)(log.len - 1), log.data);
+        }
+        kly_sb_free(&text);
+        kly_sb_free(&log);
+        S->prefab_loading_n--;
+    }
+    if (p) kly_map_set(&S->prefabs, guid, (uint64_t)(uintptr_t)p);
+    return p;
+}
+
+void rt_scripts_prefab_cooked(KlyRuntime *rt, uint64_t guid) {
+    RtScripts *S = rt->scripts;
+    KLY_UNUSED(guid);
+    if (!S) return;
+    /* the prefabs holding it change too: all are read again when used */
+    for (uint32_t i = 0; i < S->prefabs.count; i++)
+        if (S->prefabs.values[i]) kly_prefab_free((KlyPrefab *)(uintptr_t)S->prefabs.values[i]);
+    kly_map_clear(&S->prefabs);
+}
+
+KlyEntity kly_runtime_spawn_prefab(KlyRuntime *rt, uint64_t prefab, KlyEntity near, KlyVec3 pos) {
+    if (!rt || !prefab) return 0;
+    const KlyPrefab *p = prefab_of(rt, prefab);
+    if (!p) return 0;
+    KlyEcs *ecs = rt->ecs;
+    KlyEntity zone = 0, world = 0;
+    if (near && kly_entity_alive(ecs, near)) {
+        zone = kly_target(ecs, near, KLY_ID(InZone), 0);
+        world = kly_target(ecs, near, KLY_ID(InWorld), 0);
+    }
+    return kly_prefab_spawn(ecs, p, &(KlyPrefabSpawnDesc){ .zone = zone, .world = world, .pos = pos });
 }
 
 /* ---- physics queries ---- */
@@ -867,6 +1208,12 @@ void rt_scripts_api_init(KlyGameApi *g) {
     g->cast = api_cast;
     g->overlap = api_overlap;
     g->physics_layer = api_physics_layer;
+    g->timer_start = api_timer_start;
+    g->timer_cancel = api_timer_cancel;
+    g->timer_left = api_timer_left;
+    g->timer_fired = api_timer_fired;
+    g->event_send = api_event_send;
+    g->spawn_prefab = kly_runtime_spawn_prefab;
 }
 
 void rt_scripts_shutdown(KlyRuntime *rt) {
@@ -896,6 +1243,11 @@ void rt_scripts_destroy(KlyRuntime *rt) {
     kly_vec_free(&S->shift_events);
     kly_vec_foreach(RtCharPrev, c, &S->chars) kly_vec_free(&c->touches);
     kly_vec_free(&S->chars);
+    kly_vec_free(&S->events);
+    kly_vec_free(&S->due);
+    for (uint32_t i = 0; i < S->prefabs.count; i++)
+        if (S->prefabs.values[i]) kly_prefab_free((KlyPrefab *)(uintptr_t)S->prefabs.values[i]);
+    kly_map_free(&S->prefabs);
     kly_free(S);
     rt->scripts = NULL;
 }

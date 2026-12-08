@@ -47,7 +47,7 @@ show an icon. A badge in the corner shows **~** while the file cooks,
 **!** in red when the cook failed, and **w** when it cooked with warnings.
 Hover an asset for its path, type and state.
 
-Drag an asset to use it: a model onto the [viewport](editor/viewport#drop-assets)
+Drag an asset to use it: a model or a prefab onto the [viewport](editor/viewport#drop-assets)
 to place it, a material onto a mesh in the viewport, or any asset onto a
 matching field in the [Inspector](editor/inspector).
 
@@ -94,6 +94,7 @@ stays in use.*, and the importer's message.
 | `.kgraph` | **Shader Graph** for a material graph, **Graph** for an animation graph |
 | `.kfx` | **Effects** |
 | `.kchar` | **Character** |
+| `.kprefab` | The viewport: an instance to edit, placed where the view looks, with **Save Prefab** in the [Inspector](editor/inspector#prefabs) |
 | `.ktiles` | **Tileset** |
 | `.kui`, `.kstyle`, `.kstrings` | **UI Layout** |
 | `.kspline`, `.ktimeline` | **Splines**, **Timeline** |

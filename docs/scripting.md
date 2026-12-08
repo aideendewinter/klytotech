@@ -74,7 +74,8 @@ stops getting updates and contacts until it's enabled again.
 | `F(KlyVec3, offset, KLY_UNITS("m"))` | X, Y and Z. |
 | `F(KlyVec4, tint, KLY_COLOR)` | A colour picker. |
 | `F(uint32_t, mode, KLY_ENUM("Idle Patrol Chase"))` | A list to pick from (saved as 0, 1, 2). A name can set its number: `"Idle Alert=10 Chase"`. |
-| `F(uint64_t, target, KLY_ENTITY_REF)` | Pick another entity, in the viewport or the Outliner. |
+| `F(uint64_t, target, KLY_ENTITY_GUID)` | Pick another entity, in the viewport or the Outliner. The field holds its GUID: get the entity with `kly_by_guid(s, self->target)` (0 while it isn't loaded). |
+| `F(KlyEntity, target, KLY_ENTITY_REF)` | The same picker, holding the entity's handle itself. Zone files and saves store it as the GUID and turn it back into a handle on load; it reads 0 once the entity is gone. Inside a [prefab](gameplay/prefabs), use this kind to point at the prefab's own entities. |
 | `F(uint64_t, sound, KLY_ASSET_REF_OF("audio"))` | Pick an asset of that kind, or drop one from the Assets panel (`"model"`, `"image"`, `"kmat"`, `"kfx"`, ...). |
 | `F(uint64_t, zone, KLY_ZONE_REF)` | Pick a zone, from a list or on the Zone Map. |
 | `F(KlyVec3, spot, KLY_POINT)` | A position you click in the viewport. |
@@ -108,6 +109,8 @@ Options combine with spaces: `KLY_RANGE(0, 10) KLY_UNITS("m/s")`.
 | `on_trigger_enter`, `_stay`, `_exit` | `(s, self, KlyEntity other)` | A trigger (sensor) touches this entity, or this trigger is touched. |
 | `on_collision_enter`, `_stay`, `_exit` | `(s, self, const KlyCollision *c)` | Solid contact: `c->other`, `c->point`, `c->normal` (pointing away from this entity), `c->penetration`. |
 | `on_shift` | `(s, self, const KlyShiftEvent *ev)` | A world shift starts, passes one of its effect's cues (`ev->cue`), or finishes. |
+| `on_timer` | `(s, self, const KlyTimerEvent *t)` | A timer this script started runs out: `t->name`, `t->count`, `t->repeating`. |
+| `on_event` | `(s, self, const KlyScriptEvent *ev)` | Another script sent this entity an event, or broadcast one: `ev->name`, `ev->sender`, `ev->value`, `ev->vec`, `ev->entity`, `ev->text`. |
 
 `self` is this entity's component: read and write its fields directly.
 `s` holds the rest: `s->entity` (this entity), `s->dt` (the length of a
@@ -126,7 +129,9 @@ the same; Klytotech has no variable-rate `Update`.
 | Add or remove one | `kly_add(s, e, Door)`, `kly_ensure`, `kly_set(s, e, Door, { .radius = 5 })`, `kly_remove(s, e, Door)` |
 | Find entities | `kly_find(s, "name")`, `kly_find_with(s, Door)`, `kly_find_all_with(s, Door, out, max)` (lowest GUID first), `kly_player(s)`, `kly_name(s, e)`, `kly_alive(s, e)` |
 | Remember an entity across ticks | `kly_guid(s, e)` (store it in a `uint64_t` field), `kly_by_guid(s, guid)` (0 once it is gone) |
-| Spawn and destroy | `kly_spawn(s, original, pos)` (a copy of an entity, like Instantiate, placed in this entity's zone; `original` 0 makes an empty one), `kly_destroy(s, e)` |
+| Spawn and destroy | `kly_spawn(s, original, pos)` (a copy of an entity, like Instantiate, placed in this entity's zone; `original` 0 makes an empty one), `kly_spawn_prefab(s, prefab, pos)`, `kly_spawn_prefab_path(s, "prefabs/crate.kprefab", pos)` (a prefab's entities, root at pos), `kly_destroy(s, e)` |
+| Wait | `kly_timer_start(s, seconds, "name")`, `kly_timer_repeat`, `kly_timer_cancel_named`, `kly_timer_left_named`, `kly_timer_running`, `kly_timer_fired`; `_ticks` versions count ticks |
+| Tell other scripts | `kly_send(s, e, "name", &(KlyScriptEvent){ .value = 1 })`, `kly_broadcast(s, "name", NULL)`; `kly_event_is(ev, "name")` in `on_event` |
 | Measure | `kly_distance(s, a, b)` (works across zones), `kly_world_pos(s, e, &world, &pos)` |
 | Read input | `kly_action(s, "move_x")` (an axis, -1 to 1), `kly_action_down(s, "jump")` (held), `kly_action_pressed(s, "jump")` (pressed this tick). Actions are set up in the **Input Map** panel. |
 | Let the player rebind | `kly_input_listen(s, "jump", 0, 0)` (the next control pressed), `kly_input_rebound`, `kly_input_rebind`, `kly_input_reset`, `kly_input_binding_label` (see [Input](#input)) |
@@ -307,20 +312,23 @@ lists, each seen in one tick only:
 | UI | `kly_ui_clicked`, `kly_ui_changed`, `kly_ui_submitted`, `kly_ui_event` |
 | Input | `kly_action_pressed` (true for the tick it went down) |
 | Lifetime | `on_awake`, `on_enable`, `on_start`, `on_disable`, `on_destroy` |
+| Timers | `on_timer`, or `kly_timer_fired(s, "name")` |
+| Your own events | `on_event` |
 
-There is no event bus for your own events yet. Scripts tell each other
-things through fields: one script sets a field on another entity's
-component (`kly_get_mut`), or adds a tag component, and the other reacts
-in its next update.
+Scripts send each other events of their own with `kly_send` (to one
+entity) and `kly_broadcast` (to every script that lists `on_event`). An
+event is delivered in the tick it was sent, at a fixed point (see Order
+within a tick), in the order events were sent. See [Timers, sequences and
+events](gameplay/timers#events-between-scripts).
 
 ## Timers
 
-There are no timer objects or coroutines: keep a time in a field and
-count it in `on_update`. A cooldown stores `ready_at = s->time +
-cooldown`; a repeating timer counts `left -= dt` and adds the period back;
-a sequence keeps a step and the time spent on it. Fields save, replay and
-survive hot reload, so timers do too. See [Timers and
-sequences](gameplay/timers).
+`kly_timer_start(s, seconds, "name")` fires `on_timer` once, `seconds`
+from now; `kly_timer_repeat` fires it every `seconds`. Timers count whole
+ticks, belong to the script that started them, and are saved, replayed
+and kept across hot reload with it. A sequence with waits (a coroutine
+elsewhere) starts the next timer from `on_timer`. There are no stackful
+coroutines. See [Timers, sequences and events](gameplay/timers).
 
 ## Audio
 
@@ -405,15 +413,18 @@ Every callback runs on the main thread, in the same order every run:
 1. **Pre-update:** scripts with `.player = true` are added to the player.
 2. **Update:** `on_shift` (last tick's shift events, in order); then, for
    every script, `on_awake`, `on_enable` and `on_disable` as needed,
-   `on_start`, `on_fixed_update`, `on_update`.
+   `on_start`; timers that are due (`on_timer`); `on_fixed_update`,
+   `on_update`; then the events sent so far (`on_event`).
 3. **Post-update:** `on_late_update`.
 4. **Physics sync**, after every world has stepped: contacts, world by
    world (by world key), each pair in a fixed order, the first entity's
    scripts and then the second's; then character controllers (by entity
-   GUID) and what they touch.
+   GUID) and what they touch; then the events sent since step 2.
 
 Each pass goes script by script (by `order`, then by name) and, within a
-script, entity by entity in GUID order. Changes made with `kly_add`,
+script, entity by entity in GUID order. Timers on one entity fire by the
+tick they were due, then in the order they were started; events go in
+the order they were sent. Changes made with `kly_add`,
 `kly_remove`, `kly_set`, `kly_spawn` and `kly_destroy` land at the end of
 each pass. `on_destroy` runs when a component is removed, its entity
 destroyed or its zone unloaded, never when the game shuts down.
@@ -439,7 +450,7 @@ work with these engine components as well as your scripts (the list is
 | `public float radius = 3;` | `F(float, radius, KLY_NONE)` and `KLY_DEFAULTS(Door, .radius = 3)` |
 | `[HideInInspector]`, `[Range(0, 10)]` | `KLY_HIDDEN`, `KLY_RANGE(0, 10)` |
 | `public Mode mode;` (an enum) | `F(uint32_t, mode, KLY_ENUM("Walk Run Swim"))` |
-| `public GameObject target;` | `F(uint64_t, target, KLY_ENTITY_REF)` |
+| `public GameObject target;` | `F(uint64_t, target, KLY_ENTITY_GUID)`, then `kly_by_guid(s, self->target)` |
 | `Awake`, `OnEnable`, `Start` | `on_awake`, `on_enable`, `on_start` |
 | `Update`, `FixedUpdate`, `LateUpdate` | `on_update`, `on_fixed_update`, `on_late_update` |
 | `OnDisable`, `OnDestroy` | `on_disable`, `on_destroy` |
@@ -452,6 +463,10 @@ work with these engine components as well as your scripts (the list is
 | `GameObject.Find("name")` | `kly_find(s, "name")` |
 | `FindObjectsOfType<Door>()` | `kly_find_all_with(s, Door, out, max)` |
 | `Instantiate(original, pos, rot)` | `kly_spawn(s, original, pos)` |
+| `Instantiate(prefab, pos, rot)` | `kly_spawn_prefab(s, prefab, pos)` |
+| `Invoke("Fire", 2)`, `InvokeRepeating` | `kly_timer_start(s, 2, "fire")`, `kly_timer_repeat`, then `on_timer` |
+| `yield return new WaitForSeconds(2)` | a timer, and the next step in `on_timer` |
+| `SendMessage("Open")`, `UnityEvent` | `kly_send(s, e, "open", NULL)`, `kly_broadcast`, then `on_event` |
 | `Destroy(gameObject)` | `kly_destroy(s, e)` |
 | `Input.GetAxis("Horizontal")` | `kly_action(s, "move_x")` |
 | `Input.GetButtonDown("Jump")` | `kly_action_pressed(s, "jump")` |

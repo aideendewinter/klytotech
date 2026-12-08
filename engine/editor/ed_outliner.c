@@ -251,6 +251,8 @@ static void draw_node(KlyEditor *ed, const Tree *t, KlyEntity e, bool locked, in
             if (igMenuItem_Bool(KUI_ICON_LAYERS "  Move to Top Level", NULL, false, true)) kly_editor_reparent(ed, e, 0);
             ed_kui_anchor("outliner.unparent");
         }
+        if (igMenuItem_Bool(KUI_ICON_CUBES "  Create Prefab...", NULL, false, true)) ed_prefab_create_dialog(ed, e);
+        ed_kui_anchor("outliner.create_prefab");
         if (igMenuItem_Bool(KUI_ICON_TRASH "  Delete", NULL, false, true)) {
             ed->selected = e;
             kly_editor_run_command(ed, "edit.delete");

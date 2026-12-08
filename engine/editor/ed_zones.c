@@ -80,6 +80,7 @@ static bool load_zone(KlyEditor *ed, KlyWorld *w, EdResident *r) {
     kly_sb_free(&gen);
     kly_sb_free(&path);
     kly_sb_free(&err);
+    if (ok) ed_prefab_zone_loaded(ed, r->key); /* unsaved when a prefab changed meanwhile */
     return ok;
 }
 

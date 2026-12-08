@@ -69,6 +69,7 @@ and `.klyto`; the first script you add creates `scripts/`.
 | `.kgraph` | **Graph** panel: shader graphs (**Shader Graph**), animation graphs (**Tools > New Animation Graph**) |
 | `.kmat` | **Material** panel |
 | `.kchar` | **Character** panel (*Save as preset*) |
+| `.kprefab` | **Outliner > Create Prefab...**, the Inspector's **Apply** and **Save Prefab** |
 | `.kfx` | **Effects** panel |
 | `.kui`, `.kstyle`, `.kstrings` | **UI Layout** panel |
 | `scripts/*.c`, `scripts/*.h` | You, in the **Code** panel (**Add Component > New Script...**, **File > New Script...**) |
@@ -840,6 +841,88 @@ A replace part's open edge must lie on its rings (exactly, or named by
 `_BODY`), so the seam is the body's own edge, and the rest of the part
 must be closed. Without `TEXCOORD_0` the part takes the skin's texture
 where it lies.
+
+## .kprefab {#kprefab}
+
+A prefab: an entity and its children, saved as an asset under `assets/`
+to be placed in the editor and spawned by scripts
+([Prefabs](gameplay/prefabs)). It uses the zone file's entity syntax,
+with ids of its own (`1`, `2`, ... in file order) instead of GUIDs.
+
+```kdl
+kprefab version=1 name="lamp"
+entity 1 {
+    KlyName name="lamp"
+    KlyTransform { pos 0.0 0.0 0.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    KlyStaticMesh asset=6638510294417251953
+}
+entity 2 {
+    KlyName name="bulb"
+    KlyTransform { pos 0.0 1.6 0.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    KlyLight intensity=4.0
+    pair "ChildOf" 1
+}
+```
+
+- `kprefab version= name=`: the format version (1) and the prefab's name.
+- The first entity is the **root**, written at the origin; every other
+  entity needs a `pair "ChildOf"` to an id in the file. Children are
+  written depth first, each entity's children in GUID order.
+- Components and fields are written as in a [.kzone](#kzone). Entity
+  references (`KLY_ENTITY_REF` fields, pairs) hold the prefab's ids and
+  point at the new entities of each instance; references to entities
+  outside the prefab are dropped.
+- A component whose type isn't registered (a script whose module isn't
+  built) is skipped with a warning when an instance is made.
+- Prefabs cook to the same text in canonical form and ship with the game
+  like any asset.
+
+### Prefab instances in zones {#prefab-instances}
+
+An instance placed in the editor is written into its zone file whole,
+like any entity, so a zone never needs the prefab to load. Each of its
+entities carries a `KlyPrefabLink`:
+
+```kdl
+entity 5352135737868780291 {
+    KlyName name="lamp"
+    KlyTransform { pos 3.0 0.0 7.5; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    KlyStaticMesh asset=6638510294417251953
+    KlyPrefabLink prefab=11290315826310485013 overrides="KlyStaticMesh.material\n"
+}
+```
+
+- `prefab`: the prefab asset's GUID. `node`: which of the prefab's
+  entities this is, counting from 0 (the root, left out as the default).
+- `overrides`: what the instance changed, one per line:
+  `Component.field` for a field, `+Component` for a component it added,
+  `-Component` for one it removed and, on the root, `-#n` for a child it
+  removed. When the editor loads the zone and the prefab has changed, the
+  instance takes the new values of everything else.
+
+An instance of a prefab that holds other prefabs has more than one
+level: `levels` lists them inward, after the link's own fields, each
+with the same `prefab`, `node` and `overrides` (what the level above
+changed of it) and the `hash` the level's prefab had when the outer file
+was written:
+
+```kdl
+KlyPrefabLink prefab=4120 node=3 hash=0 {
+    levels {
+        - prefab=11290315826310485013 node=1 overrides="KlyTransform.scale\n" hash=9131826157026512387
+    }
+}
+```
+
+A `.kprefab` file keeps the links of the instances it holds the same way,
+without its own level: an entity of a nested prefab has a
+`KlyPrefabLink` whose first level is that prefab. When the recorded
+`hash` no longer matches the nested prefab, the editor brings the file up
+to date, and a game does when it loads it (the cook warns). Files with a
+single level read as before.
+
+Instances a game spawns with `kly_spawn_prefab` have no link: in a save
+they are entities like any other.
 
 ## .kfx {#kfx}
 

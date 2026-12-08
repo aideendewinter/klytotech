@@ -1355,6 +1355,20 @@ KlyEcs *kly_ecs_create(const KlyEcsDesc *desc) {
                                          .align = _Alignof(KlyTransform), .fields = xf_fields, .field_count = 3,
                                          .hooks = { .ctor = transform_ctor } };
     KlyTransform__kly_type = (KlyTypeId)kly_component_register(ecs, &(KlyComponentDesc){ .type = &xf_desc });
+    /* script timers (kly/script.h): the type every script's `timers` field holds */
+    static const KlyFieldDesc timer_fields[] = {
+        { .name = "id", .type = KLY_TYPE_U64, .offset = offsetof(KlyScriptTimer, id) },
+        { .name = "due", .type = KLY_TYPE_U64, .offset = offsetof(KlyScriptTimer, due) },
+        { .name = "period", .type = KLY_TYPE_U64, .offset = offsetof(KlyScriptTimer, period) },
+        { .name = "fired_tick", .type = KLY_TYPE_U64, .offset = offsetof(KlyScriptTimer, fired_tick) },
+        { .name = "count", .type = KLY_TYPE_U32, .offset = offsetof(KlyScriptTimer, count) },
+        { .name = "state", .type = KLY_TYPE_U32, .offset = offsetof(KlyScriptTimer, state) },
+        { .name = "name", .type = KLY_TYPE_STRING, .offset = offsetof(KlyScriptTimer, name) },
+    };
+    static const KlyTypeDesc timer_desc = { .name = "KlyScriptTimer", .kind = KLY_KIND_STRUCT,
+                                            .size = sizeof(KlyScriptTimer), .align = _Alignof(KlyScriptTimer),
+                                            .fields = timer_fields, .field_count = KLY_ARRAY_COUNT(timer_fields) };
+    kly_types_register(ecs->types, &timer_desc);
     ecs->guid_seed = 0x6775696473656564ull;
     return ecs;
 }

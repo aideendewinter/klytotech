@@ -24,7 +24,7 @@ caption: The **Outliner** on the Entrance Hall.
 | The zone's ID | Which zone the tree shows (the active zone). |
 | **Search entities** | Lists only the active zone's entities whose name contains the text (upper and lower case alike), as a flat list without parents. Clear the field to see the tree again. |
 | An entity's row | Click to select it. The arrow opens and closes its children. Double-click to rename it. |
-| Right-click a row | **Create child**: a new entity named *Child*, 1 m above it, as its child. **Rename** (F2): renames it in the list. **Move to Top Level** (for a child): takes it out of its parent. **Delete**: deletes it with its children. |
+| Right-click a row | **Create child**: a new entity named *Child*, 1 m above it, as its child. **Rename** (F2): renames it in the list. **Move to Top Level** (for a child): takes it out of its parent. **Create Prefab...**: saves it and its children as a `.kprefab` asset (the path, filled in as `prefabs/<name>.kprefab`, is asked first) and makes them the prefab's first instance; see [Prefabs](gameplay/prefabs). **Delete**: deletes it with its children. |
 | A locked zone's header | One for each loaded neighbouring zone with entities, closed at first. Its rows are greyed, with a lock. |
 
 Entities are listed in the order they were made. Unnamed entities show as

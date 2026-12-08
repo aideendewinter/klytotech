@@ -36,18 +36,23 @@
  *   on_trigger_enter/stay/exit(s, self, KlyEntity other)       sensor contacts
  *   on_collision_enter/stay/exit(s, self, const KlyCollision *c) solid contacts
  *   on_shift(s, self, const KlyShiftEvent *ev)                  world shift events
+ *   on_timer(s, self, const KlyTimerEvent *t)  one of its timers fired (kly_timer_start)
+ *   on_event(s, self, const KlyScriptEvent *ev)      an event a script sent (kly_send, kly_broadcast)
  *
  * Order (the same in every run, whatever the worker count): every callback
  * runs on the main thread. Within a tick:
  *   PreUpdate    scripts with .player are added to the player
  *   Update       on_shift (last tick's shift events, in order), then for
  *                every script: on_awake / on_enable / on_disable, then
- *                on_start, then on_fixed_update, then on_update
+ *                on_start, then on_timer (timers due this tick), then
+ *                on_fixed_update, then on_update; then on_event (events
+ *                sent so far this tick)
  *   PostUpdate   on_late_update
  *   PhysicsSync  after every world has stepped: contacts, world by world
  *                (by world key), each pair in the physics' sorted order,
  *                the first entity's scripts, then the second's; then
- *                character controllers (by entity GUID) and what they touch
+ *                character controllers (by entity GUID) and what they touch;
+ *                then on_event (events sent since the Update delivery)
  * Each pass goes script by script (by KlyScriptOptions.order, then by
  * name) and, within a script, entity by entity in GUID order. on_destroy
  * runs when the component is removed (its entity deleted, its zone
@@ -72,7 +77,7 @@
  *       player  added to the player when it appears (as if the player's
  *               prefab had it)
  *
- * `enabled` and `script_flags` are reserved field names.
+ * `enabled`, `script_flags` and `script_timers` are reserved field names.
  *
  * Script files reach the engine through this header only: a script module
  * links no engine symbols (kly/module.h), so use the functions below (or
@@ -138,6 +143,19 @@ typedef void (*KlyScriptTriggerFn)(KlyScript *s, void *self, KlyEntity other);
 typedef void (*KlyScriptCollisionFn)(KlyScript *s, void *self, const KlyCollision *c);
 typedef void (*KlyScriptShiftFn)(KlyScript *s, void *self, const KlyShiftEvent *ev);
 
+/* A timer's handle (kly_timer_start): unique to the entity's script for
+ * the whole game, 0 = none. */
+typedef uint64_t KlyTimer;
+/* What on_timer gets when one of the script's timers fires. */
+typedef struct KlyTimerEvent {
+    KlyTimer timer;      /* the handle kly_timer_start returned */
+    const char *name;    /* the name it was started with ("" none) */
+    uint32_t count;      /* times it has fired, this one included */
+    bool repeating;      /* it fires again (kly_timer_repeat) */
+} KlyTimerEvent;
+typedef void (*KlyScriptTimerFn)(KlyScript *s, void *self, const KlyTimerEvent *t);
+typedef void (*KlyScriptEventFn)(KlyScript *s, void *self, const KlyScriptEvent *ev);
+
 typedef struct KlyScriptOptions {
     int32_t order;   /* execution order: lower first, then by name */
     bool player;     /* added to the player entity when it appears */
@@ -164,6 +182,10 @@ struct KlyScriptDef {
     KlyScriptTriggerFn on_trigger_enter, on_trigger_stay, on_trigger_exit;
     KlyScriptCollisionFn on_collision_enter, on_collision_stay, on_collision_exit;
     KlyScriptShiftFn on_shift;
+    /* Appended: timers and events (KLY_SCRIPT fills these in). */
+    uint32_t timers_offset;        /* KlyVec(KlyScriptTimer) script_timers */
+    KlyScriptTimerFn on_timer;
+    KlyScriptEventFn on_event;
 };
 
 /* ======================================================================
@@ -190,6 +212,7 @@ struct KlyScriptDef {
         FIELDS(KLY_DECL_FIELD_)                                                                  \
         bool enabled;                                                                            \
         uint8_t script_flags;                                                                    \
+        KlyVec(KlyScriptTimer) script_timers;                                                    \
     } T;                                                                                         \
     extern KlyTypeId T##__kly_type;
 #define KLY_SCRIPT_DEFINE(T, ...) KLY__SCRIPT_BODY(T, __VA_ARGS__, kly__end)
@@ -206,7 +229,8 @@ struct KlyScriptDef {
         typedef T KLY_CUR_TYPE_;                                                                 \
         static const KlyFieldDesc fields[] = { FIELDS(KLY_DESC_FIELD_)                           \
                                                KLY_DESC_FIELD_(bool, enabled, KLY_NONE)          \
-                                               KLY_DESC_FIELD_(uint8_t, script_flags, KLY_HIDDEN) }; \
+                                               KLY_DESC_FIELD_(uint8_t, script_flags, KLY_HIDDEN)  \
+                                               KLY_DESC_FIELD_(KlyVec(KlyScriptTimer), script_timers, KLY_HIDDEN) }; \
         static const KlyTypeDesc desc = {                                                        \
             .name = #T, .kind = KLY_KIND_STRUCT, .size = sizeof(T), .align = _Alignof(T),        \
             .fields = fields, .field_count = KLY_ARRAY_COUNT(fields),                            \
@@ -219,6 +243,7 @@ struct KlyScriptDef {
         .size = sizeof(KlyScriptDef), .name = #T, .desc = T##__kly_desc, .type = &T##__kly_type, \
         .enabled_offset = (uint32_t)offsetof(T, enabled),                                        \
         .flags_offset = (uint32_t)offsetof(T, script_flags), .options = &T##__kly_options,       \
+        .timers_offset = (uint32_t)offsetof(T, script_timers),                                   \
         KLY__EACH(KLY__CB_SET, T, __VA_ARGS__) };
 
 /* New values: the defaults (heap fields left empty: the module can't
@@ -1118,6 +1143,149 @@ static inline bool kly_input_rebound(KlyScript *s, const char **action, bool *bo
             return true;
         }
     return false;
+}
+
+/* ======================================================================
+ * Timers, events and prefabs
+ * ====================================================================== */
+
+/* on_timer and on_event in a KLY_SCRIPT list. */
+#define KLY__CB_DECL_on_timer(T) KLY__CB1(T, on_timer, const KlyTimerEvent *)
+#define KLY__CB_DECL_on_event(T) KLY__CB1(T, on_event, const KlyScriptEvent *)
+#define KLY__CB_SET_on_timer(T) .on_timer = T##__kly_on_timer,
+#define KLY__CB_SET_on_event(T) .on_event = T##__kly_on_event,
+
+/* ---- timers ----
+ * A timer belongs to the script that starts it, on its entity: it fires
+ * as on_timer(s, self, t) on that script, and kly_timer_fired is true for
+ * it in that tick's callbacks:
+ *
+ *     KLY_SCRIPT(Bomb, BOMB_FIELDS, on_start, on_timer)
+ *     static void Bomb_on_start(KlyScript *s, Bomb *self) {
+ *         kly_timer_start(s, 3.0, "fuse");             // once, in 3 s
+ *         kly_timer_repeat(s, 0.5, "blink");           // every 0.5 s
+ *     }
+ *     static void Bomb_on_timer(KlyScript *s, Bomb *self, const KlyTimerEvent *t) {
+ *         if (kly_timer_is(t, "fuse")) kly_destroy(s, kly_self(s));
+ *     }
+ *
+ * Time is counted in ticks: seconds become the nearest whole number of
+ * ticks (at least one), the same in every run. A timer started in tick N
+ * for k ticks fires in tick N + k, in the Update phase after on_start and
+ * before on_fixed_update; a repeating one then every period. Within a
+ * tick, timers fire script by script (KlyScriptOptions.order, then name),
+ * entity by entity (GUID order) and, on one entity, by the tick they were
+ * due, then in the order they were started.
+ *
+ * Timers live in the script's hidden script_timers field, so they are
+ * saved with the entity, kept by a hot reload and checked by replays; a
+ * copy (kly_spawn) or a prefab instance starts without any. While the
+ * script is disabled, its timers keep counting, and one that comes due
+ * fires on the first tick the script runs again (a repeating one fires
+ * once for the beats it missed and keeps its beat). Removing the script
+ * or destroying the entity ends them. */
+static inline uint64_t kly_seconds_to_ticks(const KlyScript *s, double seconds) {
+    double t = s->dt > 0 ? seconds / (double)s->dt + 0.5 : 1.0;
+    return t >= 1.0 ? (t < 9.0e15 ? (uint64_t)t : (uint64_t)9.0e15) : 1u;
+}
+static inline KlyTimer kly_timer_start_ticks(KlyScript *s, uint64_t ticks, const char *name) {
+    return s->game->timer_start(s->game->rt, s, ticks, 0, name);
+}
+static inline KlyTimer kly_timer_repeat_ticks(KlyScript *s, uint64_t ticks, const char *name) {
+    return s->game->timer_start(s->game->rt, s, ticks, ticks ? ticks : 1, name);
+}
+/* Once, `seconds` from now. name may be NULL. */
+static inline KlyTimer kly_timer_start(KlyScript *s, double seconds, const char *name) {
+    return kly_timer_start_ticks(s, kly_seconds_to_ticks(s, seconds), name);
+}
+/* Every `seconds`, the first time `seconds` from now. */
+static inline KlyTimer kly_timer_repeat(KlyScript *s, double seconds, const char *name) {
+    return kly_timer_repeat_ticks(s, kly_seconds_to_ticks(s, seconds), name);
+}
+/* Stops a timer (false: it wasn't running). */
+static inline bool kly_timer_cancel(KlyScript *s, KlyTimer t) {
+    return t && s->game->timer_cancel(s->game->rt, s, t, NULL) > 0;
+}
+/* Stops every timer of this script named `name` (NULL: all of them). */
+static inline uint32_t kly_timer_cancel_named(KlyScript *s, const char *name) {
+    return s->game->timer_cancel(s->game->rt, s, 0, name);
+}
+/* Ticks until it fires (-1: not running). 1 means the next tick. */
+static inline int64_t kly_timer_left_ticks(KlyScript *s, KlyTimer t) {
+    return t ? s->game->timer_left(s->game->rt, s, t, NULL) : -1;
+}
+/* Seconds until it fires (-1: not running). */
+static inline double kly_timer_left(KlyScript *s, KlyTimer t) {
+    int64_t n = kly_timer_left_ticks(s, t);
+    return n < 0 ? -1.0 : (double)n * (double)s->dt;
+}
+/* The same for the first running timer named `name` (the soonest). */
+static inline double kly_timer_left_named(KlyScript *s, const char *name) {
+    int64_t n = s->game->timer_left(s->game->rt, s, 0, name ? name : "");
+    return n < 0 ? -1.0 : (double)n * (double)s->dt;
+}
+static inline bool kly_timer_running(KlyScript *s, const char *name) {
+    return s->game->timer_left(s->game->rt, s, 0, name ? name : "") >= 0;
+}
+/* Whether a timer named `name` of this script fired this tick (any
+ * callback of the tick can ask, on_timer or not). */
+static inline bool kly_timer_fired(KlyScript *s, const char *name) {
+    return s->game->timer_fired(s->game->rt, s, 0, name ? name : "");
+}
+static inline bool kly_timer_is(const KlyTimerEvent *t, const char *name) {
+    return t && t->name && name && strcmp(t->name, name) == 0;
+}
+
+/* ---- events ----
+ * A named event with a small payload, for another entity's scripts
+ * (kly_send) or every script (kly_broadcast); each script that lists
+ * on_event gets it:
+ *
+ *     kly_send(s, door, "open", &(KlyScriptEvent){ .value = 2.0 });
+ *     kly_broadcast(s, "alarm", NULL);
+ *
+ *     static void Door_on_event(KlyScript *s, Door *self, const KlyScriptEvent *ev) {
+ *         if (kly_event_is(ev, "open")) self->open_for = ev->value;
+ *     }
+ *
+ * Events are delivered in the tick they are sent, never at once: the ones
+ * sent up to and in on_update after every on_update (Update phase), later
+ * ones (on_late_update, contacts) after the contact callbacks. They arrive
+ * in the order they were sent; for each, the target's scripts in script
+ * order, or for a broadcast every running script with on_event by script
+ * order and then GUID. Events sent from on_event are delivered in the
+ * same round, after the ones already queued (up to KLY_EVENT_MAX_PER_TICK
+ * a tick; past it kly_send returns false). Only running scripts (started
+ * and enabled) receive them, and an entity made in this tick isn't there
+ * yet. Because nothing waits between ticks, saves and replays carry them
+ * without any state of their own. The name and text are copied (up to
+ * KLY_EVENT_TEXT_MAX - 1 bytes) and valid during on_event only. */
+#define KLY_EVENT_MAX_PER_TICK 4096u
+static inline bool kly_send(KlyScript *s, KlyEntity target, const char *name, const KlyScriptEvent *payload) {
+    return target && s->game->event_send(s->game->rt, s, target, false, name, payload);
+}
+static inline bool kly_broadcast(KlyScript *s, const char *name, const KlyScriptEvent *payload) {
+    return s->game->event_send(s->game->rt, s, 0, true, name, payload);
+}
+static inline bool kly_event_is(const KlyScriptEvent *ev, const char *name) {
+    return ev && ev->name && name && strcmp(ev->name, name) == 0;
+}
+
+/* ---- prefabs ----
+ * A .kprefab asset's entities (its root and the root's children, kly/
+ * prefab.h) made in self's zone with the root at a zone-local position,
+ * each with a GUID from the game's sequence (deterministic, in the
+ * prefab's order). They start from the values saved in the prefab file,
+ * never from another instance's current state; their scripts' on_awake
+ * and on_start run from the next group of callbacks on. Returns the
+ * root's handle (valid until the end of the phase, like kly_spawn's), 0
+ * when the asset isn't a prefab that loads. */
+static inline KlyEntity kly_spawn_prefab(KlyScript *s, uint64_t prefab, KlyVec3 pos) {
+    return s->game->spawn_prefab(s->game->rt, prefab, s->entity, pos);
+}
+/* The same by path under assets/ ("prefabs/crate.kprefab"). */
+static inline KlyEntity kly_spawn_prefab_path(KlyScript *s, const char *path, KlyVec3 pos) {
+    return kly_spawn_prefab(s, kly_asset_of(s, path), pos);
 }
 
 KLY_EXTERN_C_END

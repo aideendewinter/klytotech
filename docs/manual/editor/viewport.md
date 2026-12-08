@@ -110,8 +110,11 @@ Drag from the [Assets](editor/assets) panel into the viewport:
   edge (*Placed ... at the edge of the placement limit*).
 - **a material** is assigned to the mesh under the mouse (*Drop materials
   on a mesh* when there is none).
-- anything else says *Only models can be placed; drop ... on an Inspector
-  field*.
+- **a prefab** (`.kprefab`) is placed as a new instance, its root on the
+  surface under the mouse, and selected. One undo step. See
+  [Prefabs](gameplay/prefabs).
+- anything else says *Only models and prefabs can be placed; drop ... on
+  an Inspector field*.
 
 Files dropped from your file manager are imported into the project; a
 model dropped over the viewport is placed once it is ready.

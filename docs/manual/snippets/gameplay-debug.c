@@ -5,7 +5,7 @@
 #include "kly/script.h"
 
 #define PATROL_FIELDS(F)                                    \
-    F(uint64_t, target, KLY_ENTITY_REF)                     \
+    F(uint64_t, target, KLY_ENTITY_GUID)                    \
     F(float, speed, KLY_RANGE(0, 10) KLY_UNITS("m/s"))     \
     F(float, distance_left, KLY_READ_ONLY KLY_UNITS("m"))  \
     F(bool, warned, KLY_HIDDEN)
