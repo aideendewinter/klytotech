@@ -1050,3 +1050,69 @@ KLY_TEST(editor_settings_panel_shots) {
     edt_shot(&t, "settings-character-asset");
     edt_fini(&t);
 }
+
+/* Project Settings: the start zone can be cleared (zone 0: (none) in its
+ * combo); deleting a world from the panel asks first; Allow nudity adds
+ * the player's nudity setting to the defaults at once; Add module makes
+ * src/<name>/<name>.c when the module has no sources. */
+KLY_TEST(editor_settings_start_none_world_confirm_nudity_module_starter) {
+    EdT t;
+    edt_init(&t, "settings_v1", 1280, 1400, false);
+    char root[600];
+    new_project(&t, "V1", root, sizeof root);
+    KlyProject *p = kly_editor_project(t.ed);
+    KlyWorld *w = kly_project_world(p, "Main");
+    KlyIVec3 c = kly_iv3(1, 0, 0);
+    KlyZoneKey gallery = 0;
+    KLY_REQUIRE(kly_world_zone_create(w, &c, 1, "Gallery", &gallery));
+    KLY_REQUIRE(kly_editor_set_start_zone(t.ed, gallery));
+    KLY_EXPECT(kly_editor_set_start_zone(t.ed, 0));
+    KLY_EXPECT_EQ_U64(kly_project_start_zone(p), 0);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_U64(kly_project_start_zone(p), gallery);
+    /* nudity: the default settings get content.nudity as soon as it is allowed */
+    KLY_EXPECT(kly_settings_find(kly_editor_default_settings(t.ed), "content.nudity") < 0);
+    KLY_REQUIRE(kly_editor_set_project_content(t.ed, true, false));
+    KLY_EXPECT(kly_settings_find(kly_editor_default_settings(t.ed), "content.nudity") >= 0);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT(kly_settings_find(kly_editor_default_settings(t.ed), "content.nudity") < 0);
+    /* deleting a world from the panel: the bin asks, Cancel keeps it, Delete world deletes */
+    KlyEditorWorldDesc d = world_desc("Extra", 2, kly_iv3(64, 32, 64), 8.0f, NULL);
+    KLY_REQUIRE(kly_editor_new_world(t.ed, &d));
+    kly_editor_show_panel(t.ed, "Project Settings", true);
+    edt_frames(&t, 4);
+    KLY_REQUIRE(edt_scroll_to(&t, "world.Extra.delete"));
+    KLY_REQUIRE(edt_click(&t, "world.Extra.delete", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_project_world(p, "Extra") != NULL);
+    KLY_REQUIRE(edt_scroll_to(&t, "world.Extra.delete_cancel"));
+    KLY_REQUIRE(edt_click(&t, "world.Extra.delete_cancel", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_project_world(p, "Extra") != NULL);
+    KLY_EXPECT(!kly_editor_ui_find(t.ed, "world.Extra.delete_confirm", NULL));
+    KLY_REQUIRE(edt_click(&t, "world.Extra.delete", false));
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_scroll_to(&t, "world.Extra.delete_confirm"));
+    KLY_REQUIRE(edt_click(&t, "world.Extra.delete_confirm", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_project_world(p, "Extra") == NULL);
+    /* Add module: the folder and a starter source */
+    KLY_REQUIRE(kly_editor_add_module(t.ed, "doors"));
+    KLY_EXPECT(file_exists(root, "src/doors/doors.c"));
+    KLY_EXPECT(file_has(root, "src/doors/doors.c", "KLY_MODULE_DECLARE()"));
+    KLY_EXPECT(file_has(root, "src/doors/doors.c", "kly_module_load"));
+    /* a module that has sources already gets none */
+    char dir[800];
+    snprintf(dir, sizeof dir, "%s/src", root);
+    kly_fs_mkdirs(dir);
+    snprintf(dir, sizeof dir, "%s/src/lamps.c", root);
+    KLY_REQUIRE(kly_fs_write(dir, "/* mine */\n", 11));
+    KLY_REQUIRE(kly_editor_add_module(t.ed, "lamps"));
+    KLY_EXPECT(!file_exists(root, "src/lamps"));
+    /* undo takes the module off the list, the file stays */
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_project_module_count(p), 0);
+    KLY_EXPECT(file_exists(root, "src/doors/doors.c"));
+    edt_fini(&t);
+}

@@ -22,6 +22,7 @@
 #include "kly/assets.h"
 #include "kly/editor_undo.h"
 #include "kly/editor_play.h"
+#include "kly/editor_modules.h"
 #include "kly/fs.h"
 #include "kly/log.h"
 #include "kly/render.h"
@@ -80,6 +81,8 @@ struct EdSettings {
     char nw_key[KLY_WORLD_KEY_MAX + 1], nw_name[128], nw_tileset[64];
     int64_t nw_seed, nw_cell[3], nw_hlod;
     double nw_overlap;
+    /* the world whose bin button was pressed: waiting for its confirmation */
+    char delete_ask[KLY_WORLD_KEY_MAX + 1];
     /* the world World Settings and Environment edit ("" = the active one) */
     char world[KLY_WORLD_KEY_MAX + 1];
     char world_name[128];
@@ -864,13 +867,60 @@ static void rename_module(KlyEditor *ed, const void *a) {
     kly_project_set_module(ed->project, (uint32_t)module_index(ed, r->from), r->to);
 }
 
+/* A new module's folder and starter source: src/<name>/<name>.c, unless it
+ * has sources already (src/<name>/ or src/<name>.c). Returns the file made,
+ * relative to the project, or "" when there was one. */
+static bool module_starter(KlyEditor *ed, const char *name, char *made, size_t cap) {
+    made[0] = 0;
+    char dir[1100], one[1100];
+    snprintf(dir, sizeof dir, "%s/src/%s", ed->root, name);
+    snprintf(one, sizeof one, "%s/src/%s.c", ed->root, name);
+    if (kly_fs_is_dir(dir) || kly_fs_exists(one)) return true;
+    if (!kly_fs_mkdirs(dir)) return false;
+    KlyStrBuf src = { 0 };
+    kly_sb_appendf(&src,
+                   "/* %s: a game module (Project Settings > Game modules). Every .c and\n"
+                   " * .h file in src/%s/ is part of it; the editor rebuilds it when you save.\n"
+                   " * See the manual's \"Systems and queries\" (gameplay/modules). */\n"
+                   "#include \"kly/module.h\"\n"
+                   "\n"
+                   "KLY_MODULE_DECLARE()\n"
+                   "\n"
+                   "KLY_EXPORT void kly_module_load(KlyModuleCtx *ctx) {\n"
+                   "    /* Components first: KLY_COMPONENT(...) above, KLY_MODULE_REGISTER(ctx, Type) here. */\n"
+                   "    KLY_MODULE_TYPES_DONE(ctx); /* the editor wants the types only */\n"
+                   "\n"
+                   "    /* Then systems: ctx->api->system_register(ctx, &(KlySystemDesc){ ... }); */\n"
+                   "    kly_mod_logf(ctx, KLY_LOG_INFO, \"%s loaded (generation %%u)\", ctx->generation);\n"
+                   "}\n"
+                   "\n"
+                   "KLY_EXPORT void kly_module_unload(KlyModuleCtx *ctx) { (void)ctx; }\n",
+                   name, name, name);
+    char file[1200];
+    snprintf(file, sizeof file, "%s/%s.c", dir, name);
+    bool ok = kly_fs_write(file, src.data, src.len);
+    kly_sb_free(&src);
+    if (ok) snprintf(made, cap, "src/%s/%s.c", name, name);
+    return ok;
+}
+
 bool kly_editor_add_module(KlyEditor *ed, const char *name) {
     if (!ed->project || !module_name_ok(ed, name)) return false;
     if (module_index(ed, name) >= 0) {
         ed_settings_fail(ed, "The project already lists module %s", name);
         return false;
     }
-    return proj_edit(ed, "Add module", add_module, name);
+    char made[256];
+    if (!module_starter(ed, name, made, sizeof made)) {
+        ed_settings_fail(ed, "Could not create src/%s/ for module %s", name, name);
+        return false;
+    }
+    if (!proj_edit(ed, "Add module", add_module, name)) return false;
+    if (made[0]) {
+        ed_toast(ed, "Module %s: created %s", name, made);
+        kly_editor_open_source(ed, made, 1);
+    }
+    return true;
 }
 
 bool kly_editor_remove_module(KlyEditor *ed, const char *name) {
@@ -1016,6 +1066,13 @@ static bool zone_combo(KlyEditor *ed, const char *label, KlyZoneKey *zone) {
     char cid[96];
     snprintf(cid, sizeof cid, "##%s", label);
     if (igBeginCombo(cid, cur, ImGuiComboFlags_HeightLarge)) {
+        /* no start zone: the game spawns no player of its own (kly_runtime_spawn_player
+         * needs a zone); Play from here still plays */
+        if (igSelectable_Bool("(none)", *zone == 0, 0, ed_v2(0, 0)) && *zone) {
+            *zone = 0;
+            changed = true;
+        }
+        ed_kui_anchor("start.none");
         for (uint32_t i = 0; i < kly_project_world_count(ed->project); i++) {
             KlyWorld *w = kly_project_world_at(ed->project, i);
             igTextDisabled("%s", kly_world_display_name(w));
@@ -1257,15 +1314,29 @@ void ed_settings_panel(KlyEditor *ed, void *user) {
             snprintf(a, sizeof a, "world.%s.open", kly_world_key(w));
             ed_kui_anchor(a);
             kui_same_line();
-            if (kui_button(KUI_ICON_TRASH)) {
-                char key[KLY_WORLD_KEY_MAX + 1];
-                snprintf(key, sizeof key, "%s", kly_world_key(w));
-                kly_editor_delete_world(ed, key);
-                igPopID();
-                break;
-            }
+            if (kui_button(KUI_ICON_TRASH)) snprintf(s->delete_ask, sizeof s->delete_ask, "%s", kly_world_key(w));
             snprintf(a, sizeof a, "world.%s.delete", kly_world_key(w));
             ed_kui_anchor(a);
+            if (!strcmp(s->delete_ask, kly_world_key(w))) {
+                /* asked first: a world is many zones of work */
+                kui_text_accent(KUI_ICON_WARNING " Delete the world %s and its %u zone%s? Undo brings it back; its folder "
+                                "goes to .klyto/trash when you save.", kly_world_display_name(w), kly_world_zone_count(w),
+                                kly_world_zone_count(w) == 1 ? "" : "s");
+                if (kui_button(KUI_ICON_TRASH " Delete world")) {
+                    char key[KLY_WORLD_KEY_MAX + 1];
+                    snprintf(key, sizeof key, "%s", kly_world_key(w));
+                    s->delete_ask[0] = 0;
+                    kly_editor_delete_world(ed, key);
+                    igPopID();
+                    break;
+                }
+                snprintf(a, sizeof a, "world.%s.delete_confirm", kly_world_key(w));
+                ed_kui_anchor(a);
+                kui_same_line();
+                if (kui_button("Cancel##delworld")) s->delete_ask[0] = 0;
+                snprintf(a, sizeof a, "world.%s.delete_cancel", kly_world_key(w));
+                ed_kui_anchor(a);
+            }
             kui_text_dim("    %s: %d x %d x %d m cells, %u zone%s%s%s", kly_world_key(w), cs.x, cs.y, cs.z, kly_world_zone_count(w),
                          kly_world_zone_count(w) == 1 ? "" : "s", partner ? ", paired with " : "", partner ? kly_world_key(partner) : "");
             igPopID();
