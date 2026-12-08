@@ -45,9 +45,9 @@ Captured: docs_tools.c shot_preferences
 ## tools-menus
 - Page: editor-tools/menus
 - Shows: the Play menu open.
-- How: click the menu bar's `Play`.
+- How: open the menu bar's Play menu. `click(e, "Play")` hits the toolbar's Play button instead (it starts play), so the menu needs its own anchor or a click at the menu bar's position.
 
-Captured: docs_tools.c shot_menus
+Not captured yet (the page has no shot until then): docs_tools.c shot_menus is wrong as written.
 
 ## tools-ui-layout
 - Page: editor-tools/ui-layout

@@ -8,7 +8,7 @@ kept in your user folder and apply to every project you open. There is
 no preferences window; each one is set where it is used.
 
 :::shot tools-preferences
-The editor in the light theme on the example, with the Code panel's Code editor settings popup open: The built-in code editor and An external editor with code -g "{file}:{line}"
+The editor in the light theme on the example, with the Code panel's Code editor settings popup open, offering The built-in code editor and An external editor
 caption: The light theme and the code editor settings.
 :::
 

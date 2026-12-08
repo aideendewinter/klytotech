@@ -7,10 +7,6 @@ Every action in the editor's menus is a named command, which extensions
 can add to and call (see [Editor extensions](gameplay/extensions)). This
 page lists them all.
 
-:::shot tools-menus
-The editor with the Play menu open: Play F5, Stop Shift+F5, Pause / Resume F6, Step F7, Play and Record, Replay Last Recording and Crash Play Session (debug)
-caption: The Play menu.
-:::
 
 Shortcuts work anywhere in the editor except while you type: in a text
 field, or in the Code panel after clicking its text, keys go there.
