@@ -186,3 +186,4 @@ API is in [C API](reference/api).
 - [Saves](gameplay/saves) and [Deterministic replays](gameplay/replays):
   what your fields give you.
 - [11. The gameplay module](walkthrough/gameplay): the example's own scripts.
+- See the reference: [Code](editor-tools/code), [Problems and game modules](editor-tools/modules).

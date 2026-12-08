@@ -146,3 +146,4 @@ the game folder in [Reference > Build steps](reference/build#game-builds).
 - [Credits and attribution](ship/credits): what goes in `licenses/`.
 - [Settings and performance](ship/performance): the options players get,
   and checking your frame time before you ship.
+- See the reference: [Build Game](editor-tools/build-game).

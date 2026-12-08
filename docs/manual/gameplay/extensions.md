@@ -258,3 +258,4 @@ it that way.
   exception.
 - [C API](reference/api): `kly/editor_ext.h`, `kly/graph.h`,
   `kly/editor_kui.h`.
+- See the reference: [Extensions](editor-tools/extensions).

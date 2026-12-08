@@ -178,3 +178,4 @@ file to the replay as to the recording.
 - [Saves](gameplay/saves): what a save keeps.
 - [Determinism rules](reference/determinism): every rule, in full.
 - [Command line](reference/cli): recording and replaying a built game.
+- See the reference: [Play mode](editor/play).

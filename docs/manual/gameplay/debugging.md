@@ -120,7 +120,7 @@ this manual. See [Known issues](reference/known-issues).
 
 ## Next
 
-- [Console](editor-tools/console), [Code](editor-tools/code) and
-  [Play](editor-tools/play): every control of the panels used here.
+- See the reference: [Console](editor-tools/console), [Code](editor-tools/code) and
+  [Play mode](editor/play), every control of the panels used here.
 - [Deterministic replays](gameplay/replays): recording in depth.
 - [Hot reload](gameplay/hot-reload): fix the bug while the game runs.

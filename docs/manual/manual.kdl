@@ -96,7 +96,6 @@ section "editor-tools" myth="The Toolrack" plain="Editor tools reference" {
     page "code" "Code"
     page "console" "Console"
     page "modules" "Problems and game modules"
-    page "play" "Play"
     page "prompts" "Saving, prompts and file dialogs"
     page "extensions" "Extensions"
     page "input-map" "Input Map"
@@ -113,7 +112,6 @@ section "editor-tools" myth="The Toolrack" plain="Editor tools reference" {
     page "build-game" "Build Game"
     page "project-settings" "Project Settings"
     page "preferences" "Editor preferences and theme"
-    page "menus" "Menus and shortcuts"
 }
 
 section "ship" myth="Out of the Forge" plain="Shipping" {

@@ -205,3 +205,4 @@ shows a player set up by a script instead, with its own controls.
 - [Your first script](gameplay/first-module): write a script of your own.
 - [Make a world of zones](worlds/zones): grow your world zone by zone.
 - [The full walkthrough](walkthrough/index): build the whole example, step by step.
+- See the reference: [Welcome screen and projects](editor/welcome).

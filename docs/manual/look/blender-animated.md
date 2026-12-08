@@ -276,3 +276,4 @@ Blender](look/blender#troubleshooting).
   skeleton.
 - [Make a character part in Blender](look/blender-parts): tails and
   other parts with bones of their own.
+- See the reference: [Assets](editor/assets), [Animation and Shape Keys](editor-tools/animation).

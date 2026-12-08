@@ -76,5 +76,5 @@ system file dialog is available here: type or paste the path.*), with
 
 ## See also
 
-- [Menus and shortcuts](editor-tools/menus).
+- [Menus](editor/menus).
 - [A tour of the editor](start/editor-tour).

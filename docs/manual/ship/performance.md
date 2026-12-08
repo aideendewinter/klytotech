@@ -173,3 +173,4 @@ the command line, see `--workers` in
 - [Lights and shadows](look/lights): lights and their shadows.
 - [Deterministic replays](gameplay/replays): why settings and threads
   never change the game.
+- See the reference: [Project Settings](editor-tools/project-settings).
