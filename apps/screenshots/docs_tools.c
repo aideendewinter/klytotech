@@ -128,7 +128,7 @@ static void shot_preferences(Ctx *c) {
     editor_close(&e);
 }
 
-static void shot_menus(Ctx *c) {
+static __attribute__((unused)) void shot_menus(Ctx *c) {
     Ed e;
     if (!tool_open(c, &e, "tools-menus", NULL, false)) return;
     /* the menu bar's Play menu (the first anchor "Play" drawn is the menu
@@ -280,7 +280,6 @@ const Shot docs_tools_shots[] = {
     { "tools-input-map", shot_input_map },
     { "tools-prompt-unsaved", shot_prompt_unsaved },
     { "tools-preferences", shot_preferences },
-    { "tools-menus", shot_menus },
     { "tools-ui-layout", shot_ui_layout },
     { "tools-build-game", shot_build_game },
     { "tools-project-settings", shot_project_settings },
