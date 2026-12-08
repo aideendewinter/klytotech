@@ -180,14 +180,14 @@ KLY_TEST(editor_cutscene_spline_and_dolly) {
     open_jac(&t, root);
     KlyEcs *ecs = kly_editor_ecs(t.ed);
     EdAnim *a = ed_anim(t.ed);
-    KLY_REQUIRE(a);
+    KLY_REQUIRE_OR_GOTO(a, done);
     /* New Spline from the Splines panel, named there */
     kly_editor_show_panel(t.ed, "Splines", true);
     edt_frames(&t, 4);
-    KLY_REQUIRE(enter_text(&t, "spl.name", "my_dolly"));
-    KLY_REQUIRE(click(&t, "spl.new"));
+    KLY_REQUIRE_OR_GOTO(enter_text(&t, "spl.name", "my_dolly"), done);
+    KLY_REQUIRE_OR_GOTO(click(&t, "spl.new"), done);
     const KlySplineData *s = kly_editor_spline(t.ed);
-    KLY_REQUIRE(s && s->guid);
+    KLY_REQUIRE_OR_GOTO(s && s->guid, done);
     uint64_t guid = s->guid;
     KLY_EXPECT_EQ_INT(s->points.len, 2);
     KLY_EXPECT_EQ_INT(s->type, KLY_SPLINE_CATMULL_ROM);
@@ -197,18 +197,18 @@ KLY_TEST(editor_cutscene_spline_and_dolly) {
     KLY_EXPECT_EQ_U64(asset_guid(&t, "anim/my_dolly.kspline"), guid); /* the .kmeta has the file's GUID */
     KLY_EXPECT(kly_anim_library_spline(kly_editor_anim_library(t.ed), guid) != NULL);
     /* Add point: one more after the selected one */
-    KLY_REQUIRE(click(&t, "spl.add"));
+    KLY_REQUIRE_OR_GOTO(click(&t, "spl.add"), done);
     KLY_EXPECT_EQ_INT(kly_editor_spline(t.ed)->points.len, 3);
     KLY_EXPECT_EQ_INT(kly_editor_spline_selected(t.ed), 2);
-    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_REQUIRE_OR_GOTO(kly_editor_undo(t.ed), done);
     KLY_EXPECT_EQ_INT(kly_editor_spline(t.ed)->points.len, 2);
-    KLY_REQUIRE(kly_editor_redo(t.ed));
+    KLY_REQUIRE_OR_GOTO(kly_editor_redo(t.ed), done);
     /* Ctrl+click in the viewport with surface snapping: a point on the floor
      * after the selection */
-    KLY_REQUIRE(click(&t, "spl.snap"));
+    KLY_REQUIRE_OR_GOTO(click(&t, "spl.snap"), done);
     KLY_EXPECT(a->spl.snap_surface);
     KlyEditorRect vr;
-    KLY_REQUIRE(kly_editor_ui_find(t.ed, "viewport.image", &vr));
+    KLY_REQUIRE_OR_GOTO(kly_editor_ui_find(t.ed, "viewport.image", &vr), done);
     KlyEvent kd = { .type = KLY_EVENT_KEY_DOWN };
     kd.key.key = KLY_KEY_LCTRL;
     kd.key.mods = KLY_MOD_CTRL;
@@ -220,75 +220,75 @@ KLY_TEST(editor_cutscene_spline_and_dolly) {
     kd.key.mods = 0;
     kly_editor_feed(t.ed, &kd);
     edt_frames(&t, 2);
-    KLY_REQUIRE(click(&t, "spl.snap"));
+    KLY_REQUIRE_OR_GOTO(click(&t, "spl.snap"), done);
     s = kly_editor_spline(t.ed);
     KLY_EXPECT_EQ_INT(s->points.len, 4);
     int32_t added = kly_editor_spline_selected(t.ed);
-    KLY_REQUIRE(added >= 0 && (uint32_t)added < s->points.len);
+    KLY_REQUIRE_OR_GOTO(added >= 0 && (uint32_t)added < s->points.len, done);
     KLY_EXPECT(s->points.data[added].pos.y < 1.0f); /* on the hall's floor */
     /* drag point 1 in the viewport (in the view plane): one undo step */
     KlyVec3 before = kly_editor_spline(t.ed)->points.data[1].pos;
     KlyEditorRect r;
-    KLY_REQUIRE(kly_editor_ui_find(t.ed, "spl.point.1", &r));
+    KLY_REQUIRE_OR_GOTO(kly_editor_ui_find(t.ed, "spl.point.1", &r), done);
     edt_drag_xy(&t, r.x + r.w * 0.5f, r.y + r.h * 0.5f, r.x + r.w * 0.5f + 60.0f, r.y + r.h * 0.5f);
     KlyVec3 after = kly_editor_spline(t.ed)->points.data[1].pos;
     KLY_EXPECT(after.x > before.x + 0.2f);
-    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_REQUIRE_OR_GOTO(kly_editor_undo(t.ed), done);
     KLY_EXPECT_NEAR(kly_editor_spline(t.ed)->points.data[1].pos.x, before.x, 1e-4);
-    KLY_REQUIRE(kly_editor_redo(t.ed));
+    KLY_REQUIRE_OR_GOTO(kly_editor_redo(t.ed), done);
     /* the point inspector: bezier with handles, edited as numbers */
-    KLY_REQUIRE(click(&t, "spl.row.1"));
+    KLY_REQUIRE_OR_GOTO(click(&t, "spl.row.1"), done);
     KLY_EXPECT_EQ_INT(kly_editor_spline_selected(t.ed), 1);
-    KLY_REQUIRE(pick(&t, "spl.type", "Bezier"));
+    KLY_REQUIRE_OR_GOTO(pick(&t, "spl.type", "Bezier"), done);
     s = kly_editor_spline(t.ed);
     KLY_EXPECT_EQ_INT(s->type, KLY_SPLINE_BEZIER);
     KLY_EXPECT_EQ_INT(s->points.data[1].handle, KLY_SPLINE_HANDLE_AUTO);
     KLY_EXPECT(kly_v3_len(kly_v3_sub(s->points.data[1].out, s->points.data[1].pos)) > 0.05f);
     edt_shot(&t, "cutscene_spline_edit");
-    KLY_REQUIRE(kly_editor_undo(t.ed)); /* back to Catmull-Rom */
+    KLY_REQUIRE_OR_GOTO(kly_editor_undo(t.ed), done); /* back to Catmull-Rom */
     KLY_EXPECT_EQ_INT(kly_editor_spline(t.ed)->type, KLY_SPLINE_CATMULL_ROM);
     /* three known points, then Delete removes the selected one */
     SetPoints sp = { { kly_v3(21.0f, 2.6f, 22.0f), kly_v3(19.0f, 2.2f, 19.5f), kly_v3(16.8f, 1.9f, 17.2f) }, 3 };
-    KLY_REQUIRE(kly_editor_spline_edit(t.ed, "Set points", set_points, &sp));
+    KLY_REQUIRE_OR_GOTO(kly_editor_spline_edit(t.ed, "Set points", set_points, &sp), done);
     KLY_EXPECT_EQ_INT(kly_editor_spline(t.ed)->points.len, 3);
     /* Create Dolly Camera: on this spline, aimed at the greeter */
-    KLY_REQUIRE(click(&t, "spl.dolly"));
+    KLY_REQUIRE_OR_GOTO(click(&t, "spl.dolly"), done);
     KlyEntity cam = kly_editor_selected(t.ed);
-    KLY_REQUIRE(cam && kly_has(ecs, cam, KlyCamDolly));
+    KLY_REQUIRE_OR_GOTO(cam && kly_has(ecs, cam, KlyCamDolly), done);
     KLY_EXPECT_EQ_U64(kly_get(ecs, cam, KlyCamDolly)->path, guid);
     KLY_EXPECT_EQ_U64(kly_get(ecs, cam, KlyVirtualCamera)->look_at, GREETER_GUID);
     KLY_EXPECT(!kly_get(ecs, cam, KlyVirtualCamera)->enabled);
     KLY_EXPECT(kly_has(ecs, cam, KlyCamHardLookAt));
     KLY_EXPECT_STR(kly_entity_name(ecs, cam), "dolly_camera");
     /* look through it: at the spline's start; moving the point moves it */
-    KLY_REQUIRE(kly_editor_anim_look_through(t.ed, kly_entity_guid(ecs, cam)));
+    KLY_REQUIRE_OR_GOTO(kly_editor_anim_look_through(t.ed, kly_entity_guid(ecs, cam)), done);
     edt_frames(&t, 2);
     KLY_EXPECT_NEAR(t.ed->vp.cam.pos.x, 21.0, 0.05);
     KLY_EXPECT_NEAR(t.ed->vp.cam.pos.z, 22.0, 0.05);
     KlyVec3 moved = kly_v3(23.0f, 2.6f, 24.0f);
-    KLY_REQUIRE(kly_editor_spline_edit(t.ed, "Move point", move_first, &moved));
+    KLY_REQUIRE_OR_GOTO(kly_editor_spline_edit(t.ed, "Move point", move_first, &moved), done);
     edt_frames(&t, 2);
     KLY_EXPECT_NEAR(t.ed->vp.cam.pos.x, 23.0, 0.05);
     KLY_EXPECT_NEAR(t.ed->vp.cam.pos.z, 24.0, 0.05);
-    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_REQUIRE_OR_GOTO(kly_editor_undo(t.ed), done);
     edt_frames(&t, 2);
     KLY_EXPECT_NEAR(t.ed->vp.cam.pos.x, 21.0, 0.05);
-    KLY_REQUIRE(kly_editor_anim_look_through(t.ed, 0));
+    KLY_REQUIRE_OR_GOTO(kly_editor_anim_look_through(t.ed, 0), done);
     /* the camera undoes as one step */
-    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_REQUIRE_OR_GOTO(kly_editor_undo(t.ed), done);
     KLY_EXPECT(!kly_entity_alive(ecs, cam));
-    KLY_REQUIRE(kly_editor_redo(t.ed));
+    KLY_REQUIRE_OR_GOTO(kly_editor_redo(t.ed), done);
     /* Delete removes the picked point */
-    KLY_REQUIRE(kly_editor_spline_open(t.ed, guid));
+    KLY_REQUIRE_OR_GOTO(kly_editor_spline_open(t.ed, guid), done);
     edt_frames(&t, 2);
-    KLY_REQUIRE(kly_editor_ui_find(t.ed, "spl.point.2", &r));
+    KLY_REQUIRE_OR_GOTO(kly_editor_ui_find(t.ed, "spl.point.2", &r), done);
     kly_editor_ui_click(t.ed, r.x + r.w * 0.5f, r.y + r.h * 0.5f, false);
     edt_frames(&t, 3);
     KLY_EXPECT_EQ_INT(kly_editor_spline_selected(t.ed), 2);
-    KLY_REQUIRE(kly_editor_run_command(t.ed, "edit.delete"));
+    KLY_REQUIRE_OR_GOTO(kly_editor_run_command(t.ed, "edit.delete"), done);
     edt_frames(&t, 2);
     KLY_EXPECT_EQ_INT(kly_editor_spline(t.ed)->points.len, 2);
-    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_REQUIRE_OR_GOTO(kly_editor_undo(t.ed), done);
     KLY_EXPECT_EQ_INT(kly_editor_spline(t.ed)->points.len, 3);
     /* other splines are drawn, dimmed: the example's intro dolly */
     KLY_EXPECT(a->spl.drawn >= 2);
@@ -297,14 +297,15 @@ KLY_TEST(editor_cutscene_spline_and_dolly) {
     edt_frames(&t, 3);
     edt_shot(&t, "cutscene_spline_dolly");
     /* save: the file has the three points; it reads back the same */
-    KLY_REQUIRE(kly_editor_save(t.ed));
+    KLY_REQUIRE_OR_GOTO(kly_editor_save(t.ed), done);
     KlySplineData back;
-    KLY_REQUIRE(kly_spline_data_load(path, &back));
+    KLY_REQUIRE_OR_GOTO(kly_spline_data_load(path, &back), done);
     KLY_EXPECT(kly_spline_data_equal(&back, kly_editor_spline(t.ed)));
     KLY_EXPECT_EQ_U64(back.guid, guid);
     KLY_EXPECT_EQ_INT(back.points.len, 3);
     kly_spline_data_free(&back);
     KLY_EXPECT(file_has(path, "point 21.0 2.6 22.0") || file_has(path, "point 21 2.6 22"));
+done:
     edt_fini(&t);
 }
 
