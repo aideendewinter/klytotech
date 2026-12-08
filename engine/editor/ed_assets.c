@@ -45,6 +45,7 @@
 #include "kly/character.h"
 #include "kly/assets.h"
 #include "kly/ecs.h"
+#include "kly/prefab.h"
 #include "kly/editor_ext.h"
 #include "kly/editor_ui.h"
 #include "kly/editor_links.h"
@@ -169,6 +170,7 @@ EdAssets *ed_asset_db_open(KlyEditor *ed) {
     a->jobs = kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = 2, .name = "editor-cook",
                                                     .thread_priority = KLY_THREAD_PRIORITY_LOW });
     kly_char_register_importer(); /* .kchar files are character assets */
+    kly_prefab_register_importer(); /* .kprefab files are prefabs */
     kly_shader_graph_register_importers(); /* .kgraph and .kmat */
     kly_shader_graph_set_cook_compiles(true); /* the editor's cooks compile (on cook jobs, never waited for) */
     KlyStrBuf shaders = { 0 };
@@ -235,6 +237,8 @@ static uint32_t drain_events(KlyEditor *ed) {
         case KLY_ASSET_COOKED:
             a->cooked_events++;
             forget_failure(a, ev.ref);
+            if (known && kly_str_eq_c(kly_path_extension(kly_str(info.path)), KLY_PREFAB_EXTENSION))
+                ed_prefab_asset_cooked(ed, ev.ref);
             if (known && (info.type == KLY_ASSET_MODEL || info.type == KLY_ASSET_IMAGE ||
                           (int)info.type == kly_shader_graph_material_type() ||
                           (int)info.type == kly_shader_graph_register_importers()))
@@ -839,8 +843,12 @@ void ed_asset_drop_target(KlyEditor *ed) {
         bool known = ed->assets && ed->assets->db && kly_assets_info(ed->assets->db, guid, &info);
         if (known && (int)info.type == kly_shader_graph_material_type()) {
             if (!kly_editor_drop_material(ed, m.x, m.y, guid)) ed_toast(ed, "Drop materials on a mesh");
+        } else if (known && kly_str_eq_c(kly_path_extension(kly_str(info.path)), KLY_PREFAB_EXTENSION)) {
+            KlyVec3 ro, rd;
+            ed_viewport_ray(ed, m.x, m.y, &ro, &rd);
+            kly_editor_place_prefab(ed, guid, ed_surface_point(ed, ro, rd));
         } else if (known && info.type != KLY_ASSET_MODEL) {
-            ed_toast(ed, "Only models can be placed; drop %s on an Inspector field", base_name(info.path));
+            ed_toast(ed, "Only models and prefabs can be placed; drop %s on an Inspector field", base_name(info.path));
         } else {
             KlyVec3 ro, rd;
             ed_viewport_ray(ed, m.x, m.y, &ro, &rd);
@@ -1144,7 +1152,10 @@ bool ed_open_project_file(KlyEditor *ed, const char *rel) {
     kly_path_join(&abs, ed->root, rel);
     bool ok = false;
     const char *panel = NULL;
-    if (ext_is(ext, "kui") || ext_is(ext, "kstyle") || ext_is(ext, "kstrings")) {
+    if (ext_is(ext, KLY_PREFAB_EXTENSION) && guid) {
+        ok = kly_editor_open_prefab(ed, guid);
+        panel = "Inspector";
+    } else if (ext_is(ext, "kui") || ext_is(ext, "kstyle") || ext_is(ext, "kstrings")) {
         ok = kly_editor_ui_open_file(ed, rel);
         panel = "UI Layout"; /* also when it was open already */
     } else if (ext_is(ext, "kfx") && in_assets) {

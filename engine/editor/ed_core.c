@@ -823,6 +823,7 @@ static void project_shell(KlyEditor *ed, float dt, float w, float h) {
     }
     ed_portals_frame(ed); /* the Add Portal dialog */
     ed_new_source_draw(ed);
+    ed_prefab_draw(ed);
     ed_prompt_draw(ed);
     ed_prefs_draw(ed);
     toast_and_message(ed, dt, w, h);
@@ -857,6 +858,7 @@ bool kly_editor_frame(KlyEditor *ed, float dt, uint32_t width, uint32_t height) 
     if (ed->project) ed_zones_update(ed);
     if (ed->project && !ed_prompt_open(ed)) ed_files_update(ed);
     if (ed->project) ed_asset_db_update(ed);
+    if (ed->project) ed_prefab_update(ed);
     if (ed->project) ed_anim_update(ed, io->DeltaTime);
     ed_shader_update(ed);
     if (ed->project) ed_fx_update(ed, io->DeltaTime);

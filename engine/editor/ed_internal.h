@@ -365,6 +365,7 @@ bool ed_ref_asset_field(KlyEditor *ed, const char *scope, const char *label, con
 /* ---- portals and links (ed_portals.c; kly/editor_links.h) ---- */
 
 typedef struct EdPortals EdPortals;
+typedef struct EdPrefabs EdPrefabs;
 typedef struct EdPortalLink {
     uint64_t a, b;         /* portal GUIDs; a is the source of a one-way link */
     KlyZoneKey za, zb;
@@ -1197,6 +1198,7 @@ struct KlyEditor {
     char title[256];
     EdRefPick ref_pick;             /* Inspector reference pick in progress */
     EdPortals *portals;             /* portal index, link tool, Add Portal (ed_portals.c) */
+    EdPrefabs *prefabs;             /* prefab cache, open prefab, Create Prefab... (ed_prefab.c) */
     EdFields *fields;               /* point picks and box handles (ed_fields.c) */
     EdFx *fx;                       /* Effects panel (ed_fx.c) */
     struct EdGameBuild *gamebuild;  /* Build Game panel (ed_gamebuild.c) */
@@ -1511,5 +1513,15 @@ void ed_graph_view_destroy(EdGraphView *v);
 /* Diagnostics beyond the graph's own validation (a graph type's compiler):
  * badged on their nodes too. Not owned; NULL clears. */
 void ed_graph_view_set_extra_diags(KlyEditor *ed, const KlyGraphDiagList *diags);
+
+/* Prefabs (ed_prefab.c). */
+void ed_prefab_free(KlyEditor *ed);
+void ed_prefab_update(KlyEditor *ed);                         /* overrides after history changes */
+void ed_prefab_zone_loaded(KlyEditor *ed, KlyZoneKey zone);   /* instances synced with their prefabs */
+void ed_prefab_asset_cooked(KlyEditor *ed, uint64_t guid);    /* a prefab file changed: instances synced */
+void ed_prefab_create_dialog(KlyEditor *ed, KlyEntity e);     /* Outliner: Create Prefab... */
+void ed_prefab_draw(KlyEditor *ed);
+void ed_prefab_inspector(KlyEditor *ed, KlyEntity e, bool locked);
+bool ed_prefab_field_overridden(KlyEditor *ed, KlyEntity e, const char *comp, const char *field);
 
 #endif

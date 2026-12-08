@@ -155,6 +155,21 @@ static struct {
     char comp[64], field[160];
 } g_key_req;
 
+/* The prefab override the user asked to revert this frame (field empty:
+ * the whole component), applied after drawing. */
+static struct {
+    bool pending;
+    KlyEntity e;
+    char comp[64], field[64];
+} g_revert_req;
+
+static void ask_revert(KlyEntity e, const char *comp, const char *field) {
+    g_revert_req.pending = true;
+    g_revert_req.e = e;
+    snprintf(g_revert_req.comp, sizeof g_revert_req.comp, "%s", comp);
+    snprintf(g_revert_req.field, sizeof g_revert_req.field, "%s", field ? field : "");
+}
+
 static bool keyable(const KlyTypeRegistry *reg, const KlyFieldDesc *f) {
     if (!f || f->asset_ref || f->entity_ref || f->count > 1 || f->read_only) return false;
     switch (f->type) {
@@ -595,6 +610,16 @@ static bool draw_struct_fields(DrawCtx *c, const KlyTypeDesc *t, void *base) {
             ed_kui_key.armed = false;
         }
         if (f->read_only) igEndDisabled();
+        /* a prefab instance's overridden field: marked, with its Revert */
+        if (c->entity && !c->graph && !c->prefix[0] && ed_prefab_field_overridden(c->ed, c->entity, c->comp_name, f->name)) {
+            igSameLine(0, 4);
+            char id[160];
+            snprintf(id, sizeof id, KUI_ICON_UNDO "##revert.%s", f->name);
+            if (igSmallButton(id)) ask_revert(c->entity, c->comp_name, f->name);
+            snprintf(id, sizeof id, "inspector.revert.%s.%s", c->comp_name, f->name);
+            ed_kui_anchor(id);
+            if (igIsItemHovered(0)) igSetTooltip("Overrides the prefab: click to revert");
+        }
     }
     return changed;
 }
@@ -979,6 +1004,7 @@ static void draw_component(KlyEditor *ed, KlyEntity e, KlyId id, bool locked) {
     KuiHeaderAction act = KUI_HEADER_NONE;
     igPushID_Str(t->name);
     bool open = kui_component_header(t->name, NULL, locked ? NULL : &act);
+    ImVec2 head_min = igGetItemRectMin(), head_max = igGetItemRectMax();
     char src[700];
     if (script_source(ed, t->name, src, sizeof src)) {
         /* Edit Script: the source in the code editor */
@@ -993,6 +1019,23 @@ static void draw_component(KlyEditor *ed, KlyEntity e, KlyId id, bool locked) {
         snprintf(an, sizeof an, "edit_script.%s", t->name);
         ed_kui_anchor(an);
         if (igIsItemHovered(0)) igSetTooltip("Open scripts/%s.c in the code editor", t->name);
+    }
+    if (!locked && ed_prefab_field_overridden(ed, e, t->name, NULL)) {
+        /* overridden on a prefab instance: Revert (added: removes it) */
+        ImVec2 hmin = head_min, hmax = head_max;
+        const char *label = KUI_ICON_UNDO " Revert";
+        float bw = igCalcTextSize(label, NULL, false, -1).x + igGetStyle()->FramePadding.x * 2;
+        float right = 4;
+        if (script_source(ed, t->name, src, sizeof src)) /* left of Edit Script */
+            right += igCalcTextSize(KUI_ICON_CODE " Edit Script", NULL, false, -1).x + igGetStyle()->FramePadding.x * 2 + 4;
+        igSameLine(hmax.x - hmin.x - bw - right, -1);
+        igPushStyleVar_Vec2(ImGuiStyleVar_FramePadding, ed_v2(igGetStyle()->FramePadding.x, 1));
+        if (igSmallButton(label)) ask_revert(e, t->name, NULL);
+        igPopStyleVar(1);
+        char an[96];
+        snprintf(an, sizeof an, "inspector.revert.%s", t->name);
+        ed_kui_anchor(an);
+        if (igIsItemHovered(0)) igSetTooltip("Back to the prefab's %s", t->name);
     }
     if (act == KUI_HEADER_REMOVE) {
         kly_undo_remove_component(ed->undo, e, id);
@@ -1153,6 +1196,7 @@ void ed_inspector_panel(KlyEditor *ed, void *user) {
         if (parent) kui_prop_readonly("Parent", "%s", kly_entity_name(ed->ecs, parent) ? kly_entity_name(ed->ecs, parent) : "?");
         kui_props_end();
     }
+    ed_prefab_inspector(ed, e, locked);
     if (locked) {
         kui_text_accent(KUI_ICON_LOCK " Locked: this entity belongs to zone %s.", zid);
         if (kui_button("Make this zone active")) {
@@ -1167,6 +1211,7 @@ void ed_inspector_panel(KlyEditor *ed, void *user) {
     g_key_req.pending = false;
     kly_vec_foreach(KlyId, id, &ids.ids) {
         if (kly_id_is_pair(*id) || *id == KLY_ID(KlyGuid) || *id == KLY_ID(KlyName)) continue;
+        if (*id == kly_component_lookup(ed->ecs, "KlyPrefabLink")) continue; /* the prefab bar shows it */
         if (!kly_entity_alive(ed->ecs, e)) break;
         if (kly_has_id(ed->ecs, e, *id)) draw_component(ed, e, *id, locked);
     }
@@ -1174,6 +1219,11 @@ void ed_inspector_panel(KlyEditor *ed, void *user) {
     if (g_key_req.pending && kly_entity_alive(ed->ecs, g_key_req.e)) {
         g_key_req.pending = false;
         ed_anim_key_field(ed, g_key_req.e, g_key_req.comp, g_key_req.field);
+    }
+    if (g_revert_req.pending) {
+        g_revert_req.pending = false;
+        if (kly_entity_alive(ed->ecs, g_revert_req.e))
+            kly_editor_prefab_revert(ed, g_revert_req.e, g_revert_req.comp, g_revert_req.field[0] ? g_revert_req.field : NULL);
     }
     igSpacing();
     if (!locked && kly_entity_alive(ed->ecs, e)) add_component_menu(ed, e);
