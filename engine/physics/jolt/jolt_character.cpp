@@ -225,6 +225,7 @@ extern "C" KlyGroundState kly_physics_character_ground(const KlyCharacter *ch) {
 extern "C" KlyVec3 kly_physics_character_ground_normal(const KlyCharacter *ch) { return to_kly(ch->cv->GetGroundNormal()); }
 extern "C" KlyBodyId kly_physics_character_ground_body(const KlyCharacter *ch) { return to_kly_id(ch->cv->GetGroundBodyID()); }
 extern "C" KlyBodyId kly_physics_character_inner_body(const KlyCharacter *ch) { return to_kly_id(ch->cv->GetInnerBodyID()); }
+extern "C" uint32_t kly_physics_character_id(const KlyCharacter *ch) { return ch->cv->GetID().GetValue() + 1; }
 extern "C" uint64_t kly_physics_character_user_data(const KlyCharacter *ch) { return ch->cv->GetUserData(); }
 extern "C" void kly_physics_character_set_user_data(KlyCharacter *ch, uint64_t user_data) {
     ch->cv->SetUserData(user_data);
