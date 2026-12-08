@@ -50,7 +50,8 @@ per action as well as the model:
 
 ```text
 lantern.blend.export/
-    lantern.glb      the meshes, materials, armature, skin and the actions
+    lantern.gltf     the meshes, materials, armature, skin and the actions
+    lantern.bin      their data
     swing.kanim      one animation clip per action
 ```
 
@@ -62,7 +63,7 @@ glTF exporter, and each action becomes one of the model's clips.
 :::steps
 ### Place the model
 In the **Assets** panel, open `lantern.blend.export` and drag
-`lantern.glb` onto the viewport. A new entity named `lantern` stands on
+`lantern.gltf` onto the viewport. A new entity named `lantern` stands on
 the point you dropped it on, and is selected.
 
 Because the model has a skeleton, the editor gives the entity an **Anim
@@ -92,7 +93,7 @@ Save the zone with **File > Save** (Ctrl+S).
 For a model with several clips (idle, walk, wave), keep the **Animator**
 and give it an [animation graph](look/anim-graphs) instead: select the
 entity and click **New Animation Graph** in the **Anim Graphs** panel.
-Name the graph after the model (`anim/lantern.kgraph` for `lantern.glb`)
+Name the graph after the model (`anim/lantern.kgraph` for `lantern.gltf`)
 and every copy you place afterwards gets it automatically.
 
 A rigged glTF that carries its own animations and has no graph gets an

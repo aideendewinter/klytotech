@@ -551,6 +551,21 @@ static void shot_hud_after(Ctx *c) {
 /* The second name of a pair: nothing to do when the first ran the shot. */
 /* ---- the Blender guides and the shader graph editor ---- */
 
+/* UI frames each followed by a GPU frame: the editor draws its previews
+ * (the material preview, the node swatches) only when it renders, and
+ * their zones upload across renders, so a capture after UI frames alone
+ * shows their placeholders. */
+static void gpu_frames(Ed *e, int n) {
+    uint8_t *px = kly_alloc((size_t)e->w * e->h * 4);
+    for (int i = 0; i < n; ++i) {
+        editor_frames(e, 1);
+        kly_editor_render_offscreen(e->ed, px);
+        kly_editor_wait_resident(e->ed);
+        kly_thread_sleep_ms(5);
+    }
+    kly_free(px);
+}
+
 /* Scrolls the panel under (x, y) until the widget `label` is at most `top`
  * pixels down the window (the Character panel's Parts and Wear sections). */
 static void scroll_to(Ed *e, const char *label, float x, float y, float top) {
@@ -647,9 +662,10 @@ static bool shader_graph_open(Ctx *c, Ed *e, const char *name) {
     kly_editor_shader_graph_wait(e->ed);
     kly_editor_shader_graph_previews_wait(e->ed);
     editor_frames(e, 6);
-    kly_editor_shader_graph_previews_wait(e->ed);
-    wt_settle(e, 120); /* the material preview and the GPU node swatches */
-    kly_editor_shader_graph_previews_wait(e->ed);
+    for (int i = 0; i < 4; ++i) { /* the GPU node swatches compile, then draw a few a frame */
+        kly_editor_shader_graph_previews_wait(e->ed);
+        gpu_frames(e, 30);
+    }
     return true;
 }
 
@@ -672,7 +688,7 @@ static void shot_shader_node_menu(Ctx *c) {
         editor_close(&e);
         return;
     }
-    float x = m.x - 500.0f, y = m.y + 40.0f; /* below the Custom Slang node */
+    float x = m.x - 260.0f, y = m.y + 40.0f; /* empty canvas, right of the Custom Slang node */
     KlyEvent mv = { .type = KLY_EVENT_MOUSE_MOTION };
     mv.motion.x = x, mv.motion.y = y;
     kly_editor_feed(e.ed, &mv);
@@ -703,7 +719,7 @@ static void shot_shader_material_panel(Ctx *c) {
     kly_editor_show_panel(e.ed, "Material", true);
     select_guid(&e, PORTAL_HALL_GUID);
     wt_aim(&e, kly_v3(12.5f, 2.0f, 25.0f), kly_v3(10.0f, 1.4f, 20.0f));
-    wt_settle(&e, 200); /* the preview renders in the background */
+    gpu_frames(&e, 60); /* the preview draws when the editor renders */
     editor_capture(c, &e, "look-shader-material-panel");
     editor_close(&e);
 }

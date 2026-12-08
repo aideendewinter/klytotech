@@ -70,14 +70,10 @@ exporter, like any glTF importer:
 | **Backface Culling** off (Blender's default) | drawn double-sided: tick **Backface Culling** in the material's settings for single-sided surfaces |
 | An **Ambient Occlusion** texture (through a glTF Material Output group) | occlusion |
 
-:::warn
-**Textures need a glTF export, not a `.blend` or `.glb`.** A `.blend` in
-your project is exported as one `.glb` file with its images packed
-inside, and the engine doesn't unpack them yet: the model arrives
-untextured, and the **Console** says `embedded image "NAME" is not
-extracted`. For a textured model, export **glTF Separate** from Blender
-(below). See [Known issues](reference/known-issues).
-:::
+Image textures come across as image assets beside the model, so you can
+open, replace or reuse them like any other image in the project. Pack
+them into the `.blend` (**File > External Data > Pack Resources**) or
+keep them next to it; either way the export writes them out.
 
 To draw part of a model with one of your project's
 [shader-graph materials](look/shader-graphs) instead, give the Blender
@@ -132,7 +128,8 @@ the folder the Assets panel shows (`assets/` at first). Saving the
 The editor runs Blender in the background, a few seconds per file. When
 it's done, the **Console** shows `blend: exported .../assets/lamp.blend`,
 and a folder named `lamp.blend.export` appears in the Assets panel with
-the model, `lamp.glb`, inside.
+the model inside: `lamp.gltf`, its `lamp.bin` and its textures as image
+files.
 :::
 
 Every time you save the `.blend` again, the editor exports it again and
@@ -154,7 +151,8 @@ version control.
 
 ### A glTF export
 
-Use this for textured models, or to choose exactly what is exported.
+Use this to choose exactly what is exported, for example with modifiers
+applied.
 
 :::steps
 ### Export from Blender
@@ -172,8 +170,18 @@ The editor copies it into a folder of its own, `assets/lamp/`, with the
 Exporting straight into a folder under `assets/` works too.
 :::
 
-A `.glb` (glTF Binary) imports the same way, but its textures are packed
-inside, which the engine doesn't read yet (see the warning above).
+A `.glb` (glTF Binary, everything in one file) imports the same way.
+Its packed textures are unpacked on import: the editor writes the model
+into `assets/lamp/` as `lamp.gltf`, `lamp.bin` and the image files.
+
+:::warn
+**Use Import Assets for a `.glb`.** A `.glb` copied straight into
+`assets/` (by your file manager, or saved there from Blender) isn't
+unpacked, and its textures are missing: the **Console** says `embedded
+image "NAME" is not read`. Delete it and import it with **File > Import
+Assets...**, or export **glTF Separate**. See [Known
+issues](reference/known-issues).
+:::
 
 ## Check the import {#assets-panel}
 
@@ -265,8 +273,11 @@ output. Blender hit an error in your file; the last line starting with
 **The model faces the wrong way.** Turn it in Blender so its front
 faces +Y, apply the rotation, and save.
 
-**The model is untextured.** It came from a `.blend` or `.glb`; export
-**glTF Separate** instead (see [Materials](look/blender#materials)).
+**The model is untextured.** It is a `.glb` copied into `assets/`
+rather than imported. Import it with **File > Import Assets...** (see
+[A glTF export](look/blender#import)). Or the textures aren't connected
+to the **Principled BSDF** in Blender (see
+[Materials](look/blender#materials)).
 
 **`model ...: texture "..." is not an asset under assets/`.** The glTF
 names an image outside `assets/`. Import it with **File > Import

@@ -195,26 +195,34 @@ to install, `2` a malformed `DEP=PATH`.
 ### klyto-charbase {#klyto-charbase}
 
 Compiles the character creator's base files from the MakeHuman assets
-(CC0 packages pinned in `build.zig.zon`). `zig build charbase` runs it
-and installs the result into `zig-out/share/klytotech/character`; the
-installed editor ships them.
+(CC0 packages pinned in `build.zig.zon`), with the starter wear and the
+body parts. `zig build charbase` runs it with the engine's own lists and
+installs the result into `zig-out/share/klytotech/character`; the
+installed editor ships them. See [Make a character part in
+Blender](look/blender-parts) and [Make clothes for
+characters](look/blender-clothes).
 
 ```text
-klyto-charbase OUT_DIR --mh DIR --faceunits DIR --system DIR [--emit-proxy-table FILE]
+klyto-charbase OUT_DIR --mh DIR --faceunits DIR --system DIR [--wear-list FILE --licences DIR] [--parts DIR] [--emit-proxy-table FILE]
 klyto-charbase --base DIR --emit-proxy-table FILE
+klyto-charbase --base DIR --emit-part-guide FILE
 ```
 
 | Argument | Default | What it does |
 | --- | --- | --- |
-| `OUT_DIR` | required | Created if missing. Receives `humanoid.kcbase` (mesh, skeleton, skin and core targets), `humanoid_anatomy.kcbase` (anatomy targets, loaded only when a body needs them) and `humanoid_young.kcbase` (the youngest ages, loaded only when young ages are on). |
+| `OUT_DIR` | required | Created if missing. Receives `humanoid.kcbase` (mesh, skeleton, skin and core targets), `humanoid_anatomy.kcbase` (anatomy targets, loaded only when a body needs them) and `humanoid_young.kcbase` (the youngest ages, loaded only when young ages are on), and the `wear/` and `parts/` folders below. |
 | `--mh`, `--faceunits`, `--system` | required | The MakeHuman package, its face units and its system assets. |
+| `--wear-list FILE` | none | Converts the listed MakeHuman clothes and hair from the `--system` package into `OUT_DIR/wear/` (`<id>.kwear` and its textures). One item per line, `<id> <kind> <asset>`: an id of `a-z`, `0-9` and `_`; a kind of `clothing`, `hair`, `eyebrows` or `eyelashes`; the `.mhclo` path under the package's `assets/` folder without the extension. `#` starts a comment. The engine's list is `tools/charbase/wear.list`. At most 16 items are worn at once. |
+| `--licences DIR` | none | With `--wear-list`: writes `DIR/makehuman-assets.txt`, crediting the base's packages, the system meshes and every converted item (label, author and licence from the package's `manifest.json`). |
+| `--parts DIR` | none | Compiles each part folder in `DIR` (`<id>/part.kpart` and its glb) against the base being built, into `OUT_DIR/parts/<id>.kpb`. The engine's parts are `assets/character/parts/`. A part that doesn't fit the base stops the build with a message naming it. |
 | `--emit-proxy-table FILE` | none | Also writes the stand-ins' rest table (`engine/character/char_proxy_rest.inc`, committed) from the base. |
-| `--base DIR` | none | With `--emit-proxy-table`: read the base from `DIR` instead of compiling one. |
+| `--base DIR` | none | Reads an existing base from `DIR` instead of compiling one; only with `--emit-proxy-table` or `--emit-part-guide`. |
+| `--emit-part-guide FILE` | none | With `--base`: writes the template body, its rings and its joints as JSON, which the part scripts in `tools/blender/parts/` read. |
 
 It prints the vertex, face and target counts, the file sizes and a hash;
 the same packages give the same bytes on every platform. Exit codes: `0`
-written, `1` failed (a missing package, an unwritable file), `2` usage
-error.
+written, `1` failed (a missing package, an unwritable file, a wear item or
+part that doesn't convert), `2` usage error.
 
 ### klyto-screenshots {#klyto-screenshots}
 

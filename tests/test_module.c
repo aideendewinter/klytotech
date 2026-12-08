@@ -742,7 +742,7 @@ KLY_TEST(module_blend_export_through_blender) {
     KLY_REQUIRE(text);
     KLY_EXPECT(strstr(text, "name=\"bob\"") != NULL && strstr(text, "channel \"loc\" index=1") != NULL);
     kly_free(text);
-    snprintf(p, sizeof p, "%s.export/crate.glb", blend);
+    snprintf(p, sizeof p, "%s.export/crate.gltf", blend); /* glTF Separate: .gltf, .bin, images */
     KLY_EXPECT(kly_fs_exists(p));
     if (kly_fs_exists(marker)) { /* layered actions: one clip per slot */
         snprintf(p, sizeof p, "%s.export/duo_Lamp.kanim", blend);

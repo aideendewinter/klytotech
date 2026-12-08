@@ -9,8 +9,8 @@
  *   blender --background --factory-startup FILE.blend
  *           --python-exit-code 1 --python tools/blender/blend_export.py -- OUT
  *
- * into <file>.blend.export/ next to it (a .glb of its meshes and
- * armatures, one .kanim per action), which the asset database and the
+ * into <file>.blend.export/ next to it (a .gltf of its meshes and
+ * armatures with its .bin and images as files, one .kanim per action), which the asset database and the
  * animation library then import like any other source. A stamp in that
  * folder keeps the .blend's size, mtime and content hash and the script's
  * hash: an unchanged file isn't exported again; a failure (no Blender) is
