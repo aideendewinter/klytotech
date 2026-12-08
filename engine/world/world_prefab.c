@@ -852,8 +852,54 @@ static bool cook_prefab(const void *src, size_t size, const KlyKdlNode *settings
     return true;
 }
 
+/* A u64 field of a serialized struct: a property, or a child's argument. */
+static uint64_t kdl_field_u64(const KlyKdlNode *n, const char *name) {
+    const KlyKdlValue *v = kly_kdl_get_prop(n, name);
+    if (!v) {
+        const KlyKdlNode *c = kly_kdl_child(n, name);
+        v = c ? kly_kdl_get_arg(c, 0) : NULL;
+    }
+    return kly_kdl_as_uint(v, 0);
+}
+
+/* The cook guard: the hashes of the prefabs this one holds go into its
+ * cook key, so a change to one cooks it again; one changed since this
+ * file was written is reported (games re-sync it when loading the
+ * prefab, the editor rewrites the file). Read on the cooking database's
+ * thread, against the database last opened. */
+static uint64_t salt_prefab(const void *src, size_t size) {
+    KlyAssetDb *db = kly_assets_current();
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    uint64_t salt = 0;
+    if (db && kly_kdl_parse(&doc, (KlyStr){ (const char *)src, size })) {
+        const KlyKdlNode *hdr = kly_kdl_child(&doc.root, "kprefab");
+        const char *name = hdr ? kly_kdl_as_str(kly_kdl_get_prop(hdr, "name"), "") : "";
+        KlyVec(uint64_t) warned = { 0 };
+        kly_kdl_foreach_child(&doc.root, en) {
+            const KlyKdlNode *l = strcmp(en->name, "entity") == 0 ? kly_kdl_child(en, "KlyPrefabLink") : NULL;
+            uint64_t q = l ? kdl_field_u64(l, "prefab") : 0;
+            KlyAssetInfo info;
+            if (!q || !kly_assets_info(db, q, &info)) continue;
+            salt = kly_hash_combine(salt, kly_hash_combine(q, info.content_hash));
+            uint64_t recorded = kdl_field_u64(l, "hash");
+            bool seen = false;
+            kly_vec_foreach(uint64_t, w, &warned) seen |= *w == q;
+            if (recorded && recorded != info.content_hash && !seen) {
+                kly_vec_push(&warned, q);
+                kly_log_warn("prefab %s: the prefab it holds, %s, changed since it was saved; a game re-syncs it when "
+                             "loading (open and save %s in the editor to update the file)",
+                             name[0] ? name : "?", info.path, name[0] ? name : "it");
+            }
+        }
+        kly_vec_free(&warned);
+    }
+    kly_kdl_free(&doc);
+    return salt;
+}
+
 int kly_prefab_register_importer(void) {
     return (int)kly_assets_register_importer(&(KlyAssetImporter){ .extension = KLY_PREFAB_EXTENSION, .type_name = "prefab",
                                                                   .version = 1, .kind = KLY_COOKED_PREFAB,
-                                                                  .cook = cook_prefab });
+                                                                  .cook = cook_prefab, .salt = salt_prefab });
 }

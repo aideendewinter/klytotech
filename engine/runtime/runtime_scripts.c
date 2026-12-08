@@ -125,6 +125,8 @@ struct RtScripts {
     bool events_full_warned;
     KlyVec(RtDue) due;         /* the timer pass's scratch */
     KlyMap prefabs;            /* asset GUID -> KlyPrefab *, parsed on first spawn */
+    uint64_t prefab_loading[16]; /* the nested prefabs being loaded (loops) */
+    uint32_t prefab_loading_n;
 };
 
 static RtScripts *scripts_of(KlyRuntime *rt);
@@ -914,6 +916,23 @@ static KlyEntity api_spawn(KlyRuntime *rt, KlyEntity original, KlyEntity near, K
 
 /* ---- prefabs (kly_spawn_prefab) ---- */
 
+static const KlyPrefab *prefab_of(KlyRuntime *rt, uint64_t guid);
+
+/* A nested prefab for kly_prefab_resync: loaded (and brought up to date
+ * itself) unless it is one being loaded, which would be a loop. */
+static const KlyPrefab *nested_source(void *user, uint64_t guid, uint64_t *hash) {
+    KlyRuntime *rt = user;
+    RtScripts *S = scripts_of(rt);
+    for (uint32_t i = 0; i < S->prefab_loading_n; i++)
+        if (S->prefab_loading[i] == guid) {
+            kly_log_error("prefab %016llx holds itself (through its nested prefabs)", (unsigned long long)guid);
+            return NULL;
+        }
+    KlyAssetInfo info;
+    *hash = rt->assets && kly_assets_info(rt->assets, guid, &info) ? info.content_hash : 0;
+    return prefab_of(rt, guid);
+}
+
 static const KlyPrefab *prefab_of(KlyRuntime *rt, uint64_t guid) {
     RtScripts *S = scripts_of(rt);
     uint64_t v;
@@ -925,16 +944,38 @@ static const KlyPrefab *prefab_of(KlyRuntime *rt, uint64_t guid) {
     kly_cooked_unmap(&f);
     if (!p) kly_log_error("prefab %016llx: %s", (unsigned long long)guid, kly_sb_cstr(&err));
     kly_sb_free(&err);
+    /* the cook guard: a nested prefab changed since this one was written
+     * (edited outside the editor) is re-synced here, with a warning */
+    if (p && S->prefab_loading_n < KLY_ARRAY_COUNT(S->prefab_loading)) {
+        S->prefab_loading[S->prefab_loading_n++] = guid;
+        KlyStrBuf text = { 0 }, log = { 0 };
+        KlyAssetInfo info;
+        const char *path = kly_assets_info(rt->assets, guid, &info) ? info.path : kly_prefab_name(p);
+        KlyPrefabResyncDesc d = { .source = nested_source, .user = rt, .name = path };
+        if (kly_prefab_resync(p, rt->ecs, &d, &text, &log)) {
+            KlyPrefab *fresh = kly_prefab_parse((KlyStr){ text.data, text.len }, NULL);
+            if (fresh) {
+                kly_prefab_free(p);
+                p = fresh;
+            }
+            if (log.len) kly_log_warn("%.*s", (int)(log.len - 1), log.data);
+        }
+        kly_sb_free(&text);
+        kly_sb_free(&log);
+        S->prefab_loading_n--;
+    }
     if (p) kly_map_set(&S->prefabs, guid, (uint64_t)(uintptr_t)p);
     return p;
 }
 
 void rt_scripts_prefab_cooked(KlyRuntime *rt, uint64_t guid) {
     RtScripts *S = rt->scripts;
-    uint64_t v;
-    if (!S || !kly_map_get(&S->prefabs, guid, &v)) return;
-    kly_prefab_free((KlyPrefab *)(uintptr_t)v);
-    kly_map_remove(&S->prefabs, guid);
+    KLY_UNUSED(guid);
+    if (!S) return;
+    /* the prefabs holding it change too: all are read again when used */
+    for (uint32_t i = 0; i < S->prefabs.count; i++)
+        if (S->prefabs.values[i]) kly_prefab_free((KlyPrefab *)(uintptr_t)S->prefabs.values[i]);
+    kly_map_clear(&S->prefabs);
 }
 
 KlyEntity kly_runtime_spawn_prefab(KlyRuntime *rt, uint64_t prefab, KlyEntity near, KlyVec3 pos) {
