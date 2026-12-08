@@ -556,8 +556,15 @@ bool kly_editor_asset_move(KlyEditor *ed, uint64_t guid, const char *new_path);
 bool kly_editor_asset_reimport(KlyEditor *ed, uint64_t guid);
 /* Deletes an asset: moves the file with its .kmeta sidecar to
  * <project>/.klyto/trash/ (under its path in assets/), as one undo step that
- * puts it back with its GUID. */
+ * puts it back with its GUID. A .gltf takes the .bin buffers and image
+ * files it names (relative, in its folder or below) along, unless another
+ * .gltf in its folder names them too. */
 bool kly_editor_asset_delete(KlyEditor *ed, uint64_t guid);
+/* The asset selected in the Assets panel (0 = none), and selecting one
+ * (what clicking it does; 0 clears). The Timeline's + Clip takes it for
+ * audio and nested tracks. */
+uint64_t kly_editor_asset_selected(const KlyEditor *ed);
+void kly_editor_asset_select(KlyEditor *ed, uint64_t guid);
 
 /* ---- characters (Character panel) ------------------------------------------------------
  * The panel edits the selected entity's KlyCharacter with the creator's
@@ -601,7 +608,9 @@ bool kly_editor_set_project_title(KlyEditor *ed, const char *title);
 bool kly_editor_set_project_version(KlyEditor *ed, const char *version);
 /* The zone a new game starts in (0 = none). */
 bool kly_editor_set_start_zone(KlyEditor *ed, KlyZoneKey zone);
-/* Game modules (src/<name>/ or src/ for the first one, built with zig). */
+/* Game modules (src/<name>/ or src/ for the first one, built with zig).
+ * Adding one with no sources yet creates src/<name>/<name>.c, a starter
+ * that builds (and opens it in the code editor); the file stays on undo. */
 bool kly_editor_add_module(KlyEditor *ed, const char *name);
 bool kly_editor_remove_module(KlyEditor *ed, const char *name);
 bool kly_editor_rename_module(KlyEditor *ed, const char *from, const char *to);
@@ -702,6 +711,15 @@ bool kly_editor_input_capturing(const KlyEditor *ed);
  * options an earlier Play kept. */
 struct KlySettings;
 /* Read only: change them through the calls below. */
+/* ---- the editor's theme (Tools > Preferences...) ----
+ * Colours by their theme key ("accent", "panel", ... as in a .kstyle's
+ * colors node) of the variant in use (light or dark), as 0xRRGGBBAA. Setting
+ * one shows at once. kly_editor_theme_save writes both variants to a .kstyle
+ * and makes it the theme the editor starts with (kept in editor.kdl). */
+uint32_t kly_editor_theme_color(const KlyEditor *ed, const char *key);
+bool kly_editor_theme_set_color(KlyEditor *ed, const char *key, uint32_t rgba);
+bool kly_editor_theme_save(KlyEditor *ed, const char *path);
+
 struct KlySettings *kly_editor_default_settings(KlyEditor *ed);
 /* value as text: a number, "true"/"false", or an option's name. */
 bool kly_editor_set_default_setting(KlyEditor *ed, const char *key, const char *value);
@@ -750,6 +768,7 @@ typedef struct KlyEditorGameBuildStatus {
     const char *log;           /* the build log so far */
     uint32_t errors;           /* error lines in the log (the Problems panel's) */
     const char *game_dir, *executable, *zip; /* after a successful build ("" otherwise) */
+    bool cancelled;            /* FAILED because Cancel stopped it (the panel says Cancelled) */
 } KlyEditorGameBuildStatus;
 /* The panel's settings (strings valid until they change). */
 KlyEditorGameBuildSettings kly_editor_game_build_settings(KlyEditor *ed);
