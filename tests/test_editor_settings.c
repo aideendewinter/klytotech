@@ -548,6 +548,100 @@ KLY_TEST(editor_settings_wind_and_ocean_round_trip_and_undo) {
     edt_fini(&t);
 }
 
+/* One wind: World Settings > Terrain uses its own wind direction only
+ * while the world has no Environment > Wind, then shows that wind's (the
+ * terrain's settings stay as saved), and both panels say which drives. */
+KLY_TEST(editor_settings_terrain_wind_is_driven_by_the_environment_wind) {
+    EdT t;
+    edt_init(&t, "settings_one_wind", 1280, 1000, false);
+    char root[600];
+    new_project(&t, "Breeze", root, sizeof root);
+    KLY_EXPECT(kly_editor_show_panel(t.ed, "World Settings", true));
+    edt_frames(&t, 4);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "terrain.wind_strength", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "terrain.wind_direction", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "No Environment > Wind: foliage sways by Foliage sway and Wind direction.", NULL));
+    KlyWindDesc wind;
+    KLY_EXPECT(!kly_editor_wind(t.ed, "Main", &wind));
+    wind.speed = 7;
+    wind.direction = 120;
+    KLY_EXPECT(kly_editor_set_wind(t.ed, "Main", &wind));
+    edt_frames(&t, 4);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "Foliage sways in the world's wind: Environment > Wind.", NULL));
+    KLY_EXPECT(!kly_editor_ui_find(t.ed, "No Environment > Wind: foliage sways by Foliage sway and Wind direction.", NULL));
+    KlyTerrainSettings ts;
+    KLY_REQUIRE(kly_editor_terrain_settings(t.ed, "Main", &ts));
+    KLY_EXPECT_NEAR(ts.wind.strength, 1.0, 1e-6);
+    KLY_EXPECT_NEAR(ts.wind.direction_deg, 0.0, 1e-6);
+    KLY_EXPECT(kly_editor_show_panel(t.ed, "Environment", true));
+    edt_frames(&t, 4);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "The world's one wind: waves, hair and foliage (World Settings > Terrain > Foliage sway scales how much).", NULL));
+    edt_fini(&t);
+}
+
+/* Fog albedo and light are automatic while zero: the pickers show the
+ * automatic values (switching automatic off keeps them), switching it on
+ * again goes back. */
+KLY_TEST(editor_settings_environment_fog_colours_show_their_automatic_values) {
+    EdT t;
+    edt_init(&t, "settings_fog_auto", 1280, 1000, false);
+    char root[600];
+    new_project(&t, "Mist", root, sizeof root);
+    KlyEnvironmentDesc env;
+    kly_environment_default(&env);
+    env.celestial.enabled = false;
+    env.fog = (KlyRenderFog){ .density = 0.004f, .anisotropy = 0.6f, .distance = 120.0f };
+    KLY_EXPECT(kly_editor_set_environment(t.ed, "Main", &env));
+    KLY_EXPECT(kly_editor_show_panel(t.ed, "Environment", true));
+    edt_frames(&t, 4);
+    KLY_REQUIRE(edt_scroll_to(&t, "Automatic fog albedo"));
+    KLY_EXPECT(edt_click(&t, "Automatic fog albedo", false));
+    edt_frames(&t, 3);
+    KlyEnvironmentDesc back;
+    KLY_REQUIRE(kly_editor_environment(t.ed, "Main", &back));
+    KLY_EXPECT_NEAR(back.fog.albedo.x, 0.9, 1e-6);
+    KLY_EXPECT_NEAR(back.fog.albedo.z, 0.9, 1e-6);
+    KLY_EXPECT_NEAR(kly_v3_len2(back.fog.color), 0.0, 1e-12); /* the light stays automatic */
+    KLY_REQUIRE(edt_scroll_to(&t, "Automatic fog light"));
+    KLY_EXPECT(edt_click(&t, "Automatic fog light", false));
+    edt_frames(&t, 3);
+    KLY_REQUIRE(kly_editor_environment(t.ed, "Main", &back));
+    KlySkyModel m;
+    kly_sky_model(&back.sky, &m);
+    KLY_EXPECT(kly_v3_len2(m.fog) > 0);
+    KLY_EXPECT_NEAR(back.fog.color.x, m.fog.x, 1e-5);
+    KLY_EXPECT_NEAR(back.fog.color.y, m.fog.y, 1e-5);
+    KLY_EXPECT_NEAR(back.fog.color.z, m.fog.z, 1e-5);
+    /* back to automatic */
+    KLY_REQUIRE(edt_scroll_to(&t, "Automatic fog albedo"));
+    KLY_EXPECT(edt_click(&t, "Automatic fog albedo", false));
+    edt_frames(&t, 3);
+    KLY_REQUIRE(kly_editor_environment(t.ed, "Main", &back));
+    KLY_EXPECT_NEAR(kly_v3_len2(back.fog.albedo), 0.0, 1e-12);
+    KLY_EXPECT(kly_v3_len2(back.fog.color) > 0);
+    edt_fini(&t);
+}
+
+/* Suns, moons and stars: the preview's date and time is text in the panel,
+ * not only a tooltip. */
+KLY_TEST(editor_settings_environment_preview_date_is_shown) {
+    EdT t;
+    edt_init(&t, "settings_preview_date", 1280, 1000, false);
+    char root[600];
+    new_project(&t, "Dawn", root, sizeof root);
+    KlyEnvironmentDesc env;
+    kly_environment_default(&env);
+    kly_celestial_earth(&env.celestial, 51.5, 0.0, 2024, 6, 21, 12.0);
+    env.celestial.enabled = true;
+    KLY_EXPECT(kly_editor_set_environment(t.ed, "Main", &env));
+    KLY_EXPECT(kly_editor_show_panel(t.ed, "Environment", true));
+    edt_frames(&t, 4);
+    KlyEditorRect r;
+    KLY_REQUIRE(kly_editor_ui_find(t.ed, "env.preview_date", &r));
+    KLY_EXPECT(r.w > 60.0f); /* "Year 2024, ..." */
+    edt_fini(&t);
+}
+
 KLY_TEST(editor_settings_new_world_undo_and_delete_to_trash) {
     EdT t;
     edt_init(&t, "settings_delete", 1280, 800, false);

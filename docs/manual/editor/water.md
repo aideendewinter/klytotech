@@ -16,11 +16,15 @@ caption: **Wind** and **Ocean** in the Environment panel.
 
 ## Wind
 
-In **Environment**, under **Wind**. The wind sways plants and raises the
-ocean's waves. A world without a wind says *No wind: foliage sways by the
-terrain's settings. Any change gives the world a wind.*: until you change
-a field, plants use the **Wind strength** and **Wind direction** in
-**World Settings > Terrain**.
+In **Environment**, under **Wind**. This is the world's one wind: it
+sways plants, blows hair about and raises the ocean's waves; **Foliage
+sway** in **World Settings > Terrain** scales how much plants sway in it.
+A world without a wind says *No wind: foliage sways by World Settings >
+Terrain (Foliage sway, Wind direction). Any change gives the world a
+wind, which then drives foliage too.*: until you change a field, plants
+use those two settings. A world with a wind says *The world's one wind:
+waves, hair and foliage (World Settings > Terrain > Foliage sway scales
+how much).*
 
 | Field | Range | Default | What it does |
 | --- | --- | --- | --- |

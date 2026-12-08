@@ -3,6 +3,7 @@
  * stored in zones, the panel UI and a rendered viewport (screenshot). */
 #include "test_editor_util.h"
 #include "../engine/editor/ed_internal.h"
+#include "../engine/editor/ed_terrain.h"
 #include "kly/terrain.h"
 #include "kly/world.h"
 
@@ -201,6 +202,116 @@ KLY_TEST(terrain_editor_failed_zone_read_discards_tiles_and_foliage) {
     KLY_EXPECT_EQ_U64(kly_editor_build_status(t.ed).tiles, 0);
     kly_sb_free(&err);
     kly_sb_free(&text);
+    edt_fini(&t);
+}
+
+/* A click with a tool in the viewport: a ray straight down at (x, z)
+ * (zone-local) pressed and released. */
+static void vp_click(EdT *t, float x, float z) {
+    KlyVec3 o = { x, 400.0f, z }, down = { 0, -1, 0 };
+    ed_terrain_viewport_input(t->ed, o, down, true, true, false);
+    ed_terrain_viewport_input(t->ed, o, down, false, false, true);
+}
+
+/* Flatten keeps the Target height the user set; only a pick (the pick
+ * button, or a Ctrl-click) samples it from the terrain, painting nothing. */
+KLY_TEST(terrain_editor_flatten_keeps_its_target_height_until_picked) {
+    EdT t;
+    edt_init(&t, "terrain-flatten", 1280, 800, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Mesa", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KlyTerrain *ter = kly_editor_terrain(t.ed);
+    KlyTerrainBrush raise = tbrush(KLY_TERRAIN_RAISE, 24, 1);
+    KlyVec2 mid[1] = { { 64, 64 } };
+    for (int i = 0; i < 12; ++i) kly_editor_terrain_stroke(t.ed, &raise, mid, 1, NULL);
+    kly_editor_show_panel(t.ed, "Terrain", true);
+    edt_frames(&t, 2);
+    KlyDVec3 o = ed_active_origin(t.ed);
+    int64_t gx, gz;
+    kly_terrain_sample_of(ter, o.x + 64, o.z + 64, &gx, &gz);
+    float hill = 0;
+    KLY_REQUIRE(kly_terrain_get_height(ter, gx, gz, &hill));
+    KLY_REQUIRE(hill > 0.2f);
+    EdTerrain *et = t.ed->terrain;
+    kly_editor_terrain_set_tool(t.ed, KLY_TERRAIN_FLATTEN);
+    et->brush.radius = 6;
+    et->brush.strength = 1;
+    float target = hill * 0.5f;
+    et->brush.target_height = target;
+    vp_click(&t, 64, 64);
+    KLY_EXPECT_NEAR(et->brush.target_height, target, 1e-6); /* the stroke kept it */
+    float flat = 0;
+    KLY_REQUIRE(kly_terrain_get_height(ter, gx, gz, &flat));
+    KLY_EXPECT(flat < hill - 0.05f);
+    edt_frames(&t, 2);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "terrain.flatten.target", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "terrain.flatten.pick", NULL));
+    /* the pick button: the next click samples the height there, and paints nothing */
+    KLY_EXPECT(edt_click(&t, "terrain.flatten.pick", false));
+    edt_frames(&t, 2);
+    KLY_EXPECT(et->pick_target);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "Click the terrain", NULL));
+    uint64_t before = kly_terrain_hash(ter);
+    int64_t ex, ez;
+    kly_terrain_sample_of(ter, o.x + 40, o.z + 64, &ex, &ez);
+    float there = 0;
+    KLY_REQUIRE(kly_terrain_get_height(ter, ex, ez, &there));
+    vp_click(&t, (float)(kly_terrain_sample_x(ter, ex) - o.x), (float)(kly_terrain_sample_z(ter, ez) - o.z));
+    KLY_EXPECT(!et->pick_target);
+    KLY_EXPECT_NEAR(et->brush.target_height, there, 0.05);
+    KLY_EXPECT_EQ_U64(kly_terrain_hash(ter), before);
+    /* the next stroke flattens towards the picked height and keeps it */
+    float picked = et->brush.target_height;
+    vp_click(&t, 64, 64);
+    KLY_EXPECT_NEAR(et->brush.target_height, picked, 1e-6);
+    KLY_EXPECT(kly_terrain_hash(ter) != before);
+    edt_fini(&t);
+}
+
+/* Paint paints the layer highlighted in the Layers list, whatever was
+ * painted or selected before (adding a layer highlights it). */
+KLY_TEST(terrain_editor_paint_uses_the_highlighted_layer) {
+    EdT t;
+    edt_init(&t, "terrain-paint-layer", 1280, 800, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Fields", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KlyTerrain *ter = kly_editor_terrain(t.ed);
+    KlyTerrainBrush raise = tbrush(KLY_TERRAIN_RAISE, 10, 0.2f);
+    KlyVec2 mid[1] = { { 64, 64 } };
+    kly_editor_terrain_stroke(t.ed, &raise, mid, 1, NULL); /* the tile */
+    kly_editor_show_panel(t.ed, "Terrain", true);
+    edt_frames(&t, 2);
+    EdTerrain *et = t.ed->terrain;
+    kly_editor_terrain_set_tool(t.ed, KLY_TERRAIN_PAINT);
+    et->brush.radius = 4;
+    et->brush.strength = 1;
+    et->brush.falloff = KLY_FALLOFF_CONSTANT;
+    /* highlight "rock" (2) in the list */
+    edt_frames(&t, 2);
+    KLY_REQUIRE(edt_click(&t, "terrain.layer.2", false));
+    edt_frames(&t, 2);
+    KLY_EXPECT_EQ_INT(et->layer_sel, 2);
+    et->brush.layer = 0; /* a stale brush layer must not matter */
+    KlyDVec3 o = ed_active_origin(t.ed);
+    vp_click(&t, 64, 64);
+    int64_t gx, gz;
+    kly_terrain_sample_of(ter, o.x + 64, o.z + 64, &gx, &gz);
+    uint8_t w[KLY_TERRAIN_MAX_LAYERS] = { 0 };
+    KLY_REQUIRE(kly_terrain_get_splat(ter, gx, gz, w));
+    KLY_EXPECT(w[2] > 200);
+    /* a new layer is highlighted, and painted next */
+    KlyTerrainLayer mud = { .name = "mud", .color = { 0.33f, 0.2f, 0.09f, 1 }, .detail = 0.3f, .style = KLY_TERRAIN_STYLE_DIRT };
+    uint32_t li = kly_editor_terrain_add_layer(t.ed, NULL, &mud);
+    KLY_REQUIRE(li == 4);
+    edt_frames(&t, 2);
+    KLY_EXPECT_EQ_INT(et->layer_sel, 4);
+    vp_click(&t, 64, 64);
+    KLY_REQUIRE(kly_terrain_get_splat(ter, gx, gz, w));
+    KLY_EXPECT(w[4] > 200);
+    /* a scripted Paint stroke highlights the layer it painted */
+    KlyTerrainBrush paint = tbrush(KLY_TERRAIN_PAINT, 4, 1);
+    paint.layer = 1;
+    KlyVec2 side[1] = { { 90, 64 } };
+    kly_editor_terrain_stroke(t.ed, &paint, side, 1, NULL);
+    KLY_EXPECT_EQ_INT(et->layer_sel, 1);
     edt_fini(&t);
 }
 
