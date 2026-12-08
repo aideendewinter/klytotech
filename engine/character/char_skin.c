@@ -78,7 +78,7 @@ typedef struct SkinCtx {
     const KlyCharacter *c;
     const CharTexel *g;
     uint32_t size;
-    bool nudity, chest;
+    bool nudity, chest, worn_hair;
     uint32_t seed;
     float deep;
     KlyVec3 base, lip, palm, nail, blush, freckle, vitiligo, cafe, wine, mole, scar, stretch, hair, areola, inner, socket;
@@ -624,7 +624,16 @@ static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out
              * noise there would alias into flecks) */
             float n = 0.85f + 0.15f * cm_noise3(kly_v3_scale(p, 120.0f), s->seed ^ 3u);
             float dense = cm_smoothstep(-0.002f, 0.010f, e), fringe = cm_smoothstep(-0.010f, 0.0f, e);
-            col = mixc(col, s->hair, k * n * fmaxf(dense, 0.35f * fringe));
+            if (s->worn_hair) {
+                /* under worn hair: all hair, a shade darker (the cards'
+                 * own shade between them), well inside the hairline only
+                 * (the item's own edge is its own: no painted band on the
+                 * forehead), so where its cards part the scalp reads as
+                 * hair */
+                col = mixc(col, kly_v3_scale(s->hair, 0.7f), cm_smoothstep(0.012f, 0.03f, e));
+            } else {
+                col = mixc(col, s->hair, k * n * fmaxf(dense, 0.35f * fringe));
+            }
         }
         int fac = c->hair.facial;
         if (fac != KLY_CHAR_FACIAL_NONE) {
@@ -669,10 +678,10 @@ static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out
 }
 
 void skin_texture(const CharBase *b, const CharTexel *g, uint32_t size, const KlyCharacter *c, bool nudity, bool chest,
-                  KlyJobSystem *jobs, CharMaps *out) {
+                  bool worn_hair, KlyJobSystem *jobs, CharMaps *out) {
     SkinCtx s;
     memset(&s, 0, sizeof s);
-    s.b = b, s.bd = &b->rest0, s.c = c, s.g = g, s.size = size, s.nudity = nudity, s.chest = chest;
+    s.b = b, s.bd = &b->rest0, s.c = c, s.g = g, s.size = size, s.nudity = nudity, s.chest = chest, s.worn_hair = worn_hair;
     s.top_mode = b->chart_rect ? 2 : 0;
     for (uint32_t f = 0; f < b->nf && s.top_mode; ++f)
         if (b->ftag[f].flags & FL_PALM) s.top_mode = 1;

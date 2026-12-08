@@ -522,21 +522,30 @@ KlyVec3 attach_mhclo_eval(const CharBind *bd, const CharBindScale *sc, const Kly
 }
 
 /* Clothes over the chest span its hollows instead of following the skin
- * into them: a shell vertex of a top (not underwear) on the breasts' skin
- * (off.z 2: shell_vertex) moves out to the average of the body within
- * three rings of its vertex wherever that lies further out than the skin
+ * into them: a shell vertex of a garment (not underwear) on the chest
+ * (round the nipples' landmarks and between them) moves out to the
+ * average of the body within four rings of its vertex wherever that lies
+ * further out than the skin
  * (the crease under the chest, the cleavage, the dip round a nipple);
  * bumps and everywhere else keep the fit. Read from the body it is placed
  * on, so every evaluation (attach_eval, attach_eval_points) agrees. */
-#define CHEST_RINGS 3
-#define CHEST_MAX 96
+#define CHEST_RINGS 4
+#define CHEST_MAX 128
 static float chest_fill(const CharAttach *a, const CharPose *ps, const CharBind *bd) {
-    if (bd->kind != 0 || bd->off.z != 2.0f || a->material < MAT_GARMENT || a->material >= MAT_GARMENT + KLY_CHAR_GARMENT_COUNT) return 0.0f;
+    if (bd->kind != 0 || a->material < MAT_GARMENT || a->material >= MAT_GARMENT + KLY_CHAR_GARMENT_COUNT || !ps->land) return 0.0f;
     KlyCharGarmentKind g = (KlyCharGarmentKind)(a->material - MAT_GARMENT);
     if (kly_char_garment_layer(g) == 0 || g == KLY_CHAR_GARMENT_SHOES) return 0.0f;
     const CharBase *b = ps->base;
     uint32_t v0 = bd->a;
     if (v0 >= b->nv) return 0.0f;
+    /* the chest: round the nipples and the breastbone between them,
+     * fading out (nothing changes elsewhere) */
+    KlyVec3 nl = ps->land[L_NIPPLE_L], nr = ps->land[L_NIPPLE_R], pv = ps->p[v0];
+    KlyVec3 e = kly_v3_sub(nr, nl);
+    float ee = kly_v3_len2(e), t = ee > 0 ? cm_saturate(kly_v3_dot(kly_v3_sub(pv, nl), e) / ee) : 0.0f;
+    float dist = kly_v3_len(kly_v3_sub(pv, kly_v3_add(nl, kly_v3_scale(e, t)))), S = ps->scale;
+    float wgt = 1.0f - cm_smoothstep(0.09f * S, 0.14f * S, dist);
+    if (wgt <= 0.0f) return 0.0f;
     uint32_t ring[CHEST_MAX];
     uint8_t depth[CHEST_MAX];
     uint32_t n = 1, head = 0;
@@ -557,13 +566,32 @@ static float chest_fill(const CharAttach *a, const CharPose *ps, const CharBind 
         }
     }
     /* nearer rings count more */
-    static const float wr[CHEST_RINGS + 1] = { 0.0f, 1.0f, 0.7f, 0.45f };
+    static const float wr[CHEST_RINGS + 1] = { 0.0f, 1.0f, 0.8f, 0.6f, 0.4f };
     KlyVec3 sum = kly_v3(0, 0, 0);
     float ws = 0.0f;
     for (uint32_t j = 1; j < n; ++j) sum = kly_v3_add(sum, kly_v3_scale(ps->p[ring[j]], wr[depth[j]])), ws += wr[depth[j]];
-    if (ws <= 0.0f) return 0.0f;
-    float out = kly_v3_dot(kly_v3_sub(kly_v3_scale(sum, 1.0f / ws), ps->p[v0]), ps->n[v0]);
-    return cm_clamp(out, 0.0f, 0.025f * ps->scale);
+    float out = ws > 0.0f ? kly_v3_dot(kly_v3_sub(kly_v3_scale(sum, 1.0f / ws), ps->p[v0]), ps->n[v0]) : 0.0f;
+    /* and the drape (the body at rest faces +Z): below each nipple the
+     * fabric falls from it no steeper than a hang, so the crease under a
+     * full chest is bridged; between them it spans from one to the other
+     * with a little sag. Along the normal, as far as the front faces
+     * forward. */
+    KlyVec3 nv = ps->n[v0];
+    if (nv.z > 0.2f) {
+        float bridge = -1e9f;
+        for (int sd = 0; sd < 2; ++sd) {
+            KlyVec3 nip = sd ? nr : nl;
+            float drop = nip.y - pv.y, lat = fabsf(pv.x - nip.x);
+            if (drop > 0.0f && drop < 0.14f * S && lat < 0.07f * S)
+                bridge = fmaxf(bridge, nip.z - 0.5f * drop - 0.4f * lat - 0.25f * drop * drop / S);
+        }
+        if (fabsf(pv.y - 0.5f * (nl.y + nr.y)) < 0.05f * S && (pv.x - nl.x) * (pv.x - nr.x) < 0.0f) {
+            float span = cm_lerp(nl.z, nr.z, t) - 0.012f * S * 4.0f * t * (1.0f - t) - 0.6f * fabsf(pv.y - cm_lerp(nl.y, nr.y, t));
+            bridge = fmaxf(bridge, span);
+        }
+        if (bridge > pv.z) out = fmaxf(out, (bridge - pv.z) * nv.z);
+    }
+    return wgt * cm_clamp(out, 0.0f, 0.035f * S);
 }
 
 /* A shell vertex (kind 0) where its binding puts it. */

@@ -279,7 +279,7 @@ A checkbox per clothing or hair item installed with the engine, with its
 kind beside it (*Clothing*, *Hair*, *Eyebrows*, *Eyelashes*), greyed out
 with a note when a part on the character would come off. While an item
 is on, **NAME tint** multiplies its colours; white (the default) keeps
-them.
+them. Hair and eyebrows items take the character's hair colour first.
 
 | Item | Kind |
 | --- | --- |

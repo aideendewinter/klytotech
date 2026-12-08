@@ -254,7 +254,9 @@ the engine: two outfits, two pairs of shoes and four haircuts. Tick an
 item to put it on. Its tint appears under it (**NAME tint**): white keeps
 the item's own colours, any other colour tints it.
 
-- Worn hair replaces the **Hair style**.
+- Worn hair replaces the **Hair style** and takes the character's hair
+  colour (**Hair darkness**, **Hair warmth**, grey and dye), whatever
+  colour the item was painted in; its tint then works on that colour.
 - The body under worn clothes isn't drawn, and garments from
   **Clothing** under them are trimmed to the item's edge.
 - An item that would take off a part is greyed out, with a note.
