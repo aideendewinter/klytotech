@@ -769,7 +769,10 @@ KLY_TEST(char_creator_pose_and_expression_for_hosts) {
         KLY_EXPECT_EQ_INT(kly_char_creator_expression_weights(ex[k], names, w, 16), n);
         uint32_t set = 0;
         for (uint32_t i = 0; i < n; ++i)
-            if (w[i] == w[i]) set++, KLY_EXPECT(w[i] > 0.0f && w[i] <= 1.0f);
+            if (w[i] == w[i]) {
+                set++;
+                KLY_EXPECT(w[i] > 0.0f && w[i] <= 1.0f);
+            }
         KLY_EXPECT(set > 0);
     }
     /* a short buffer: only what fits, the count all the same */
