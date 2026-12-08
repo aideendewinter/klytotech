@@ -888,6 +888,9 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
     if ((!vp->hovered && !vp->dragging && !posing) || vp->drag_scripted) return;
     ImGuiIO *io = igGetIO_Nil();
     camera_input(ed, io->DeltaTime);
+    /* a click on the snapping toolbar (a control over the image) is the
+     * control's: no pick, no deselect, no tool stroke */
+    if (!vp->dragging && !posing && (igIsAnyItemHovered() || igIsAnyItemActive())) return;
     ImVec2 mouse = igGetMousePos();
     KlyVec3 ro, rd;
     ed_viewport_ray(ed, mouse.x, mouse.y, &ro, &rd);
