@@ -143,3 +143,34 @@ Captured: docs_gameplay.c shot_quest_browser
   created).
 
 Captured: docs_gameplay.c quest_graph
+
+## gameplay-prefabs-create
+
+- Page: gameplay/prefabs (Make a prefab)
+- Shows: two crates stacked in the Entrance Hall, `crate_stack` with
+  `lid` as its child, selected; the **Create Prefab** dialog over the
+  editor with the path `prefabs/crate_stack.kprefab`, **Create** and
+  **Cancel**.
+- How: place `kit/crate.gltf` twice (`kly_editor_place_asset`), name and
+  parent them, select the bottom one, `ed_prefab_create_dialog`. Don't
+  create it.
+- Panels: Outliner left, Viewport, Inspector right, Assets in the bottom
+  dock.
+
+Captured: docs_gameplay.c shot_prefab_create
+
+## gameplay-prefabs-override
+
+- Page: gameplay/prefabs (Overrides)
+- Shows: the crate stack made a prefab and a second instance placed beside
+  it, its lid turned; the lid selected, the Inspector's prefab bar (*Prefab
+  prefabs/crate_stack.kprefab*, *Part of an instance; 1 override on this
+  entity*, Select Root, Open, Apply, Revert All, Unpack), the Transform's
+  **Revert** and the rotation's revert arrow; the Assets panel on the
+  `prefabs` folder.
+- How: as gameplay-prefabs-create, then `kly_editor_create_prefab`,
+  `kly_editor_place_prefab`, and the lid's rotation set with
+  `kly_undo_set_field`. The prefab folder is removed afterwards.
+- Panels: as gameplay-prefabs-create.
+
+Captured: docs_gameplay.c shot_prefab_override

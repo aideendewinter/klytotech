@@ -27,6 +27,11 @@ Right-click the lamp (the parent) in the Outliner and choose **Create
 Prefab...**. The path is filled in as `prefabs/lamp.kprefab`; change it
 if you like and click **Create**.
 
+:::shot gameplay-prefabs-create
+The Create Prefab dialog over the editor, for two crates stacked in the hall, its path filled in as prefabs/crate_stack.kprefab, with Create and Cancel buttons
+caption: Create Prefab... on an entity with a child.
+:::
+
 The lamp and its children are written to the file, and the lamp in the
 zone becomes the prefab's first **instance**: the Inspector shows
 *Prefab prefabs/lamp.kprefab* above its components.
@@ -46,17 +51,22 @@ its own. **Ctrl+Z** takes a placement back.
 ## Overrides
 
 Select the bulb of one lamp and raise its **intensity**. The field gets a
-small revert arrow next to it: it is now an **override**, a value this
+small revert arrow by its name: it is now an **override**, a value this
 instance keeps whatever the prefab says. The prefab bar counts the
 entity's overrides.
 
 | You want | Do |
 | --- | --- |
-| One field back to the prefab | Click the arrow next to it |
+| One field back to the prefab | Click the arrow by its name |
 | A whole component back | **Revert** in the component's header (a component the instance added is removed) |
 | The whole instance back | **Revert All** in the prefab bar, on the root: every override, and children you deleted come back |
 | This instance as the new prefab | **Apply**: writes it to the file; every other instance takes the change and keeps its own overrides |
 | Plain entities again | **Unpack**: the entities stay, without their link |
+
+:::shot gameplay-prefabs-override
+A second crate stack placed from the prefab, its top crate turned and selected; the Inspector shows the prefab bar with Apply, Revert All and Unpack, and a revert arrow by the overridden rotation
+caption: An instance's overridden field, with its revert arrow.
+:::
 
 An instance's own position, rotation and name are never overrides: they
 always belong to the instance. Adding a component to an instance, or

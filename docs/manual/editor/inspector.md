@@ -135,14 +135,14 @@ clip for the entity if it has none. See the **Animation** panel.
 ## Prefabs {#prefabs}
 
 On an entity of a prefab instance, the prefab bar reads *Prefab
-prefabs/NAME.kprefab* (with *(part of an instance)* on a child) and
-counts the entity's **overrides**: fields whose value differs from the
+prefabs/NAME.kprefab* (and *Part of an instance* on a child) and counts
+the entity's **overrides**: fields whose value differs from the
 prefab's, and components added or removed. The root's position, rotation
 and name are never overrides.
 
 | Control | What it does |
 | --- | --- |
-| Arrow next to a field | Shown on an overridden field: sets it back to the prefab's value. |
+| Arrow by a field's name | Shown on an overridden field, at the end of its name: sets it back to the prefab's value. |
 | **Revert** in a component's header | Shown when the component has overrides: all its fields back to the prefab's; a component the instance added is removed. |
 | **Select Root** | On a child: selects the instance's root. |
 | **Open** | Opens the prefab to edit (as double-clicking it in Assets). |
