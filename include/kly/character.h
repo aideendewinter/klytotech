@@ -115,6 +115,11 @@ typedef enum KlyCharParamFlags {
     /* Changes attachment geometry (hair, clothing, accessories) or the
      * placed parts (the eyes' rest). */
     KLY_CHAR_PARAM_ATTACHMENT = 1u << 6,
+    /* Replaced by something else and kept only so old files read: never
+     * available (creators don't show it, kly_char_set refuses it), always
+     * 0 after kly_char_sanitize, never written to a .kchar and never a
+     * live morph. ear_point: the pointed-ears part took its place. */
+    KLY_CHAR_PARAM_RETIRED = 1u << 7,
 } KlyCharParamFlags;
 
 #define KLY_CHAR_SK (KLY_CHAR_PARAM_SKELETAL | KLY_CHAR_PARAM_MORPH)
@@ -165,7 +170,7 @@ typedef enum KlyCharParamFlags {
     X(mouth_height, "Mouth height", MOUTH, -1, 1, 0, KLY_CHAR_MO, "Low", "High")                          \
     X(ear_size, "Ear size", EARS, -1, 1, 0, KLY_CHAR_MO, "Small", "Large")                                \
     X(ear_angle, "Ear angle", EARS, -1, 1, 0, KLY_CHAR_MO, "Flat", "Protruding")                          \
-    X(ear_point, "Ear point", EARS, 0, 1, 0, KLY_CHAR_MO, "Round", "Pointed")                             \
+    X(ear_point, "Ear point", EARS, 0, 1, 0, KLY_CHAR_MO | KLY_CHAR_PARAM_RETIRED, "Round", "Pointed")    \
     X(jaw_width, "Jaw width", JAW, -1, 1, 0, KLY_CHAR_SK, "Narrow", "Wide")                               \
     X(chin_length, "Chin length", JAW, -1, 1, 0, KLY_CHAR_MO, "Short", "Long")                            \
     X(chin_width, "Chin width", JAW, -1, 1, 0, KLY_CHAR_MO, "Pointed", "Square")                          \
@@ -1014,8 +1019,12 @@ const KlyCharBake *kly_char_proxy_update(KlyCharProxy *p, const KlyCharacter *c,
  *       wear { - id="shirt01" { tint 1.0 1.0 1.0 } }
  *   }
  *
- * Version 1 files are read too: a pointed ear shape (shape.ear_point > 0)
- * becomes the part "ears_pointed" with its value as the first parameter.
+ * Older files are read too: version 1 had no parts and wear, and a
+ * pointed ear shape (shape.ear_point > 0, written by version 1 and by
+ * version 2 files of earlier releases) becomes the part "ears_pointed"
+ * with its value as the part's `point` parameter (unless the file names
+ * the part already); the shape itself is retired (always 0, no longer
+ * written).
  *
  * Writing is deterministic (same description, same bytes) and reading is
  * fuzz-tested: unknown entries are skipped with a warning, values are

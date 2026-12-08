@@ -1066,5 +1066,90 @@ KLY_TEST(editor_char_exports_the_part_guide) {
     KLY_EXPECT(kly_editor_run_command(ed, "character.export_part_guide"));
     edt_frames(&t, 2);
     KLY_EXPECT(kly_editor_prompt(ed) == KLY_EDITOR_PROMPT_PATH);
+
+/* The project's Underwear on bodies option: bodies without anatomy wear
+ * briefs, and the Underwear top toggle (shown only with the option on)
+ * adds the top; a project setting that saves with the project. */
+KLY_TEST(editor_char_project_underwear) {
+    EdT t;
+    edt_init(&t, "char_underwear", 1400, 900, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Chars", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    install_base(kly_editor_project_root(t.ed));
+    KlyEditor *ed = t.ed;
+    KlyEcs *ecs = kly_editor_ecs(ed);
+    KlyEntity e = kly_editor_create_entity(ed, "Ada", kly_v3(4, 0, 4));
+    KLY_REQUIRE(e);
+    KlyCharacter c;
+    kly_char_init(&c);
+    c.cover_top = true;
+    kly_char_copy(kly_ensure(ecs, e, KlyCharacter), &c);
+    kly_editor_select(ed, e);
+    KLY_REQUIRE(kly_editor_show_panel(ed, "Character", true));
+    for (int on = 0; on < 2; ++on) {
+        KLY_EXPECT(kly_editor_set_project_underwear(ed, on != 0));
+        KLY_EXPECT(kly_project_content(kly_editor_project(ed)).underwear == (on != 0));
+        bool pending = true;
+        const KlyCharBake *b = NULL;
+        for (int f = 0; f < 400 && (pending || !b); ++f) {
+            edt_frames(&t, 1);
+            b = ed_char_view_bake(ed, e, &pending, NULL, NULL);
+        }
+        KLY_REQUIRE(b != NULL);
+        KLY_EXPECT((kly_char_bake_find_material(b, "garment.briefs") >= 0) == (on != 0));
+        KLY_EXPECT((kly_char_bake_find_material(b, "garment.top") >= 0) == (on != 0));
+        KLY_EXPECT(kly_editor_ui_find(ed, "Underwear top", NULL) == (on != 0));
+    }
+    KLY_EXPECT(kly_editor_save(ed));
+    char path[900];
+    snprintf(path, sizeof path, "%s/project.kproj", kly_editor_project_root(ed));
+    size_t n = 0;
+    char *text = kly_fs_read(path, &n);
+    KLY_REQUIRE(text);
+    KLY_EXPECT(strstr(text, "underwear=#true") != NULL);
+    kly_free(text);
+    kly_char_fini(&c);
+    edt_fini(&t);
+}
+
+/* The Character panel's expression preview: the chosen face shape at its
+ * strength on the panel's front view and the viewport's character, never
+ * in the .kchar or the undo history; unknown names refused, none clears. */
+KLY_TEST(editor_char_expression_preview) {
+    EdT t;
+    edt_init(&t, "char_expression", 1400, 900, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Chars", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    install_base(kly_editor_project_root(t.ed));
+    KlyEditor *ed = t.ed;
+    KlyEcs *ecs = kly_editor_ecs(ed);
+    KlyEntity e = kly_editor_create_entity(ed, "Ada", kly_v3(4, 0, 4));
+    KLY_REQUIRE(e);
+    KlyCharacter c;
+    kly_char_init(&c);
+    kly_char_copy(kly_ensure(ecs, e, KlyCharacter), &c);
+    kly_editor_select(ed, e);
+    KLY_REQUIRE(kly_editor_show_panel(ed, "Character", true));
+    bool pending = true;
+    for (int f = 0; f < 400 && pending; ++f) {
+        edt_frames(&t, 1);
+        if (!ed_char_view_bake(ed, e, &pending, NULL, NULL)) pending = true;
+    }
+    KLY_EXPECT(kly_editor_ui_find(ed, "Expression", NULL) && kly_editor_ui_find(ed, "Expression strength", NULL));
+    float w0 = ed_char_preview_morph_weight(ed, e, "jawOpen");
+    KLY_EXPECT(w0 == w0 && w0 < 0.01f);
+    uint32_t undo0 = kly_undo_depth(kly_editor_undo_stack(ed));
+    KLY_EXPECT(!ed_char_set_expression_preview(ed, e, "noSuchShape", 1.0f));
+    KLY_EXPECT(ed_char_set_expression_preview(ed, e, "jawOpen", 0.6f));
+    edt_frames(&t, 2);
+    KLY_EXPECT_NEAR(ed_char_preview_morph_weight(ed, e, "jawOpen"), 0.6f, 1e-5);
+    KLY_EXPECT(ed_char_preview_morph_weight(ed, e, "eyeBlinkLeft") < 0.01f);
+    KLY_EXPECT(ed_char_set_expression_preview(ed, e, "jawOpen", 4.0f)); /* clamped */
+    KLY_EXPECT_NEAR(ed_char_preview_morph_weight(ed, e, "jawOpen"), 1.0f, 1e-5);
+    /* only a preview: not on the character, not an undo step */
+    KLY_EXPECT(kly_char_equal(kly_get(ecs, e, KlyCharacter), &c));
+    KLY_EXPECT_EQ_INT(kly_undo_depth(kly_editor_undo_stack(ed)), undo0);
+    KLY_EXPECT(ed_char_set_expression_preview(ed, e, NULL, 1.0f));
+    edt_frames(&t, 2);
+    KLY_EXPECT(ed_char_preview_morph_weight(ed, e, "jawOpen") < 0.01f);
+    kly_char_fini(&c);
     edt_fini(&t);
 }

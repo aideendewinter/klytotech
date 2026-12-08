@@ -608,8 +608,12 @@ bool kly_editor_rename_module(KlyEditor *ed, const char *from, const char *to);
 /* The player's look: a .kchar asset the runtime puts on the player it
  * spawns (0 = none). */
 bool kly_editor_set_player_character(KlyEditor *ed, uint64_t kchar_guid);
-/* Content the project allows (nudity, ages below adult). */
+/* Content the project allows (nudity, ages below adult); keeps the
+ * underwear choice. */
 bool kly_editor_set_project_content(KlyEditor *ed, bool nudity, bool young_ages);
+/* Whether bodies without anatomy wear underwear instead of the smooth
+ * cover (KlyProjectContent.underwear): one undo step. */
+bool kly_editor_set_project_underwear(KlyEditor *ed, bool underwear);
 /* How the game streams its zones (kly_project_set_streaming): one undo
  * step; false (with the settings error) when a value is out of range. */
 struct KlyProjectStreaming;

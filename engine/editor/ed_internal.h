@@ -729,6 +729,14 @@ void ed_gpu_frame_begin(EdGpu *g);
  * simulated; bone models, NULL if not drawn). */
 const EdScene *ed_char_panel_scene(const KlyEditor *ed);
 const KlyMat4 *ed_char_view_models(const KlyEditor *ed, KlyEntity e, uint32_t *count);
+/* The Character panel's Expression preview (editor-only, never saved):
+ * expression `name` (kly_char_expression_name; NULL or "" none) at
+ * strength 0..1 on entity e's preview and viewport bake. False for an
+ * unknown name. */
+bool ed_char_set_expression_preview(KlyEditor *ed, KlyEntity e, const char *name, float strength);
+/* The weight entity e's preview draws morph `name` with (NaN: no bake or
+ * no such morph; tests). */
+float ed_char_preview_morph_weight(const KlyEditor *ed, KlyEntity e, const char *name);
 /* ImTextureID of a CPU image (play-mode frames), re-uploaded when its
  * generation changes. Slots: 0 play mode, 3 the Character panel, 4 the UI
  * Preview's text. */

@@ -754,3 +754,43 @@ KLY_TEST(char_creator_parts_and_wear_recipes) {
     kly_fs_remove_tree(dir);
     kly_fs_remove_tree(user);
 }
+
+/* What the creator shows, for hosts that play it themselves (the runtime's
+ * preview of a script-opened creator): the chosen pose and expression,
+ * and each expression's face shapes (NaN: not set, the clips' own). */
+KLY_TEST(char_creator_pose_and_expression_for_hosts) {
+    const char *names[16];
+    float w[16];
+    uint32_t n = kly_char_creator_expression_weights(KLY_CHAR_EXPR_NEUTRAL, names, w, 16);
+    KLY_REQUIRE(n > 0 && n <= 16);
+    for (uint32_t i = 0; i < n; ++i) KLY_EXPECT(w[i] != w[i] && kly_char_expression_find(names[i]) >= 0);
+    static const KlyCharExpression ex[3] = { KLY_CHAR_EXPR_SMILE, KLY_CHAR_EXPR_SURPRISE, KLY_CHAR_EXPR_BLINK };
+    for (int k = 0; k < 3; ++k) {
+        KLY_EXPECT_EQ_INT(kly_char_creator_expression_weights(ex[k], names, w, 16), n);
+        uint32_t set = 0;
+        for (uint32_t i = 0; i < n; ++i)
+            if (w[i] == w[i]) {
+                set++;
+                KLY_EXPECT(w[i] > 0.0f && w[i] <= 1.0f);
+            }
+        KLY_EXPECT(set > 0);
+    }
+    /* a short buffer: only what fits, the count all the same */
+    float w2[2] = { 7, 7 };
+    KLY_EXPECT_EQ_INT(kly_char_creator_expression_weights(KLY_CHAR_EXPR_BLINK, NULL, w2, 2), n);
+    KLY_EXPECT(w2[0] != 7 && w2[1] != 7);
+    KLY_EXPECT_EQ_INT(kly_char_creator_pose(NULL), KLY_CHAR_POSE_REST);
+    KLY_EXPECT_EQ_INT(kly_char_creator_expression(NULL), KLY_CHAR_EXPR_NEUTRAL);
+    KlyEcs *uecs = kly_ecs_create(&(KlyEcsDesc){ 0 });
+    KlyGuiCtx *gui = kly_gui_create(&(KlyGuiDesc){ .ecs = uecs });
+    kly_gui_set_viewport(gui, 1600, 900, (KlyGuiInsets){ 0 });
+    KlyCharCreator *cc = kly_char_creator_open(&(KlyCharCreatorDesc){ .gui = gui, .gates = kly_char_gates_default() });
+    KLY_REQUIRE(cc != NULL);
+    kly_char_creator_set_pose(cc, KLY_CHAR_POSE_WAVE);
+    kly_char_creator_set_expression(cc, KLY_CHAR_EXPR_SURPRISE);
+    KLY_EXPECT_EQ_INT(kly_char_creator_pose(cc), KLY_CHAR_POSE_WAVE);
+    KLY_EXPECT_EQ_INT(kly_char_creator_expression(cc), KLY_CHAR_EXPR_SURPRISE);
+    kly_char_creator_close(cc);
+    kly_gui_destroy(gui);
+    kly_ecs_destroy(uecs);
+}

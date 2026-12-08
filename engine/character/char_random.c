@@ -47,7 +47,7 @@ void kly_char_randomize(KlyCharacter *c, const KlyCharGates *g_in, uint64_t seed
     /* continuous parameters, each from its own stream */
     for (uint32_t i = 0; i < kly_char_param_count(); ++i) {
         const KlyCharParamInfo *in = kly_char_param_info(i);
-        if (!(groups & (1u << in->group))) continue;
+        if (!(groups & (1u << in->group)) || (in->flags & KLY_CHAR_PARAM_RETIRED)) continue;
         if (in->group == KLY_CHAR_GROUP_CHEST || in->group == KLY_CHAR_GROUP_GENITALS) continue; /* below, gated */
         float lo, hi;
         kly_char_param_range(i, &g, &lo, &hi);

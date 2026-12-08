@@ -1453,8 +1453,10 @@ bool paint_coarse_sample_ex(const PaintCoarse *pc, uint32_t x, uint32_t y, uint8
 #define CHAR_SKIN_ROUGH 0.7f
 #define CHAR_EYE_ROUGH 0.3f
 #define CHAR_CLOTH_ROUGH 1.0f
+/* worn_hair: a wear item's hair over the scalp (painted all in the hair's
+ * colour, so what shows between its cards reads as hair) */
 void skin_texture(const CharBase *b, const CharTexel *g, uint32_t size, const KlyCharacter *c, bool nudity, bool chest,
-                  KlyJobSystem *jobs, CharMaps *out);
+                  bool worn_hair, KlyJobSystem *jobs, CharMaps *out);
 /* Eyes: iris and sclera, a cornea bulge in the normal map (its highlight
  * and the iris's depth) and roughness. */
 void eye_texture(const KlyCharEyes *e, KlyJobSystem *jobs, CharMaps *out);

@@ -1106,18 +1106,31 @@ static const char *const g_expr_morphs[] = { "mouthSmileLeft", "mouthSmileRight"
                                              "browInnerUp", "eyeWideLeft", "eyeWideRight", "jawOpen", "eyeBlinkLeft",
                                              "eyeBlinkRight", "browOuterUpLeft", "browOuterUpRight" };
 
-static void apply_expression(KlyCharCreator *cc) {
-    KlyAnim *a = cc->desc.anim;
-    KlyEntity e = cc->desc.preview_entity;
-    if (!a || !e) return;
+uint32_t kly_char_creator_expression_weights(KlyCharExpression e, const char **names, float *weights, uint32_t cap) {
     float w[KLY_ARRAY_COUNT(g_expr_morphs)];
     for (size_t i = 0; i < KLY_ARRAY_COUNT(w); ++i) w[i] = NAN;
-    switch (cc->expr) {
+    switch (e) {
     case KLY_CHAR_EXPR_SMILE: w[0] = w[1] = 0.85f, w[2] = w[3] = 0.4f; break;
     case KLY_CHAR_EXPR_SURPRISE: w[4] = 0.9f, w[5] = w[6] = 0.8f, w[7] = 0.35f, w[10] = w[11] = 0.7f; break;
     case KLY_CHAR_EXPR_BLINK: w[8] = w[9] = 1.0f; break;
     default: break;
     }
+    for (uint32_t i = 0; i < cap && i < KLY_ARRAY_COUNT(w); ++i) {
+        if (names) names[i] = g_expr_morphs[i];
+        if (weights) weights[i] = w[i];
+    }
+    return (uint32_t)KLY_ARRAY_COUNT(w);
+}
+
+KlyCharPose kly_char_creator_pose(const KlyCharCreator *cc) { return cc ? cc->pose : KLY_CHAR_POSE_REST; }
+KlyCharExpression kly_char_creator_expression(const KlyCharCreator *cc) { return cc ? cc->expr : KLY_CHAR_EXPR_NEUTRAL; }
+
+static void apply_expression(KlyCharCreator *cc) {
+    KlyAnim *a = cc->desc.anim;
+    KlyEntity e = cc->desc.preview_entity;
+    if (!a || !e) return;
+    float w[KLY_ARRAY_COUNT(g_expr_morphs)];
+    kly_char_creator_expression_weights(cc->expr, NULL, w, (uint32_t)KLY_ARRAY_COUNT(w));
     bool ok = true;
     for (size_t i = 0; i < KLY_ARRAY_COUNT(w); ++i) ok = kly_anim_set_morph(a, e, g_expr_morphs[i], w[i]) && ok;
     cc->expr_dirty = !ok; /* the rig may not exist yet: retry next frame */

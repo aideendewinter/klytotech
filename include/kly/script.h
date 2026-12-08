@@ -855,6 +855,15 @@ static inline bool kly_copy_look(KlyScript *s, KlyEntity dst, KlyEntity src) {
     return s->game->char_copy_look(s->game->rt, dst, src);
 }
 static inline bool kly_open_character_creator(KlyScript *s, KlyEntity e) { return s->game->char_creator(s->game->rt, e); }
+/* An expression on a character entity: one of the 52 expression shapes by
+ * name (kly_char_expression_name: "jawOpen", "eyeBlinkLeft",
+ * "mouthSmileRight"), weight 0..1 (clamped), NaN to give it back to the
+ * clips and graphs. It holds until set again and plays the same in a
+ * replay (ticks set it). False for an unknown name, an entity without a
+ * character, or before its first bake has landed (try the next tick). */
+static inline bool kly_set_expression(KlyScript *s, KlyEntity e, const char *name, float weight) {
+    return s->game->char_set_expression(s->game->rt, e, name, weight);
+}
 /* Whether the creator closed this tick (*done: Done rather than Cancel). */
 static inline bool kly_character_created(KlyScript *s, bool *done) {
     KlyGameUiEvent e;

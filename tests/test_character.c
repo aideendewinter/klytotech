@@ -3705,3 +3705,82 @@ KLY_TEST_SLOW(character_bake_timings) {
     kly_char_fini(&c);
     kly_char_baker_destroy(bk);
 }
+
+/* The deepest hollow in a front profile: per 5 mm band of height (from
+ * y0 down to y1) the furthest forward of the submesh's vertices in a
+ * 3 cm column at x; how far a band lies behind the lower of the furthest
+ * forward above it and below it. */
+static float front_hollow(const KlyCharBake *r, const KlySubmesh *sm, float x, float y0, float y1) {
+    enum { BANDS = 64 };
+    float z[BANDS];
+    int n = (int)((y0 - y1) / 0.005f);
+    if (n > BANDS) n = BANDS;
+    for (int i = 0; i < n; ++i) z[i] = -1e9f;
+    for (uint32_t k = 0; k < sm->index_count; ++k) {
+        KlyVec3 p = r->positions[r->indices[sm->first_index + k]];
+        int i = (int)((y0 - p.y) / 0.005f);
+        if (i < 0 || i >= n || fabsf(p.x - x) > 0.015f) continue;
+        if (p.z > z[i]) z[i] = p.z;
+    }
+    float worst = 0;
+    for (int i = 1; i + 1 < n; ++i) {
+        if (z[i] < -1e8f) continue;
+        float above = -1e9f, below = -1e9f;
+        for (int j = 0; j < i; ++j) above = fmaxf(above, z[j]);
+        for (int j = i + 1; j < n; ++j) below = fmaxf(below, z[j]);
+        float lid = fminf(above, below);
+        if (lid > -1e8f) worst = fmaxf(worst, lid - z[i]);
+    }
+    return worst;
+}
+
+/* A T-shirt spans the chest's hollows (the crease under a full chest, the
+ * cleavage) rather than following the skin into them, so the chest's
+ * detail doesn't show through it; away from the chest it fits as before
+ * (the same offset from the skin at the waist). */
+KLY_TEST(character_tshirt_spans_the_chest) {
+    KlyCharBaker *bk = kly_char_baker_create(shared_base());
+    KlyCharBakeOptions o = bake_opts(false);
+    KlyCharacter c;
+    kly_char_init(&c);
+    c.shape.presentation = -0.8f;
+    c.anatomy.chest_size = 1.0f;
+    kly_char_add_garment(&c, KLY_CHAR_GARMENT_TSHIRT, kly_v3(0.2f, 0.4f, 0.6f));
+    kly_char_sanitize(&c, &o.gates);
+    KLY_REQUIRE(c.anatomy.chest_size > 0.9f);
+    kly_char_baker_update(bk, &c, &o);
+    const KlyCharBake *r = kly_char_baker_result(bk);
+    check_bake(r);
+    const KlySubmesh *shirt = bake_submesh(r, "garment.tshirt"), *skin = bake_submesh(r, "skin");
+    KLY_REQUIRE(shirt && skin);
+    /* the chest's apex: the skin's furthest forward vertex left of the
+     * middle between the shoulders and the waist */
+    float H = c.shape.height;
+    KlyVec3 apex = kly_v3(0, 0, -1e9f);
+    for (uint32_t k = 0; k < skin->index_count; ++k) {
+        KlyVec3 p = r->positions[r->indices[skin->first_index + k]];
+        if (p.x > 0.03f && p.x < 0.16f && p.y > 0.62f * H && p.y < 0.78f * H && p.z > apex.z) apex = p;
+    }
+    KLY_REQUIRE(apex.z > 0);
+    float y0 = apex.y + 0.04f, y1 = apex.y - 0.2f;
+    float skin_hollow = front_hollow(r, skin, apex.x, y0, y1), shirt_hollow = front_hollow(r, shirt, apex.x, y0, y1);
+    float mid_skin = front_hollow(r, skin, 0.0f, y0, y1), mid_shirt = front_hollow(r, shirt, 0.0f, y0, y1);
+    fprintf(stderr, "    note: chest hollows: under the chest skin %.1f mm, T-shirt %.1f mm; middle skin %.1f mm, T-shirt %.1f mm\n",
+            skin_hollow * 1e3f, shirt_hollow * 1e3f, mid_skin * 1e3f, mid_shirt * 1e3f);
+    KLY_EXPECT(shirt_hollow <= 0.5f * skin_hollow + 0.001f);
+    KLY_EXPECT(mid_shirt <= 0.5f * mid_skin + 0.001f);
+    /* at the waist (no chest there) the shirt sits as close as before: within
+     * a centimetre of the skin's front */
+    float wy = 0.58f * H, skin_z = -1e9f, shirt_z = -1e9f;
+    for (uint32_t k = 0; k < skin->index_count; ++k) {
+        KlyVec3 p = r->positions[r->indices[skin->first_index + k]];
+        if (fabsf(p.y - wy) < 0.01f && fabsf(p.x) < 0.03f) skin_z = fmaxf(skin_z, p.z);
+    }
+    for (uint32_t k = 0; k < shirt->index_count; ++k) {
+        KlyVec3 p = r->positions[r->indices[shirt->first_index + k]];
+        if (fabsf(p.y - wy) < 0.01f && fabsf(p.x) < 0.03f) shirt_z = fmaxf(shirt_z, p.z);
+    }
+    KLY_EXPECT(shirt_z > skin_z && shirt_z - skin_z < 0.01f);
+    kly_char_fini(&c);
+    kly_char_baker_destroy(bk);
+}

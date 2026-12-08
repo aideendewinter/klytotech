@@ -173,6 +173,7 @@ static void proj_take(KlyEditor *ed, ProjSnap *p) {
 static bool proj_equal(const ProjSnap *a, const ProjSnap *b) {
     if (strcmp(a->name, b->name) || strcmp(a->version, b->version) || a->start != b->start || a->player != b->player ||
         a->content.nudity != b->content.nudity || a->content.young_ages != b->content.young_ages ||
+        a->content.underwear != b->content.underwear ||
         memcmp(&a->streaming, &b->streaming, sizeof a->streaming) != 0 ||
         a->modules.len != b->modules.len || a->pairs.len != b->pairs.len)
         return false;
@@ -808,7 +809,16 @@ bool kly_editor_set_player_character(KlyEditor *ed, uint64_t guid) {
 }
 
 bool kly_editor_set_project_content(KlyEditor *ed, bool nudity, bool young_ages) {
-    KlyProjectContent c = { nudity, young_ages };
+    if (!ed->project) return false;
+    KlyProjectContent c = kly_project_content(ed->project);
+    c.nudity = nudity, c.young_ages = young_ages;
+    return proj_edit(ed, "Project content", set_content, &c);
+}
+
+bool kly_editor_set_project_underwear(KlyEditor *ed, bool underwear) {
+    if (!ed->project) return false;
+    KlyProjectContent c = kly_project_content(ed->project);
+    c.underwear = underwear;
     return proj_edit(ed, "Project content", set_content, &c);
 }
 
@@ -1171,9 +1181,11 @@ void ed_settings_panel(KlyEditor *ed, void *user) {
             static const char *const kchar[] = { "kchar" };
             if (ed_settings_asset_field(ed, "Player character", &player, kchar, 1)) kly_editor_set_player_character(ed, player);
             KlyProjectContent c = kly_project_content(p);
-            bool nud = c.nudity, young = c.young_ages;
+            bool nud = c.nudity, young = c.young_ages, under = c.underwear;
             if (kui_prop_bool("Allow nudity", &nud) || kui_prop_bool("Allow young ages", &young))
                 kly_editor_set_project_content(ed, nud, young);
+            if (kui_prop_bool("Underwear on bodies", &under)) kly_editor_set_project_underwear(ed, under);
+            ed_kui_anchor("Underwear on bodies");
             kui_props_end();
         }
     }

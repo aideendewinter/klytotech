@@ -2790,11 +2790,50 @@ KLY_TEST(charbase_wear_opacity) {
     KLY_REQUIRE(hm >= 0 && o->materials[hm].texture >= 0);
     uint32_t hf = o->materials[hm].desc.flags;
     KLY_EXPECT((hf & KLY_RENDER_MATERIAL_HAIR) && (hf & KLY_RENDER_MATERIAL_ALPHA_MASK));
+    /* worn hair takes the character's hair colour, whatever its file's
+     * colour: the file's alpha, its value brought round the hair colour */
     const KlyCharTexture *ht = &o->textures[o->materials[hm].texture];
     op_expect(dif3, N, N, 3, solid, N, N, 1, want);
     uint32_t hbad = ht->width == N && ht->height == N ? 0 : 1;
-    for (uint32_t i = 0; !hbad && i < N * N * 4; ++i) hbad += ht->pixels[i] != want[i];
+    for (uint32_t i = 0; !hbad && i < N * N; ++i) hbad += ht->pixels[4 * i + 3] != want[4 * i + 3];
     KLY_EXPECT_EQ_U64(hbad, 0);
+    {
+        KlyVec3 hs = kly_char_hair_srgb(&c.hair);
+        double mean[3] = { 0, 0, 0 };
+        uint32_t opaque = 0;
+        for (uint32_t i = 0; !hbad && i < N * N; ++i) {
+            if (ht->pixels[4 * i + 3] < 128) continue;
+            for (int k = 0; k < 3; ++k) mean[k] += ht->pixels[4 * i + k];
+            opaque++;
+        }
+        KLY_REQUIRE(opaque > 0);
+        for (int k = 0; k < 3; ++k) {
+            float m = (float)(mean[k] / opaque) / 255.0f;
+            if (fabsf(m - (&hs.x)[k]) > 0.12f) kly_test_fail(__FILE__, __LINE__, "worn hair channel %d: %.3f, hair colour %.3f", k, m, (&hs.x)[k]);
+        }
+        /* the default tint keeps it */
+        KLY_EXPECT(fabsf(o->materials[hm].desc.base_color.x - 1.0f) < 1e-4f);
+        /* a lighter hair colour, a lighter texture (made again for it) */
+        uint64_t h0 = ht->hash;
+        float dark = (float)(mean[0] + mean[1] + mean[2]) / (float)opaque;
+        KlyCharacter fair;
+        kly_char_init(&fair);
+        kly_char_copy(&fair, &c);
+        fair.hair.melanin = 0.1f;
+        kly_char_baker_update(bk, &fair, &opt);
+        o = kly_char_baker_result(bk);
+        int32_t fm = kly_char_bake_find_material(o, "wear.test_op_hair");
+        KLY_REQUIRE(fm >= 0 && o->materials[fm].texture >= 0);
+        const KlyCharTexture *ft = &o->textures[o->materials[fm].texture];
+        KLY_EXPECT(ft->hash != h0);
+        double light = 0;
+        for (uint32_t i = 0; i < N * N; ++i)
+            if (ft->pixels[4 * i + 3] >= 128) light += (double)ft->pixels[4 * i] + ft->pixels[4 * i + 1] + ft->pixels[4 * i + 2];
+        KLY_EXPECT(light / opaque > dark + 30.0);
+        kly_char_fini(&fair);
+        kly_char_baker_update(bk, &c, &opt);
+        o = kly_char_baker_result(bk);
+    }
     /* without textures, no alpha test */
     opt.no_textures = true;
     kly_char_baker_update(bk, &c, &opt);

@@ -1131,3 +1131,125 @@ KLY_TEST(runtime_char_first_person_body_on_the_gpu) {
     kly_char_fini(&c);
     kly_runtime_destroy(rt);
 }
+
+/* An expression set from game code (kly_runtime_char_set_expression,
+ * kly_set_expression in scripts): the named shape at its weight on the
+ * entity's mesh until set again, NaN hands it back; unknown names and
+ * entities without a character refused. The creator's preview events
+ * (KLY_GAME_UI_CHARACTER_PREVIEW) play a pose and an expression on the
+ * entity and give its own back at the end. The same bits whatever the
+ * thread count. */
+static float morph_now(KlyRuntime *rt, KlyEntity e, const char *name) {
+    KlyAnim *anim = kly_runtime_anim(rt);
+    kly_anim_present(anim, 1.0f);
+    const KlySkinnedMesh *sm = kly_get(kly_runtime_ecs(rt), e, KlySkinnedMesh);
+    const KlyAnimMesh *mesh = sm ? kly_anim_library_mesh(kly_runtime_anim_library(rt), sm->mesh) : NULL;
+    int32_t m = mesh ? kly_anim_mesh_find_morph(mesh, name) : -1;
+    uint32_t n = 0;
+    const float *w = kly_anim_morphs_of(anim, e, &n);
+    return m >= 0 && w && (uint32_t)m < n ? w[m] : NAN;
+}
+
+KLY_TEST(runtime_char_expressions_from_game_code) {
+    char root[512];
+    rf_line_project(rf_dir("char_expr", root, sizeof root));
+    uint64_t hashes[2] = { 0, 0 };
+    uint32_t workers[2] = { KLY_RUNTIME_NO_THREADS, 3 };
+    for (int run = 0; run < 2; ++run) {
+        KlyRuntime *rt = runtime_at(root, workers[run], false);
+        KLY_REQUIRE(rt != NULL);
+        KlyEcs *ecs = kly_runtime_ecs(rt);
+        KlyEntity p = start(rt);
+        KlyCharacter c;
+        gallery_character(1, &c);
+        set_character(rt, p, &c);
+        kly_runtime_run_ticks(rt, 2);
+        KLY_REQUIRE(kly_get(ecs, p, KlySkinnedMesh) != NULL);
+        const KlyGameApi *g = kly_runtime_game_api(rt);
+        KLY_EXPECT(!g->char_set_expression(rt, p, "noSuchShape", 1.0f));
+        KlyEntity bare = kly_entity_new(ecs);
+        KLY_EXPECT(!g->char_set_expression(rt, bare, "jawOpen", 1.0f));
+        KLY_EXPECT(g->char_set_expression(rt, p, "jawOpen", 0.7f));
+        kly_runtime_tick(rt);
+        KLY_EXPECT_NEAR(morph_now(rt, p, "jawOpen"), 0.7f, 1e-5);
+        KLY_EXPECT(g->char_set_expression(rt, p, "jawOpen", 3.0f)); /* clamped */
+        kly_runtime_tick(rt);
+        KLY_EXPECT_NEAR(morph_now(rt, p, "jawOpen"), 1.0f, 1e-5);
+        KLY_EXPECT(g->char_set_expression(rt, p, "jawOpen", NAN));
+        kly_runtime_tick(rt);
+        KLY_EXPECT(morph_now(rt, p, "jawOpen") < 0.05f);
+        /* the creator's preview: the smile (expression 1) at the wave (pose 2) */
+        char id[24];
+        snprintf(id, sizeof id, "%016llx", (unsigned long long)kly_entity_guid(ecs, p));
+        KlyStrBuf text = { 0 };
+        KlyCharacter look;
+        kly_char_init(&look);
+        kly_char_copy(&look, &c);
+        look.shape.height = 1.5f;
+        kly_char_write_kdl(&look, &text);
+        bool had_player = kly_get(ecs, p, KlyAnimPlayer) != NULL;
+        kly_runtime_ui_push_event(rt, KLY_GAME_UI_CHARACTER_PREVIEW, id, "character.preview", (float)(KLY_CHAR_EXPR_SMILE * 8 + KLY_CHAR_POSE_WAVE),
+                                  kly_sb_cstr(&text));
+        kly_runtime_run_ticks(rt, 3);
+        KLY_EXPECT_NEAR(kly_get(ecs, p, KlyCharacter)->shape.height, 1.5f, 1e-5);
+        const KlyAnimPlayer *ap = kly_get(ecs, p, KlyAnimPlayer);
+        KLY_REQUIRE(ap != NULL);
+        KLY_EXPECT(ap->clip == kly_char_pose_clip_id(KLY_CHAR_POSE_WAVE) && ap->playing);
+        KLY_EXPECT(morph_now(rt, p, "mouthSmileLeft") > 0.3f);
+        /* the end: its own animation and expressions back (the look stays: Done) */
+        kly_runtime_ui_push_event(rt, KLY_GAME_UI_CHARACTER_PREVIEW, id, "character.preview.end", -1.0f, "");
+        kly_runtime_run_ticks(rt, 2);
+        KLY_EXPECT((kly_get(ecs, p, KlyAnimPlayer) != NULL) == had_player);
+        KLY_EXPECT(morph_now(rt, p, "mouthSmileLeft") < 0.05f);
+        KLY_EXPECT_NEAR(kly_get(ecs, p, KlyCharacter)->shape.height, 1.5f, 1e-5);
+        kly_sb_free(&text);
+        kly_char_fini(&look);
+        KlyStateDigest d = { 0 };
+        kly_runtime_digest(rt, KLY_DIGEST_PORTABLE | KLY_DIGEST_PHYSICS, &d);
+        hashes[run] = kly_hash_combine(d.hash, kly_anim_state_hash(kly_runtime_anim(rt)));
+        kly_digest_free(&d);
+        kly_char_fini(&c);
+        kly_runtime_destroy(rt);
+    }
+    KLY_EXPECT(hashes[0] == hashes[1]);
+}
+
+/* The project's underwear option: bodies without anatomy wear the
+ * underwear (briefs, and the top where the character asks for it) under
+ * their clothes in the runtime as in the editor. */
+KLY_TEST(runtime_char_project_underwear) {
+    char root[512];
+    rf_line_project(rf_dir("char_underwear", root, sizeof root));
+    for (int on = 0; on < 2; ++on) {
+        KlyProject *proj = kly_project_create(&(KlyProjectDesc){ .name = "Line" });
+        KlyStrBuf text = { 0 };
+        char path[700];
+        snprintf(path, sizeof path, "%s/project.kproj", root);
+        size_t n;
+        char *src = kly_fs_read(path, &n);
+        KLY_REQUIRE(src && kly_project_read_kproj(proj, (KlyStr){ src, n }, "project.kproj", NULL));
+        kly_free(src);
+        kly_project_set_content(proj, (KlyProjectContent){ .underwear = on != 0 });
+        kly_project_write_kproj(proj, &text);
+        kly_fs_write(path, text.data, text.len);
+        kly_sb_free(&text);
+        kly_project_destroy(proj);
+        KlyRuntime *rt = runtime_at(root, 2, false);
+        KLY_REQUIRE(rt != NULL);
+        KlyCharGates gt;
+        KLY_EXPECT(kly_runtime_char_gates(rt, &gt));
+        KLY_EXPECT_EQ_INT(gt.cover, on ? KLY_CHAR_COVER_UNDERWEAR : KLY_CHAR_COVER_SMOOTH);
+        KlyEntity p = start(rt);
+        KlyCharacter c;
+        kly_char_init(&c);
+        c.cover_top = true;
+        set_character(rt, p, &c);
+        kly_runtime_run_ticks(rt, 2);
+        const KlyCharBake *b = kly_runtime_char_bake(rt, p);
+        KLY_REQUIRE(b != NULL);
+        KLY_EXPECT((kly_char_bake_find_material(b, "garment.briefs") >= 0) == (on != 0));
+        KLY_EXPECT((kly_char_bake_find_material(b, "garment.top") >= 0) == (on != 0));
+        kly_char_fini(&c);
+        kly_runtime_destroy(rt);
+    }
+}

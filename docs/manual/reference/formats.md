@@ -97,7 +97,7 @@ start "w:Main/x+0000.y+0000.z+0000"
 | `pair A B mirror="prefetch"` (or `"lod"`) | Two worlds the player shifts between, kept ready for each other. Both listed before, the same cell size, no other partner. |
 | `start "w:WORLD/ZONE-ID"` | The start zone. |
 | `player character=GUID` | The character asset (`.kchar`) the player is made from. |
-| `content nudity=#false young-ages=#false` | What the character creator may offer. |
+| `content nudity=#false young-ages=#false underwear=#false` | What the character creator may offer. `underwear` dresses bodies without anatomy in briefs (and, per character, `cover_top`) instead of a smooth surface. |
 | `streaming prediction=1.5 max-loads=2 budget-full=256` | How the game streams zones (**Project Settings > Streaming**): `prediction` (look-ahead, s), `view-distance` (LOD distance, m), `hlod-error` (m), `screen-error` (px), `fade` (cross-fade, s), `max-loads` (loads at once) and `budget-full`, `budget-prefetch`, `budget-lod` (MiB). An absent or 0 value is the engine's default (2 s, 2048 m, 1 m, 2 px, 0.25 s, 4 loads, no budget); a negative `prediction` or `fade` turns look-ahead or the cross-fade off. |
 | `module NAME` | A hand-written game module in `src/NAME/` (see [Your scripts](reference/build#scripts-module)). Scripts in `scripts/` need no entry. |
 
@@ -688,7 +688,7 @@ character seed=4866371 shading="soft" nudity=#false cover_top=#false live_morphs
         dye 0.55 0.2 0.65
     }
     eyes gaze=0.15 heterochromia=#false {
-        iris 0.36 0.24 0.12
+        iris 0.36078432 0.23921569 0.12156863
     }
     parts {
         - id="horns" {
@@ -733,8 +733,10 @@ together the later one is dropped; a wear item that can't be worn with a
 part is dropped and the part stays. A part or item the game doesn't have
 is kept in the file and left out of the character.
 
-Version 1 files still load: a pointed ear shape (`ear_point` above 0)
-becomes the `ears_pointed` part with the same value.
+Files written before the **Ear point** slider was retired still load: an
+`ear_point` above 0 (version 1 or 2) becomes the `ears_pointed` part with
+that value as its point (or, when the file already has the part, is
+dropped). `ear_point` is no longer written and has no effect of its own.
 
 ## Character base, parts and wear {#character-files}
 
