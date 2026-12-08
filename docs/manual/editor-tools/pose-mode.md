@@ -70,8 +70,19 @@ skin** in the Animation panel; they show even outside pose mode.
 If the entity has no clip, the Key buttons make one named after the
 entity (`greeter_action`).
 
-A pose you don't key is only a preview. Moving the time cursor (playing,
-scrubbing, stepping a frame) throws it away, as in Blender.
+A change you don't key is **held**: it stays on the pose while you move
+the time cursor (playing, scrubbing, stepping a frame), so you can look
+around the clip without losing it. The Animation panel says *N unkeyed
+changes held at every frame* while there are any, with two buttons:
+
+| Button | What it does |
+| --- | --- |
+| **Key at Cursor** | Keys every held change (bones and shape keys) at the cursor, in one undo step. |
+| **Discard** | Drops the held changes, so the pose shows the clip as keyed. |
+
+Keying a bone by any other means (the Key buttons, **I**, auto-key) also
+takes it off the held list. Held changes are dropped when you open another
+clip or select another entity.
 
 ## Onion skins
 
@@ -111,8 +122,6 @@ settings aren't.
   turn pose mode off. See [Known issues](reference/known-issues).
 - **Pose mode does nothing on an entity in another zone.** Its bones are
   drawn but can't be picked. Make its zone active first. See [Known
-  issues](reference/known-issues).
-- **Unkeyed poses are lost on a frame change.** See [Known
   issues](reference/known-issues).
 - **Onion skin and IK settings reset** when you reopen the project. See
   [Known issues](reference/known-issues).

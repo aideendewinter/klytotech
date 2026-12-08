@@ -107,6 +107,14 @@ static bool cmd_new_timeline(KlyEditor *ed, void *u) {
     return a && kly_editor_timeline_create(ed, a->tl.new_name[0] ? a->tl.new_name : "cutscene", a->tl.new_director,
                                            !a->tl.new_no_autoplay) != 0;
 }
+/* X deletes the picked spline point, as Del does, while the viewport or the
+ * Splines panel has focus (the Dope Sheet, Graph Editor and Timeline take X
+ * for their own selections). */
+static bool cmd_spline_delete(KlyEditor *ed, void *u) {
+    (void)u;
+    if (strcmp(ed->focused_panel, "Viewport") != 0 && strcmp(ed->focused_panel, "Splines") != 0) return false;
+    return ed_anim_spline_delete_focused(ed);
+}
 static bool cmd_new_graph(KlyEditor *ed, void *u) {
     (void)u;
     return kly_editor_anim_graph_new(ed, NULL);
@@ -130,6 +138,8 @@ void ed_anim_commands(KlyEditor *ed) {
     reg(ed, "anim.new_spline", "New Spline", "Tools", NULL, cmd_new_spline, NULL, 0, 0);
     reg(ed, "anim.new_timeline", "New Timeline", "Tools", NULL, cmd_new_timeline, NULL, 0, 0);
     reg(ed, "anim.new_graph", "New Animation Graph", "Tools", NULL, cmd_new_graph, NULL, 0, 0);
+    reg(ed, "anim.delete_spline_point", "Delete Spline Point", NULL, "X", cmd_spline_delete, NULL, ImGuiKey_X, 0);
+    reg(ed, "view.rig_setup", "Rig Setup", NULL, NULL, cmd_panel, (void *)"Rig Setup", 0, 0);
     ed_anim_camera_commands(ed);
 }
 
@@ -266,6 +276,20 @@ static void pose_section(KlyEditor *ed, EdAnim *a, EdAnimPreview *p) {
     } else {
         const char *active = a->sel.active_bone >= 0 ? kly_skeleton_bone(p->skel, (uint32_t)a->sel.active_bone)->name : "-";
         kui_text_dim("Bones: %u selected, active %s", a->sel.bones.len, active);
+    }
+    uint32_t unkeyed = ed_anim_unkeyed_count(a);
+    if (unkeyed) {
+        /* held pose changes: kept while the cursor moves, until keyed */
+        kui_text_accent(KUI_ICON_WARNING " %u unkeyed change%s held at every frame", unkeyed, unkeyed == 1 ? "" : "s");
+        ed_kui_anchor("anim.unkeyed");
+        kui_tooltip("Pose changes not keyed yet stay on the pose while you move the cursor or play. Key them at the "
+                    "cursor, or discard them to see the clip as keyed");
+        igSameLine(0, 8);
+        if (kui_button("Key at Cursor")) ed_anim_key_unkeyed(a);
+        ed_kui_anchor("anim.unkeyed.key");
+        igSameLine(0, 4);
+        if (kui_button("Discard")) ed_anim_overrides_clear(a);
+        ed_kui_anchor("anim.unkeyed.discard");
     }
     if (kui_button("Key Loc")) kly_editor_anim_key_selected_bones(ed, "loc");
     ed_kui_anchor("anim.key_loc");

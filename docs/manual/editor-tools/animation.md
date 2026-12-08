@@ -25,9 +25,10 @@ caption: The Animation panel.
   it: the clip its **Anim Player** plays, else the first clip that came
   with its model.
 
-Double-clicking a `.kanim` file in the **Assets** panel doesn't open it:
-the editor says *No editor is registered for ...*. Pick the clip in the
-Animation panel's clip list instead.
+- Double-click a `.kanim` file in the **Assets** panel: the clip opens
+  in this panel and the [Dope Sheet](editor-tools/dope-sheet), on the
+  selected entity. An override layer's file opens the imported clip it
+  edits.
 
 ## Clip
 
@@ -119,8 +120,10 @@ none it says *No shape keys.*
 | Key button | Keys this shape key at the cursor. Grey: not animated; green: animated in this clip; yellow: keyed at this frame. | |
 | Slider | The weight. With auto-key on, releasing the slider records a key. | 0 to 1 |
 
-Without auto-key, a weight you set is only a preview: it is lost the
-moment the time cursor moves.
+Without auto-key, a weight you set is held until you key it, like an
+unkeyed pose (see [Pose mode](editor-tools/pose-mode#keying-a-pose)):
+moving the time cursor keeps it, and the Animation panel counts it among
+the unkeyed changes.
 
 ## Keying from the Inspector
 
@@ -176,9 +179,6 @@ it added.
 
 ## Limitations
 
-- **Pose and shape-key changes you don't key are lost** when the time
-  cursor moves, as in Blender. Turn on auto-key, or key before you move
-  the cursor. See [Known issues](reference/known-issues).
 - **Insert Keyframes (I) doesn't make a clip**, while **Add Event**, the
   **Key** buttons, the Inspector key buttons and the shape-key buttons
   do. On an entity with no clip, I does nothing. See [Known
@@ -192,8 +192,6 @@ it added.
   [Known issues](reference/known-issues).
 - **Playback speed, loop, onion skin and IK settings reset** when you
   reopen the project. See [Known issues](reference/known-issues).
-- **Double-clicking a clip in Assets doesn't open it**; use the clip
-  list. See [Known issues](reference/known-issues).
 
 ## See also
 

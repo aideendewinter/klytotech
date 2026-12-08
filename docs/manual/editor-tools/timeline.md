@@ -39,8 +39,8 @@ while a timeline is open.
 | **New** | Opens the new-timeline box (below). | |
 | Timeline list | The open timeline; pick another one by name. | *No timeline* |
 | **Track** | Adds a track of the type you pick, named after it (*Animation 1*). | **animation**, **activation**, **property**, **audio**, **camera**, **signal**, **nested** |
-| **Clip** | Adds a 1 s clip at the cursor on the selected track. On an animation track it is the clip open in the [Animation panel](editor-tools/animation); on a camera track, the selected entity if it is a virtual camera. Works on animation, activation and camera tracks only. | |
-| **Signal** | Adds a signal named `signal` at the cursor. Works on a signal track only. | |
+| **Clip** | Adds a clip at the cursor on the selected track. On an animation track it is the clip open in the [Animation panel](editor-tools/animation), as long as that clip; on a camera track, the selected entity if it is a virtual camera; on an audio track, the sound selected in the **Assets** panel; on a nested track, the timeline selected in **Assets**, as long as that timeline. Otherwise the clip is 1 s long with no asset: set its **Asset** in the inspector. Greyed out with no track selected or a signal track selected; the tooltip says why. | |
+| **Signal** | Adds a signal named `signal` at the cursor. Greyed out unless a signal track is selected. | |
 | **Delete** | Deletes the selected clip, else the selected signal, else the selected track. | |
 | **Snap to frames** (magnet) | Clips and signals you drag land on whole frames. | on |
 | **Preview cameras** | The viewport looks through the camera that the timeline's camera track shows at the cursor, so scrubbing previews the shots. | off |
@@ -165,8 +165,8 @@ timeline...* and how to add one.
 
 | Key | What it does | When |
 | --- | --- | --- |
-| **X** | Deletes the selected clip, signal or track. | Timeline focused, not typing |
-| **Ctrl+S** | Saves timelines and the other documents. | Timeline focused |
+| **Del**, **X** | Deletes the selected clip, signal or track. With nothing selected, deletes nothing (not the director). | Timeline focused, not typing |
+| **Ctrl+S** | Saves everything: the timelines and other documents, and the zones, so a director entity made by **New** is written too. | Timeline focused |
 | **Ctrl+Z**, **Ctrl+Y** | Undo, redo. | anywhere |
 | **Alt+A** | Play or pause. | anywhere, not typing |
 
@@ -184,21 +184,10 @@ formats](reference/formats#ktimeline).
 
 ## Limitations
 
-- **Del doesn't delete timeline items.** It deletes the selected entity,
-  often the director, since selecting a director opens its timeline. Use
-  **X** or the **Delete** button. See [Known
-  issues](reference/known-issues).
-- **Clip does nothing on audio, nested, property and signal tracks**, and
-  doesn't say so; you can't add sound or nested-timeline clips in the
-  editor yet. **Signal** likewise does nothing unless a signal track is
-  selected. See [Known issues](reference/known-issues).
 - **Double-clicking an animation clip opens the Dope Sheet only**, not the
   Graph Editor. See [Known issues](reference/known-issues).
 - **Key rows don't show their units**: the two numbers are seconds and
   value. See [Known issues](reference/known-issues).
-- **Ctrl+S in the Timeline saves the timeline but not the zone**, so a new
-  director entity needs **File > Save All**. See [Known
-  issues](reference/known-issues).
 
 ## See also
 

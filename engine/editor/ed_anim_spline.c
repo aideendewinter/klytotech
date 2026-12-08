@@ -672,7 +672,7 @@ static void ed_anim_splines_panel_body(KlyEditor *ed, void *user) {
     kui_checkbox("Edit points in the viewport", &s->editing);
     ed_kui_anchor("spl.edit");
     kui_tooltip("Click a point to select and drag it; Ctrl+click adds a point after the selected one; Shift+click on the "
-                "curve inserts one; Delete removes the selected point");
+                "curve inserts one; Del or X removes the selected point");
     kui_checkbox("Snap to surfaces", &s->snap_surface);
     ed_kui_anchor("spl.snap");
     if (s->snap_surface) {

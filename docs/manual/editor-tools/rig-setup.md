@@ -19,7 +19,9 @@ caption: The Rig Setup panel.
 
 ## Open it
 
-Choose **View > Rig Setup**. It is open by default, docked on the right.
+Choose **View > Rig Setup**, or run the `view.rig_setup` command (from
+the command palette, **Ctrl+Shift+P**, or a script). It is open by
+default, docked on the right.
 It shows the setup of the selected entity's rig (its **Anim Rig**).
 
 Before there is anything to edit, the panel says why:
@@ -125,9 +127,6 @@ The panel has no keys of its own.
 
 ## Limitations
 
-- **Rig Setup is the only animation panel with no command of its own**:
-  open it from the **View** menu. See [Known
-  issues](reference/known-issues).
 - **Editor extensions can't edit rig setups**: unlike the other
   animation panels, Rig Setup has no functions in the editor API. See
   [Known issues](reference/known-issues).
