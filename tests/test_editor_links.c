@@ -535,6 +535,92 @@ KLY_TEST(editor_links_effect_edits_round_trip) {
     edt_fini(&t);
 }
 
+/* Choosing custom as the Composite sticks before a shader name is typed
+ * (saved as "custom", not as the built-in it had). */
+KLY_TEST(editor_links_effect_custom_composite_sticks) {
+    EdT t;
+    edt_init(&t, "links_fx_custom", 1280, 800, false);
+    char root[600];
+    jac_root(&t, root, sizeof root);
+    KLY_REQUIRE(kly_editor_open_project(t.ed, root));
+    kly_editor_assets_wait(t.ed);
+    KLY_REQUIRE(kly_editor_new_effect(t.ed, "Custom Test", NULL));
+    KLY_EXPECT_EQ_INT(kly_editor_effect(t.ed, NULL)->builtin, KLY_FX_DISSOLVE);
+    kly_editor_show_panel(t.ed, "Effects", true);
+    edt_frames(&t, 4);
+    KLY_REQUIRE(edt_click(&t, "fx.composite", false));
+    edt_frames(&t, 2);
+    KLY_REQUIRE(edt_click(&t, "custom", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT_EQ_INT(kly_editor_effect(t.ed, NULL)->builtin, KLY_FX_CUSTOM);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "fx.shader", NULL));
+    KLY_EXPECT(kly_editor_effect_unsaved(t.ed));
+    KLY_EXPECT(kly_editor_save(t.ed));
+    char *now = read_text(root, "assets/fx/custom_test.kfx");
+    KLY_EXPECT(now && strstr(now, "composite \"custom\""));
+    kly_free(now);
+    KlyShiftFx back;
+    KlyStrBuf err = { 0 }, full = { 0 };
+    kly_path_join(&full, root, "assets/fx/custom_test.kfx");
+    KLY_REQUIRE(kly_shift_fx_load(kly_sb_cstr(&full), &back, &err));
+    KLY_EXPECT_EQ_INT(back.builtin, KLY_FX_CUSTOM);
+    kly_sb_free(&err);
+    kly_sb_free(&full);
+    /* an empty shader name stays custom and still saves a loadable file */
+    KlyShiftFx e = *kly_editor_effect(t.ed, NULL);
+    e.composite[0] = 0;
+    KLY_REQUIRE(kly_editor_effect_set(t.ed, &e));
+    KLY_EXPECT(!kly_editor_effect_unsaved(t.ed)); /* written the same as "custom" */
+    edt_fini(&t);
+}
+
+/* Undoing a change to an effect that isn't open opens it and keeps the open
+ * effect's unsaved changes: they stay listed as unsaved, and Save writes them. */
+KLY_TEST(editor_links_effect_undo_keeps_the_open_effects_changes) {
+    EdT t;
+    edt_init(&t, "links_fx_stash", 1280, 800, false);
+    char root[600];
+    jac_root(&t, root, sizeof root);
+    KLY_REQUIRE(kly_editor_open_project(t.ed, root));
+    kly_editor_assets_wait(t.ed);
+    KLY_REQUIRE(kly_editor_new_effect(t.ed, "First", NULL));
+    KlyShiftFx e = *kly_editor_effect(t.ed, NULL);
+    e.duration_s = 2.0f;
+    KLY_REQUIRE(kly_editor_effect_set(t.ed, &e)); /* step 1: first */
+    KLY_REQUIRE(kly_editor_new_effect(t.ed, "Second", NULL)); /* saves first, opens second */
+    e = *kly_editor_effect(t.ed, NULL);
+    e.duration_s = 3.0f;
+    KLY_REQUIRE(kly_editor_effect_set(t.ed, &e)); /* step 2: second */
+    KLY_REQUIRE(kly_editor_save(t.ed));
+    KLY_REQUIRE(kly_editor_undo(t.ed)); /* second back to 1 s: unsaved */
+    KLY_EXPECT(kly_editor_effect_unsaved(t.ed));
+    KLY_REQUIRE(kly_editor_undo(t.ed)); /* opens first; second's change is kept aside */
+    const char *path = NULL;
+    KLY_EXPECT(kly_editor_effect(t.ed, &path) && !strcmp(path, "fx/first.kfx"));
+    KlyStrBuf names = { 0 };
+    ed_unsaved(t.ed, &names, false);
+    KLY_EXPECT(strstr(kly_sb_cstr(&names), "assets/fx/second.kfx") != NULL);
+    KLY_EXPECT(strstr(kly_sb_cstr(&names), "assets/fx/first.kfx") != NULL);
+    kly_sb_free(&names);
+    /* reopening second (redo) brings its kept change back */
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    KLY_EXPECT(kly_editor_effect(t.ed, &path) && !strcmp(path, "fx/second.kfx"));
+    KLY_EXPECT_NEAR(kly_editor_effect(t.ed, NULL)->duration_s, 3.0f, 1e-6f);
+    KLY_EXPECT(!kly_editor_effect_unsaved(t.ed)); /* back to what is on disk */
+    /* undo both again, then Save writes the kept change too */
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_REQUIRE(kly_editor_save(t.ed));
+    char *now = read_text(root, "assets/fx/second.kfx");
+    KLY_EXPECT(now && strstr(now, "duration 1"));
+    kly_free(now);
+    now = read_text(root, "assets/fx/first.kfx");
+    KLY_EXPECT(now && strstr(now, "duration 1"));
+    kly_free(now);
+    edt_fini(&t);
+}
+
 /* ---- place pickers ---- */
 
 /* A game-module style component with every kind of place. */

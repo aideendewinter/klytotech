@@ -15,7 +15,12 @@
  * curves as the game's does (kly_shift_fx_camera), and each cue fires when
  * the preview passes it: its name shows in the panel and, when it names an
  * audio asset, its sound plays through the host's mixer
- * (KlyEditorDesc.audio), as the runtime plays them. */
+ * (KlyEditorDesc.audio), as the runtime plays them.
+ *
+ * Undo of a change to an effect that isn't open opens it; the open one's
+ * unsaved changes are put aside (the stash) and come back when it is
+ * opened again. Stashed effects count as unsaved, Save writes them, and
+ * Discard in the open-effect prompt drops them with the open one's. */
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "kly/assets.h"
@@ -30,6 +35,12 @@
 #include <float.h>
 #include <math.h>
 #include <stdio.h>
+
+typedef struct FxStash {
+    char path[256];
+    KlyShiftFx fx;
+    KlyStrBuf saved;
+} FxStash;
 
 struct EdFx {
     bool open;
@@ -54,6 +65,7 @@ struct EdFx {
     KlyVec(KlyMappedFile) sound_files;
     char new_name[64];
     uint32_t list_frame;
+    KlyVec(FxStash) stash;     /* unsaved effects put aside by undo */
 };
 
 static EdFx *state(KlyEditor *ed) {
@@ -74,8 +86,25 @@ static void sounds_free(KlyEditor *ed, EdFx *s) {
     kly_vec_free(&s->sound_files);
 }
 
+static void stash_remove(EdFx *s, uint32_t i) {
+    kly_sb_free(&s->stash.data[i].saved);
+    kly_vec_remove_at(&s->stash, i);
+}
+
+static void stash_clear(EdFx *s) {
+    while (s->stash.len) stash_remove(s, s->stash.len - 1);
+    kly_vec_free(&s->stash);
+}
+
+static int stash_find(const EdFx *s, const char *rel) {
+    for (uint32_t i = 0; i < s->stash.len; i++)
+        if (strcmp(s->stash.data[i].path, rel) == 0) return (int)i;
+    return -1;
+}
+
 void ed_fx_free(KlyEditor *ed) {
     if (!ed->fx) return;
+    stash_clear(ed->fx);
     sounds_free(ed, ed->fx);
     kly_sb_free(&ed->fx->saved);
     kly_free(ed->fx);
@@ -84,6 +113,13 @@ void ed_fx_free(KlyEditor *ed) {
 
 static void fx_text(const KlyShiftFx *fx, KlyStrBuf *out) {
     kly_sb_clear(out);
+    if (fx->builtin == KLY_FX_CUSTOM && !fx->composite[0]) {
+        /* custom with no shader typed yet: saved as "custom", still custom */
+        KlyShiftFx c = *fx;
+        snprintf(c.composite, sizeof c.composite, "%s", kly_fx_composite_name(KLY_FX_CUSTOM));
+        kly_shift_fx_write(&c, out);
+        return;
+    }
     kly_shift_fx_write(fx, out);
 }
 
@@ -107,12 +143,23 @@ bool kly_editor_effect_unsaved(const KlyEditor *ed) {
 }
 
 uint32_t ed_fx_unsaved(KlyEditor *ed, KlyStrBuf *names) {
-    if (!kly_editor_effect_unsaved(ed)) return 0;
-    if (names) {
-        if (names->len) kly_sb_append_char(names, '\n');
-        kly_sb_appendf(names, "assets/%s", ed->fx->path);
+    uint32_t n = 0;
+    if (kly_editor_effect_unsaved(ed)) {
+        if (names) {
+            if (names->len) kly_sb_append_char(names, '\n');
+            kly_sb_appendf(names, "assets/%s", ed->fx->path);
+        }
+        n++;
     }
-    return 1;
+    if (ed->fx)
+        kly_vec_foreach(FxStash, st, &ed->fx->stash) {
+            if (names) {
+                if (names->len) kly_sb_append_char(names, '\n');
+                kly_sb_appendf(names, "assets/%s", st->path);
+            }
+            n++;
+        }
+    return n;
 }
 
 static bool write_fx(KlyEditor *ed, const char *rel, const KlyShiftFx *fx, KlyStrBuf *text_out) {
@@ -136,17 +183,37 @@ static bool write_fx(KlyEditor *ed, const char *rel, const KlyShiftFx *fx, KlySt
     return ok;
 }
 
+/* Writes the stashed effects (put aside by undo); those written leave the stash. */
+static bool save_stash(KlyEditor *ed, EdFx *s) {
+    bool ok = true;
+    for (uint32_t i = s->stash.len; i-- > 0;) {
+        if (write_fx(ed, s->stash.data[i].path, &s->stash.data[i].fx, NULL)) {
+            stash_remove(s, i);
+        } else {
+            ed_console_add(ed, KLY_LOG_ERROR, "Couldn't write the effect");
+            ok = false;
+        }
+    }
+    return ok;
+}
+
 bool kly_editor_effect_save(KlyEditor *ed) {
     EdFx *s = ed->fx;
-    if (!s || !s->open) return true;
-    if (!kly_editor_effect_unsaved(ed)) return true;
+    if (!s) return true;
+    bool stashed = s->stash.len != 0;
+    bool ok = save_stash(ed, s);
+    if (!s->open || !kly_editor_effect_unsaved(ed)) {
+        KlyAssetDb *db = stashed ? kly_editor_assets(ed) : NULL;
+        if (db) kly_assets_scan(db);
+        return ok;
+    }
     if (!write_fx(ed, s->path, &s->fx, &s->saved)) {
         ed_console_add(ed, KLY_LOG_ERROR, "Couldn't write the effect");
         return false;
     }
     KlyAssetDb *db = kly_editor_assets(ed);
     if (db) kly_assets_scan(db);
-    return true;
+    return ok;
 }
 
 bool ed_fx_save(KlyEditor *ed) { return kly_editor_effect_save(ed); }
@@ -181,6 +248,13 @@ bool kly_editor_open_effect(KlyEditor *ed, uint64_t guid, const char *path) {
         s->gesture = false;
         fx_text(&s->fx, &s->saved); /* the baseline: the file as this writer writes it */
         s->time = 0;
+        int k = stash_find(s, rel);
+        if (k >= 0) { /* its unsaved changes, put aside by undo, come back */
+            s->fx = s->stash.data[k].fx;
+            kly_sb_clear(&s->saved);
+            kly_sb_append(&s->saved, kly_sb_str(&s->stash.data[k].saved));
+            stash_remove(s, (uint32_t)k);
+        }
     }
     kly_sb_free(&full);
     kly_sb_free(&err);
@@ -190,6 +264,7 @@ bool kly_editor_open_effect(KlyEditor *ed, uint64_t guid, const char *path) {
 bool ed_fx_open_replacing(KlyEditor *ed, const char *rel) {
     EdFx *s = state(ed);
     s->open = false;
+    stash_clear(s); /* Discard: the stashed changes listed with the open one's go too */
     return kly_editor_open_effect(ed, 0, rel);
 }
 
@@ -244,7 +319,16 @@ static void fx_apply(FxCmd *c, const KlyShiftFx *v) {
     EdFx *s = c->ed->fx;
     if (!s) return;
     if (!s->open || strcmp(s->path, c->path) != 0) {
-        /* another effect is open: bring this one back first */
+        /* another effect is open: bring this one back first, putting the
+         * open one's unsaved changes aside until it is opened again */
+        if (s->open && kly_editor_effect_unsaved(c->ed)) {
+            int k = stash_find(s, s->path);
+            if (k >= 0) stash_remove(s, (uint32_t)k);
+            FxStash st = { .fx = s->fx };
+            snprintf(st.path, sizeof st.path, "%s", s->path);
+            kly_sb_append(&st.saved, kly_sb_str(&s->saved));
+            kly_vec_push(&s->stash, st);
+        }
         s->open = false;
         if (!kly_editor_open_effect(c->ed, 0, c->path)) return;
     }
@@ -589,16 +673,22 @@ void ed_fx_panel(KlyEditor *ed, void *user) {
         int64_t values[] = { 0, 1, 2, 3, 4 };
         if (kui_prop_enum("Composite", &comp, g_composites, values, 5)) {
             e.builtin = (uint32_t)comp;
-            if (comp != KLY_FX_CUSTOM) snprintf(e.composite, sizeof e.composite, "%s", kly_fx_composite_name((KlyFxComposite)comp));
+            /* custom keeps a shader name already typed; until one is, it is
+             * saved as "custom" (not the built-in it had) */
+            if (comp != KLY_FX_CUSTOM || kly_fx_composite_from_name(e.composite) != KLY_FX_CUSTOM)
+                snprintf(e.composite, sizeof e.composite, "%s", kly_fx_composite_name((KlyFxComposite)comp));
             ch = true;
         }
         ed_kui_anchor("fx.composite");
         if (e.builtin == KLY_FX_CUSTOM) {
             if (kui_prop_text("Shader", e.composite, sizeof e.composite)) {
-                e.builtin = (uint32_t)kly_fx_composite_from_name(e.composite);
+                /* a built-in's name picks that built-in; anything else (empty too) stays custom */
+                if (e.composite[0]) e.builtin = (uint32_t)kly_fx_composite_from_name(e.composite);
                 ch = true;
             }
             ed_kui_anchor("fx.shader");
+            if (!e.composite[0] || strcmp(e.composite, kly_fx_composite_name(KLY_FX_CUSTOM)) == 0)
+                kui_text_dim("Type the name of a shader in your project.");
         }
         ch |= float_row("Duration", &e.duration_s, 0.01, 0.0, 60.0, "s");
         ed_kui_anchor("fx.duration");
