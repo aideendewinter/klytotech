@@ -579,6 +579,13 @@ bool kly_editor_prefab_revert(KlyEditor *ed, KlyEntity e, const char *component,
 /* Inspector > Apply: writes the instance as the prefab; every other
  * instance takes the change (keeping its own overrides). */
 bool kly_editor_prefab_apply(KlyEditor *ed, KlyEntity instance);
+/* Nested prefabs: how many prefab levels e is part of (1: an instance of a
+ * prefab that holds no other; 2: also part of a prefab that one holds...),
+ * the root of its level's instance (0: the outermost), and Apply to that
+ * level's prefab: the prefabs holding it take the change in turn. */
+uint32_t kly_editor_prefab_levels(KlyEditor *ed, KlyEntity e);
+KlyEntity kly_editor_prefab_level_root(KlyEditor *ed, KlyEntity e, uint32_t level);
+bool kly_editor_prefab_apply_level(KlyEditor *ed, KlyEntity instance, uint32_t level);
 /* Inspector > Unpack: the instance's entities stay, unlinked (undoable). */
 bool kly_editor_prefab_unpack(KlyEditor *ed, KlyEntity instance);
 /* Opening a prefab (double-click in Assets): an instance placed where the

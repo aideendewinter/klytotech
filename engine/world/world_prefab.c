@@ -780,6 +780,9 @@ bool kly_prefab_resync(const KlyPrefab *p, KlyEcs *ecs, const KlyPrefabResyncDes
     /* the new text */
     KlyKdlDoc doc;
     kly_kdl_init(&doc);
+    int32_t kept = 0;
+    if (d->out_remap)
+        for (uint32_t i = 0; i < np; i++) d->out_remap[i] = drop[i] ? -1 : kept++;
     kly_kdl_foreach_child(&p->doc.root, top) {
         if (strcmp(top->name, "entity") != 0) {
             kly_kdl_copy_node(&doc, NULL, top);

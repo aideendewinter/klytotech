@@ -131,6 +131,7 @@ typedef struct KlyPrefabResyncDesc {
     const int32_t *remap;
     uint32_t remap_count;
     const char *name;        /* this prefab's name, for messages */
+    int32_t *out_remap;      /* optional, kly_prefab_count(p) of them: p's index -> the new text's (-1 dropped) */
 } KlyPrefabResyncDesc;
 /* Brings p's nested instances (their first level) up to date with their
  * prefabs: values the level overrides are kept, the rest taken (entity

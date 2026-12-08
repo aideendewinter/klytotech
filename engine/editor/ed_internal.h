@@ -1008,6 +1008,8 @@ typedef struct EdKuiKeySlot {
     bool armed, clicked;
     int state;
     char anchor[160];
+    char tip[200];          /* the revert arrow's tooltip ("" the default) */
+    bool inert;             /* the revert arrow only shows (no click) */
 } EdKuiKeySlot;
 extern EdKuiKeySlot ed_kui_key;
 /* A revert arrow the next kui_prop_label draws in its label column, left
@@ -1526,6 +1528,8 @@ void ed_prefab_asset_cooked(KlyEditor *ed, uint64_t guid);    /* a prefab file c
 void ed_prefab_create_dialog(KlyEditor *ed, KlyEntity e);     /* Outliner: Create Prefab... */
 void ed_prefab_draw(KlyEditor *ed);
 void ed_prefab_inspector(KlyEditor *ed, KlyEntity e, bool locked);
-bool ed_prefab_field_overridden(KlyEditor *ed, KlyEntity e, const char *comp, const char *field);
+/* The nesting level whose overrides hold the field (field NULL: the
+ * component, or any field of it), -1 none; tip gets what to show. */
+int ed_prefab_field_overridden(KlyEditor *ed, KlyEntity e, const char *comp, const char *field, char *tip, size_t tip_cap);
 
 #endif
