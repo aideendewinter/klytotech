@@ -99,7 +99,9 @@ void kly_settings_destroy(KlySettings *s);
 /* Registers a setting; false if the key exists or the description is bad. */
 bool kly_settings_register(KlySettings *s, const KlySettingDesc *desc);
 /* The full v1 engine table (Display, Anti-aliasing, Detail, Lighting,
- * Post-process, Portals, World shifts). */
+ * Post-process, Portals, World shifts, Audio). Audio holds
+ * "audio.master_volume" (0-100 %, default 100): the runtime's mixer master
+ * bus (kly/audio.h KLY_AUDIO_MASTER), presentation only. */
 void kly_settings_register_engine_defaults(KlySettings *s);
 
 /* Replaces the capability set. Values that became unsupported or out of

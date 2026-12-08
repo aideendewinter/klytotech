@@ -12,6 +12,7 @@
 #include "kly/fs.h"
 #include "kly/physics.h"
 #include "kly/rhi.h"
+#include "kly/sound.h"
 #include "kly/world.h"
 
 /* Accent of the built-in dark theme (editor_theme.kstyle). */
@@ -1516,5 +1517,49 @@ KLY_TEST(editor_outliner_refuses_a_parent_in_another_zone) {
     KLY_EXPECT(kly_target(ecs, home, KLY_ID(ChildOf), 0) == 0);
     KLY_EXPECT(strstr(kly_editor_ui_message(t.ed), "a parent must be in its child's zone") != NULL);
     KLY_EXPECT(!kly_editor_reparent(t.ed, home, east_box));
+    edt_fini(&t);
+}
+
+/* Add Component > Sound Emitter, selected: the viewport draws its min and
+ * max distance spheres at the entity (none when it isn't spatial or isn't
+ * selected). */
+KLY_TEST(editor_sound_emitter_spheres_in_the_viewport) {
+    EdT t;
+    edt_init(&t, "sound_gizmo", 1280, 1400, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Sounds", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyEntity e = kly_editor_create_entity(t.ed, "Radio", kly_v3(4, 1, 6));
+    KLY_REQUIRE(e);
+    kly_editor_select(t.ed, e);
+    kly_editor_show_panel(t.ed, "Inspector", true);
+    edt_frames(&t, 3);
+    KLY_EXPECT(t.ed->vp.sound_radius[1] == 0);
+    KLY_REQUIRE(edt_click(&t, "inspector.add_component", false));
+    edt_frames(&t, 3);
+    kly_editor_ui_type(t.ed, "sound");
+    edt_frames(&t, 3);
+    key(&t, KLY_KEY_RETURN, 0);
+    edt_frames(&t, 3);
+    KLY_REQUIRE(kly_has(ecs, e, KlySoundEmitter));
+    KLY_EXPECT_NEAR(t.ed->vp.sound_radius[0], 1.0, 1e-6);
+    KLY_EXPECT_NEAR(t.ed->vp.sound_radius[1], 30.0, 1e-6);
+    KLY_EXPECT_NEAR(t.ed->vp.sound_pos.x, 4.0, 1e-4);
+    KLY_EXPECT_NEAR(t.ed->vp.sound_pos.z, 6.0, 1e-4);
+    /* the fields drive them; 0 means the defaults (1 m, 100 m) */
+    KlySoundEmitter *se = kly_get_mut(ecs, e, KlySoundEmitter);
+    se->min_distance = 0;
+    se->max_distance = 0;
+    edt_frames(&t, 2);
+    KLY_EXPECT_NEAR(t.ed->vp.sound_radius[0], 1.0, 1e-6);
+    KLY_EXPECT_NEAR(t.ed->vp.sound_radius[1], 100.0, 1e-6);
+    se = kly_get_mut(ecs, e, KlySoundEmitter);
+    se->spatial = false;
+    edt_frames(&t, 2);
+    KLY_EXPECT(t.ed->vp.sound_radius[1] == 0);
+    se = kly_get_mut(ecs, e, KlySoundEmitter);
+    se->spatial = true;
+    kly_editor_select(t.ed, 0);
+    edt_frames(&t, 2);
+    KLY_EXPECT(t.ed->vp.sound_radius[1] == 0);
     edt_fini(&t);
 }

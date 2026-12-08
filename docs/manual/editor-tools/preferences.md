@@ -20,6 +20,7 @@ caption: The light theme and the code editor settings.
 | Light or dark theme | **Tools > Toggle Light / Dark**, or **Dark** / **Light** in **Preferences**. |
 | The theme file | **Save as .kstyle** or **Use the built-in theme** in **Preferences**. |
 | Word wrap in the Code panel | **Wrap** on its toolbar, or **Alt+Z** (see [Code](editor-tools/code#the-text-area)). |
+| How loud the game is in Play | **Project Settings > Default player settings > Audio > Master volume**: Play uses the game's player settings (the editor itself plays no sound). |
 | How many lines the Console keeps | The lines box in the **Console** (see [Console](editor-tools/console#controls)). |
 | Extensions turned off | The check boxes in the **Extensions** panel (see [Extensions](editor-tools/extensions)). |
 | Built-in or external code editor, and its command | The gear in the **Code** panel (see [Code](editor-tools/code#using-your-own-editor)). |

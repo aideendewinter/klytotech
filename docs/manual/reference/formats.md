@@ -988,7 +988,11 @@ starts and written like a game's.
 settings version=1 preset="high"
 render.shadows.quality "medium"
 interface.language "fr"
+audio.master_volume 60.0
 ```
+
+`audio.master_volume` is the player's master volume, 0 to 100 (%,
+default 100); no preset changes it.
 
 Choices are stored by option name, so reordering options never changes
 a saved setting.

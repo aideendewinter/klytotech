@@ -547,6 +547,10 @@ typedef struct EdViewport {
     /* the Environment panel's sky preview: seconds after the celestial
      * system's start the viewport shows (not saved; 0 = the start) */
     double sky_preview;
+    /* the selected spatial Sound Emitter's spheres, drawn this frame: its
+     * place (active-zone metres) and min / max distance (0 = none drawn) */
+    KlyVec3 sound_pos;
+    float sound_radius[2];
 } EdViewport;
 
 void ed_viewport_init(KlyEditor *ed);

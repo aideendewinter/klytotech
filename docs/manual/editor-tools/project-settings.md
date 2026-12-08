@@ -56,8 +56,8 @@ as "default".
 
 ## Default player settings
 
-The graphics and display settings your game starts players on, stored in
-`settings.default`. Players change their own in the game; these are the
+The graphics, display and audio settings your game starts players on,
+stored in `settings.default`. Players change their own in the game; these are the
 starting point. Until you change one, the game uses the engine's.
 
 | Control | What it does |
@@ -70,6 +70,7 @@ starting point. Until you change one, the game uses the engine's.
 | **Post-process** | Bloom, motion blur, auto exposure, depth of field, chromatic aberration, film grain, colour grading. |
 | **Portals** | Portal quality, recursion, views per frame, resolution. |
 | **World shifts** | World shift effects: Full or Simplified. |
+| **Audio** | **Master volume**, 0 to 100 % (100 to start with): how loud everything the game plays is. Play uses it too, so turn it down here to play quietly. |
 | **Content** | Nudity, when the project allows it. |
 | **Reset to engine defaults** | Goes back to the engine's settings. |
 
