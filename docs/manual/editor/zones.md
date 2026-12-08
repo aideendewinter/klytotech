@@ -61,6 +61,7 @@ bottom left with **Zone Settings**.
 | **Layer Y** | Which horizontal layer of cells the map shows, -16 to 16. Making a zone active switches to its layer. |
 | Link button | **Add link**: drag from one zone to another to link them (see below). Highlighted while on. |
 | **Full** / **LOD** | The level new links get. Default **Full**. |
+| **Links...** | Opens the **Links** panel, which lists every link and portal link of the project to change or remove (see [Portals and Links](editor/portals)). |
 | Grid button | **Edit cells**: click a free cell next to the active zone to add it, one of its cells to take it out; Shift+click a neighbouring zone to merge it in. |
 | Scissors button | **Split**: click the active zone's cells to mark them, then press **Split off** in Zone Settings. |
 | **Active** | Goes back to the active zone's layer and centres the map on it. |
@@ -104,6 +105,9 @@ another world, like a level-streaming volume in Unreal.
    list of every zone of every world opens, with a **Filter zones** box
    (it matches upper and lower case exactly).
 4. Right-click the map, or press **Add link** again, when you're done.
+
+To see every link at once, change a link's level or remove one, press
+**Links...** next to the level: it opens the **Links** panel.
 
 ### Cells
 

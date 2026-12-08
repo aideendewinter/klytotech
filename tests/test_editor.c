@@ -1287,3 +1287,18 @@ KLY_TEST(editor_scale_snapping) {
     KLY_EXPECT(kly_editor_ui_find(t.ed, "snap.scale_step", NULL));
     edt_fini(&t);
 }
+
+/* The Zone Map's Links... button opens the Links panel. */
+KLY_TEST(editor_zone_map_opens_the_links_panel) {
+    EdT t;
+    edt_init(&t, "zonemap_links_button", 1280, 800, false);
+    KlyEntity box;
+    two_zones(&t, &box);
+    kly_editor_show_panel(t.ed, "Zone Map", true);
+    kly_editor_show_panel(t.ed, "Links", false);
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "zonemap.links_panel", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_panel_open(t.ed, "Links"));
+    edt_fini(&t);
+}

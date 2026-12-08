@@ -69,7 +69,7 @@ Portals in other zones are locked: **Look through** still works.
 
 ## The Links panel
 
-Open it with **View > Links**. It is closed in a new project and opens as
+Open it with **View > Links**, or **Links...** on the Zone Map. It is closed in a new project and opens as
 a floating window.
 
 **Portal links** lists every portal link of the project, in any zone and

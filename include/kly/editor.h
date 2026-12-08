@@ -362,7 +362,6 @@ void kly_editor_scale_selected(KlyEditor *ed, int axis, float ratio, bool end);
  * held changes it). */
 float kly_editor_fly_speed(const KlyEditor *ed);
 
-
 /* ---- tilemap building (Build panel) ---------------------------------------------
  * Tile cells are coordinates of the world's continuous tile grid (the
  * active tileset's grid unit). Tools behave exactly as in the viewport:
@@ -559,7 +558,6 @@ bool kly_editor_asset_reimport(KlyEditor *ed, uint64_t guid);
  * <project>/.klyto/trash/ (under its path in assets/), as one undo step that
  * puts it back with its GUID. */
 bool kly_editor_asset_delete(KlyEditor *ed, uint64_t guid);
-
 
 /* ---- characters (Character panel) ------------------------------------------------------
  * The panel edits the selected entity's KlyCharacter with the creator's
