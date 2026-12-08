@@ -193,7 +193,9 @@ int32_t ed_fuzzy_score(const char *query, const char *text) {
         score += 1 + run * 4 + (start ? 6 : 0) - (prev && t > prev + 1 ? 1 : 0);
         prev = t++;
     }
-    return score - (int32_t)(strlen(text) / 16); /* shorter names first among equals */
+    /* shorter names first among equals; a match never scores below 0 (that is
+     * a miss: an empty query lists every command, long names too) */
+    return KLY_MAX(score - (int32_t)(strlen(text) / 16), 0);
 }
 
 /* The label without its icon (the bytes before the two spaces after it). */
