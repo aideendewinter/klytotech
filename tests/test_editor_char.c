@@ -1066,6 +1066,8 @@ KLY_TEST(editor_char_exports_the_part_guide) {
     KLY_EXPECT(kly_editor_run_command(ed, "character.export_part_guide"));
     edt_frames(&t, 2);
     KLY_EXPECT(kly_editor_prompt(ed) == KLY_EDITOR_PROMPT_PATH);
+    edt_fini(&t);
+}
 
 /* The project's Underwear on bodies option: bodies without anatomy wear
  * briefs, and the Underwear top toggle (shown only with the option on)
