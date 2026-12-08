@@ -581,6 +581,10 @@ static bool write_data(Gb *g, KlyRuntime *rt) {
         kly_sb_clear(&b);
         kly_sb_appendf(&b, "%s/%s/character", kly_sb_cstr(&g->data), KLY_GAME_BUILD_COOKED_DIR);
         ok &= copy_tree(g, kly_sb_cstr(&a), kly_sb_cstr(&b));
+        /* not the record of the project's own items' compiles: it names
+         * the developer's source paths (the game reads none of it) */
+        kly_sb_appendf(&b, "/" KLY_CHAR_PROJECT_ITEMS_DIR "/" KLY_CHAR_PROJECT_STATE_FILE);
+        kly_fs_remove(kly_sb_cstr(&b));
     }
 
     /* custom shift composites, compiled */

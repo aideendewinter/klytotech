@@ -455,6 +455,13 @@ KLY_TEST_SLOW(gamebuild_compiles_the_projects_own_character_parts) {
     KLY_EXPECT(ok);
     KLY_EXPECT(strstr(kly_sb_cstr(&r.log), "1 character part and wear source(s) compiled") != NULL);
     KLY_EXPECT(game_file(&r, "data/cooked/character/project/parts/horns.kpb"));
+    /* the compile record stays with the project: it names source paths */
+    {
+        char rec[800];
+        snprintf(rec, sizeof rec, "%s/.klyto/cooked/character/project/" KLY_CHAR_PROJECT_STATE_FILE, root);
+        KLY_EXPECT(kly_fs_exists(rec));
+    }
+    KLY_EXPECT(!game_has(&r, "data/cooked/character/project/" KLY_CHAR_PROJECT_STATE_FILE));
     KLY_EXPECT(game_file(&r, "licenses/project/character-items.txt"));
     KlyStrBuf p = { 0 };
     kly_path_join(&p, kly_sb_cstr(&r.game_dir), "licenses/project/character-items.txt");
@@ -471,9 +478,10 @@ KLY_TEST_SLOW(gamebuild_compiles_the_projects_own_character_parts) {
     kly_free(own);
     kly_free(shipped);
     kly_game_build_result_free(&r);
-    /* nothing changed: nothing compiles */
+    /* nothing changed: nothing compiles (and still no record shipped) */
     ok = kly_game_build(&desc, &r);
     KLY_EXPECT(ok);
+    KLY_EXPECT(!game_has(&r, "data/cooked/character/project/" KLY_CHAR_PROJECT_STATE_FILE));
     KLY_EXPECT(strstr(kly_sb_cstr(&r.log), "source(s) compiled") == NULL);
     kly_game_build_result_free(&r);
     /* broken: the build fails, naming the source and why */

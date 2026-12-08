@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define STATE_FILE "sources.kdl"
+#define STATE_FILE KLY_CHAR_PROJECT_STATE_FILE
 
 typedef struct SrcItem {
     char rel[320];      /* the source file, relative to assets/ */

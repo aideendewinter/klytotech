@@ -749,8 +749,9 @@ its glb; a MakeHuman `.mhclo` with its mesh and textures) into
 `.klyto/cooked/character/project/` (`parts/`, `wear/`, `licences.txt`,
 `credits.txt` and `sources.kdl`). They are listed before the installed
 ones. A game build, from the editor or `klyto-build`, compiles the ones
-that changed itself, ships them and adds their licences and credits; a
-source that doesn't compile fails the build.
+that changed itself, ships them (without `sources.kdl`, which names your
+source paths) and adds their licences and credits; a source that doesn't
+compile fails the build.
 A clothing item's licence is a `licence` file beside its `.mhclo`, with
 `licence:` and `author:` lines (and optionally `label:` and `kind:`).
 

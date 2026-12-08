@@ -515,6 +515,9 @@ KlyCharLibrary *kly_char_library_open(const char *const *dirs, uint32_t dir_coun
 #define KLY_CHAR_PROJECT_ITEMS_DIR "project"
 #define KLY_CHAR_PROJECT_LICENCES_FILE "licences.txt"
 #define KLY_CHAR_PROJECT_CREDITS_FILE "credits.txt"
+/* The editor's and klyto-build's record of what they compiled (source
+ * paths, fingerprints): kept in .klyto/cooked, never shipped in a game. */
+#define KLY_CHAR_PROJECT_STATE_FILE "sources.kdl"
 
 void kly_char_library_close(KlyCharLibrary *lib);
 
