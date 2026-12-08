@@ -105,7 +105,9 @@ layout with your team, commit that file; to keep layouts personal, leave
 The editor has a dark theme (the default) and a light theme. **Tools >
 Toggle Light / Dark** switches between them. The choice is remembered for
 every project, in `editor.kdl` in your user config folder (see [Command
-line](reference/cli#klyto-editor)).
+line](reference/cli#klyto-editor)). Starting the editor with `--light` or
+`--dark` uses that theme for the session without changing the remembered
+choice.
 
 The accent colour (orange in both themes) marks the active zone and the
 main button of each form. Blue marks the zones loaded in full around the
@@ -116,9 +118,10 @@ You can replace the theme with a file of your own: start the editor with
 `--theme FILE`, giving a `.kstyle` file with a dark and a light `theme`
 (the format is in [File formats](reference/formats#kstyle)). This is the
 only way to change the editor's colours, font sizes, rounding and spacing:
-there is no theme editor or preferences window. The fonts themselves are
-always Inter and JetBrains Mono. A theme file that is missing or has a
-mistake is reported in the log only, and the built-in theme is used.
+there is no theme editor or preferences window. A theme sets the sizes of
+the fonts, not the fonts themselves: they are always Inter and JetBrains
+Mono. A theme file that is missing or has a mistake is reported in the log
+only, and the built-in theme is used.
 
 ## Next
 

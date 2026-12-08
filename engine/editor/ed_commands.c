@@ -82,6 +82,8 @@ static bool cmd_blender(KlyEditor *ed, void *u) {
 static bool cmd_theme(KlyEditor *ed, void *u) {
     (void)u;
     ed->light = !ed->light;
+    ed->theme_saved_light = ed->light; /* a choice made in the editor is kept */
+    ed->theme_forced = false;
     ed_theme_apply(ed);
     ed_recents_save(ed);
     return true;

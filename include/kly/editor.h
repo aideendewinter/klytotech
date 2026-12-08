@@ -6,7 +6,7 @@
  * executable and the tests drive:
  *
  *  - Shell: docking layout persisted per project, Klytotech theme
- *    (editor_theme.kstyle: colours, rounding, spacing, fonts; dark and light),
+ *    (editor_theme.kstyle: colours, rounding, spacing, font sizes; dark and light),
  *    Inter / JetBrains Mono / Font Awesome embedded, and the kui_ widget
  *    layer every panel uses (kly/editor_kui.h).
  *  - Welcome screen: recent projects, Open Project, New Project (name,
@@ -110,7 +110,11 @@ typedef struct KlyEditorDesc {
     bool safe_mode;
     /* Theme file; NULL = the built-in editor_theme.kstyle. */
     const char *theme_path;
+    /* Start with the light (or dark) theme for this session. Either wins
+     * over the theme saved in editor.kdl without changing it; toggling the
+     * theme in the editor saves the new choice. */
     bool light_theme;
+    bool dark_theme;
     /* UI scale (fonts and spacing); 0 = 1. */
     float ui_scale;
     /* Executable and arguments that start a play-mode child, followed by

@@ -993,3 +993,73 @@ KLY_TEST(editor_new_project_folders) {
     KLY_EXPECT(!kly_fs_exists(p));
     edt_fini(&t);
 }
+
+/* --light / --dark win for the session over the theme kept in editor.kdl,
+ * without changing it; Toggle Light / Dark changes and keeps it. */
+KLY_TEST(editor_theme_argument_wins_without_overwriting_the_saved_choice) {
+    EdT t;
+    KlyEditorDesc d = { 0 };
+    edt_init_desc(&t, "theme_arg", 640, 480, false, &d);
+    char cfg[700];
+    snprintf(cfg, sizeof cfg, "%s/editor.kdl", d.config_dir);
+    kly_fs_mkdirs(d.config_dir);
+    static const char saved_dark[] = "theme \"dark\"\n";
+    KLY_REQUIRE(kly_fs_write(cfg, saved_dark, sizeof saved_dark - 1));
+    d.light_theme = true;
+    t.ed = kly_editor_create(&d);
+    KLY_REQUIRE(t.ed != NULL);
+    KLY_EXPECT(t.ed->light);
+    ed_recents_touch(t.ed, "P", "/nowhere/p"); /* rewrites editor.kdl */
+    size_t n = 0;
+    char *text = kly_fs_read(cfg, &n);
+    KLY_REQUIRE(text != NULL);
+    KLY_EXPECT(strstr(text, "theme \"dark\"") != NULL);
+    kly_free(text);
+    /* a switch in the editor is kept */
+    KLY_REQUIRE(kly_editor_run_command(t.ed, "view.toggle_theme"));
+    KLY_EXPECT(!t.ed->light);
+    KLY_REQUIRE(kly_editor_run_command(t.ed, "view.toggle_theme"));
+    KLY_EXPECT(t.ed->light);
+    text = kly_fs_read(cfg, &n);
+    KLY_REQUIRE(text != NULL);
+    KLY_EXPECT(strstr(text, "theme \"light\"") != NULL);
+    kly_free(text);
+    kly_editor_destroy(t.ed);
+
+    /* --dark over a kept light theme; no argument uses the kept one */
+    KlyEditorDesc d2 = d;
+    d2.light_theme = false;
+    d2.dark_theme = true;
+    t.ed = kly_editor_create(&d2);
+    KLY_REQUIRE(t.ed != NULL);
+    KLY_EXPECT(!t.ed->light);
+    kly_editor_destroy(t.ed);
+    d2.dark_theme = false;
+    t.ed = kly_editor_create(&d2);
+    KLY_REQUIRE(t.ed != NULL);
+    KLY_EXPECT(t.ed->light);
+    edt_fini(&t);
+}
+
+/* A theme's fonts node sets sizes; font names are not part of the format
+ * (ignored when present) and are not written. */
+KLY_TEST(editor_theme_fonts_are_sizes_only) {
+    EdTheme dark, light;
+    const char *src = ed_theme_builtin_text();
+    KlyStrBuf custom = { 0 };
+    kly_sb_append(&custom, kly_str(src));
+    kly_sb_append(&custom, kly_str("\ntheme \"Big\" variant=\"dark\" {\n    colors {\n"));
+    for (int i = 0; i < ED_COL_COUNT; i++) kly_sb_appendf(&custom, "        %s \"#102030\"\n", ed_color_name((EdColor)i));
+    kly_sb_append(&custom, kly_str("    }\n    fonts ui=\"Comic Sans\" size=20.0\n}\n"));
+    KLY_REQUIRE(ed_theme_parse(&dark, kly_str(kly_sb_cstr(&custom)), false, NULL));
+    KLY_EXPECT(strcmp(dark.name, "Big") == 0);
+    KLY_EXPECT(dark.font_size == 20.0f);
+    KLY_REQUIRE(ed_theme_parse(&light, kly_str(src), true, NULL));
+    KlyStrBuf out = { 0 };
+    ed_theme_write(&dark, &light, &out);
+    KLY_EXPECT(strstr(kly_sb_cstr(&out), "ui=") == NULL);
+    KLY_EXPECT(strstr(kly_sb_cstr(&out), "mono=") == NULL);
+    KLY_EXPECT(strstr(kly_sb_cstr(&out), "size=20") != NULL);
+    kly_sb_free(&out);
+    kly_sb_free(&custom);
+}

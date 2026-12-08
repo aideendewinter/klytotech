@@ -115,7 +115,6 @@ typedef struct EdTheme {
     float rounding, frame_rounding, tab_rounding;
     float spacing, padding, frame_padding;
     float font_size, mono_size, icon_size;
-    char ui_font[32], mono_font[32];
 } EdTheme;
 
 const char *ed_color_name(EdColor c);
@@ -1012,6 +1011,8 @@ struct KlyEditor {
     ImFont *font_ui, *font_bold, *font_mono;
     EdTheme theme_dark, theme_light;
     bool light;
+    bool theme_saved_light;         /* the choice kept in editor.kdl */
+    bool theme_forced;              /* --light / --dark: the session ignores the saved choice */
     float scale;
     EdGpu *gpu;
     ImDrawData *draw_data;          /* last built frame */
