@@ -51,10 +51,21 @@ Drag an asset to use it: a model onto the [viewport](editor/viewport#drop-assets
 to place it, a material onto a mesh in the viewport, or any asset onto a
 matching field in the [Inspector](editor/inspector).
 
+Right-click an asset for its menu:
+
+| Item | What it does |
+| --- | --- |
+| **Open** | As double-click. |
+| **Reimport...** | Selects it and asks before cooking it again, as **Reimport** below. |
+| **Delete** | Moves the file, with its `.kmeta` sidecar, to the project's trash, `.klyto/trash/` (keeping its path under `assets/`). The toast says *Deleted PATH (moved to .klyto/trash; Undo puts it back)*. One undo step: undo puts the file back with the same GUID, so everything that used it finds it again. A `.gltf` leaves the buffers and images it names where they are. |
+
+Entities and fields that use a deleted asset keep pointing at it and show
+nothing until it is back. Empty `.klyto/trash/` in your file manager when
+you no longer need what is in it.
+
 Folders exist only when they hold files: there is no **New Folder**, and
-an empty folder isn't shown. The panel has no context menu, no delete and
-no multiple selection: delete and organise files in your file manager, or
-move them with **Rename / Move**.
+an empty folder isn't shown. There is no multiple selection: organise
+files in your file manager, or move them with **Rename / Move**.
 
 ## Details
 

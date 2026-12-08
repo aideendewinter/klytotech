@@ -543,6 +543,11 @@ bool kly_editor_asset_move(KlyEditor *ed, uint64_t guid, const char *new_path);
 /* Re-reads the source and settings and recooks if they changed (retries a
  * failed cook). */
 bool kly_editor_asset_reimport(KlyEditor *ed, uint64_t guid);
+/* Deletes an asset: moves the file with its .kmeta sidecar to
+ * <project>/.klyto/trash/ (under its path in assets/), as one undo step that
+ * puts it back with its GUID. */
+bool kly_editor_asset_delete(KlyEditor *ed, uint64_t guid);
+
 
 /* ---- characters (Character panel) ------------------------------------------------------
  * The panel edits the selected entity's KlyCharacter with the creator's

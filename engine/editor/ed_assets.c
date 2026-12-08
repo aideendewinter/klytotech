@@ -109,6 +109,8 @@ struct EdAssets {
     char rename[256];
     uint64_t rename_for;
     uint64_t reimport_ask;     /* Reimport pressed: waiting for its confirmation */
+    uint64_t delete_request;   /* Delete chosen in a tile's menu: done after the grid is drawn */
+    uint64_t open_request;     /* Open chosen in a tile's menu */
     bool undoing_move;         /* a move run by undo / redo records no new step */
     char status[256];
 };
@@ -488,6 +490,87 @@ static void move_cmd_run(MoveCmd *c, const char *from, const char *to) {
 }
 static void move_cmd_undo(void *d) { move_cmd_run(d, ((MoveCmd *)d)->to, ((MoveCmd *)d)->from); }
 static void move_cmd_redo(void *d) { move_cmd_run(d, ((MoveCmd *)d)->from, ((MoveCmd *)d)->to); }
+
+/* ---- delete: to the project's trash, an undo step ----
+ * The file and its .kmeta sidecar move to <project>/.klyto/trash/<path>
+ * (a number added when one of that name is there already); undo moves
+ * them back, so the GUID and every reference come back with them. */
+typedef struct TrashCmd {
+    KlyEditor *ed;
+    char rel[512];       /* under assets/ */
+    char trash[700];     /* absolute, in .klyto/trash */
+} TrashCmd;
+
+static bool move_pair(const char *from, const char *to) {
+    char mf[760], mt[760];
+    snprintf(mf, sizeof mf, "%s.kmeta", from);
+    snprintf(mt, sizeof mt, "%s.kmeta", to);
+    KlyStr dir = kly_path_dirname(kly_str(to));
+    char d[700];
+    snprintf(d, sizeof d, "%.*s", KLY_STR_ARG(dir));
+    kly_fs_mkdirs(d);
+    bool meta = kly_fs_exists(mf);
+    if (meta && !kly_fs_rename(mf, mt)) return false;
+    if (!kly_fs_rename(from, to)) {
+        if (meta) kly_fs_rename(mt, mf);
+        return false;
+    }
+    return true;
+}
+
+static void trash_rescan(KlyEditor *ed) {
+    EdAssets *a = ed->assets;
+    if (!a || !a->db) return;
+    kly_assets_scan(a->db);
+    drain_events(ed);
+}
+
+static void trash_undo(void *d) {
+    TrashCmd *c = d;
+    KlyStrBuf abs = { 0 };
+    asset_abs(c->ed, c->rel, &abs);
+    if (!kly_fs_exists(kly_sb_cstr(&abs)) && move_pair(c->trash, kly_sb_cstr(&abs))) trash_rescan(c->ed);
+    kly_sb_free(&abs);
+}
+
+static void trash_redo(void *d) {
+    TrashCmd *c = d;
+    KlyStrBuf abs = { 0 };
+    asset_abs(c->ed, c->rel, &abs);
+    if (!kly_fs_exists(c->trash) && move_pair(kly_sb_cstr(&abs), c->trash)) trash_rescan(c->ed);
+    kly_sb_free(&abs);
+}
+
+bool kly_editor_asset_delete(KlyEditor *ed, uint64_t guid) {
+    EdAssets *a = ed->assets;
+    KlyAssetInfo info;
+    if (!a || !a->db || !ed->root[0] || !kly_assets_info(a->db, guid, &info)) return false;
+    TrashCmd *c = KLY_NEW(TrashCmd);
+    c->ed = ed;
+    snprintf(c->rel, sizeof c->rel, "%s", info.path);
+    snprintf(c->trash, sizeof c->trash, "%s/.klyto/trash/%s", ed->root, info.path);
+    for (uint32_t n = 2; kly_fs_exists(c->trash) && n < 10000; n++)
+        snprintf(c->trash, sizeof c->trash, "%s/.klyto/trash/%s.%u", ed->root, info.path, n);
+    KlyStrBuf abs = { 0 };
+    asset_abs(ed, info.path, &abs);
+    bool ok = move_pair(kly_sb_cstr(&abs), c->trash);
+    kly_sb_free(&abs);
+    if (!ok) {
+        snprintf(a->status, sizeof a->status, "Could not delete %s", c->rel);
+        ed_toast(ed, "%s", a->status);
+        kly_free(c);
+        return false;
+    }
+    if (a->selected == guid) a->selected = 0;
+    snprintf(a->status, sizeof a->status, "Deleted %s (moved to .klyto/trash; Undo puts it back)", c->rel);
+    ed_toast(ed, "%s", a->status);
+    trash_rescan(ed);
+    if (ed->undo)
+        kly_undo_push(ed->undo, &(KlyUndoCommandDesc){ .label = "Delete asset", .redo = trash_redo, .undo = trash_undo,
+                                                       .free = kly_free, .data = c });
+    else kly_free(c);
+    return true;
+}
 
 bool kly_editor_asset_move(KlyEditor *ed, uint64_t guid, const char *new_path) {
     EdAssets *a = ed->assets;
@@ -921,6 +1004,16 @@ static bool asset_tile(KlyEditor *ed, const KlyAssetInfo *info, float size, bool
                                                      : "Drop on a matching field in the Inspector");
         igEndDragDropSource();
     }
+    if (igBeginPopupContextItem("asset_menu", ImGuiPopupFlags_MouseButtonRight)) {
+        a->selected = info->ref;
+        if (igMenuItem_Bool(KUI_ICON_FOLDER_OPEN "  Open", NULL, false, true)) a->open_request = info->ref;
+        ed_kui_anchor("asset.menu.open");
+        if (igMenuItem_Bool(KUI_ICON_REDO "  Reimport...", NULL, false, true)) a->reimport_ask = info->ref;
+        ed_kui_anchor("asset.menu.reimport");
+        if (igMenuItem_Bool(KUI_ICON_TRASH "  Delete", NULL, false, true)) a->delete_request = info->ref;
+        ed_kui_anchor("asset.menu.delete");
+        igEndPopup();
+    }
     ImDrawList *dl = igGetWindowDrawList();
     ImVec2 q = ed_v2(p.x + size, p.y + size);
     ImDrawList_AddRectFilled(dl, p, q, ed_rgba(th->colors[ED_COL_PANEL_ALT]), 4, 0);
@@ -1315,5 +1408,15 @@ void ed_asset_browser_panel(KlyEditor *ed, void *user) {
 #undef NEXT_CELL
     if (!shown && col == 0) kui_text_dim(searching ? "No assets match." : "No assets here. Put source files under assets/.");
     igEndChild();
+    /* a tile's menu, after the grid (deleting changes the list it walks) */
+    if (a->open_request) {
+        KlyAssetInfo oi;
+        if (kly_assets_info(a->db, a->open_request, &oi)) open_asset(ed, &oi);
+        a->open_request = 0;
+    }
+    if (a->delete_request) {
+        kly_editor_asset_delete(ed, a->delete_request);
+        a->delete_request = 0;
+    }
     details(ed);
 }

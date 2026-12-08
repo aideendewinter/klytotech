@@ -751,3 +751,56 @@ KLY_TEST(editor_assets_move_is_undoable_and_reimport_confirms) {
     KLY_EXPECT(!anchor(&t, "asset.reimport_confirm"));
     edt_fini(&t);
 }
+
+/* An asset tile's right-click menu: Delete moves the file and its sidecar
+ * to .klyto/trash as one undo step; undo brings it back with its GUID. */
+KLY_TEST(editor_assets_context_menu_deletes_to_the_trash) {
+    EdT t;
+    edt_init(&t, "assets_delete", 1280, 800, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Delete", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    char dir[700], p[900];
+    assets_dir(&t, dir, sizeof dir);
+    write_png(dir, "crate.png", 0x60a040ff);
+    kly_editor_assets_wait(t.ed);
+    KlyAssetDb *db = kly_editor_assets(t.ed);
+    KlyAssetRef crate = kly_assets_find(db, "crate.png");
+    KLY_REQUIRE(crate != 0);
+    kly_editor_show_panel(t.ed, "Assets", true);
+    edt_frames(&t, 3);
+    /* right-click the tile, then Delete */
+    KlyEditorRect r;
+    KLY_REQUIRE(kly_editor_ui_find(t.ed, "asset.crate.png", &r));
+    KlyEvent m = { .type = KLY_EVENT_MOUSE_MOTION };
+    m.motion.x = r.x + r.w * 0.5f;
+    m.motion.y = r.y + r.h * 0.5f;
+    kly_editor_feed(t.ed, &m);
+    KlyEvent d = { .type = KLY_EVENT_MOUSE_BUTTON_DOWN };
+    d.button.button = KLY_MOUSE_RIGHT;
+    d.button.x = m.motion.x;
+    d.button.y = m.motion.y;
+    d.button.clicks = 1;
+    kly_editor_feed(t.ed, &d);
+    edt_frames(&t, 1);
+    d.type = KLY_EVENT_MOUSE_BUTTON_UP;
+    kly_editor_feed(t.ed, &d);
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "asset.menu.delete", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "crate.png"), 0);
+    snprintf(p, sizeof p, "%s/.klyto/trash/crate.png", t.dir);
+    KLY_EXPECT(kly_fs_exists(p));
+    snprintf(p, sizeof p, "%s/.klyto/trash/crate.png.kmeta", t.dir);
+    KLY_EXPECT(kly_fs_exists(p));
+    KLY_EXPECT(!anchor(&t, "asset.crate.png"));
+    /* undo: back, same GUID; redo: gone again */
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "crate.png"), crate);
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "crate.png"), 0);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    /* a second delete of the same name doesn't overwrite the first in the trash */
+    KLY_REQUIRE(kly_editor_asset_delete(t.ed, crate));
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "crate.png"), crate);
+    edt_fini(&t);
+}
