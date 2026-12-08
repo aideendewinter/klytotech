@@ -34,7 +34,7 @@ klyto-editor --version
 | `PROJECT`, `--project DIR` | none: the welcome screen | Open this project at start. `PROJECT` may also be the path of its `project.kproj` (what opening the file from a file manager passes). |
 | `--safe-mode` | off | Load no editor extensions. The welcome screen says *Safe mode: extensions are disabled*. |
 | `--light`, `--dark` | the theme you chose last (dark at first) | Use the light or the dark theme for this session, whatever theme you chose last. The kept choice doesn't change: the next start without the argument uses it again. **Tools > Toggle Light / Dark** still switches at any time, and a switch made there is kept. |
-| `--theme FILE` | the built-in theme | A theme file ([.kstyle](reference/formats#kstyle) with `theme` nodes) to use instead. It sets colours, rounding, spacing and font sizes; the fonts are always Inter and JetBrains Mono. A missing or broken file logs why and the built-in theme is used. |
+| `--theme FILE` | the theme saved from **Preferences**, else the built-in one | A theme file ([.kstyle](reference/formats#kstyle) with `theme` nodes) to use for this session instead. It sets colours, rounding, spacing, font sizes and, with `fonts ui="FILE" mono="FILE"`, the fonts (relative to the theme file; the built-in Inter and JetBrains Mono otherwise). A missing or broken file logs why and the built-in theme is used. The saved theme doesn't change. |
 | `--build-game PROJECT ...` | | Build a game, exactly as [klyto-build](#klyto-build) does, with the same options. This is what **File > Build Game...** runs in a separate process. |
 | `--self-test WORK_DIR` | | Checks an installed editor end to end without a window: finds the bundled toolchain, headers, players and example; opens a copy of the example in `WORK_DIR`, compiles its scripts, plays it, builds it as a game, runs the game and compares its state with the editor's, then makes a new project with a script. Prints a line per step; exits 0 when everything passed. |
 | `--screenshot OUT.png` | off | Render the editor offscreen (no window) at 1280 x 800 after `--frames` frames, write a PNG and print frame statistics. Exits 1 without a Vulkan device. |
@@ -47,7 +47,7 @@ Where the editor keeps its files:
 
 | What | Where |
 | --- | --- |
-| Recent projects, theme choice, the Code panel's external editor | `editor.kdl` in the config folder: `$XDG_CONFIG_HOME/klytotech` (else `~/.config/klytotech`) on Linux, `%APPDATA%\Klytotech` on Windows |
+| Recent projects, theme choice and file, the Code panel's external editor and word wrap, the Console's history, extensions turned off | `editor.kdl` in the config folder: `$XDG_CONFIG_HOME/klytotech` (else `~/.config/klytotech`) on Linux, `%APPDATA%\Klytotech` on Windows |
 | New projects and your copy of the example | `Klytotech Projects` in your Documents folder (else your home folder) |
 | Extensions | `extensions/` next to the `bin/` folder |
 | Extension copies while loaded | `ext-cache` in the config folder |

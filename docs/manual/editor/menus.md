@@ -1,6 +1,6 @@
 ---
 title: Menus
-summary: Every item in every menu of the editor's menu bar, with its shortcut and what it does.
+summary: Every item in every menu of the editor's menu bar, with its shortcut and what it does, the command palette, the About and Add Starter Content windows, and the breadcrumb menus.
 ---
 
 The menu bar runs along the top of the editor window while a project is
@@ -11,7 +11,10 @@ Every menu item is a named command. The same commands run from their
 keyboard shortcut, and editor extensions can add their own (see [Editor
 extensions](gameplay/extensions)); an extension's command goes in the
 **Tools** menu unless the extension names another menu. Shortcuts don't
-fire while you type in a text field or in the Code panel.
+fire while you type in a text field. The Code panel keeps the keys while
+its text has focus, except **Ctrl+Shift+P**, **Ctrl+Shift+S** and the
+Play keys (**F5** to **F7**), which still work there. Every command is
+also in the [command palette](#command-palette).
 
 :::shot editor-menus
 The editor on the example with the File menu open, showing New Project, Open Project, Open Recent, Save and Save All
@@ -34,7 +37,7 @@ caption: The **File** menu.
 | **New World...** | | Opens the new-world form in **Project Settings** (see [Make a world of zones](worlds/zones)). |
 | **New Script...** | | Asks for a name and writes a new script under `scripts/` (see [Your first script](gameplay/first-module)). |
 | **Quit** | Ctrl+Q | Closes the editor, asking first if anything is unsaved. |
-| **Add Starter Content...** | | Lists the starter packs installed with the editor. **Add to Project** copies a pack's files into the project (files it already has are kept) and credits the pack in `CREDITS.md`. |
+| **Add Starter Content...** | | Opens the starter content window (see [Add Starter Content](#add-starter-content) below). |
 
 Separators follow **Save All**, **Import Assets...** and **Close
 Project**. Without an open project only **New Project...**, **Open
@@ -46,7 +49,9 @@ Project...** and **Quit** are enabled.
 | --- | --- | --- |
 | **Undo** | Ctrl+Z | Takes back the last change (see [Undo and history](editor/undo)). While the **Graph** panel has focus, it undoes the graph's last change instead. |
 | **Redo** | Ctrl+Y | Puts back the change you last undid. |
-| **Delete** | Del | Deletes what the focused panel has selected: keys in the **Dope Sheet** or **Graph Editor**, the selected point of a spline, or else the selected entity. Entities of other zones are locked and aren't deleted. |
+| **Undo History...** | | Opens the **History** panel: every step, and a click undoes or redoes up to one (see [Undo and history](editor/undo)). |
+| **Command Palette...** | Ctrl+Shift+P | Opens the [command palette](#command-palette). |
+| **Delete** | Del | Deletes what the focused panel has selected: keys in the **Dope Sheet** or **Graph Editor**; the selected clip, track or signal in the **Timeline**; the selected widget (or style rule) in **UI Layout** or **UI Preview**; the selected point of a spline (also **X**, in the viewport or the **Splines** panel); or else the selected entity. Entities of other zones are locked and aren't deleted. |
 | **Create Entity** | Ctrl+N | Adds an empty entity named *Entity* 10 m in front of the viewport camera, inside the active zone, and selects it. |
 | **Focus Selection** | F | Moves the viewport camera to 8 m from the selected entity, keeping the camera's direction. |
 | **Add Portal...** | | Opens the Add Portal dialog (see [Portals and Links](editor/portals)). |
@@ -72,7 +77,7 @@ Settings**, **Build**, **Build Game**, **Tileset**, **Terrain**,
 **Graph**, **Assets**, **Animation**, **Shape Keys**, **Timeline**,
 **Anim Graphs**, **Cameras**, **Splines**, **Rig Setup**, **Dope
 Sheet**, **Graph Editor**, **Character**, **Shader Graph**, **Links**,
-**Effects**, **Project Settings**, **World Settings**, **Environment**,
+**History**, **Preferences**, **Effects**, **Project Settings**, **World Settings**, **Environment**,
 **Input Map**, **Material**, **UI Layout**, **UI Preview** and **Code**.
 
 How panels dock and where each one opens is on [The editor
@@ -98,6 +103,7 @@ window](editor/layout).
 | **Rotate** | E | The Rotate gizmo. |
 | **Scale** | R | The Scale gizmo. |
 | **Toggle Light / Dark** | | Switches between the dark and the light theme. The editor remembers the choice. |
+| **Preferences...** | | Opens the **Preferences** panel: the theme, its colours and fonts (see [Editor preferences and theme](editor-tools/preferences)). |
 | **Blender Location...** | | Sets where Blender is installed, for importing `.blend` files (see [Import from Blender](look/blender)). |
 | **Reset Layout** | | Puts every panel back in its default place and opens all panels except **Graph** and **Code**. |
 | **Script API Docs** | | Opens the script API documentation in the **Code** panel. |
@@ -118,7 +124,36 @@ and [Cutscenes and cameras](look/cutscenes).
 
 | Item | What it does |
 | --- | --- |
-| **About Klytotech** | The version, the licence, the credits and the notices of the libraries the engine uses. |
+| **About Klytotech** | Opens the About window: the version and the licence (the GNU GPL, version 3 or later, with a linking exception: games you build, and your scripts and modules, can use any licence you choose), with the buttons **License**, **Linking Exception**, **Credits** and **Third-Party Notices**, which show those texts. See [The license, explained](ship/license). |
+
+## Add Starter Content
+
+**File > Add Starter Content...** lists the content packs installed with
+the editor: each with its title, description, author, licence and number
+of files.
+
+| Control | What it does |
+| --- | --- |
+| **Add to Project** | Copies the pack's files into the project (files it already has are kept) and credits it in `CREDITS.md`. It can't be undone. |
+| **Website** | Opens the pack's web page, if it has one. |
+
+New projects can take packs too, under **Starter content** in the New
+Project dialog.
+
+## Command palette
+
+**Ctrl+Shift+P** (or **Edit > Command Palette...**) opens a search box
+at the top of the window listing every command: each menu's items, the
+**View** panels, and those extensions add, including commands that are
+in no menu. Each row shows its menu and label, and on the right the
+command's name (such as `view.rig_setup`) and its shortcut.
+
+| Keys | What it does |
+| --- | --- |
+| Typing | Narrows the list. The search is fuzzy: the letters you type must appear in order, not side by side, so *rig set* finds **Rig Setup** and *svall* finds **Save All**. Matches at word starts and runs of letters rank first. It searches the menu, the label and the command's name. |
+| Up, Down | Move the highlight. |
+| Enter, or a click | Runs the highlighted command and closes the palette. |
+| Esc, or a click elsewhere | Closes it. |
 
 ## The breadcrumb menus
 

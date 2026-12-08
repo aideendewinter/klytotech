@@ -1,6 +1,6 @@
 ---
 title: Console
-summary: The Console panel - what it shows, from the editor and from a running game, its colours, its limits, and Clear.
+summary: The Console panel - what it shows, from the editor and from a running game, its colours, filters, search, copying and history.
 ---
 
 The **Console** shows messages from the editor and from your game, like
@@ -22,12 +22,17 @@ caption: The Console.
 | Control | What it does |
 | --- | --- |
 | **Clear** | Empties the Console. |
-| *N lines* | How many lines it holds. |
-| The log | One line per message, newest at the bottom, as `[level] message`. It scrolls to the newest line while you are at the bottom; scroll up to read and it stays put. |
+| **Copy** | Copies the selected lines to the clipboard, as `[level] message`, one per line. Greyed out with none selected. **Ctrl+C** does the same while the Console has focus. |
+| **Copy All** | Copies every line shown: the filters and the search apply. |
+| **Errors**, **Warnings**, **Info**, **Debug** | Show or hide the lines of that level, each with how many there are. **Debug** covers *debug* and *trace*. All are on at first. |
+| Search box | Shows only the lines that contain the text, ignoring case. Empty shows them all. |
+| Lines box | How many lines the Console keeps, from 100 to 1000000 (default 5000). The oldest go first. Applied when you leave the box, and remembered (in `editor.kdl`, see [Preferences](editor-tools/preferences)). |
+| The log | One line per message, newest at the bottom, as `[level] message`. A long message wraps onto as many lines as it needs; nothing is cut. It scrolls to the newest line while you are at the bottom; scroll up to read and it stays put. Click a line to select it, **Shift**+click another to select the lines between; right-click for **Copy** and **Copy All**. |
 
 Lines are coloured by level: errors in the theme's error colour (red),
 warnings in its warning colour (yellow), and *info*, *debug* and *trace*
-in the text colour.
+in the text colour. With every line filtered out it says *No lines match
+the filters.*
 
 ## What you'll see
 
@@ -41,16 +46,14 @@ in the text colour.
 
 ## Limitations
 
-- It keeps the last 512 lines, and each line is cut at about 240
-  characters, so long compiler output and crash reports are cut short.
-  The **Problems** panel and the **Play** panel have the full text.
-- There is no filter by level, no search, no copying and no timestamps.
-- There is no command line: you can't type commands into it. Editor
-  commands are in the menus ([Menus and shortcuts](editor-tools/menus)).
+- There are no timestamps.
+- You can't type commands into the Console. Every editor command is in
+  the command palette (**Ctrl+Shift+P**, see [Menus and
+  shortcuts](editor/menus#command-palette)).
 
 See [Known issues](reference/known-issues).
 
 ## See also
 
 - [Debug a script](gameplay/debugging).
-- [Problems and game modules](editor-tools/modules) and [Play](editor-tools/play).
+- [Problems and game modules](editor-tools/modules) and [Play mode](editor/play).

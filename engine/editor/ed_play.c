@@ -689,11 +689,14 @@ const char *kly_editor_play_component_text(const KlyEditor *ed, uint64_t guid, c
 /* ---- per frame ---- */
 
 static void last_log_lines(KlyEditor *ed, KlyStrBuf *out, uint32_t n) {
-    uint32_t start = ed->log_count > n ? ed->log_count - n : 0;
-    for (uint32_t i = start; i < ed->log_count; i++) {
-        const EdLogLine *l = &ed->log[(ed->log_head + i) % ED_LOG_LINES];
-        if (strncmp(l->text, "[play]", 6) == 0) kly_sb_appendf(out, "%s\n", l->text);
+    uint32_t count = ed_console_count(ed);
+    uint32_t start = count > n ? count - n : 0;
+    KlyStrBuf l = { 0 };
+    for (uint32_t i = start; i < count; i++) {
+        kly_sb_clear(&l);
+        if (ed_console_line(ed, i, NULL, &l) && strncmp(kly_sb_cstr(&l), "[play]", 6) == 0) kly_sb_appendf(out, "%s\n", kly_sb_cstr(&l));
     }
+    kly_sb_free(&l);
 }
 
 /* The child's messages so far. */

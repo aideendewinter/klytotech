@@ -950,9 +950,10 @@ sheets and rules. Properties may be children or node properties.
 
 The editor's own theme is a `.kstyle` with `theme` nodes instead
 (`engine/editor/editor_theme.kstyle`; use a copy with
-`klyto-editor --theme FILE`). `fonts` sets sizes only (`size`,
-`mono-size`, `icon-size`): the editor's fonts are always Inter and
-JetBrains Mono.
+`klyto-editor --theme FILE`, or save one from the Preferences panel).
+`fonts` sets sizes (`size`, `mono-size`, `icon-size`) and, optionally,
+font files: `ui="FILE"` and `mono="FILE"`, relative to the theme file
+(left out, the built-in Inter and JetBrains Mono).
 
 ```kdl
 kstyle version=1

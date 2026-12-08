@@ -7,7 +7,8 @@ The editor's shortcuts follow Unity and Blender where it can. Shortcuts
 are not configurable. The menu shortcuts work anywhere in the editor
 while a project is open (the welcome screen has none), except while you
 type in a text field or in the **Code** panel, which keeps the keys for
-itself, and while a dialog is open. Panel shortcuts work while that panel has
+itself (but lets **Ctrl+Shift+P**, **Ctrl+Shift+S** and **F5** to **F7**
+through), and while a dialog is open. Panel shortcuts work while that panel has
 focus (click it first).
 
 :::shot editor-shortcuts
@@ -26,6 +27,7 @@ caption: Menu items show their shortcut on the right.
 | Ctrl+Q | Quit | File |
 | Ctrl+Z | Undo | Edit |
 | Ctrl+Y | Redo | Edit |
+| Ctrl+Shift+P | Command Palette... | Edit |
 | Del | Delete | Edit |
 | Ctrl+N | Create Entity | Edit |
 | F | Focus Selection | Edit |
@@ -72,6 +74,7 @@ The viewport's own controls are on [Viewport](editor/viewport).
 | Ctrl+H | Find and replace. |
 | F3, Shift+F3 | Next and previous match. |
 | Ctrl+G | Go to line. |
+| Alt+Z | Word wrap on or off. |
 | Ctrl+/ | Comment or uncomment the selected lines. |
 | Ctrl+Space | Show completions. |
 | Up, Down, Enter, Tab, Esc | In the completion list: move, accept, accept, close. |

@@ -115,6 +115,9 @@ typedef struct EdTheme {
     float rounding, frame_rounding, tab_rounding;
     float spacing, padding, frame_padding;
     float font_size, mono_size, icon_size;
+    /* fonts ui= / mono=: a .ttf or .otf file (relative to the theme file),
+     * or "" / "Inter" / "JetBrains Mono" for the built-in faces */
+    char ui_font[256], mono_font[256];
 } EdTheme;
 
 const char *ed_color_name(EdColor c);
@@ -123,7 +126,12 @@ const char *ed_theme_builtin_text(void);
 bool ed_theme_parse(EdTheme *out, KlyStr text, bool light, KlyStrBuf *err);
 void ed_theme_write(const EdTheme *dark, const EdTheme *light, KlyStrBuf *out);
 void ed_theme_apply(KlyEditor *ed);   /* ImGui style + colours */
-void ed_fonts_load(KlyEditor *ed);    /* embedded fonts into the atlas */
+void ed_fonts_load(KlyEditor *ed);    /* the theme's fonts (else the embedded ones) into the atlas */
+/* Reads a theme file (or the built-in theme when path is NULL or it doesn't
+ * parse, with the reason logged) into the editor's dark and light themes. */
+bool ed_theme_load_file(KlyEditor *ed, const char *path);
+void ed_prefs_panel(KlyEditor *ed, void *user);
+void ed_prefs_free(KlyEditor *ed);
 
 /* ---- panels and commands ---- */
 
@@ -1048,14 +1056,26 @@ void ed_play_settings_path(const KlyEditor *ed, char *out, size_t cap);
 
 /* ---- console ---- */
 
+/* A Console line: the whole message (no length limit). */
 typedef struct EdLogLine {
     uint8_t level;
-    char text[240];
+    char *text;
 } EdLogLine;
-#define ED_LOG_LINES 512
+#define ED_LOG_LINES_DEFAULT 5000u  /* the Console's history, unless the user chose another (editor.kdl) */
+#define ED_LOG_LINES_MIN 100u
+#define ED_LOG_LINES_MAX 1000000u
+typedef struct EdConsole EdConsole;
 void ed_console_init(KlyEditor *ed);
 void ed_console_fini(KlyEditor *ed);
 void ed_console_add(KlyEditor *ed, int level, const char *text);
+/* The Console's lines, oldest first: count, and line i's text and level
+ * (copied into out; false past the end). */
+uint32_t ed_console_count(KlyEditor *ed);
+bool ed_console_line(KlyEditor *ed, uint32_t i, int *level, KlyStrBuf *out);
+/* How many lines the Console keeps (clamped to ED_LOG_LINES_MIN..MAX; the
+ * oldest go first); kept in editor.kdl. */
+void ed_console_set_history(KlyEditor *ed, uint32_t lines);
+const char *ed_console_copied(const KlyEditor *ed); /* what Copy / Copy All copied last */
 void ed_console_panel(KlyEditor *ed, void *user);
 void ed_problems_panel(KlyEditor *ed, void *user); /* ed_modules.c */
 
@@ -1074,9 +1094,13 @@ struct KlyEditor {
     char theme_path[512];
     KlyVec(char *) play_args;
     KlyVec(char *) ext_dirs;
+    KlyPathList ext_disabled;       /* names of extensions turned off in the Extensions panel (editor.kdl) */
     ImGuiContext *imgui;
     ImFont *font_ui, *font_bold, *font_mono;
+    void *font_files[2];            /* a theme's own UI and mono font files (the atlas borrows them) */
     EdTheme theme_dark, theme_light;
+    char theme_saved_file[512];     /* editor.kdl's theme-file: the .kstyle used without --theme */
+    struct EdPrefs *prefs;          /* the Preferences panel (ed_theme.c) */
     bool light;
     bool theme_saved_light;         /* the choice kept in editor.kdl */
     bool theme_forced;              /* --light / --dark: the session ignores the saved choice */
@@ -1143,8 +1167,8 @@ struct KlyEditor {
     float toast_time;
     char message[256];              /* modal-ish prompt ("Make this zone active") */
     char tooltip[256];              /* last tooltip shown */
-    EdLogLine *log;
-    uint32_t log_head, log_count;
+    EdConsole *console;             /* the Console's lines and view (ed_console.c) */
+    uint32_t console_history;       /* lines kept (editor.kdl console-lines; 0 = the default) */
     int log_sink;
     char zone_map_selected_world[32];
     KlyZoneKey zone_map_selected;
@@ -1183,14 +1207,21 @@ struct KlyEditor {
     KlyPathList script_names;       /* scripts/ names, read as Add Component opens */
     KlyEditorOpenSourceFn open_source; /* kly_editor_set_source_opener (default: the Code panel) */
     void *open_source_user;
+    uint32_t open_column;           /* the column kly_editor_open_source_at is opening at (1-based, 0 = none) */
     EdCode *code;                   /* the Code panel (ed_code.c) */
     char code_external[512];        /* external editor command ("" = the built-in one; editor.kdl) */
+    bool code_wrap;                 /* the Code panel wraps long lines (editor.kdl) */
     char blender[512];              /* Blender's location ("" = found by kly_module_find_blender; editor.kdl) */
     bool blender_prefs;             /* the Blender Location dialog is open */
     bool code_keys;                 /* the code editor owns the keyboard this frame */
     bool code_keep_tabs;            /* a project reload: the Code panel's tabs stay */
     char projects_dir[512];
     char focused_panel[64];         /* the panel last focused (File > Save's scope) */
+    /* the command palette (Ctrl+Shift+P, ed_commands.c) */
+    bool palette_open, palette_focus;
+    char palette_query[128];
+    int32_t palette_sel;
+    bool history_graph;             /* the History panel lists the Graph panel's steps (it was focused last) */
     struct EdPrompt *prompt;
     bool dirty;                     /* unsaved changes (title marker), refreshed every few frames */
     uint64_t dirty_frame;
@@ -1488,6 +1519,13 @@ void ed_asset_db_update(KlyEditor *ed);
 void ed_asset_set_blender(EdAssets *a, const char *path);
 /* The Blender Location dialog (Tools menu), drawn each frame while open. */
 void ed_prefs_draw(KlyEditor *ed);
+/* The command palette: every command, fuzzy-searched (ed_commands.c). */
+void ed_palette_draw(KlyEditor *ed);
+/* The graph on the Graph panel's canvas (its own undo stack), or NULL. */
+struct KlyGraph *ed_graph_history(KlyEditor *ed);
+/* How well `query` matches `text` as a subsequence (case-insensitive):
+ * -1 = no match, higher is better (runs and word starts score). */
+int32_t ed_fuzzy_score(const char *query, const char *text);
 uint64_t ed_asset_generation(const KlyEditor *ed);
 uint32_t ed_asset_cooking(const KlyEditor *ed);
 void ed_asset_db_collect(KlyEditor *ed);
