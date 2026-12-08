@@ -132,6 +132,11 @@ The Character panel open on a new entity with a character, beside the viewport s
 caption: The Character panel and its preview.
 :::
 
+:::shot start-animation
+The Animation and Dope Sheet panels with the greeter selected, its idle clip shown at frame 15
+caption: The greeter's idle clip in the Animation panel and the Dope Sheet. See [Animation](editor-tools/animation).
+:::
+
 :::shot start-code
 The Code panel on scripts/Spinner.c in a new project, with the Problems panel below saying every script built
 caption: A script in the Code panel, and the Problems panel.
