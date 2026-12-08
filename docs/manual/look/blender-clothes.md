@@ -1,8 +1,8 @@
 ---
 title: Make clothes for characters
-summary: Model a garment over the MakeHuman base body in Blender, bind it as a MakeHuman clothes file, convert it with klyto-charbase and wear it from the Character panel's Wear list.
+summary: Model a garment over the MakeHuman base body in Blender, bind it as a MakeHuman clothes file, put it in your project's assets and wear it from the Character panel's Wear list.
 time: 1 hour
-needs: Blender with the MakeHuman add-on (MPFB); a source checkout of Klytotech (see Reference > Build steps); The character creator
+needs: Blender with the MakeHuman add-on (MPFB); The character creator
 ---
 
 The Character panel dresses characters in two ways. **Clothing** has
@@ -19,15 +19,6 @@ The character base is built from MakeHuman's body, so its clothes files
 :::shot look-blender-wear
 The Character panel's Wear section with Female sportsuit 01 and Shoes 02 ticked, each with its tint, on a character in the viewport
 caption: Modelled clothes and hair under Wear. Each item takes a tint.
-:::
-
-:::warn
-**Wear is made outside the editor, from a source checkout.** The editor
-can't import a clothes file yet. You convert it with `klyto-charbase`,
-the tool that builds the character base, from a copy of the MakeHuman
-asset package; the editor then has to be restarted to list the item.
-This page gives every command. See [Known
-issues](reference/known-issues).
 :::
 
 ## Wear or garments? {#which}
@@ -118,83 +109,54 @@ texture. Paint the texture in its real colours to use it as it is
 Hair is a Wear item too, of kind `hair`: cards with strands painted in
 the texture's alpha. Worn hair replaces the creator's **Hair style**.
 
-## Convert it {#convert}
+## Put it in your project {#project}
 
-`klyto-charbase` converts the items listed in a wear list, reading them
-from the MakeHuman **system** asset package. The engine's own list,
-`tools/charbase/wear.list` in the source, is the starter set:
-
-```text
-female_sportsuit01  clothing  clothes/female_sportsuit01/female_sportsuit01
-male_casualsuit06   clothing  clothes/male_casualsuit06/male_casualsuit06
-shoes02             clothing  clothes/shoes02/shoes02
-shoes03             clothing  clothes/shoes03/shoes03
-short03             hair      hair/short03/short03
-bob02               hair      hair/bob02/bob02
-long01              hair      hair/long01/long01
-ponytail01          hair      hair/ponytail01/ponytail01
-```
-
-Each line is `<id> <kind> <asset>`:
-
-- **id**: lower-case letters, digits and `_`. Your item's files are
-  named after it.
-- **kind**: `clothing`, `hair`, `eyebrows` or `eyelashes`. Worn eyebrows
-  replace the painted brows, worn eyelashes the default lashes.
-- **asset**: the `.mhclo` path under the package's `assets/` folder,
-  without `.mhclo`.
-
-At most 16 items can be installed at once.
+The editor compiles a clothes file in your project's `assets/` folder
+like any other asset, against its character base, and lists it under
+**Wear**.
 
 :::steps
-### Get the MakeHuman packages
-The character base is built from three MakeHuman packages; their
-download links are in `build.zig.zon` in the source (`art_makehuman`,
-`art_makehuman_faceunits` and `art_makehuman_system`). Download and
-unpack all three, for example into `mh/`, `faceunits/` and `system/`.
+### Name the item
+The `.mhclo`'s file name is the item's id: lower-case letters, digits
+and `_` (`work_apron.mhclo`). Rename it if it needs to be; the `.obj`
+and `.mhmat` it names keep their own names.
 
-### Add your item to the system package
-Copy your item's folder into `system/assets/clothes/`, for example
-`system/assets/clothes/work_apron/` with `work_apron.mhclo`, its `.obj`,
-its `.mhmat` and its textures.
-
-To credit it properly, add an entry for it to the `assets` list in
-`system/manifest.json`, with `id` set to the folder's name:
+### Add a licence file
+Beside the `.mhclo`, save a text file named `licence`, so a game that
+uses the item credits you properly:
 
 ```text
-{ "id": "work_apron", "name": "Work apron", "author": "Your Name", "license": "CC-BY 4.0" }
+licence: CC-BY 4.0
+author: Your Name
+label: Work apron
+kind: clothing
 ```
 
-Without one, the item is labelled with the `.mhclo`'s `name` and
-credited to MakeHuman under CC0 in the licence file games ship.
+`label` is its name in the Wear list (without it, the `.mhclo`'s
+`name`). `kind` is `clothing`, `hair`, `eyebrows` or `eyelashes`.
+Without it, the kind comes from the `.mhclo`'s tags, else from a folder
+named `hair`, `eyebrows` or `eyelashes` round the item, else it is
+`clothing`. Worn hair replaces the creator's **Hair style**, eyebrows
+the painted brows, eyelashes the default lashes. Any other line is
+copied into the game's licence file as it is.
 
-### Write a wear list
-Copy `tools/charbase/wear.list` to `my-wear.list` and add a line:
+An item without a licence file still compiles, with its licence "not
+given" and a warning in the console and in the asset's details.
+
+### Copy the folder into your project
+Copy the item's folder, with the `.mhclo`, its `.obj`, its `.mhmat`,
+its textures and the `licence` file, anywhere under your project's
+`assets/` folder, for example `assets/characters/wear/work_apron/`.
+
+A moment later the editor's asset scan sees it and compiles it. The
+Console shows:
 
 ```text
-work_apron          clothing  clothes/work_apron/work_apron
+editor: assets/characters/wear/work_apron/work_apron.mhclo: compiled the character wear "work_apron"
 ```
 
-Keep the lines you want of the starter set: the list you convert is the
-whole Wear list.
-
-### Convert
-From the source checkout, after `zig build`:
-
-```sh
-zig-out/bin/klyto-charbase character --mh mh --faceunits faceunits --system system --wear-list my-wear.list --licences licences --parts assets/character/parts
-```
-
-This builds the whole character base again into `character/` (it takes
-a few minutes), with your item as `character/wear/work_apron.kwear` and
-its textures beside it (`work_apron_diffuse.png` and so on), and the
-credits in `licences/makehuman-assets.txt`.
-
-### Put it in your project
-Copy the item's files, `work_apron.kwear` and its `work_apron_*.png`
-textures, into your project's `.klyto/cooked/character/wear/` folder
-(create the folder if it isn't there). Then quit
-and restart the editor: it reads the Wear list once per session.
+In the **Assets** panel, select `work_apron.mhclo`: its details say it
+compiled into the Character panel's Wear.
 
 ### Wear it
 Select a character and open **View > Character**. Under **Wear**,
@@ -202,13 +164,22 @@ Select a character and open **View > Character**. Under **Wear**,
 tint**.
 :::
 
+To change the item, edit it in Blender and write the clothes file
+again over the copy in `assets/`: the editor compiles it again, and
+characters wearing it re-bake. Deleting the folder removes the item.
+
 :::note
-**Keep the item's source.** The project's `.klyto/cooked/` folder is
-the editor's working copy and can be cleared. Keep your item's folder
-and your wear list, and convert it again after a clean or an engine
-update. An item converted for one version of the character base isn't
-drawn on another (`Not installed` shows next to it).
+**Keep the item's source with your project.** The folder in `assets/`
+is the item: the compiled copy in `.klyto/cooked/` is made again from
+it whenever it is needed, after a clean or an engine update.
 :::
+
+### Use it in a game {#game}
+
+- The in-game creator lists new items at the next **Play**.
+- **Build Game** ships them, with their licences in
+  `licenses/project/character-items.txt` and their credits under
+  **Character parts and wear**.
 
 ## Test it {#test}
 
@@ -226,25 +197,34 @@ drawn on another (`Not installed` shows next to it).
 
 ## Troubleshooting
 
+An item that doesn't compile shows an error in the Console, naming its
+`.mhclo`, and in the asset's details in the **Assets** panel: **This
+character wear doesn't compile.** with the reason. If an earlier
+version of the item compiled, that one stays in use until you fix it.
+
 **Skin shows through the garment.** The delete group doesn't cover that
 skin, or the garment sits too close to the body there. Add the vertices
-to the delete group, or move the garment out a little, and convert
-again.
+to the delete group, or move the garment out a little, and write the
+clothes file again.
 
 **A gap of skin shows at the garment's edge.** The delete group reaches
 past the garment's edge. Take those vertices out of it.
 
-**`klyto-charbase: wear: ID: cannot read ...`.** A file the `.mhclo` or
-`.mhmat` names isn't in the item's folder. Keep the textures beside the
-`.mhmat`.
+**`the file's name is the item's id`.** The `.mhclo`'s name has
+capitals, spaces or other characters. Rename it with lower-case
+letters, digits and `_` only.
 
-**The item isn't in the Wear list.** Restart the editor. Check that the
-`.kwear` is in the project's `.klyto/cooked/character/wear/` folder, and
-that you have at most 16 items.
+**`cannot read ...`.** A file the `.mhclo` or `.mhmat` names isn't in
+the item's folder. Keep the `.obj` and the textures beside the
+`.mhclo` and `.mhmat`.
 
-**The item is listed but `Not installed`.** It was converted for
-another version of the character base. Convert it again with the
-engine's current source.
+**The item isn't in the Wear list.** Check the Console for an error
+naming it, and that no other item in the project has the same file
+name.
+
+**The editor says it can't compile without a character base.** The
+editor didn't find its character base: install the engine with its
+`share/klytotech/character` folder.
 
 ## Next
 
