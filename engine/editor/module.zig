@@ -23,6 +23,7 @@ pub const files = [_][]const u8{
     "engine/editor/ed_snap.c",
     "engine/editor/ed_viewport.c",
     "engine/editor/ed_outliner.c",
+    "engine/editor/ed_history.c",
     "engine/editor/ed_inspector.c",
     "engine/editor/ed_zonemap.c",
     "engine/editor/ed_zonecells.c",

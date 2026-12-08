@@ -231,6 +231,27 @@ static void shot_menus(Ctx *c) { menu_shot(c, "editor-menus", "File"); }
 static void shot_shortcuts(Ctx *c) { menu_shot(c, "editor-shortcuts", "Tools"); }
 static void shot_undo(Ctx *c) { menu_shot(c, "editor-undo", "Edit"); }
 
+/* The History panel after a few edits, the last one undone. */
+static void shot_history(Ctx *c) {
+    static const Win wins[] = { { "Viewport", 1 }, { "Outliner", 3 }, { "History", 4 }, { NULL, 0 } };
+    Ed e;
+    if (!open_at(c, &e, "editor-history", NULL, THREE_LAYOUT, wins)) { fail(c, &e); return; }
+    kly_editor_set_active_zone(e.ed, "Main", kly_iv3(0, 0, 0));
+    editor_frames(&e, 3);
+    KlyEntity lamp = kly_editor_create_entity(e.ed, "Lantern", kly_v3(14.0f, 1.0f, 14.0f));
+    need(c, lamp != 0, "create Lantern");
+    kly_editor_select(e.ed, lamp);
+    kly_editor_drag_selected(e.ed, 0, 2.0f, true);
+    need(c, kly_editor_rename_entity(e.ed, lamp, "Hall Lantern"), "rename Lantern");
+    kly_editor_drag_selected(e.ed, 2, -1.0f, true);
+    need(c, kly_editor_undo(e.ed), "undo the last move");
+    hall_view(&e);
+    mouse(&e, 900, 860);
+    settle(&e);
+    editor_capture(c, &e, "editor-history");
+    editor_close(&e);
+}
+
 static void shot_about(Ctx *c) {
     Ed e;
     if (!open_at(c, &e, "editor-about", NULL, NULL, NULL)) { fail(c, &e); return; }
@@ -500,6 +521,7 @@ const Shot docs_editor_shots[] = {
     { "editor-menus", shot_menus },
     { "editor-shortcuts", shot_shortcuts },
     { "editor-undo", shot_undo },
+    { "editor-history", shot_history },
     { "editor-about", shot_about },
     { "editor-viewport", shot_viewport },
     { "editor-outliner", shot_outliner },

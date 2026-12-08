@@ -22,8 +22,9 @@ caption: The **Outliner** on the Entrance Hall.
 | --- | --- |
 | **Entity** | **Edit > Create Entity** (Ctrl+N): a new entity named *Entity*, 10 m in front of the viewport camera, in the active zone. |
 | The zone's ID | Which zone the tree shows (the active zone). |
-| An entity's row | Click to select it. The arrow opens and closes its children. |
-| Right-click a row | **Create child**: a new entity named *Child*, 1 m above it, as its child. **Delete**: deletes it with its children. |
+| **Search entities** | Lists only the active zone's entities whose name contains the text (upper and lower case alike), as a flat list without parents. Clear the field to see the tree again. |
+| An entity's row | Click to select it. The arrow opens and closes its children. Double-click to rename it. |
+| Right-click a row | **Create child**: a new entity named *Child*, 1 m above it, as its child. **Rename** (F2): renames it in the list. **Move to Top Level** (for a child): takes it out of its parent. **Delete**: deletes it with its children. |
 | A locked zone's header | One for each loaded neighbouring zone with entities, closed at first. Its rows are greyed, with a lock. |
 
 Entities are listed in the order they were made. Unnamed entities show as
@@ -36,19 +37,39 @@ Clicking a locked entity opens the message about locked entities, with
 an entity, or the portal link tool is waiting for a portal, clicking a
 row picks it instead of selecting it; locked entities can be picked.
 
+## Rename
+
+Double-click a row, choose **Rename** in its right-click menu, or select
+it and press **F2** while the Outliner has focus. The row becomes a text
+field with the name selected: type the new name and press **Enter** (or
+click elsewhere). **Esc** cancels. The **Inspector**'s name field renames
+too.
+
+## Change an entity's parent
+
+Drag a row onto another row: the dragged entity becomes that one's child,
+with its children coming along. While you drag, **Drop here for the top
+level** appears under the tree: drop on it to take the entity out of its
+parent (or use **Move to Top Level** in the right-click menu). The entity
+stays where it is in the world: its position, rotation and scale are
+changed to match its new parent. An entity can't go under itself or one
+of its own children (*An entity can't go under itself or its own
+children*), and entities can only be moved within the active zone.
+
 ## What it can't do
 
-The Outliner has no search, no renaming in the list (rename in the
-Inspector), no drag and drop to change parents, no multiple selection and
-no duplicate. There is no way to change an entity's parent once it is
-made. See [Known issues](reference/known-issues).
+The Outliner has no multiple selection, no duplicate and no reordering of
+rows (they stay in the order the entities were made), and can't move an
+entity to another zone. See [Known issues](reference/known-issues).
 
 ## Undo, selection and play mode
 
-Creating and deleting are undo steps; **Create child** is one (the
-entity with its parent link). Deleting an entity removes its children too
-and is one step. The Outliner selects the
-same entity as the viewport and the Inspector.
+Creating, renaming, reparenting and deleting are undo steps; **Create
+child** is one (the entity with its parent link), and so is a reparent
+(*Reparent* or *Unparent*, with the change of transform). Deleting an
+entity removes its children too and is one step. The Outliner selects the
+same entity as the viewport and the Inspector; an entity selected in the
+viewport scrolls its row into view.
 
 The Outliner works while the game runs. Selecting an entity there shows
 its components in the Inspector, and changes to them reach the game (see

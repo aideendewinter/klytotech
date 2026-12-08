@@ -128,6 +128,12 @@ static bool cmd_panel(KlyEditor *ed, void *u) {
     p->open = !p->open;
     return true;
 }
+/* Edit > Undo History...: shows the History panel (opens it, never closes it). */
+static bool cmd_history(KlyEditor *ed, void *u) {
+    (void)u;
+    kly_editor_show_panel(ed, "History", true);
+    return true;
+}
 static bool cmd_quit(KlyEditor *ed, void *u) {
     (void)u;
     kly_editor_request_quit(ed); /* asks first when anything is unsaved */
@@ -191,6 +197,7 @@ void ed_builtin_commands(KlyEditor *ed) {
     reg(ed, "file.quit", "Quit", "File", "Ctrl+Q", cmd_quit, NULL, KLY_KEY_Q, ImGuiMod_Ctrl);
     reg(ed, "edit.undo", KUI_ICON_UNDO "  Undo", "Edit", "Ctrl+Z", cmd_undo, NULL, KLY_KEY_Z, ImGuiMod_Ctrl);
     reg(ed, "edit.redo", KUI_ICON_REDO "  Redo", "Edit", "Ctrl+Y", cmd_redo, NULL, KLY_KEY_Y, ImGuiMod_Ctrl);
+    reg(ed, "edit.history", "Undo History...", "Edit", NULL, cmd_history, NULL, 0, 0);
     reg(ed, "edit.delete", KUI_ICON_TRASH "  Delete", "Edit", "Del", cmd_delete, NULL, KLY_KEY_DELETE, 0);
     reg(ed, "edit.create_entity", KUI_ICON_PLUS "  Create Entity", "Edit", "Ctrl+N", cmd_create, NULL, KLY_KEY_N, ImGuiMod_Ctrl);
     reg(ed, "edit.focus", "Focus Selection", "Edit", "F", cmd_focus, NULL, KLY_KEY_F, 0);
@@ -212,7 +219,7 @@ void ed_builtin_commands(KlyEditor *ed) {
         { "view.world_settings", "World Settings" }, { "view.environment", "Environment" }, { "view.input_map", "Input Map" },
         { "view.material", "Material" }, { "view.ui_layout", "UI Layout" }, { "view.ui_preview", "UI Preview" },
         { "view.links", "Links" }, { "view.effects", "Effects" }, { "view.tileset", "Tileset" },
-        { "view.code", "Code" }, { "view.build_game", "Build Game" },
+        { "view.code", "Code" }, { "view.build_game", "Build Game" }, { "view.history", "History" },
     };
     for (uint32_t i = 0; i < KLY_ARRAY_COUNT(panels); i++)
         reg(ed, panels[i][0], panels[i][1], NULL, NULL, cmd_panel, (void *)panels[i][1], 0, 0);

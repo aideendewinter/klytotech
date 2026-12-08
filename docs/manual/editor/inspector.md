@@ -61,10 +61,17 @@ exactly as it was written.
 1. **New Script...**: a name (default `NewScript`), with the file it
    writes (`scripts/NAME.c`), and **Create and Add**: writes the script,
    builds it and adds it once it is built.
-2. **Scripts**: your project's script components.
-3. **Components**: the engine's components.
+2. **Search components**: a search field, ready to type in as the list
+   opens.
+3. **Scripts**: your project's script components.
+4. **Components**: the engine's components.
 
-Components the entity already has aren't listed. The list has no search.
+Components the entity already has aren't listed. Typing in **Search
+components** keeps only the scripts and components whose name contains
+the text, upper and lower case alike (the name shown, such as *Rigid
+Body*, or the type's name, such as `KlyRigidBody`); **Enter** adds the
+first one listed. With no match the list says *No component matches
+"TEXT".*
 A new component starts with zero values, except a **Rigid Body**, which
 has gravity and may sleep, and a **Water** component, which is a 10 × 10 m
 pool 2 m deep. There are no prefabs.

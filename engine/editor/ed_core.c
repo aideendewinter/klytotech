@@ -299,6 +299,7 @@ KlyEditor *kly_editor_create(const KlyEditorDesc *desc) {
     ed_register_panel(ed, "Character", KUI_ICON_HAND, ed_char_panel, NULL, 0);
     ed_register_panel(ed, "Shader Graph", KUI_ICON_BRUSH, ed_shader_panel, NULL, 0);
     ed_register_panel(ed, "Links", KUI_ICON_LINK, ed_links_panel, NULL, 0);
+    ed_register_panel(ed, "History", KUI_ICON_UNDO, ed_history_panel, NULL, 0);
     ed_register_panel(ed, "Effects", "\xef\x83\x90", ed_fx_panel, NULL, 0); /* wand-magic */
     ed_register_panel(ed, "Project Settings", KUI_ICON_GEAR, ed_settings_panel, NULL, 0);
     ed_register_panel(ed, "World Settings", KUI_ICON_GLOBE, ed_world_settings_panel, NULL, 0);
@@ -321,6 +322,7 @@ KlyEditor *kly_editor_create(const KlyEditorDesc *desc) {
     ed_find_panel(ed, "Graph")->open = false;
     ed_find_panel(ed, "Character")->open = false; /* opened from the View menu or kly_editor_show_panel */
     ed_find_panel(ed, "Shader Graph")->open = false;
+    ed_find_panel(ed, "History")->open = false; /* Edit > Undo History..., View > History */
     ed_find_panel(ed, "Links")->open = false;   /* opened from the View menu, Edit > Link Portals... */
     ed_find_panel(ed, "Effects")->open = false;
     ed_find_panel(ed, "Tileset")->open = false; /* the Build panel's pen, View > Tileset */

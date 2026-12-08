@@ -370,6 +370,11 @@ void ed_zonemap_panel(KlyEditor *ed, void *user) {
             if (igSelectable_Bool(levels[i], (ed->zone_link_lod ? 1 : 0) == i, 0, ed_v2(0, 0))) ed->zone_link_lod = i == 1;
         igEndCombo();
     }
+    igSameLine(0, 4);
+    /* every link of the project, portal links too, in a list */
+    if (kui_button("Links...")) kly_editor_show_panel(ed, "Links", true);
+    kui_tooltip("Opens the Links panel: every link and portal link of the project, to change or remove");
+    ed_kui_anchor("zonemap.links_panel");
     link_picker(ed);
     igSameLine(0, 12);
     ed_zonecells_toolbar(ed);

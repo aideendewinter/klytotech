@@ -549,7 +549,7 @@ KLY_TEST(editor_links_effect_custom_composite_sticks) {
     kly_editor_show_panel(t.ed, "Effects", true);
     edt_frames(&t, 4);
     KLY_REQUIRE(edt_click(&t, "fx.composite", false));
-    edt_frames(&t, 2);
+    edt_frames(&t, 3); /* a combo's popup is placed on its second frame */
     KLY_REQUIRE(edt_click(&t, "custom", false));
     edt_frames(&t, 3);
     KLY_EXPECT_EQ_INT(kly_editor_effect(t.ed, NULL)->builtin, KLY_FX_CUSTOM);

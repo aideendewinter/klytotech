@@ -565,6 +565,7 @@ KLY_TEST(editor_assets_blend_export_runs_in_the_background) {
 #endif
 }
 
+#ifndef _WIN32 /* the tests that use it are skipped on Windows */
 /* A stand-in Blender (a shell script): its export copies src into the
  * export folder as name, as Blender writes its .glb. */
 static bool fake_blender(const char *dir, const char *src, const char *name, char *fake, size_t cap) {
@@ -585,6 +586,7 @@ static bool fake_blender(const char *dir, const char *src, const char *name, cha
     kly_sb_free(&out);
     return ok;
 }
+#endif
 
 /* Blender's location is an editor preference (Tools > Blender Location,
  * kept in editor.kdl): exports run the Blender it names; empty finds one
@@ -796,7 +798,7 @@ KLY_TEST(editor_assets_other_filter_lists_materials_characters_and_graphs) {
     kly_editor_show_panel(t.ed, "Assets", true);
     edt_frames(&t, 3);
     KLY_REQUIRE(edt_click(&t, "assets.filter", false));
-    edt_frames(&t, 2);
+    edt_frames(&t, 3); /* a combo's popup is placed on its second frame */
     KLY_REQUIRE(edt_click(&t, "Other", false));
     edt_frames(&t, 3);
     char an[300];
@@ -839,11 +841,67 @@ KLY_TEST(editor_assets_move_is_undoable_and_reimport_confirms) {
     KLY_REQUIRE(edt_click(&t, "asset.logo.png", false));
     edt_frames(&t, 2);
     KLY_EXPECT(!anchor(&t, "asset.reimport_confirm"));
+    /* the details are below the tiles: scrolled into the panel first */
+    KLY_REQUIRE(edt_scroll_to(&t, "asset.reimport"));
     KLY_REQUIRE(edt_click(&t, "asset.reimport", false));
     edt_frames(&t, 2);
     KLY_EXPECT(anchor(&t, "asset.reimport_confirm"));
+    KLY_REQUIRE(edt_scroll_to(&t, "asset.reimport_confirm"));
     KLY_REQUIRE(edt_click(&t, "asset.reimport_confirm", false));
     edt_frames(&t, 2);
     KLY_EXPECT(!anchor(&t, "asset.reimport_confirm"));
+    edt_fini(&t);
+}
+
+/* An asset tile's right-click menu: Delete moves the file and its sidecar
+ * to .klyto/trash as one undo step; undo brings it back with its GUID. */
+KLY_TEST(editor_assets_context_menu_deletes_to_the_trash) {
+    EdT t;
+    edt_init(&t, "assets_delete", 1280, 800, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Delete", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    char dir[700], p[900];
+    assets_dir(&t, dir, sizeof dir);
+    write_png(dir, "crate.png", 0x60a040ff);
+    kly_editor_assets_wait(t.ed);
+    KlyAssetDb *db = kly_editor_assets(t.ed);
+    KlyAssetRef crate = kly_assets_find(db, "crate.png");
+    KLY_REQUIRE(crate != 0);
+    kly_editor_show_panel(t.ed, "Assets", true);
+    edt_frames(&t, 3);
+    /* right-click the tile, then Delete */
+    KlyEditorRect r;
+    KLY_REQUIRE(kly_editor_ui_find(t.ed, "asset.crate.png", &r));
+    KlyEvent m = { .type = KLY_EVENT_MOUSE_MOTION };
+    m.motion.x = r.x + r.w * 0.5f;
+    m.motion.y = r.y + r.h * 0.5f;
+    kly_editor_feed(t.ed, &m);
+    KlyEvent d = { .type = KLY_EVENT_MOUSE_BUTTON_DOWN };
+    d.button.button = KLY_MOUSE_RIGHT;
+    d.button.x = m.motion.x;
+    d.button.y = m.motion.y;
+    d.button.clicks = 1;
+    kly_editor_feed(t.ed, &d);
+    edt_frames(&t, 1);
+    d.type = KLY_EVENT_MOUSE_BUTTON_UP;
+    kly_editor_feed(t.ed, &d);
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "asset.menu.delete", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "crate.png"), 0);
+    snprintf(p, sizeof p, "%s/.klyto/trash/crate.png", t.dir);
+    KLY_EXPECT(kly_fs_exists(p));
+    snprintf(p, sizeof p, "%s/.klyto/trash/crate.png.kmeta", t.dir);
+    KLY_EXPECT(kly_fs_exists(p));
+    KLY_EXPECT(!anchor(&t, "asset.crate.png"));
+    /* undo: back, same GUID; redo: gone again */
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "crate.png"), crate);
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "crate.png"), 0);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    /* a second delete of the same name doesn't overwrite the first in the trash */
+    KLY_REQUIRE(kly_editor_asset_delete(t.ed, crate));
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "crate.png"), crate);
     edt_fini(&t);
 }

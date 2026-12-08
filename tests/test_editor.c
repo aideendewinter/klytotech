@@ -1063,3 +1063,242 @@ KLY_TEST(editor_theme_fonts_are_sizes_only) {
     kly_sb_free(&out);
     kly_sb_free(&custom);
 }
+
+/* Outliner: rename in place (double-click, Enter), search, and drag a row
+ * onto another to reparent it, keeping its place in the world; each is one
+ * undo step. */
+KLY_TEST(editor_outliner_rename_search_and_reparent) {
+    EdT t;
+    edt_init(&t, "outlinerrename", 1280, 800, false);
+    KlyEntity box;
+    two_zones(&t, &box);
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyEntity home = find_named(ecs, "Home Crate");
+    KLY_REQUIRE(home);
+    KlyEntity lamp = kly_editor_create_entity(t.ed, "Lamp", kly_v3(10, 3, 12));
+    KLY_REQUIRE(lamp);
+    kly_editor_show_panel(t.ed, "Outliner", true);
+    edt_frames(&t, 3);
+
+    /* rename: double-click, type, Enter */
+    uint32_t depth = undo_depth(&t);
+    KLY_REQUIRE(edt_click(&t, "Lamp", true));
+    edt_frames(&t, 3);
+    KLY_REQUIRE(kly_editor_ui_find(t.ed, "outliner.rename", NULL));
+    key(&t, KLY_KEY_A, KLY_MOD_CTRL);
+    kly_editor_ui_type(t.ed, "Desk Lamp");
+    edt_frames(&t, 2);
+    key(&t, KLY_KEY_RETURN, 0);
+    edt_frames(&t, 3);
+    KLY_EXPECT_STR(kly_entity_name(ecs, lamp), "Desk Lamp");
+    KLY_EXPECT_EQ_INT(undo_depth(&t), depth + 1);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_STR(kly_entity_name(ecs, lamp), "Lamp");
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    edt_frames(&t, 2);
+
+    /* search: only the matches are listed */
+    KLY_REQUIRE(edt_click(&t, "outliner.search", false));
+    edt_frames(&t, 2);
+    kly_editor_ui_type(t.ed, "desk");
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "Desk Lamp", NULL));
+    KLY_EXPECT(!kly_editor_ui_find(t.ed, "Home Crate", NULL));
+    KLY_REQUIRE(edt_click(&t, "outliner.search", false));
+    edt_frames(&t, 2);
+    key(&t, KLY_KEY_A, KLY_MOD_CTRL);
+    key(&t, KLY_KEY_BACKSPACE, 0);
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "Home Crate", NULL));
+
+    /* drag the lamp onto the crate: its child, where it was */
+    const KlyTransform *lt = kly_get(ecs, lamp, KlyTransform);
+    KLY_REQUIRE(lt);
+    KlyVec3 before = lt->pos;
+    const KlyTransform *ht = kly_get(ecs, home, KlyTransform);
+    KLY_REQUIRE(ht);
+    KlyVec3 home_pos = ht->pos;
+    depth = undo_depth(&t);
+    KLY_REQUIRE(edt_drag(&t, "Desk Lamp", "Home Crate"));
+    edt_frames(&t, 3);
+    KLY_EXPECT_EQ_U64(kly_target(ecs, lamp, KLY_ID(ChildOf), 0), home);
+    KLY_EXPECT_EQ_INT(undo_depth(&t), depth + 1);
+    lt = kly_get(ecs, lamp, KlyTransform);
+    KLY_EXPECT_NEAR(lt->pos.x + home_pos.x, before.x, 1e-3);
+    KLY_EXPECT_NEAR(lt->pos.y + home_pos.y, before.y, 1e-3);
+    KLY_EXPECT_NEAR(lt->pos.z + home_pos.z, before.z, 1e-3);
+    /* not under its own child */
+    KLY_EXPECT(!kly_editor_reparent(t.ed, home, lamp));
+    /* back to the top level, then undo both */
+    KLY_EXPECT(kly_editor_reparent(t.ed, lamp, 0));
+    KLY_EXPECT(kly_target(ecs, lamp, KLY_ID(ChildOf), 0) == 0);
+    lt = kly_get(ecs, lamp, KlyTransform);
+    KLY_EXPECT_NEAR(lt->pos.x, before.x, 1e-3);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_U64(kly_target(ecs, lamp, KLY_ID(ChildOf), 0), home);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT(kly_target(ecs, lamp, KLY_ID(ChildOf), 0) == 0);
+    lt = kly_get(ecs, lamp, KlyTransform);
+    KLY_EXPECT_NEAR(lt->pos.x, before.x, 1e-3);
+    KLY_EXPECT_NEAR(lt->pos.z, before.z, 1e-3);
+    edt_fini(&t);
+}
+
+/* Add Component's search keeps the components whose name matches (shown or
+ * type name, any case); Enter adds the first one. */
+KLY_TEST(editor_add_component_search) {
+    EdT t;
+    edt_init(&t, "add_search", 1280, 1400, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Search", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyEntity e = kly_editor_create_entity(t.ed, "Crate", kly_v3(4, 1, 4));
+    KLY_REQUIRE(e);
+    kly_editor_select(t.ed, e);
+    kly_editor_show_panel(t.ed, "Inspector", true);
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "inspector.add_component", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "inspector.add_component.search", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "KlyRigidBody", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "KlyWater", NULL));
+    kly_editor_ui_type(t.ed, "rigid");
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "KlyRigidBody", NULL));
+    KLY_EXPECT(!kly_editor_ui_find(t.ed, "KlyWater", NULL));
+    key(&t, KLY_KEY_RETURN, 0);
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_has(ecs, e, KlyRigidBody));
+    KLY_EXPECT(!kly_editor_ui_find(t.ed, "inspector.add_component.search", NULL)); /* closed */
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT(!kly_has(ecs, e, KlyRigidBody));
+    edt_fini(&t);
+}
+
+/* The History panel lists every step by its label, oldest first; clicking
+ * a step undoes or redoes up to it, Start undoes everything. */
+KLY_TEST(editor_history_panel_lists_and_jumps) {
+    EdT t;
+    edt_init(&t, "history", 1280, 800, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "History", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyUndoStack *u = kly_editor_undo_stack(t.ed);
+    KLY_REQUIRE(kly_editor_create_entity(t.ed, "Zero", kly_v3(0, 1, 1))); /* the zone exists from here */
+    uint32_t base = kly_undo_depth(u);
+    KlyEntity a = kly_editor_create_entity(t.ed, "Alpha", kly_v3(1, 1, 1));
+    KlyEntity b = kly_editor_create_entity(t.ed, "Beta", kly_v3(2, 1, 1));
+    KLY_REQUIRE(a && b);
+    KLY_REQUIRE(kly_editor_rename_entity(t.ed, b, "Gamma"));
+    KLY_EXPECT_EQ_INT(kly_undo_count(u), base + 3);
+    KLY_EXPECT_STR(kly_undo_entry_label(u, base + 2), "Rename");
+    KLY_EXPECT(kly_undo_entry_label(u, base + 3) == NULL);
+    KLY_REQUIRE(kly_editor_run_command(t.ed, "edit.history"));
+    edt_frames(&t, 3);
+    KLY_REQUIRE(kly_editor_ui_find(t.ed, "history.start", NULL));
+    char an[32];
+    snprintf(an, sizeof an, "history.%u", base + 1);
+    KLY_REQUIRE(edt_click(&t, an, false));
+    edt_frames(&t, 3);
+    KLY_EXPECT_EQ_INT(kly_undo_depth(u), base + 1);
+    KLY_EXPECT(kly_entity_alive(ecs, a));
+    KLY_EXPECT(find_named(ecs, "Gamma") == 0 && find_named(ecs, "Beta") == 0);
+    KLY_EXPECT_EQ_INT(kly_undo_count(u), base + 3); /* still listed, to redo */
+    snprintf(an, sizeof an, "history.%u", base + 3);
+    KLY_REQUIRE(edt_click(&t, an, false));
+    edt_frames(&t, 3);
+    KLY_EXPECT_EQ_INT(kly_undo_depth(u), base + 3);
+    KLY_EXPECT(find_named(ecs, "Gamma") != 0);
+    KLY_REQUIRE(edt_click(&t, "history.start", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT_EQ_INT(kly_undo_depth(u), 0);
+    KLY_EXPECT(!kly_editor_undo_to(t.ed, kly_undo_count(u) + 1));
+    edt_fini(&t);
+}
+
+/* The wheel with the right button held changes the fly speed (and doesn't
+ * move the camera); without it, it moves the camera. */
+KLY_TEST(editor_fly_speed_on_the_wheel) {
+    EdT t;
+    edt_init(&t, "flyspeed", 1280, 800, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Fly", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    kly_editor_show_panel(t.ed, "Viewport", true);
+    edt_frames(&t, 3);
+    KlyEditorRect r;
+    KLY_REQUIRE(kly_editor_ui_find(t.ed, "viewport.image", &r));
+    float x = r.x + r.w * 0.5f, y = r.y + r.h * 0.5f;
+    KLY_EXPECT_NEAR(kly_editor_fly_speed(t.ed), 20.0, 1e-4);
+    KlyEvent m = { .type = KLY_EVENT_MOUSE_MOTION };
+    m.motion.x = x;
+    m.motion.y = y;
+    kly_editor_feed(t.ed, &m);
+    edt_frames(&t, 1);
+    KlyEvent d = { .type = KLY_EVENT_MOUSE_BUTTON_DOWN };
+    d.button.button = KLY_MOUSE_RIGHT;
+    d.button.x = x;
+    d.button.y = y;
+    d.button.clicks = 1;
+    kly_editor_feed(t.ed, &d);
+    edt_frames(&t, 1);
+    KlyEvent w = { .type = KLY_EVENT_MOUSE_WHEEL };
+    w.wheel.y = 2.0f;
+    kly_editor_feed(t.ed, &w);
+    edt_frames(&t, 1);
+    KLY_EXPECT_NEAR(kly_editor_fly_speed(t.ed), 20.0 * 1.2 * 1.2, 1e-3);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "viewport.fly_speed", NULL));
+    w.wheel.y = -40.0f; /* clamped at 1 m/s */
+    kly_editor_feed(t.ed, &w);
+    edt_frames(&t, 1);
+    KLY_EXPECT_NEAR(kly_editor_fly_speed(t.ed), 1.0, 1e-4);
+    d.type = KLY_EVENT_MOUSE_BUTTON_UP;
+    kly_editor_feed(t.ed, &d);
+    edt_frames(&t, 1);
+    w.wheel.y = 1.0f; /* without the button: the camera moves, the speed stays */
+    kly_editor_feed(t.ed, &w);
+    edt_frames(&t, 1);
+    KLY_EXPECT_NEAR(kly_editor_fly_speed(t.ed), 1.0, 1e-4);
+    edt_fini(&t);
+}
+
+/* Scale snapping (the viewport toolbar's scale button and step): a scale
+ * drag lands on multiples of the step; off, it doesn't. */
+KLY_TEST(editor_scale_snapping) {
+    EdT t;
+    edt_init(&t, "scalesnap", 1280, 800, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Scale", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyEntity e = kly_editor_create_entity(t.ed, "Pillar", kly_v3(8, 1, 8));
+    KLY_REQUIRE(e);
+    kly_editor_select(t.ed, e);
+    kly_editor_show_panel(t.ed, "Viewport", true);
+    edt_frames(&t, 3);
+    kly_ensure(ecs, e, KlyTransform)->scale = kly_v3(1, 1, 1);
+    /* off: the exact ratio */
+    kly_editor_scale_selected(t.ed, 1, 1.37f, true);
+    KLY_EXPECT_NEAR(kly_get(ecs, e, KlyTransform)->scale.y, 1.37, 1e-3);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_NEAR(kly_get(ecs, e, KlyTransform)->scale.y, 1.0, 1e-4);
+    /* on, step 0.1 (the default): 1.4 */
+    KLY_REQUIRE(edt_click(&t, "snap.scale", false));
+    edt_frames(&t, 2);
+    kly_editor_scale_selected(t.ed, 1, 1.37f, true);
+    KLY_EXPECT_NEAR(kly_get(ecs, e, KlyTransform)->scale.y, 1.4, 1e-3);
+    /* never below one step */
+    kly_editor_scale_selected(t.ed, 0, 0.01f, true);
+    KLY_EXPECT_NEAR(kly_get(ecs, e, KlyTransform)->scale.x, 0.1, 1e-3);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "snap.scale_step", NULL));
+    edt_fini(&t);
+}
+
+/* The Zone Map's Links... button opens the Links panel. */
+KLY_TEST(editor_zone_map_opens_the_links_panel) {
+    EdT t;
+    edt_init(&t, "zonemap_links_button", 1280, 800, false);
+    KlyEntity box;
+    two_zones(&t, &box);
+    kly_editor_show_panel(t.ed, "Zone Map", true);
+    kly_editor_show_panel(t.ed, "Links", false);
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "zonemap.links_panel", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_panel_open(t.ed, "Links"));
+    edt_fini(&t);
+}

@@ -451,7 +451,7 @@ KLY_TEST(editor_build_layer_is_shown_and_drives_the_tools) {
     /* the panel's Layer: Structure, then Remove takes the corner's wall */
     edt_frames(&t, 2);
     KLY_REQUIRE(edt_click(&t, "build.layer", false));
-    edt_frames(&t, 2);
+    edt_frames(&t, 3); /* a combo's popup is placed on its second frame */
     KLY_REQUIRE(edt_click(&t, "build.layer.Structure", false));
     edt_frames(&t, 2);
     KLY_EXPECT_EQ_INT(kly_editor_build_status(t.ed).layer, KLY_TILE_LAYER_STRUCTURE);

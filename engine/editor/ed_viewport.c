@@ -683,8 +683,16 @@ static void camera_input(KlyEditor *ed, float dt) {
         float k = 0.05f;
         c->pos = kly_v3_add(c->pos, kly_v3_add(kly_v3_scale(r, -io->MouseDelta.x * k), kly_v3_scale(u, io->MouseDelta.y * k)));
     }
-    if (io->MouseWheel != 0.0f) c->pos = kly_v3_add(c->pos, kly_v3_scale(cam_forward(c), io->MouseWheel * 3.0f));
+    if (io->MouseWheel != 0.0f && igIsMouseDown_Nil(ImGuiMouseButton_Right)) {
+        /* while flying the wheel sets the fly speed: a fifth per notch */
+        c->speed = KLY_CLAMP(c->speed * powf(1.2f, io->MouseWheel), 1.0f, 500.0f);
+        ed->vp.speed_shown = 1.5f;
+    } else if (io->MouseWheel != 0.0f) {
+        c->pos = kly_v3_add(c->pos, kly_v3_scale(cam_forward(c), io->MouseWheel * 3.0f));
+    }
 }
+
+float kly_editor_fly_speed(const KlyEditor *ed) { return ed->vp.cam.speed; }
 
 /* ---- panel ---- */
 
@@ -843,6 +851,14 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
     igSameLine(0, 4);
     igSetNextItemWidth(60);
     igDragFloat("##rot", &vp->snap.rotate_deg, 1.0f, 1.0f, 90.0f, "%.0f deg", 0);
+    ed_kui_anchor("snap.rotate_step");
+    igSameLine(0, 4);
+    if (kui_icon_button(KUI_ICON_SCALE, "Scale snapping", vp->snap.scale)) vp->snap.scale = !vp->snap.scale;
+    ed_kui_anchor("snap.scale");
+    igSameLine(0, 4);
+    igSetNextItemWidth(56);
+    igDragFloat("##scalestep", &vp->snap.scale_step, 0.01f, 0.01f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    ed_kui_anchor("snap.scale_step");
     igSameLine(0, 4);
     igSetNextItemWidth(84);
     static const char *modes[] = { "No object snap", "Vertex", "Edge", "Face", "Pivot" };
@@ -858,6 +874,13 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
     ed_kui_anchor("viewport.sky");
     igPopStyleVar(1);
     ed_ext_viewport_tools(ed);
+    if (vp->speed_shown > 0.0f) { /* the fly speed, a moment after the wheel changed it */
+        char sp[48];
+        snprintf(sp, sizeof sp, "Fly speed %.0f m/s", vp->cam.speed);
+        ImDrawList_AddText_Vec2(dl, ed_v2(pos.x + 10, pos.y + vp->h - 24), tc(ed, ED_COL_TEXT), sp, NULL);
+        ed_kui_anchor_rect("viewport.fly_speed", pos.x + 10, pos.y + vp->h - 24, 140, 18);
+        vp->speed_shown -= igGetIO_Nil()->DeltaTime;
+    }
 
     /* Input. */
     EdAnim *anim = ed_anim(ed);
@@ -940,6 +963,23 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
 
 /* Automation: drives a gizmo drag along an axis by a world distance, through
  * the same code path as the mouse (begin / update / end). */
+void kly_editor_scale_selected(KlyEditor *ed, int axis, float ratio, bool end) {
+    const KlyTransform *t = kly_get(ed->ecs, ed->selected, KlyTransform);
+    if (!t || axis < 0 || axis > 2) return;
+    KlyVec3 ro = kly_v3_add(t->pos, kly_v3(3.0f, 7.0f, 11.0f));
+    if (!ed->vp.dragging) {
+        /* grabbed one metre out along the axis */
+        KlyVec3 rd = kly_v3_norm(kly_v3_sub(kly_v3_add(t->pos, axis_dir(axis)), ro));
+        ed->vp.gizmo = ED_GIZMO_SCALE;
+        drag_begin(ed, axis, ro, rd);
+        ed->vp.drag_scripted = true;
+    }
+    float grab = kly_v3_dot(kly_v3_sub(ed->vp.drag_grab, ed->vp.drag_start_pos), axis_dir(axis));
+    KlyVec3 target = kly_v3_add(ed->vp.drag_start_pos, kly_v3_scale(axis_dir(axis), grab * ratio));
+    drag_update(ed, ro, kly_v3_norm(kly_v3_sub(target, ro)), ed_v2(0, 0));
+    if (end) drag_end(ed);
+}
+
 void kly_editor_drag_selected(KlyEditor *ed, int axis, float distance, bool end) {
     const KlyTransform *t = kly_get(ed->ecs, ed->selected, KlyTransform);
     if (!t) return;

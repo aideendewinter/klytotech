@@ -343,6 +343,24 @@ KlyEntity kly_editor_create_entity(KlyEditor *ed, const char *name, KlyVec3 loca
 void kly_editor_drag_selected(KlyEditor *ed, int axis, float distance, bool end);
 bool kly_editor_undo(KlyEditor *ed);
 bool kly_editor_redo(KlyEditor *ed);
+/* Undoes or redoes, one step at a time, until `depth` steps are applied
+ * (the History panel's click; kly_undo_depth / kly_undo_count). False when
+ * a step can't be undone or redone, or depth is past the history. */
+bool kly_editor_undo_to(KlyEditor *ed, uint32_t depth);
+/* Renames an entity as one undo step (the Outliner's rename). */
+bool kly_editor_rename_entity(KlyEditor *ed, KlyEntity e, const char *name);
+/* Makes `parent` (0: none, the top level) the entity's parent, keeping
+ * where it is in the world (its transform changes to match), as one undo
+ * step. Both must be in the active zone; false for an entity under itself
+ * or one of its own children. */
+bool kly_editor_reparent(KlyEditor *ed, KlyEntity e, KlyEntity parent);
+/* Scripted gizmo scale of the selection along an axis (0..2) to `ratio`
+ * times its size when the drag began, through the same path as a mouse
+ * drag (scale snapping), one undo step when `end`. */
+void kly_editor_scale_selected(KlyEditor *ed, int axis, float ratio, bool end);
+/* The viewport camera's fly speed, m/s (the wheel with the right button
+ * held changes it). */
+float kly_editor_fly_speed(const KlyEditor *ed);
 
 /* ---- tilemap building (Build panel) ---------------------------------------------
  * Tile cells are coordinates of the world's continuous tile grid (the
@@ -536,6 +554,10 @@ bool kly_editor_asset_move(KlyEditor *ed, uint64_t guid, const char *new_path);
 /* Re-reads the source and settings and recooks if they changed (retries a
  * failed cook). */
 bool kly_editor_asset_reimport(KlyEditor *ed, uint64_t guid);
+/* Deletes an asset: moves the file with its .kmeta sidecar to
+ * <project>/.klyto/trash/ (under its path in assets/), as one undo step that
+ * puts it back with its GUID. */
+bool kly_editor_asset_delete(KlyEditor *ed, uint64_t guid);
 
 /* ---- characters (Character panel) ------------------------------------------------------
  * The panel edits the selected entity's KlyCharacter with the creator's
