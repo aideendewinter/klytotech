@@ -686,7 +686,7 @@ character seed=4866371 shading="soft" nudity=#false cover_top=#false live_morphs
         dye 0.55 0.2 0.65
     }
     eyes gaze=0.15 heterochromia=#false {
-        iris 0.360784 0.239216 0.121569
+        iris 0.36078432 0.23921569 0.12156863
     }
     parts {
         - id="horns" {
