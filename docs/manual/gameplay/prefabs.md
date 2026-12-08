@@ -85,6 +85,37 @@ zone that isn't loaded takes it the next time it loads, and shows as
 unsaved then. Changing the `.kprefab` file outside the editor does the
 same.
 
+## Prefabs inside prefabs
+
+A prefab can hold instances of other prefabs: a crate stack made of
+crates, a street lamp whose bulb is a prefab of its own. Place the inner
+prefab, put it under the entity that becomes the outer prefab's root, and
+use **Create Prefab...** (or Apply) as usual. The outer prefab keeps the
+inner one as a nested prefab, not a copy:
+
+- **Change the inner prefab** (open it and Save Prefab, Apply, or edit
+  the file outside the editor) and every prefab holding it takes the
+  change, then passes it on to its own instances. The editor rewrites
+  their files; the Console says which.
+- **What the outer prefab changed is kept.** A field the crate stack sets
+  on one of its crates stays the stack's, whatever the crate prefab does
+  later, and an instance's own overrides on top of both stay too.
+- **Apply to a level.** On an entity of a nested prefab, the arrow beside
+  **Apply** lists every prefab it is part of, outermost first ("Apply to
+  Crate stack", "Apply to Crate"). Apply on its own writes the outermost.
+  Applying to the inner prefab updates it, then every prefab holding it.
+- **Whose override.** The prefab bar lists the prefabs an entity comes
+  from. A revert arrow belongs to the level that made the change: the
+  instance's own arrows revert, and an arrow the outer prefab set says so
+  when you point at it (open the outer prefab to change it).
+- **A prefab can't hold itself**, through any number of levels: the
+  editor refuses to update a loop and says so in the Console.
+- **In a game**, a prefab whose nested prefab changed outside the editor
+  since it was saved still works: the cook warns, naming both prefabs,
+  and the game brings the nested part up to date when it loads the
+  prefab, keeping what the outer one changed. Open and save the outer
+  prefab in the editor to update its file.
+
 ## Spawn a prefab from a script
 
 `kly_spawn_prefab(s, prefab, pos)` makes an instance in the script's zone
@@ -125,8 +156,6 @@ path, when there is no field to pick it in.
   outside the prefab.
 - **Prefabs ship** with the game: they cook like any asset, and the game
   reads them when a script spawns one.
-- **Nested prefabs** aren't kept as such: a prefab made from entities
-  that include another prefab's instance holds a copy of those entities.
 
 ## Next
 

@@ -15,7 +15,14 @@
  * instance in a loaded zone first works out its overrides against the old
  * prefab, then takes the new prefab's values for everything else; a zone
  * loaded later does the same from its stored list. Those updates are not
- * undo steps (the prefab file isn't either): they mark the zones unsaved. */
+ * undo steps (the prefab file isn't either): they mark the zones unsaved.
+ *
+ * Nested prefabs: a link is a stack of levels, the outermost prefab first.
+ * A prefab file keeps the links of the instances it holds (without its
+ * own level) with their overrides and the nested prefab's hash. When a
+ * prefab changes, every prefab holding it is re-synced from it (keeping
+ * what it overrides), written, and passed on in turn: to its instances,
+ * then to the prefabs holding it; a loop is refused. */
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "kly/assets.h"
@@ -725,6 +732,7 @@ bool kly_editor_create_prefab(KlyEditor *ed, KlyEntity root, const char *path, u
         kly_sb_free(&abs);
         return false;
     }
+    refresh_all(ed); /* what the entities override of the prefabs they are part of */
     bool ok = kly_prefab_write_as(ed->ecs, root, 0, hash_of, ed, &text) && write_text(ed, kly_sb_cstr(&abs), &text);
     uint64_t guid = 0;
     if (ok) {

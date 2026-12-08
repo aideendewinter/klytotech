@@ -900,6 +900,27 @@ entity 5352135737868780291 {
   removed. When the editor loads the zone and the prefab has changed, the
   instance takes the new values of everything else.
 
+An instance of a prefab that holds other prefabs has more than one
+level: `levels` lists them inward, after the link's own fields, each
+with the same `prefab`, `node` and `overrides` (what the level above
+changed of it) and the `hash` the level's prefab had when the outer file
+was written:
+
+```kdl
+KlyPrefabLink prefab=4120 node=3 hash=0 {
+    levels {
+        - prefab=11290315826310485013 node=1 overrides="KlyTransform.scale\n" hash=9131826157026512387
+    }
+}
+```
+
+A `.kprefab` file keeps the links of the instances it holds the same way,
+without its own level: an entity of a nested prefab has a
+`KlyPrefabLink` whose first level is that prefab. When the recorded
+`hash` no longer matches the nested prefab, the editor brings the file up
+to date, and a game does when it loads it (the cook warns). Files with a
+single level read as before.
+
 Instances a game spawns with `kly_spawn_prefab` have no link: in a save
 they are entities like any other.
 

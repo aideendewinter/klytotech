@@ -11,6 +11,7 @@
 #include "runtime_fixtures.h"
 
 #include "kly/module.h"
+#include "kly/prefab.h"
 #include "kly/script.h"
 #include "kly/thread.h"
 
@@ -464,17 +465,36 @@ KLY_TEST(script_events_arrive_in_their_tick) {
 
 #define PREFAB_SPAWNER_GUID 5800u
 
+#define GLOW_GUID 777001u
+
 /* The script project with prefabs/pod.kprefab (a root and a child that
- * point at each other) and an entity that spawns it. */
+ * point at each other, and under the root an instance of prefabs/glow
+ * .kprefab, a nested prefab) and an entity that spawns it. The pod file
+ * was written against an older glow: its recorded hash is stale, it
+ * lacks glow's third entity and has an old value on glow's child; it
+ * overrides glow's root's value. */
 static void prefab_project(const char *root) {
     script_project(root);
+    rf_write(root, "assets/prefabs/glow.kprefab",
+             "kprefab version=1 name=\"glow\"\n"
+             "entity 1 {\n    KlyName name=\"glow\"\n    KlyTransform\n    PrefabPart value=50 buddy=2\n    SaveProfile kind=\"ZoneLocal\"\n}\n"
+             "entity 2 {\n    KlyName name=\"glow_child\"\n    KlyTransform\n    PrefabPart value=60 buddy=1\n    SaveProfile kind=\"ZoneLocal\"\n"
+             "    pair \"ChildOf\" 1\n}\n"
+             "entity 3 {\n    KlyName name=\"glow_extra\"\n    KlyTransform\n    PrefabPart value=70 buddy=2\n    SaveProfile kind=\"ZoneLocal\"\n"
+             "    pair \"ChildOf\" 1\n}\n");
+    rf_write(root, "assets/prefabs/glow.kprefab.kmeta", "asset version=1 guid=777001 type=\"prefab\"\n");
     rf_write(root, "assets/prefabs/pod.kprefab",
              "kprefab version=1 name=\"pod\"\n"
              "entity 1 {\n    KlyName name=\"pod\"\n    KlyTransform\n    PrefabPart value=7 buddy=2\n"
              "    SaveProfile kind=\"ZoneLocal\"\n}\n"
              "entity 2 {\n    KlyName name=\"pod_light\"\n"
              "    KlyTransform { pos 0.0 2.0 0.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }\n"
-             "    PrefabPart value=3 buddy=1\n    SaveProfile kind=\"ZoneLocal\"\n    pair \"ChildOf\" 1\n}\n");
+             "    PrefabPart value=3 buddy=1\n    SaveProfile kind=\"ZoneLocal\"\n    pair \"ChildOf\" 1\n}\n"
+             "entity 3 {\n    KlyName name=\"glow\"\n    KlyPrefabLink prefab=777001 node=0 overrides=\"PrefabPart.value\\n\" hash=1\n"
+             "    KlyTransform { pos 0.0 3.0 0.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }\n"
+             "    PrefabPart value=51 buddy=4\n    pair \"ChildOf\" 1\n}\n"
+             "entity 4 {\n    KlyName name=\"glow_child\"\n    KlyPrefabLink prefab=777001 node=1 hash=1\n    KlyTransform\n"
+             "    PrefabPart value=0 buddy=3\n    pair \"ChildOf\" 3\n}\n");
     const char *rel = "worlds/Main/zones/x+0000.y+0000.z+0000.kzone";
     size_t n;
     char *text = rf_read_rel(root, rel, &n);
@@ -522,14 +542,49 @@ static void expect_pod(KlyRuntime *rt, uint64_t root_guid, KlyVec3 pos) {
     KLY_EXPECT_EQ_U64(cp->buddy, r);
     KLY_EXPECT_NEAR(kly_get(ecs, c, KlyTransform)->pos.y, 2.0, 0.0);
     KLY_EXPECT(kly_entity_guid(ecs, c) != root_guid);
+    /* the nested glow, re-synced when the pod loaded: its root keeps the
+     * pod's value and place, its child takes glow's, its new entity came */
+    KlyEntity m[8];
+    uint32_t n = kly_prefab_members(ecs, r, m, 8);
+    KLY_EXPECT_EQ_INT((int)n, 5);
+    KlyEntity glow = 0, glow_child = 0, glow_extra = 0;
+    for (uint32_t i = 0; i < n && i < 8; i++) {
+        const char *nm = kly_entity_name(ecs, m[i]);
+        if (nm && strcmp(nm, "glow") == 0) glow = m[i];
+        if (nm && strcmp(nm, "glow_child") == 0) glow_child = m[i];
+        if (nm && strcmp(nm, "glow_extra") == 0) glow_extra = m[i];
+    }
+    KLY_REQUIRE(glow && glow_child && glow_extra);
+    const PrefabPart *gp = kly_get(ecs, glow, PrefabPart), *gc = kly_get(ecs, glow_child, PrefabPart),
+                     *ge = kly_get(ecs, glow_extra, PrefabPart);
+    KLY_REQUIRE(gp && gc && ge);
+    KLY_EXPECT_EQ_INT(gp->value - (int32_t)gp->ticks, 51);
+    KLY_EXPECT_EQ_INT(gc->value - (int32_t)gc->ticks, 60);
+    KLY_EXPECT_EQ_INT(ge->value - (int32_t)ge->ticks, 70);
+    KLY_EXPECT_EQ_U64(gp->buddy, glow_child);
+    KLY_EXPECT_EQ_U64(gc->buddy, glow);
+    KLY_EXPECT_EQ_U64(ge->buddy, glow_child);
+    KLY_EXPECT_EQ_U64(kly_target(ecs, glow, KLY_ID(ChildOf), 0), r);
+    KLY_EXPECT_EQ_U64(kly_target(ecs, glow_extra, KLY_ID(ChildOf), 0), glow);
+    KLY_EXPECT_NEAR(kly_get(ecs, glow, KlyTransform)->pos.y, 3.0, 0.0);
+}
+
+static void count_stale(KlyLogLevel level, const char *file, int line, const char *msg, void *user) {
+    (void)file;
+    (void)line;
+    if (level == KLY_LOG_WARN && strstr(msg, "pod") && strstr(msg, "glow") && strstr(msg, "changed since")) ++*(int *)user;
 }
 
 KLY_TEST(script_prefabs_spawn_from_the_file) {
     char root[512];
     prefab_project(rf_dir("script-prefabs", root, sizeof root));
+    int stale = 0;
+    int sink = kly_log_add_sink(count_stale, &stale);
     KlyRuntime *rt = prefab_runtime(root, 2);
     KLY_REQUIRE(rt != NULL);
     kly_runtime_run_ticks(rt, 10);
+    kly_log_remove_sink(sink);
+    KLY_EXPECT(stale >= 1); /* the cook guard: the pod's glow is out of date */
     PrefabSpawner *sp = GET(rt, PREFAB_SPAWNER_GUID, PrefabSpawner);
     KLY_REQUIRE(sp != NULL);
     KLY_EXPECT(sp->missing_is_zero);
