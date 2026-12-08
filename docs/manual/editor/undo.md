@@ -22,7 +22,7 @@ Undo covers:
 
 | Area | Steps |
 | --- | --- |
-| Entities | Create, delete (with children), move, rotate, scale, rename, add, remove and reset components, every Inspector field, resize handles, picked positions, dropped models. |
+| Entities | Create, delete (with children), move, rotate, scale, rename, change parent, add, remove and reset components, every Inspector field, resize handles, picked positions, dropped models. |
 | Zones | Creating a zone, renames, overlaps (and their reset), notes, links and edge levels, adding, removing, merging and splitting cells. |
 | Terrain and plants | Strokes, heightmap imports, layers, plant types, scatters, planting and erasing. |
 | Tiles | Build tool uses, solves, tileset edits, a world's tileset. |

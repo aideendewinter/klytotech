@@ -343,6 +343,13 @@ KlyEntity kly_editor_create_entity(KlyEditor *ed, const char *name, KlyVec3 loca
 void kly_editor_drag_selected(KlyEditor *ed, int axis, float distance, bool end);
 bool kly_editor_undo(KlyEditor *ed);
 bool kly_editor_redo(KlyEditor *ed);
+/* Renames an entity as one undo step (the Outliner's rename). */
+bool kly_editor_rename_entity(KlyEditor *ed, KlyEntity e, const char *name);
+/* Makes `parent` (0: none, the top level) the entity's parent, keeping
+ * where it is in the world (its transform changes to match), as one undo
+ * step. Both must be in the active zone; false for an entity under itself
+ * or one of its own children. */
+bool kly_editor_reparent(KlyEditor *ed, KlyEntity e, KlyEntity parent);
 
 /* ---- tilemap building (Build panel) ---------------------------------------------
  * Tile cells are coordinates of the world's continuous tile grid (the

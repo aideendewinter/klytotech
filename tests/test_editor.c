@@ -1063,3 +1063,83 @@ KLY_TEST(editor_theme_fonts_are_sizes_only) {
     kly_sb_free(&out);
     kly_sb_free(&custom);
 }
+
+/* Outliner: rename in place (double-click, Enter), search, and drag a row
+ * onto another to reparent it, keeping its place in the world; each is one
+ * undo step. */
+KLY_TEST(editor_outliner_rename_search_and_reparent) {
+    EdT t;
+    edt_init(&t, "outlinerrename", 1280, 800, false);
+    KlyEntity box;
+    two_zones(&t, &box);
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyEntity home = find_named(ecs, "Home Crate");
+    KLY_REQUIRE(home);
+    KlyEntity lamp = kly_editor_create_entity(t.ed, "Lamp", kly_v3(10, 3, 12));
+    KLY_REQUIRE(lamp);
+    kly_editor_show_panel(t.ed, "Outliner", true);
+    edt_frames(&t, 3);
+
+    /* rename: double-click, type, Enter */
+    uint32_t depth = undo_depth(&t);
+    KLY_REQUIRE(edt_click(&t, "Lamp", true));
+    edt_frames(&t, 3);
+    KLY_REQUIRE(kly_editor_ui_find(t.ed, "outliner.rename", NULL));
+    key(&t, KLY_KEY_A, KLY_MOD_CTRL);
+    kly_editor_ui_type(t.ed, "Desk Lamp");
+    edt_frames(&t, 2);
+    key(&t, KLY_KEY_RETURN, 0);
+    edt_frames(&t, 3);
+    KLY_EXPECT_STR(kly_entity_name(ecs, lamp), "Desk Lamp");
+    KLY_EXPECT_EQ_INT(undo_depth(&t), depth + 1);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_STR(kly_entity_name(ecs, lamp), "Lamp");
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    edt_frames(&t, 2);
+
+    /* search: only the matches are listed */
+    KLY_REQUIRE(edt_click(&t, "outliner.search", false));
+    edt_frames(&t, 2);
+    kly_editor_ui_type(t.ed, "desk");
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "Desk Lamp", NULL));
+    KLY_EXPECT(!kly_editor_ui_find(t.ed, "Home Crate", NULL));
+    KLY_REQUIRE(edt_click(&t, "outliner.search", false));
+    edt_frames(&t, 2);
+    key(&t, KLY_KEY_A, KLY_MOD_CTRL);
+    key(&t, KLY_KEY_BACKSPACE, 0);
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "Home Crate", NULL));
+
+    /* drag the lamp onto the crate: its child, where it was */
+    const KlyTransform *lt = kly_get(ecs, lamp, KlyTransform);
+    KLY_REQUIRE(lt);
+    KlyVec3 before = lt->pos;
+    const KlyTransform *ht = kly_get(ecs, home, KlyTransform);
+    KLY_REQUIRE(ht);
+    KlyVec3 home_pos = ht->pos;
+    depth = undo_depth(&t);
+    KLY_REQUIRE(edt_drag(&t, "Desk Lamp", "Home Crate"));
+    edt_frames(&t, 3);
+    KLY_EXPECT_EQ_U64(kly_target(ecs, lamp, KLY_ID(ChildOf), 0), home);
+    KLY_EXPECT_EQ_INT(undo_depth(&t), depth + 1);
+    lt = kly_get(ecs, lamp, KlyTransform);
+    KLY_EXPECT_NEAR(lt->pos.x + home_pos.x, before.x, 1e-3);
+    KLY_EXPECT_NEAR(lt->pos.y + home_pos.y, before.y, 1e-3);
+    KLY_EXPECT_NEAR(lt->pos.z + home_pos.z, before.z, 1e-3);
+    /* not under its own child */
+    KLY_EXPECT(!kly_editor_reparent(t.ed, home, lamp));
+    /* back to the top level, then undo both */
+    KLY_EXPECT(kly_editor_reparent(t.ed, lamp, 0));
+    KLY_EXPECT(kly_target(ecs, lamp, KLY_ID(ChildOf), 0) == 0);
+    lt = kly_get(ecs, lamp, KlyTransform);
+    KLY_EXPECT_NEAR(lt->pos.x, before.x, 1e-3);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_U64(kly_target(ecs, lamp, KLY_ID(ChildOf), 0), home);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT(kly_target(ecs, lamp, KLY_ID(ChildOf), 0) == 0);
+    lt = kly_get(ecs, lamp, KlyTransform);
+    KLY_EXPECT_NEAR(lt->pos.x, before.x, 1e-3);
+    KLY_EXPECT_NEAR(lt->pos.z, before.z, 1e-3);
+    edt_fini(&t);
+}
