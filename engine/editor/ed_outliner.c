@@ -185,7 +185,12 @@ static void draw_node(KlyEditor *ed, const Tree *t, KlyEntity e, bool locked, in
     if (locked) igPushStyleColor_Vec4(ImGuiCol_Text, igGetStyle()->Colors[ImGuiCol_TextDisabled]);
     bool open = kui_tree_node(label, leaf, ed->selected == e, &clicked);
     const char *nm = kly_entity_name(ed->ecs, e);
-    if (nm) ed_kui_anchor(nm);
+    if (nm) {
+        ed_kui_anchor(nm);
+        char an[160];
+        snprintf(an, sizeof an, "outliner.%s", nm); /* the row's own (the Inspector shows the name too) */
+        ed_kui_anchor(an);
+    }
     if (!locked && ed->selected == e && g_out.scrolled_to != e) {
         /* a selection made elsewhere (the viewport): its row comes into view
          * (asked again until the whole row is in the window) */
