@@ -1377,6 +1377,8 @@ void ed_gen_free(KlyEditor *ed);
 void ed_gen_world_settings(KlyEditor *ed, KlyWorld *w);
 void ed_gen_zone_settings(KlyEditor *ed);
 void ed_gen_zone_created(KlyEditor *ed, KlyZoneKey zone);
+/* World Settings' Parameters text of a generator row as shown ("" if none). */
+const char *ed_gen_params_text(const KlyEditor *ed, uint32_t row);
 /* A game module that registers zone generators reloaded: queues the
  * loaded zones of the active world that hold a bake to be baked again. */
 void ed_gen_modules_reloaded(KlyEditor *ed);
