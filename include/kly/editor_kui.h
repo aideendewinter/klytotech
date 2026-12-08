@@ -83,6 +83,7 @@ KLY_EXTERN_C_BEGIN
 #define KUI_ICON_LAYOUT "\xef\x83\x9b"       /* f0db table-columns */
 #define KUI_ICON_ARROW_UP "\xef\x81\xa2"     /* f062 arrow-up */
 #define KUI_ICON_ARROW_DOWN "\xef\x81\xa3"   /* f063 arrow-down */
+#define KUI_ICON_ARROW_LEFT "\xef\x81\xa0"   /* f060 arrow-left */
 #define KUI_ICON_CODE "\xef\x84\xa1"          /* f121 code */
 
 /* ---- layout ---- */
