@@ -183,6 +183,8 @@ pub fn build(b: *std.Build) void {
         run.addArgs(&.{ "--set", set });
         // shots with game modules (runtime_with .build_modules) build them with this zig (and include/: main.c)
         run.setEnvironmentVariable("ZIG", b.graph.zig_exe);
+        // the private copy of the example goes under TMPDIR: parallel checkouts each set their own
+        if (b.graph.environ_map.get("TMPDIR")) |t| run.setEnvironmentVariable("TMPDIR", t);
         if (b.option([]const u8, "shot", "Only these screenshots: names separated by commas, NAME* by prefix (`zig build screenshots`)")) |only| run.addArgs(&.{ "--only", only });
         if (b.option([]const u8, "shot-look", "Render one view instead: \"WORLD CELL_X EX EY EZ AX AY AZ\" (`zig build screenshots`)")) |v| run.addArgs(&.{ "--look", v });
         if (deps.slangc(b)) |sc| run.addPrefixedFileArg("--slangc=", sc);

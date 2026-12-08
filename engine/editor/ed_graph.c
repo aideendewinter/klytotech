@@ -394,7 +394,8 @@ bool ed_graph_undo(KlyEditor *ed, bool redo) {
 }
 
 /* A node's title: its props' `name` when it has one (a state, a layer, a
- * parameter), with its type's title in *type_title; else that title. */
+ * parameter) or its subgraph's name (an instance), with its type's title
+ * in *type_title; else that title. */
 void ed_graph_node_title(KlyEditor *ed, const KlyGraph *g, uint32_t id, char *out, size_t cap, const char **type_title) {
     KlyGraphNode n;
     *type_title = NULL;
@@ -412,6 +413,10 @@ void ed_graph_node_title(KlyEditor *ed, const KlyGraph *g, uint32_t id, char *ou
         if (f->count == 1 && f->type == KLY_TYPE_STRING && strcmp(f->name, "name") == 0)
             name = *(char *const *)((const uint8_t *)n.props + f->offset);
     }
+    /* a subgraph instance: its subgraph's name */
+    KlyGraphId sid = instance_of(g, id);
+    KlyGraph *sg = sid ? kly_graph_subgraph((KlyGraph *)kly_graph_root(g), sid) : NULL;
+    if (sg && kly_graph_subgraph_name(sg) && kly_graph_subgraph_name(sg)[0]) name = kly_graph_subgraph_name(sg);
     if (name && name[0]) {
         snprintf(out, cap, "%s", name);
         *type_title = tt;

@@ -147,6 +147,23 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   the cuff, where the closed heel meets the opening, and the sole's
   edge under the toe can ripple slightly.
 
+**Content pipeline** (`engine/assets/cook_model.c`, `engine/editor/ed_graph.c`, `engine/editor/ed_char.c`, `tools/blender/`)
+- Embedded images: the model importer reads images only as image assets
+  beside the model. **File > Import Assets...** (and a file dropped on
+  the editor) unpacks a `.glb`, or a `.gltf` with `data:` images, into a
+  `.gltf`, a `.bin` and image files, and the `.blend` export writes glTF
+  Separate; but a `.glb` saved straight into `assets/` cooks untextured,
+  with an `embedded image ... is not read` warning per image.
+- The `.blend` export doesn't apply modifiers (applying them in Blender's
+  glTF exporter drops shape keys on a mesh with any modifier other than
+  an Armature).
+- Graph comments and groups: the `.kgraph` format and `kly_graph_*` keep
+  them, but the Graph panel can't show or create them; subgraphs are the
+  way to group nodes in the editor.
+- Retargeting (the Character panel's **Retarget a clip**) takes the clips
+  of imported rigged models only, not standalone `.kanim` clips: the clip
+  needs its source skeleton, which a `.kanim` doesn't carry.
+
 **Platforms**
 - macOS (MoltenVK) builds but is untested. CI runs the macOS test jobs
   without letting them fail the run (`continue-on-error`), so they report

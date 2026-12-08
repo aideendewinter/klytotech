@@ -61,10 +61,11 @@ WSL, give the Windows Blender Windows paths (`wslpath -w`).
 
 ## Export textured models in a batch {#export}
 
-The editor's `.blend` import loses textures for now (see [Models from
-Blender](look/blender#materials)). This script exports each `.blend`
-you give it as a glTF Separate model, textures included, with
-modifiers applied and custom properties kept. Point its output at a
+The editor exports a `.blend` in your project without applying its
+modifiers (see [Models from Blender](look/blender#modelling)). This
+script exports each `.blend` you give it as a glTF Separate model,
+textures included, with modifiers applied and custom properties kept,
+so the `.blend` files can stay outside the project. Point its output at a
 folder in your project's `assets/` and the editor picks the models up.
 
 ```text

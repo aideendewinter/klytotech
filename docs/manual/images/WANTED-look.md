@@ -165,7 +165,6 @@ Shots the look/ pages need that are not captured yet. Each is framed in `example
 - Shows: the Graph panel on `materials/portal_glow.kgraph` (the `glow` and `pulse_rate` parameters, Time, the `pulse` subgraph, the Custom Slang bands, the Multiply nodes and the PBR Output) with a swatch under each node and the minimap; the Shader Graph panel beside it with **Compile**, **Live**, the status, the preview sphere and Parameters.
 - Panels: Graph (the Viewport hidden: they share a dock), Shader Graph, Outliner, Inspector.
 - State: `kly_editor_shader_graph_open`, compiled when `KLY_SLANGC` is set, node previews waited for.
-- Recapture once previews render offscreen: the Shader Graph panel's preview sphere and the GPU node swatches (Time, the subgraph, Custom Slang) are still empty in the capture.
 - Captured: docs_look.c shot_shader_graph_editor
 
 ## look-shader-node-menu
@@ -180,5 +179,4 @@ Shots the look/ pages need that are not captured yet. Each is framed in `example
 - Shows: the Material panel on `materials/portal_glow.kmat`: **New material**, the material picker, GUID, **Shader graph** (portal_glow.kgraph), **Edit graph**, the Sphere / Plane / Cube radios and the preview, and the `glow` and `pulse_rate` parameters; the viewport behind framing the portal with the frame selected.
 - Panels: Viewport, Outliner, Inspector, Material.
 - State: `kly_editor_material_open` on the material's GUID; portal_to_meadow selected; camera as look-shader-inspector-material.
-- Recapture once previews render offscreen: the preview still reads "Rendering preview..." in the capture.
 - Captured: docs_look.c shot_shader_material_panel

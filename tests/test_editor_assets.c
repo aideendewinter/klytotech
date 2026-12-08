@@ -399,6 +399,102 @@ KLY_TEST(editor_assets_move_gltf_with_its_files) {
     edt_fini(&t);
 }
 
+/* <dir>/<stem>.glb from the fixture's <stem>.gltf: its buffer and the PNG
+ * it names (`png`) packed into the GLB's binary chunk, the image named by
+ * a buffer view (as Blender exports a .glb). */
+static bool pack_glb(const char *dir, const char *stem, const char *png) {
+    char path[800];
+    snprintf(path, sizeof path, "%s/%s.gltf", dir, stem);
+    char *json = kly_fs_read(path, NULL);
+    snprintf(path, sizeof path, "%s/%s.bin", dir, stem);
+    size_t bn = 0, pn = 0;
+    char *bin = kly_fs_read(path, &bn);
+    snprintf(path, sizeof path, "%s/%s", dir, png);
+    char *img = kly_fs_read(path, &pn);
+    if (!json || !bin || !img) return false;
+    size_t off = (bn + 3) & ~(size_t)3, total = (off + pn + 3) & ~(size_t)3;
+    uint32_t views = 0;
+    for (const char *q = strstr(json, "\"bufferViews\":["); q && (q = strstr(q + 1, "{\"buffer\":0")); views++) {}
+    KlyStrBuf js = { 0 };
+    for (const char *q = json; *q;) {
+        char from[200];
+        snprintf(from, sizeof from, "{\"uri\":\"%s.bin\",\"byteLength\":%u}", stem, (unsigned)bn);
+        char img_uri[200];
+        snprintf(img_uri, sizeof img_uri, "{\"uri\":\"%s\"}", png);
+        if (!strncmp(q, from, strlen(from))) {
+            kly_sb_appendf(&js, "{\"byteLength\":%u}", (unsigned)total);
+            q += strlen(from);
+        } else if (!strncmp(q, "],\"accessors\"", 13)) {
+            kly_sb_appendf(&js, ",{\"buffer\":0,\"byteOffset\":%u,\"byteLength\":%u}],\"accessors\"", (unsigned)off,
+                           (unsigned)pn);
+            q += 13;
+        } else if (!strncmp(q, img_uri, strlen(img_uri))) {
+            kly_sb_appendf(&js, "{\"name\":\"paint\",\"bufferView\":%u,\"mimeType\":\"image/png\"}", views);
+            q += strlen(img_uri);
+        } else {
+            kly_sb_append_char(&js, *q++);
+        }
+    }
+    while (js.len % 4) kly_sb_append_char(&js, ' ');
+    uint32_t jl = (uint32_t)js.len, bl = (uint32_t)total, len = 12 + 8 + jl + 8 + bl;
+    uint8_t *glb = kly_alloc(len);
+    memset(glb, 0, len);
+    uint32_t hdr[5] = { 0x46546C67u, 2, len, jl, 0x4E4F534Au };
+    memcpy(glb, hdr, 20);
+    memcpy(glb + 20, kly_sb_cstr(&js), jl);
+    uint32_t bh[2] = { bl, 0x004E4942u };
+    memcpy(glb + 20 + jl, bh, 8);
+    memcpy(glb + 28 + jl, bin, bn);
+    memcpy(glb + 28 + jl + off, img, pn);
+    snprintf(path, sizeof path, "%s/%s.glb", dir, stem);
+    bool ok = kly_fs_write(path, glb, len);
+    kly_free(glb);
+    kly_sb_free(&js);
+    kly_free(json);
+    kly_free(bin);
+    kly_free(img);
+    return ok;
+}
+
+/* Import Assets unpacks a .glb with an embedded image into its own folder:
+ * a .gltf, its .bin and the image as a file, so the image is an asset and
+ * the model cooks textured, without the "embedded image" warning. */
+KLY_TEST(editor_assets_import_glb_unpacks_images) {
+    EdT t;
+    edt_init(&t, "assets_glb", 640, 480, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Packed", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    char src[700];
+    snprintf(src, sizeof src, "%s/outside", t.dir);
+    static const float white[4] = { 1, 1, 1, 1 };
+    write_png(src, "wood.png", 0x8a5a30ff);
+    write_cube(src, "box", white, "wood.png");
+    KLY_REQUIRE(pack_glb(src, "box", "wood.png"));
+    char glb[800];
+    snprintf(glb, sizeof glb, "%s/box.glb", src);
+    const char *one[1] = { glb };
+    KLY_EXPECT_EQ_INT(kly_editor_import_assets(t.ed, one, 1, NULL), 1);
+    char dir[700], p[900];
+    assets_dir(&t, dir, sizeof dir);
+    snprintf(p, sizeof p, "%s/box/box.gltf", dir);
+    KLY_EXPECT(kly_fs_exists(p));
+    snprintf(p, sizeof p, "%s/box/box.bin", dir);
+    KLY_EXPECT(kly_fs_exists(p));
+    snprintf(p, sizeof p, "%s/box/paint.png", dir);
+    KLY_EXPECT(kly_fs_exists(p));
+    snprintf(p, sizeof p, "%s/box.glb", dir);
+    KLY_EXPECT(!kly_fs_exists(p)); /* not copied as it was */
+    kly_editor_assets_poll(t.ed);
+    kly_editor_assets_wait(t.ed);
+    KlyAssetDb *db = kly_editor_assets(t.ed);
+    KlyAssetRef model = kly_assets_find(db, "box/box.gltf");
+    KLY_REQUIRE(model && kly_assets_find(db, "box/paint.png"));
+    KLY_EXPECT_EQ_INT(cook_state(db, model), KLY_COOK_READY);
+    KlyAssetInfo info;
+    KLY_REQUIRE(kly_assets_info(db, model, &info));
+    KLY_EXPECT_EQ_INT(info.warnings, 0);
+    edt_fini(&t);
+}
+
 /* A .blend is exported in the background: with a stand-in for Blender
  * that takes over a second (it writes the export folder only at its end,
  * as Blender would after its work), editor frames don't wait for it; the

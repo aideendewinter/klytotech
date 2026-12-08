@@ -10,15 +10,22 @@ Writes into OUT_DIR:
   no object); a layered action (Blender 4.4+) with several slots gives one
   ``<action>_<slot>.kanim`` per slot with curves, each read on the object
   using that slot (blender_export.action_clips);
-- ``<file>.glb``: the scene's meshes, armatures and skins through Blender's
-  own glTF exporter (+Y up, the engine's model format; custom properties
-  as extras, so ``kly_material``, ``kly_detail`` and ``kly_portal`` come
-  across; modifiers are not applied), with its actions as
-  the model's animations (a placed model plays its first; the .kanim clips
-  are the ones to edit and drive from graphs); left out when the scene has
+- ``<file>.gltf`` with ``<file>.bin`` and its images as files beside it:
+  the scene's meshes, armatures and skins through Blender's own glTF
+  exporter (glTF Separate, +Y up, the engine's model format; the images
+  become image assets the model's materials name; custom properties as
+  extras, so ``kly_material``, ``kly_detail`` and ``kly_portal`` come
+  across; modifiers are not applied), with its actions as the model's
+  animations (a placed model plays its first; the .kanim clips are the
+  ones to edit and drive from graphs); left out when the scene has
   nothing to export;
 - ``.manifest``: the files written, one per line, then ``ok`` (a dot file:
-  the asset database skips it).
+  the asset database skips it);
+- ``.written``: the same list, kept between exports: a file the last export
+  wrote and this one doesn't (a removed action, a renamed image) is
+  deleted with its ``.kmeta``. A ``<file>.glb`` from an older export
+  (before glTF Separate) is replaced by the ``.gltf``, which takes over its
+  ``.kmeta`` and so its GUID: scenes that placed it keep it.
 
 Exits with status 0 on success, 1 on failure (the reason on stderr). The
 engine runs this through kly_module_export_blends (include/kly/module.h)
@@ -44,6 +51,40 @@ def _owner(action, slot):
     return None
 
 
+def _gltf_files(path):
+    """The files a .gltf names (its buffers and images), relative to it."""
+    import json
+    from urllib.parse import unquote
+    with open(path, encoding="utf-8") as f:
+        doc = json.load(f)
+    names = []
+    for item in doc.get("buffers", []) + doc.get("images", []):
+        uri = item.get("uri")
+        if uri and not uri.startswith("data:"):
+            names.append(unquote(uri))
+    return names
+
+
+def _forget(out, written):
+    """Deletes what the last export wrote and this one didn't (with its
+    .kmeta), and records this export's files in .written."""
+    path = os.path.join(out, ".written")
+    try:
+        with open(path, encoding="utf-8") as f:
+            last = [line.strip() for line in f if line.strip()]
+    except OSError:
+        last = []
+    for name in last:
+        if name in written or "/" in name or "\\" in name or name.startswith("."):
+            continue
+        for p in (os.path.join(out, name), os.path.join(out, name + ".kmeta")):
+            if os.path.isfile(p):
+                os.remove(p)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        for name in written:
+            f.write(name + "\n")
+
+
 def main(argv):
     if not argv:
         print("blend_export: usage: blender -b FILE.blend --python blend_export.py -- OUT_DIR", file=sys.stderr)
@@ -63,10 +104,23 @@ def main(argv):
             written.append(os.path.basename(path))
     if any(o.type in ("MESH", "ARMATURE") for o in scene.objects):
         stem = os.path.splitext(os.path.basename(bpy.data.filepath or "scene"))[0] or "scene"
-        glb = os.path.join(out, blender_export.safe_name(stem) + ".glb")
-        bpy.ops.export_scene.gltf(filepath=glb, export_format="GLB", export_yup=True, export_animations=True,
-                                  export_extras=True, use_selection=False)
-        written.append(os.path.basename(glb))
+        base = os.path.join(out, blender_export.safe_name(stem))
+        bpy.ops.export_scene.gltf(filepath=base + ".gltf", export_format="GLTF_SEPARATE", export_yup=True,
+                                  export_animations=True, export_extras=True, use_selection=False)
+        # the .gltf, its .bin and its images
+        written.append(os.path.basename(base) + ".gltf")
+        for name in _gltf_files(base + ".gltf"):
+            if name not in written:
+                written.append(name)
+        # an older export's .glb: the .gltf takes its GUID
+        old = base + ".glb"
+        if os.path.exists(old):
+            if os.path.exists(old + ".kmeta") and not os.path.exists(base + ".gltf.kmeta"):
+                os.replace(old + ".kmeta", base + ".gltf.kmeta")
+            os.remove(old)
+            if os.path.exists(old + ".kmeta"):
+                os.remove(old + ".kmeta")
+    _forget(out, written)
     for w in warnings:
         print("blend_export: warning: " + w, file=sys.stderr)
     with open(os.path.join(out, ".manifest"), "w", encoding="utf-8", newline="\n") as f:

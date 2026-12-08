@@ -2596,22 +2596,22 @@ static void portal_graph(SgGen *s, KlyStrBuf *out) {
     KlyGraphId glow = sgn(s, g, "param.color", 0, 0);
     sgs(s, g, glow, "name", "glow");
     sgv(s, g, glow, "value", 0.5f, 0.9f, 3.0f, 1);
-    KlyGraphId rate = sgn(s, g, "param.float", 0, 300);
+    KlyGraphId rate = sgn(s, g, "param.float", 0, 360);
     sgs(s, g, rate, "name", "pulse_rate");
     sgf(s, g, rate, "value", 2.0f);
     sgf(s, g, rate, "max", 10);
-    KlyGraphId time = sgn(s, g, "input.time", 0, 200);
+    KlyGraphId time = sgn(s, g, "input.time", 0, 150);
     KlyGraphId inst = sgn(s, g, KLY_GRAPH_NODE_SUBGRAPH, 200, 220);
     s->ok = s->ok && kly_graph_set_props(g, inst, &(KlyGraphSubgraphRef){ sid });
     sgl(s, g, time, "time", inst, "t");
     sgl(s, g, rate, "out", inst, "rate");
-    KlyGraphId bands = sgn(s, g, "custom.slang", 200, 400);
+    KlyGraphId bands = sgn(s, g, "custom.slang", 200, 480);
     sgs(s, g, bands, "inputs", "float3 pos, float t");
     sgs(s, g, bands, "outputs", "float bands");
     sgs(s, g, bands, "code", "// bright bands climbing the frame (object-space height, metres)\n"
                              "float f = frac(pos.y * 1.2 - t * 0.5);\n"
                              "bands = smoothstep(0.0, 0.15, f) * (1.0 - smoothstep(0.4, 0.7, f));");
-    KlyGraphId pos = sgn(s, g, "input.position", 0, 420);
+    KlyGraphId pos = sgn(s, g, "input.position", 0, 520);
     sgf(s, g, pos, "space", 0); /* object */
     sgl(s, g, pos, "position", bands, "pos");
     sgl(s, g, time, "time", bands, "t");

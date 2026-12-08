@@ -64,10 +64,10 @@ You can also double-click a `.kgraph` in the **Assets** panel.
 From left to right:
 - **Color Parameter** `glow` and **Float Parameter** `pulse_rate`: the
   values the material exposes. A node with a name shows the name as its
-  title, with its kind dimmed beside it.
-- **Time** feeds a **Subgraph** node, an instance of the graph's subgraph
-  `pulse` (a slow sine wave between 0.4 and 1; double-click it to look
-  inside), and a **Custom Slang** node that draws bright bands climbing
+  title, with its kind dimmed beside it; a subgraph node shows its
+  subgraph's name the same way.
+- **Time** feeds the subgraph node `pulse` (a slow sine wave between 0.4
+  and 1; double-click it to look inside), and a **Custom Slang** node that draws bright bands climbing
   the frame.
 - Two **Multiply** nodes combine colour, pulse and bands, and the result
   goes into the **emissive** input of the **PBR Output**.
