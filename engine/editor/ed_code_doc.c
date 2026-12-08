@@ -218,6 +218,84 @@ bool ed_code_ident_char(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || (unsigned char)c >= 0x80;
 }
 
+uint32_t ed_code_wrap_line(KlyStr l, uint32_t width, uint32_t *starts, uint32_t cap) {
+    if (cap) starts[0] = 0;
+    uint32_t n = 1;
+    if (!width) return 1;
+    uint32_t x = 0, i = 0, start = 0, space = 0, punct = 0; /* the last breaks after a space / punctuation */
+    bool text = false; /* past the indentation (no break inside it) */
+    while (i < l.len) {
+        char ch = l.ptr[i];
+        uint32_t w = ch == '\t' ? (x / TAB_CELLS + 1) * TAB_CELLS - x : 1;
+        if (x + w - start > width && x > start) {
+            uint32_t at = space > start ? space : punct > start ? punct : x;
+            if (n < cap) starts[n] = at;
+            n++;
+            start = at;
+            continue; /* the same character against the new row */
+        }
+        x += w;
+        i = ed_code_next_col(l, i);
+        if (ch == ' ' || ch == '\t') {
+            if (text) space = x;
+        } else {
+            text = true;
+            if (!ed_code_ident_char(ch)) punct = x;
+        }
+    }
+    return n;
+}
+
+/* A line's row starts (kly_alloc'd; *n rows). */
+static uint32_t *row_starts(KlyStr l, uint32_t width, uint32_t *n) {
+    uint32_t one = 0;
+    *n = ed_code_wrap_line(l, width, &one, 1);
+    uint32_t *s = kly_alloc(sizeof(uint32_t) * *n);
+    ed_code_wrap_line(l, width, s, *n);
+    return s;
+}
+
+static uint32_t row_holding(const uint32_t *starts, uint32_t n, uint32_t x) {
+    uint32_t r = 0;
+    while (r + 1 < n && starts[r + 1] <= x) r++;
+    return r;
+}
+
+EdCodePos ed_code_row_move(const EdCodeDoc *d, EdCodePos p, uint32_t width, int32_t rows, uint32_t *want) {
+    uint32_t lines = ed_code_doc_line_count(d), n;
+    KlyStr l = ed_code_doc_line(d, p.line);
+    uint32_t *st = row_starts(l, width, &n);
+    uint32_t x = ed_code_col_to_x(l, p.col), r = row_holding(st, n, x);
+    if (*want == UINT32_MAX) *want = x - st[r];
+    for (; rows > 0; rows--) {
+        if (r + 1 < n) r++;
+        else if (p.line + 1 < lines) {
+            p.line++;
+            l = ed_code_doc_line(d, p.line);
+            kly_free(st);
+            st = row_starts(l, width, &n);
+            r = 0;
+        } else break;
+    }
+    for (; rows < 0; rows++) {
+        if (r) r--;
+        else if (p.line) {
+            p.line--;
+            l = ed_code_doc_line(d, p.line);
+            kly_free(st);
+            st = row_starts(l, width, &n);
+            r = n - 1;
+        } else break;
+    }
+    /* the wanted cell, kept on this row */
+    uint32_t tx = st[r] + *want;
+    if (r + 1 < n && tx >= st[r + 1]) tx = st[r + 1] - 1;
+    p.col = ed_code_x_to_col(l, tx);
+    while (r + 1 < n && p.col && ed_code_col_to_x(l, p.col) >= st[r + 1]) p.col = ed_code_prev_col(l, p.col);
+    kly_free(st);
+    return p;
+}
+
 static int char_class(char c) { return c == ' ' || c == '\t' ? 0 : ed_code_ident_char(c) ? 1 : 2; }
 
 EdCodePos ed_code_word_left(const EdCodeDoc *d, EdCodePos p) {

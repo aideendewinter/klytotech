@@ -922,6 +922,59 @@ KLY_TEST(code_doc_regex_find_and_replace) {
     ed_code_doc_free(&d);
 }
 
+/* Word wrap breaks after a space, else after punctuation, else mid-word;
+ * Up and Down move a row at a time, keeping the cell within the row. */
+KLY_TEST(code_doc_word_wrap_and_rows) {
+    uint32_t st[16];
+    /* "alpha beta gamma" at 12: "alpha beta " / "gamma" */
+    KLY_EXPECT_EQ_INT(ed_code_wrap_line(kly_str("alpha beta gamma"), 12, st, 16), 2);
+    KLY_EXPECT_EQ_INT(st[0], 0);
+    KLY_EXPECT_EQ_INT(st[1], 11);
+    /* fits: one row; width 0: one row */
+    KLY_EXPECT_EQ_INT(ed_code_wrap_line(kly_str("alpha"), 12, st, 16), 1);
+    KLY_EXPECT_EQ_INT(ed_code_wrap_line(kly_str("alpha beta gamma"), 0, st, 16), 1);
+    /* no space: after punctuation */
+    KLY_EXPECT_EQ_INT(ed_code_wrap_line(kly_str("kly_get(self,other)"), 10, st, 16), 3);
+    KLY_EXPECT(st[1] == 8 && st[2] == 13); /* after "(", after "," */
+    /* no break at all: mid-word, at the width */
+    KLY_EXPECT_EQ_INT(ed_code_wrap_line(kly_str("abcdefghijklmnopqrstuvwxy"), 10, st, 16), 3);
+    KLY_EXPECT(st[1] == 10 && st[2] == 20);
+    /* tabs count their cells; never a break inside the indentation */
+    KLY_EXPECT_EQ_INT(ed_code_wrap_line(kly_str("\tab cd ef"), 8, st, 16), 2);
+    KLY_EXPECT_EQ_INT(st[1], 7);
+    KLY_EXPECT_EQ_INT(ed_code_wrap_line(kly_str("\t\tabcdefgh"), 10, st, 16), 2);
+    KLY_EXPECT_EQ_INT(st[1], 10);
+    /* the count when cap is short */
+    KLY_EXPECT_EQ_INT(ed_code_wrap_line(kly_str("aa bb cc dd ee ff"), 3, st, 1), 6);
+
+    EdCodeDoc d;
+    ed_code_doc_init(&d);
+    set(&d, "alpha beta gamma\nxy\nalpha beta gamma");
+    uint32_t want = UINT32_MAX;
+    /* from "beta" (col 8, row 0 cell 8) down: row 1 of the same line */
+    EdCodePos p = ed_code_row_move(&d, (EdCodePos){ 0, 8 }, 12, 1, &want);
+    KLY_EXPECT_EQ_INT(want, 8);
+    KLY_EXPECT(p.line == 0 && p.col == 16); /* "gamma" is 5 cells: its end */
+    p = ed_code_row_move(&d, p, 12, 1, &want);
+    KLY_EXPECT(p.line == 1 && p.col == 2);
+    p = ed_code_row_move(&d, p, 12, 1, &want);
+    KLY_EXPECT(p.line == 2 && p.col == 8); /* the wanted cell, back on a long row */
+    p = ed_code_row_move(&d, p, 12, -3, &want);
+    KLY_EXPECT(p.line == 0 && p.col == 8);
+    /* past the end of a row that breaks: its last cell, not the next row */
+    p = ed_code_row_move(&d, (EdCodePos){ 0, 14 }, 12, -1, &(uint32_t){ 11 });
+    KLY_EXPECT(p.line == 0 && p.col == 10);
+    p = ed_code_row_move(&d, (EdCodePos){ 2, 3 }, 12, -1, &(uint32_t){ 20 });
+    KLY_EXPECT(p.line == 1 && p.col == 2);
+    /* unwrapped: a line at a time */
+    want = UINT32_MAX;
+    p = ed_code_row_move(&d, (EdCodePos){ 0, 8 }, 0, 1, &want);
+    KLY_EXPECT(p.line == 1 && p.col == 2);
+    p = ed_code_row_move(&d, p, 0, 5, &want);
+    KLY_EXPECT(p.line == 2 && p.col == 8);
+    ed_code_doc_free(&d);
+}
+
 /* The panel: the regex check box through the API flag; word wrap (toolbar,
  * Alt+Z, kept in editor.kdl); {column} for an external editor; Ctrl+Shift+P
  * reaches the palette while the text has the keys. */

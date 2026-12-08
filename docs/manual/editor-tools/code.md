@@ -78,10 +78,12 @@ When no tab is open the panel says *No files open.* and how to open one.
   *CRLF*), the file's path and *(unsaved)*.
 - Tabs show as four columns. Long lines run off to the right and the
   panel scrolls sideways, unless **Wrap** is on: then a line longer than
-  the panel is as wide continues on the next row, cut at the panel's edge
-  (not between words), with its line number on its first row only. The
-  rows follow the panel's width as you resize it. **Up** and **Down** move
-  by line, not by row.
+  the panel is as wide continues on the next row, with its line number
+  on its first row only. A row breaks after a space where it can, else
+  after punctuation such as `(` or `,`, and only mid-word when a word is
+  wider than the panel; never inside a line's indentation. The rows
+  follow the panel's width as you resize it. **Up**, **Down**, **Page Up**
+  and **Page Down** move by row, keeping the cursor's place along the row.
 - C is coloured: keywords, types, the script API, preprocessor lines,
   strings, comments and numbers. The docs tab is coloured as Markdown.
 

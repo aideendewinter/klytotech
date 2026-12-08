@@ -85,6 +85,15 @@ uint32_t ed_code_prev_col(KlyStr line, uint32_t col);
 /* Display cells (tabs to multiples of 4) up to a column, and back. */
 uint32_t ed_code_col_to_x(KlyStr line, uint32_t col);
 uint32_t ed_code_x_to_col(KlyStr line, uint32_t x);
+/* Word wrap: splits a line into rows at most `width` cells wide, breaking
+ * after a space where it can, else after punctuation, else mid-word.
+ * Writes each row's first cell to starts[0..cap) (starts[0] = 0) and
+ * returns the number of rows (at least 1; 1 when width is 0). */
+uint32_t ed_code_wrap_line(KlyStr line, uint32_t width, uint32_t *starts, uint32_t cap);
+/* Moves p by `rows` rows (negative: up) with the lines wrapped at `width`
+ * cells (0: unwrapped, a row per line). *want is the cell within the row to
+ * keep across moves (UINT32_MAX: p's own, set on return). */
+EdCodePos ed_code_row_move(const EdCodeDoc *d, EdCodePos p, uint32_t width, int32_t rows, uint32_t *want);
 EdCodePos ed_code_word_left(const EdCodeDoc *d, EdCodePos p);
 EdCodePos ed_code_word_right(const EdCodeDoc *d, EdCodePos p);
 /* The identifier around p (a..b on p's line; empty when none). */

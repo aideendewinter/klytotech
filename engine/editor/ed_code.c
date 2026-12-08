@@ -57,6 +57,7 @@ typedef struct CodeTab {
     uint32_t max_cells;
     /* word wrap: the first row of each line (lines + 1 entries) */
     KlyVec(uint32_t) row0;
+    KlyVec(uint32_t) rowx;  /* each row's first cell within its line */
     uint64_t row_version;   /* doc version row0 is for */
     uint32_t row_width;     /* the wrap width (cells) it is for */
 } CodeTab;
@@ -166,6 +167,7 @@ static const char *rel_of(const KlyEditor *ed, const char *abs) { return ed_file
 static void tab_free(CodeTab *t) {
     ed_code_doc_free(&t->doc);
     kly_vec_free(&t->row0);
+    kly_vec_free(&t->rowx);
     kly_free(t);
 }
 
@@ -953,14 +955,15 @@ typedef struct View {
     ImVec2 win_pos, win_size;
     float lh, cw, gutter_w, fs;
     ImFont *font;
-    /* word wrap: rows of `wrap` cells (0 = off); row0[i] is line i's first row */
+    /* word wrap: rows of at most `wrap` cells (0 = off); row0[i] is line i's
+     * first row, rowx[r] row r's first cell within its line */
     uint32_t wrap;
-    const uint32_t *row0;
+    const uint32_t *row0, *rowx;
     uint32_t lines;
 } View;
 
 /* The x of a column within its (unwrapped) line. Drawing a wrapped line
- * shifts the origin left a row's width per row (line_view). */
+ * shifts the origin left to each row's first cell (draw_text). */
 static float cell_x(const View *v, KlyStr line, uint32_t col) {
     return v->origin.x + v->gutter_w + (float)ed_code_col_to_x(line, col) * v->cw;
 }
@@ -970,19 +973,26 @@ static uint32_t row_of(const View *v, uint32_t line) { return v->row0 ? v->row0[
 static uint32_t rows_in(const View *v, uint32_t line) { return v->row0 ? v->row0[line + 1] - v->row0[line] : 1; }
 static float line_y(const View *v, uint32_t line) { return v->origin.y + (float)row_of(v, line) * v->lh; }
 
-/* The row within its line a column sits on (a column at a row's end is the
- * next row's start, except at the line's end). */
-static uint32_t sub_row(const View *v, KlyStr l, uint32_t col) {
-    if (!v->wrap) return 0;
-    uint32_t x = ed_code_col_to_x(l, col), r = x / v->wrap;
-    if (r && x % v->wrap == 0 && col >= l.len) r--;
+/* A row's first cell within its line, and its width in cells (the last
+ * row: the wrap width). */
+static uint32_t row_x(const View *v, uint32_t line, uint32_t r) { return v->rowx ? v->rowx[row_of(v, line) + r] : 0; }
+static uint32_t row_w(const View *v, uint32_t line, uint32_t r) {
+    return r + 1 < rows_in(v, line) ? row_x(v, line, r + 1) - row_x(v, line, r) : v->wrap;
+}
+
+/* The row within its line a column sits on (a column at a break is the
+ * next row's start). */
+static uint32_t sub_row(const View *v, uint32_t line, KlyStr l, uint32_t col) {
+    if (!v->wrap || !v->rowx) return 0;
+    uint32_t x = ed_code_col_to_x(l, col), r = 0, n = rows_in(v, line);
+    while (r + 1 < n && row_x(v, line, r + 1) <= x) r++;
     return r;
 }
 
 /* Where a column's cell starts on screen. */
 static ImVec2 cell_pos(const View *v, uint32_t line, KlyStr l, uint32_t col) {
-    uint32_t r = sub_row(v, l, col);
-    return ed_v2(cell_x(v, l, col) - (float)(r * v->wrap) * v->cw, line_y(v, line) + (float)r * v->lh);
+    uint32_t r = sub_row(v, line, l, col);
+    return ed_v2(cell_x(v, l, col) - (float)row_x(v, line, r) * v->cw, line_y(v, line) + (float)r * v->lh);
 }
 
 /* The line on a row (wrap: the last line starting at or before it). */
@@ -1007,22 +1017,28 @@ static EdCodePos pos_at(const View *v, const EdCodeDoc *d, ImVec2 m) {
     }
     uint32_t r = row - row_of(v, line);
     float fx = (m.x - v->origin.x - v->gutter_w) / v->cw + 0.5f;
-    if (v->wrap) fx = KLY_MIN(fx, (float)v->wrap - 0.01f) + (float)(r * v->wrap);
+    if (v->wrap) fx = KLY_MIN(fx, (float)row_w(v, line, r) - 0.01f) + (float)row_x(v, line, r);
     uint32_t x = fx < 0 ? 0 : (uint32_t)fx;
     return (EdCodePos){ line, ed_code_x_to_col(ed_code_doc_line(d, line), x) };
 }
 
-/* Each line's first row at a wrap width (cached per doc version). */
+/* Each line's first row and each row's first cell at a wrap width (cached
+ * per doc version). */
 static void wrap_rows(CodeTab *t, uint32_t width) {
     if (t->row0.len && t->row_version == t->doc.version && t->row_width == width) return;
     uint32_t n = ed_code_doc_line_count(&t->doc);
     kly_vec_resize(&t->row0, n + 1);
-    uint32_t row = 0;
+    t->rowx.len = 0;
+    uint32_t row = 0, buf[64];
     for (uint32_t i = 0; i < n; i++) {
         KlyStr l = ed_code_doc_line(&t->doc, i);
-        uint32_t cells = ed_code_col_to_x(l, (uint32_t)l.len);
+        uint32_t k = ed_code_wrap_line(l, width, buf, 64);
+        uint32_t at = t->rowx.len;
+        kly_vec_resize(&t->rowx, at + k);
+        if (k <= 64) memcpy(t->rowx.data + at, buf, k * sizeof(uint32_t));
+        else ed_code_wrap_line(l, width, t->rowx.data + at, k);
         t->row0.data[i] = row;
-        row += cells ? (cells + width - 1) / width : 1;
+        row += k;
     }
     t->row0.data[n] = row;
     t->row_version = t->doc.version;
@@ -1145,16 +1161,13 @@ static void handle_keys(KlyEditor *ed, CodeTab *t, const View *v, ImGuiID id) {
     bool up = pressed(ImGuiKey_UpArrow, id), down = pressed(ImGuiKey_DownArrow, id);
     bool pgup = pressed(ImGuiKey_PageUp, id), pgdn = pressed(ImGuiKey_PageDown, id);
     if (up || down || pgup || pgdn) {
-        if (d->want_x == UINT32_MAX) d->want_x = ed_code_col_to_x(line, p.col);
         uint32_t step = (pgup || pgdn) ? page : 1;
-        uint32_t n = ed_code_doc_line_count(d);
         if (ctrl && (up || down)) {
             /* Ctrl+Up/Down scrolls without moving */
             igSetScrollY_Float(igGetScrollY() + (up ? -v->lh : v->lh));
         } else {
-            if (up || pgup) p.line = p.line >= step ? p.line - step : 0;
-            else p.line = KLY_MIN(p.line + step, n - 1);
-            p.col = ed_code_x_to_col(ed_code_doc_line(d, p.line), d->want_x);
+            /* by row: a wrapped line's rows one at a time */
+            p = ed_code_row_move(d, p, v->wrap, (up || pgup) ? -(int32_t)step : (int32_t)step, &d->want_x);
             uint32_t keep = d->want_x;
             ed_code_move(d, p, shift);
             d->want_x = keep;
@@ -1470,15 +1483,15 @@ static void draw_text(KlyEditor *ed, CodeTab *t, const View *view, const Palette
         }
         kly_vec_resize(&cls, (uint32_t)l.len + 1);
         ed_code_classify(d, i, cls.data, t->markdown);
-        /* each row draws the whole line shifted left a row's width per row,
+        /* each row draws the whole line shifted left to the row's first cell,
          * clipped to the row (without wrap: one row, unshifted) */
         uint32_t rows = rows_in(v, i);
         for (uint32_t r = 0; r < rows; r++) {
             View rv = *v;
-            rv.origin.x -= (float)(r * v->wrap) * v->cw;
+            rv.origin.x -= (float)row_x(v, i, r) * v->cw;
             float y = line_y(v, i) + (float)r * v->lh;
             float tx = v->origin.x + v->gutter_w;
-            ImVec4 fine = { v->wrap ? tx : -1e9f, y, v->wrap ? tx + (float)v->wrap * v->cw + 1 : 1e9f, y + v->lh };
+            ImVec4 fine = { v->wrap ? tx : -1e9f, y, v->wrap ? tx + (float)row_w(v, i, r) * v->cw + 1 : 1e9f, y + v->lh };
             if (v->wrap) ImDrawList_PushClipRect(dl, ed_v2(fine.x, fine.y), ed_v2(fine.z, fine.w), true);
             v = &rv;
             /* selection */
@@ -1629,6 +1642,7 @@ static void text_area(KlyEditor *ed, CodeTab *t, float height) {
         v.wrap = (uint32_t)KLY_MAX(20.0f, (avail.x - v.gutter_w - igGetStyle()->ScrollbarSize - v.cw) / v.cw);
         wrap_rows(t, v.wrap);
         v.row0 = t->row0.data;
+        v.rowx = t->rowx.data;
         igSetNextWindowContentSize(ed_v2(0, (float)t->row0.data[n] * v.lh + avail.y * 0.5f));
     } else {
         igSetNextWindowContentSize(ed_v2(v.gutter_w + (float)(max_cells(t) + 8) * v.cw, (float)n * v.lh + avail.y * 0.5f));
