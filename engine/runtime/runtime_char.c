@@ -15,8 +15,9 @@
  * takes the live weights the rig plays, which move its styled shape and
  * colliders with the body (kly_char_secondary_set_morph_weights).
  *
- * Gates: the project's content flags (project.kproj `content`) and the
- * player's "content.nudity" setting (registered only when the project
+ * Gates: the project's content flags (project.kproj `content`: nudity,
+ * young ages, and underwear as the cover of bodies without anatomy) and
+ * the player's "content.nudity" setting (registered only when the project
  * allows nudity) decide what bakes show; a change of either re-bakes.
  *
  * KlyCharacterAsset: an entity naming a .kchar asset gets its KlyCharacter
@@ -75,6 +76,7 @@
  * re-seated on the new strand lengths, rather than resetting it. */
 #include "kly/anim_pose.h"
 #include "kly/char_anim.h"
+#include "kly/char_creator.h"
 #include "kly/fs.h"
 #include "kly/render.h"
 #include "kly/save.h"
@@ -84,6 +86,7 @@
 #include "runtime_water.h"
 #include "kly/module.h"
 
+#include <math.h>
 #include <stdatomic.h>
 
 
@@ -152,6 +155,13 @@ struct RtChar {
     KlyMap recooked;           /* character assets re-cooked since the last tick (hot reload) */
     /* hair state from a loaded save, until its character's secondary exists */
     KlyVec(RtCharState) loaded;
+    /* the in-game creator's preview (rt_char_preview): its entity, the
+     * animation player it had, the pose and expression shown (-1: none
+     * yet), and whether the expression still has to reach its rig */
+    uint64_t pv_guid;
+    bool pv_had_player, pv_expr_dirty;
+    KlyAnimPlayer pv_player;
+    int32_t pv_pose, pv_expr;
 };
 
 static uint64_t lib_id(const RtCharSlot *s, const char *what) { return kly_hash_combine(s->key, kly_hash_cstr(what)) | 1u; }
@@ -574,15 +584,113 @@ static void refine_poll(KlyRuntime *rt, RtChar *c) {
     }
 }
 
+static void preview_retry(KlyRuntime *rt, RtChar *c);
+
 void rt_char_apply(KlyRuntime *rt) {
     RtChar *c = rt->char_bakes;
     if (!c) return;
+    preview_retry(rt, c); /* the creator's expression once the preview's rig is there */
     if (rt->jobs) refine_poll(rt, c);
     bool any = false;
     kly_vec_foreach(RtCharSlot *, sp, &c->slots) any = any || (*sp)->busy;
     if (!any) return;
     if (rt->jobs) kly_job_wait(rt->jobs, &c->counter);
     kly_vec_foreach(RtCharSlot *, sp, &c->slots) if ((*sp)->busy && (*sp)->ready) apply(rt, c, *sp);
+}
+
+/* ---- the in-game creator's preview ---- */
+
+static void gates_of(const KlyRuntime *rt, KlyCharGates *g);
+
+/* The look in text on e (its KlyCharacterAsset kept: Cancel gives that look back). */
+static void preview_look(KlyRuntime *rt, KlyEntity e, const char *text) {
+    if (!text || !text[0]) return;
+    KlyCharGates g;
+    gates_of(rt, &g);
+    KlyCharacter ch;
+    kly_char_init(&ch);
+    if (kly_char_read_kdl(&ch, kly_str(text), &g, NULL)) kly_char_copy(kly_ensure(rt->ecs, e, KlyCharacter), &ch);
+    kly_char_fini(&ch);
+}
+
+/* The preview's expression on its entity's rig (or NaN: none); false while
+ * the rig isn't there yet (the next tick tries again). */
+static bool preview_expression(KlyRuntime *rt, KlyEntity e, int32_t expr) {
+    KlyAnim *anim = kly_runtime_anim(rt);
+    const char *names[16];
+    float w[16];
+    uint32_t n = kly_char_creator_expression_weights(expr < 0 ? KLY_CHAR_EXPR_NEUTRAL : (KlyCharExpression)expr, names, w, 16);
+    bool ok = anim != NULL;
+    for (uint32_t i = 0; anim && i < n && i < 16; ++i) ok = kly_anim_set_morph(anim, e, names[i], expr < 0 ? NAN : w[i]) && ok;
+    return ok;
+}
+
+static void preview_retry(KlyRuntime *rt, RtChar *c) {
+    if (!c->pv_guid || !c->pv_expr_dirty) return;
+    KlyEntity e = kly_entity_by_guid(rt->ecs, c->pv_guid);
+    if (e && preview_expression(rt, e, c->pv_expr)) c->pv_expr_dirty = false;
+}
+
+void rt_char_preview(KlyRuntime *rt, uint64_t guid, const char *action, float value, const char *text) {
+    RtChar *c = rt->char_bakes;
+    KlyEntity e = guid ? kly_entity_by_guid(rt->ecs, guid) : KLY_ENTITY_NULL;
+    if (!c || !e || !action) return;
+    KlyAnim *anim = kly_runtime_anim(rt);
+    if (!strcmp(action, "character.preview")) {
+        if (c->pv_guid != guid) {
+            c->pv_guid = guid;
+            const KlyAnimPlayer *p = kly_get(rt->ecs, e, KlyAnimPlayer);
+            c->pv_had_player = p != NULL;
+            if (p) c->pv_player = *p;
+            c->pv_pose = c->pv_expr = -1;
+        }
+        preview_look(rt, e, text); /* the look being edited */
+        int32_t v = value >= 0 ? (int32_t)value : 0;
+        int32_t pose = v % 8, expr = v / 8;
+        if (pose >= KLY_CHAR_POSE_COUNT) pose = KLY_CHAR_POSE_IDLE;
+        if (expr >= KLY_CHAR_EXPR_COUNT) expr = KLY_CHAR_EXPR_NEUTRAL;
+        if (pose != c->pv_pose && anim) {
+            /* the pose clip, added to the library the first time a preview plays it */
+            uint64_t clip = kly_char_pose_clip_id((KlyCharPose)pose);
+            KlyAnimLibrary *lib = kly_anim_library(anim);
+            if (!kly_anim_library_clip(lib, clip)) {
+                KlyClip cl;
+                kly_char_pose_clip((KlyCharPose)pose, &cl);
+                kly_anim_library_add_clip(lib, &cl);
+                kly_clip_free(&cl);
+            }
+            KlyAnimPlayer *p = kly_ensure(rt->ecs, e, KlyAnimPlayer);
+            p->clip = clip;
+            p->time = 0;
+            p->speed = 1;
+            p->playing = true;
+            p->loop = true;
+            p->root_motion = 0;
+            p->root_bone = -1;
+            c->pv_pose = pose;
+        }
+        if (expr != c->pv_expr) c->pv_expr = expr, c->pv_expr_dirty = true;
+        preview_retry(rt, c);
+        return;
+    }
+    /* the end: the entity's own animation player and expressions back */
+    if (c->pv_guid == guid) {
+        if (c->pv_had_player) *kly_ensure(rt->ecs, e, KlyAnimPlayer) = c->pv_player;
+        else kly_remove(rt->ecs, e, KlyAnimPlayer);
+        preview_expression(rt, e, -1);
+        c->pv_guid = 0;
+        c->pv_expr_dirty = false;
+    }
+    if (!strcmp(action, "character.preview.remove")) {
+        kly_remove(rt->ecs, e, KlyCharacter); /* it had none */
+    } else {
+        preview_look(rt, e, text); /* cancelled: its own look */
+    }
+}
+
+const KlyCharLibrary *rt_char_library_loaded(KlyRuntime *rt) {
+    RtChar *c = rt->char_bakes;
+    return c && c->base ? char_library(c) : NULL;
 }
 
 /* ---- simulation state in saves ---- */
@@ -773,6 +881,8 @@ static void gates_of(const KlyRuntime *rt, KlyCharGates *g) {
     /* the setting as applied at the last frame boundary, not a pending edit */
     double v = 0;
     g->player_nudity = pc.nudity && kly_setting_applied(rt->settings, "content.nudity", &v) && v >= 0.5;
+    /* bodies without anatomy: the project's underwear, else the smooth cover */
+    g->cover = pc.underwear ? KLY_CHAR_COVER_UNDERWEAR : KLY_CHAR_COVER_SMOOTH;
 }
 
 /* KlyCharacterAsset -> KlyCharacter (first sight, and after a re-cook). */
@@ -1011,6 +1121,15 @@ const KlyCharBase *kly_runtime_char_base(KlyRuntime *rt) { return rt->char_bakes
 
 const KlyCharLibrary *kly_runtime_char_library(KlyRuntime *rt) {
     return kly_runtime_char_base(rt) ? char_library(rt->char_bakes) : NULL;
+}
+
+bool kly_runtime_char_set_expression(KlyRuntime *rt, KlyEntity e, const char *name, float weight) {
+    KlyAnim *anim = kly_runtime_anim(rt);
+    if (!anim || !name || kly_char_expression_find(name) < 0 || !e || !kly_entity_alive(rt->ecs, e) ||
+        !kly_get(rt->ecs, e, KlyCharacter))
+        return false;
+    if (!isnan(weight)) weight = weight < 0.0f ? 0.0f : weight > 1.0f ? 1.0f : weight;
+    return kly_anim_set_morph(anim, e, name, weight);
 }
 
 bool kly_runtime_char_gates(const KlyRuntime *rt, KlyCharGates *out) {

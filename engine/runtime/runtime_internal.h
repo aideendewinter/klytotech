@@ -569,6 +569,16 @@ void rt_ui_api_init(KlyGameApi *api);
 /* A character described as KDL (the creator's result) onto the entity with
  * that GUID. */
 bool rt_char_apply_text(KlyRuntime *rt, uint64_t guid, const char *text);
+/* A preview event of the open creator (KLY_GAME_UI_CHARACTER_PREVIEW) onto
+ * the entity with that GUID, at a tick's start. */
+void rt_char_preview(KlyRuntime *rt, uint64_t guid, const char *action, float value, const char *text);
+/* The parts and wear library when the character base is already in (no
+ * load started or waited for), else NULL. */
+const KlyCharLibrary *rt_char_library_loaded(KlyRuntime *rt);
+/* View `view`'s camera while the in-game creator aims it: the entity it
+ * previews (the camera is zone-local in its zone), the camera's place,
+ * rotation and field of view. False when it doesn't. */
+bool rt_ui_creator_camera(const KlyRuntime *rt, uint32_t view, KlyEntity *e, KlyVec3 *pos, KlyQuat *rot, float *fov_deg);
 /* Sessions (runtime_replay.c): records a tick's UI event / moves the
  * events recorded for this tick into out. */
 void rt_session_record_ui(KlyRuntime *rt, const RtUiEvent *e);

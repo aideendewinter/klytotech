@@ -23,7 +23,9 @@
  * as a second view (ed_gpu_panel_scene_texture): the viewport's GPU
  * instance of the character seen from the panel's camera, or an instance
  * of the panel's own while the viewport doesn't draw it; without a device
- * it falls back to a small software view (z-buffered, lit). */
+ * it falls back to a small software view (z-buffered, lit). Under it the
+ * Expression preview shows one expression shape at a strength on the
+ * preview and the viewport: editor-only state, never an edit or saved. */
 #include "ed_anim.h"
 #include "ed_imgui.h"
 #include "ed_internal.h"
@@ -98,6 +100,7 @@ struct EdChar {
     bool base_failed;
     KlyCharBaker *baker;
     uint64_t baked_hash, baked_frame;
+    uint64_t raster_expr;  /* the Expression preview the software view was drawn with */
     uint8_t *px;
     uint64_t gen;
     char preset_name[64];
@@ -116,9 +119,15 @@ struct EdChar {
     char doc_path[700], doc_rel[256];
     char new_name[64];
     KlyCharLibrary *lib;   /* installed parts and wear (loaded with the panel) */
+    /* the Expression preview: editor-only (never saved in the .kchar), an
+     * expression shape (-1 none) at a strength on the panel's character */
+    KlyEntity expr_entity;
+    int32_t expr;
+    float expr_strength;
 };
 
 static void retired_free(EdChar *c);
+const KlyCharBake *ed_char_view_bake(const KlyEditor *ed, KlyEntity e, bool *pending, double *bake_ms, double *mesh_ms);
 
 void ed_char_free(KlyEditor *ed) {
     EdChar *c = ed->chr;
@@ -155,8 +164,44 @@ void ed_char_free(KlyEditor *ed) {
 }
 
 static EdChar *state_of(KlyEditor *ed) {
-    if (!ed->chr) ed->chr = KLY_NEW(EdChar);
+    if (!ed->chr) {
+        ed->chr = KLY_NEW(EdChar);
+        ed->chr->expr = -1;
+        ed->chr->expr_strength = 1.0f;
+    }
     return ed->chr;
+}
+
+/* The Expression preview's weight on entity e's bake b: sets the chosen
+ * expression's morph in weights (b->morph_count entries) when e is the
+ * entity it was chosen for. */
+static void expr_preview(const EdChar *c, KlyEntity e, const KlyCharBake *b, float *weights) {
+    if (!c || c->expr < 0 || !e || e != c->expr_entity || !b) return;
+    int32_t m = kly_char_bake_find_morph(b, kly_char_expression_name((uint32_t)c->expr));
+    if (m >= 0 && (uint32_t)m < b->morph_count) weights[m] = c->expr_strength;
+}
+
+bool ed_char_set_expression_preview(KlyEditor *ed, KlyEntity e, const char *name, float strength) {
+    EdChar *c = state_of(ed);
+    int32_t i = name && name[0] ? kly_char_expression_find(name) : -1;
+    if (name && name[0] && i < 0) return false;
+    c->expr = i;
+    c->expr_entity = i >= 0 ? e : 0;
+    c->expr_strength = fminf(fmaxf(strength, 0.0f), 1.0f);
+    return true;
+}
+
+float ed_char_preview_morph_weight(const KlyEditor *ed, KlyEntity e, const char *morph) {
+    const KlyCharBake *b = ed_char_view_bake(ed, e, NULL, NULL, NULL);
+    if (!b && ed->chr && ed->chr->baker) b = kly_char_baker_result(ed->chr->baker);
+    int32_t m = b ? kly_char_bake_find_morph(b, morph) : -1;
+    if (m < 0) return NAN;
+    float *w = kly_alloc(sizeof(float) * b->morph_count);
+    kly_char_bake_morph_weights(b, w);
+    expr_preview(ed->chr, e, b, w);
+    float r = w[m];
+    kly_free(w);
+    return r;
 }
 
 static KlyCharBaker *new_baker(EdChar *c) {
@@ -173,6 +218,7 @@ static KlyCharGates gates_of(const KlyEditor *ed) {
     g.project_nudity = pc.nudity;
     g.player_nudity = pc.nudity; /* the designer sees what an opted-in player would */
     g.young_ages = pc.young_ages;
+    g.cover = pc.underwear ? KLY_CHAR_COVER_UNDERWEAR : KLY_CHAR_COVER_SMOOTH; /* as the runtime bakes it */
     return g;
 }
 
@@ -208,7 +254,7 @@ static float srgb_of(float l) { return l <= 0.0031308f ? l * 12.92f : 1.055f * p
 
 /* A front view of the bake: orthographic, z-buffered, lit from the front
  * left; colours from the materials (and textures at the vertices). */
-static void raster(EdChar *c, const KlyCharBake *b) {
+static void raster(EdChar *c, const KlyCharBake *b, KlyEntity e) {
     if (!c->px) c->px = kly_alloc(PREVIEW_W * PREVIEW_H * 4);
     float *zb = kly_alloc(sizeof(float) * PREVIEW_W * PREVIEW_H);
     for (uint32_t i = 0; i < PREVIEW_W * PREVIEW_H; ++i) {
@@ -220,7 +266,14 @@ static void raster(EdChar *c, const KlyCharBake *b) {
     }
     uint32_t nv = b->vertex_count;
     KlyVec3 *p = kly_alloc(sizeof(KlyVec3) * nv), *col = kly_alloc(sizeof(KlyVec3) * nv);
-    kly_char_bake_apply_morphs(b, NULL, p);
+    float *mw = NULL;
+    if (c->expr >= 0 && b->morph_count) { /* the Expression preview */
+        mw = kly_alloc(sizeof(float) * b->morph_count);
+        kly_char_bake_morph_weights(b, mw);
+        expr_preview(c, e, b, mw);
+    }
+    kly_char_bake_apply_morphs(b, mw, p);
+    kly_free(mw);
     for (uint32_t s = 0; s < b->submesh_count; ++s) {
         const KlyCharMaterial *m = &b->materials[b->submeshes[s].material];
         for (uint32_t k = b->submeshes[s].first_index; k < b->submeshes[s].first_index + b->submeshes[s].index_count; ++k) {
@@ -301,15 +354,22 @@ static void raster(EdChar *c, const KlyCharBake *b) {
     c->gen++;
 }
 
-static void update_preview(KlyEditor *ed, EdChar *c, const KlyCharacter *ch) {
+static void update_preview(KlyEditor *ed, EdChar *c, KlyEntity e, const KlyCharacter *ch) {
     KlyCharGates g = gates_of(ed);
     uint64_t h = kly_hash_combine(kly_char_hash(ch), kly_hash_bytes(&g, sizeof g, 1));
+    float ex[2] = { (float)(e == c->expr_entity ? c->expr : -1), c->expr_strength };
+    uint64_t hx = kly_hash_bytes(ex, sizeof ex, 3);
+    if (h == c->baked_hash && hx != c->raster_expr) { /* only the Expression preview changed */
+        const KlyCharBake *b = c->baker ? kly_char_baker_result(c->baker) : NULL;
+        if (b) raster(c, b, e);
+    }
+    c->raster_expr = hx;
     if (h == c->baked_hash) {
         /* an unchanged frame after an interactive bake: its refinement, in
          * the background */
         if (c->baker && c->baked_frame != ed->frame_index + 1 && kly_char_baker_refine(c->baker, false)) {
             const KlyCharBake *b = kly_char_baker_result(c->baker);
-            if (b) raster(c, b);
+            if (b) raster(c, b, e);
         }
         return;
     }
@@ -323,7 +383,7 @@ static void update_preview(KlyEditor *ed, EdChar *c, const KlyCharacter *ch) {
     kly_char_baker_update(c->baker, &tmp, &o);
     kly_char_fini(&tmp);
     const KlyCharBake *b = kly_char_baker_result(c->baker);
-    if (b) raster(c, b);
+    if (b) raster(c, b, e);
     c->baked_hash = h;
     c->baked_frame = ed->frame_index + 1;
 }
@@ -626,11 +686,13 @@ static void push_skin(KlyEditor *ed, EdScene *s, EdCharView *v, uint64_t key, Kl
     kly_anim_mesh_bind_joints(v->mesh, v->skel, jb);
     for (uint32_t j = 0; j < jc; j++) kly_vec_push(&s->skin_matrices, kly_mat4_identity());
     kly_anim_palette(v->mesh, jb, models, inv, object, &s->skin_matrices.data[sk.first_matrix]);
-    /* the live shape weights (expressions at 0) */
+    /* the live shape weights (expressions at 0, but the panel's Expression
+     * preview on its character) */
     sk.first_weight = s->skin_weights.len;
     sk.morph_count = mc;
     for (uint32_t m = 0; m < mc; ++m) kly_vec_push(&s->skin_weights, 0.0f);
     kly_char_bake_morph_weights(b, &s->skin_weights.data[sk.first_weight]);
+    if (mc == b->morph_count) expr_preview(ed->chr, v->e, b, &s->skin_weights.data[sk.first_weight]);
     /* the pose correctives the secondary motion drives (as the runtime does) */
     if (v->sec) {
         float pw[KLY_CHAR_LEGS_PRESS_COUNT + KLY_CHAR_JOINT_BEND_COUNT];
@@ -774,6 +836,8 @@ static bool draw_choice(EdChar *c, KlyCharacter *ch, uint32_t i, const KlyCharGa
 static bool toggle_shown(const KlyCharacter *ch, const KlyCharToggleInfo *in, const KlyCharGates *g) {
     if (!strcmp(in->id, "nudity")) return kly_char_is_adult(ch) && g->project_nudity && g->player_nudity;
     if (!strcmp(in->id, "live_morphs")) return true;
+    /* the underwear's top: where the project draws underwear on a body without anatomy */
+    if (!strcmp(in->id, "cover_top")) return g->cover == KLY_CHAR_COVER_UNDERWEAR && !kly_char_nudity_allowed(ch, g);
     return true;
 }
 
@@ -1244,6 +1308,27 @@ bool kly_editor_character_randomize(KlyEditor *ed) {
 
 /* ---- the panel ---- */
 
+/* The Expression preview under the preview: an expression shape and its
+ * strength on this character's preview and viewport bake. Editor-only
+ * state: not an edit, not saved in the .kchar. */
+static void expression_section(EdChar *c, KlyEntity e) {
+    if (!kui_props_begin("charexpr")) return;
+    static const char *names[KLY_CHAR_EXPRESSION_COUNT + 1];
+    static int64_t values[KLY_CHAR_EXPRESSION_COUNT + 1];
+    names[0] = "None", values[0] = -1;
+    for (uint32_t i = 0; i < KLY_CHAR_EXPRESSION_COUNT; ++i) names[i + 1] = kly_char_expression_name(i), values[i + 1] = (int64_t)i;
+    int64_t v = e == c->expr_entity ? c->expr : -1;
+    if (kui_prop_enum("Expression", &v, names, values, KLY_CHAR_EXPRESSION_COUNT + 1)) {
+        c->expr = (int32_t)v;
+        c->expr_entity = v >= 0 ? e : 0;
+    }
+    kui_prop_label("Expression strength", "How far the preview shows the expression (preview only, not saved)");
+    float s = c->expr_strength;
+    if (igSliderFloat("##exprstrength", &s, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp)) c->expr_strength = s;
+    ed_kui_anchor("Expression strength");
+    kui_props_end();
+}
+
 /* ---- retargeting ---- */
 
 uint64_t kly_editor_character_retarget(KlyEditor *ed, uint64_t model, uint32_t anim, const char *name, uint32_t options) {
@@ -1421,7 +1506,7 @@ void ed_char_panel(KlyEditor *ed, void *user) {
      * software view only without a device */
     uint64_t tex = panel_scene(ed, c, e);
     if (!tex) {
-        update_preview(ed, c, ch);
+        update_preview(ed, c, e, ch);
         tex = c->px ? ed_gpu_cpu_texture(ed->gpu, 3, c->px, PREVIEW_W, PREVIEW_H, c->gen) : 0;
     }
     if (tex) {
@@ -1432,6 +1517,7 @@ void ed_char_panel(KlyEditor *ed, void *user) {
         igDummy(ed_v2(PREVIEW_W, PREVIEW_H));
         ed_kui_anchor("Character preview");
     }
+    expression_section(c, e);
     /* the controls, a section per group; undo as the inspector does it */
     KlyCharacter before;
     kly_char_init(&before);

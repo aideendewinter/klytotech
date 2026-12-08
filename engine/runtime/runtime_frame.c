@@ -23,10 +23,30 @@ bool rt_view_camera(const KlyRuntime *rt, uint32_t view, uint32_t width, uint32_
                     KlyRuntimeFrameView *out) {
     if (view >= KLY_RUNTIME_MAX_VIEWS || !rt->views[view].used) return false;
     const RtView *v = &rt->views[view];
-    KlyEntity e = v->focus_guid ? kly_entity_by_guid(rt->ecs, v->focus_guid)
-                                : v->camera_guid ? kly_entity_by_guid(rt->ecs, v->camera_guid) : KLY_ENTITY_NULL;
     KlyWorld *w;
     KlyGlobalPos g;
+    /* the in-game creator's orbit around the character it previews
+     * (presentation: what ticks read of the view is the view's own) */
+    KlyEntity pe;
+    KlyVec3 cpos;
+    KlyQuat crot;
+    float cfov;
+    if (present && rt_ui_creator_camera(rt, view, &pe, &cpos, &crot, &cfov) && kly_runtime_entity_global(rt, pe, &w, &g)) {
+        const KlyTransform *pt = kly_get(rt->ecs, pe, KlyTransform);
+        g.local = kly_v3_add(g.local, kly_v3_sub(cpos, pt->pos));
+        KlyQuat rot = kly_quat_norm(crot);
+        out->world = w;
+        out->camera = kly_world_pos_normalize(w, g);
+        out->rot = rot;
+        out->fov_y_rad = cfov * (float)KLY_DEG2RAD;
+        out->width = width;
+        out->height = height;
+        out->view = kly_mat4_from_quat(kly_quat_conj(rot));
+        out->proj = kly_mat4_perspective(out->fov_y_rad, height ? (float)width / (float)height : 1.0f, 0.05f, 4000.0f);
+        return true;
+    }
+    KlyEntity e = v->focus_guid ? kly_entity_by_guid(rt->ecs, v->focus_guid)
+                                : v->camera_guid ? kly_entity_by_guid(rt->ecs, v->camera_guid) : KLY_ENTITY_NULL;
     if (!e || !kly_runtime_entity_global(rt, e, &w, &g)) return false;
     const KlyTransform *t = kly_get(rt->ecs, e, KlyTransform);
     const KlyCamera *cam = kly_get(rt->ecs, e, KlyCamera);

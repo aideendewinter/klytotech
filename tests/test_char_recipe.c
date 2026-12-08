@@ -183,8 +183,11 @@ KLY_TEST(char_recipe_kchar_round_trip) {
     kly_char_fini(&d);
 }
 
-/* Version 1 had no parts: a pointed ear shape becomes the pointed-ears
- * part (ear_point keeps its value); a round ear adds nothing. */
+/* The retired ear point shape: a pointed ear in an old file (version 1,
+ * or version 2 of an earlier release) becomes the pointed-ears part with
+ * the value as its point, and the shape is cleared, so only the part
+ * points the ear; a round ear adds nothing; the writer no longer writes
+ * the field. */
 KLY_TEST(char_recipe_kchar_v1_migration) {
     KlyCharGates g = kly_char_gates_default();
     KlyCharacter c;
@@ -194,30 +197,55 @@ KLY_TEST(char_recipe_kchar_v1_migration) {
     KLY_REQUIRE(c.parts.len == 1);
     KLY_EXPECT_STR(c.parts.data[0].id, "ears_pointed");
     KLY_EXPECT(c.parts.data[0].params[0] == 0.7f);
-    KLY_EXPECT(c.shape.ear_point == 0.7f);
+    KLY_EXPECT(c.shape.ear_point == 0.0f); /* no slider effect left over */
     KLY_EXPECT(c.wear.len == 0);
-    /* written back as version 2, it reads the same */
+    /* written back, the field is gone and it reads the same */
     KlyStrBuf a = { 0 };
     kly_char_write_kdl(&c, &a);
+    KLY_EXPECT(strstr(kly_sb_cstr(&a), "ear_point") == NULL);
     KlyCharacter d;
     kly_char_init(&d);
     KLY_EXPECT(kly_char_read_kdl(&d, kly_sb_str(&a), &g, &warn));
     KLY_EXPECT(kly_char_equal(&c, &d));
     /* round ears: nothing */
     KLY_EXPECT(kly_char_read_kdl(&c, kly_str("kchar version=1\ncharacter {\n shape ear_point=0.0\n}\n"), &g, &warn));
-    KLY_EXPECT(c.parts.len == 0);
-    /* a version 2 file is never migrated */
+    KLY_EXPECT(c.parts.len == 0 && c.shape.ear_point == 0.0f);
+    /* a version 2 file an earlier release wrote with the slider: the same */
     KLY_EXPECT(kly_char_read_kdl(&c, kly_str("kchar version=2\ncharacter {\n shape ear_point=0.7\n}\n"), &g, &warn));
-    KLY_EXPECT(c.parts.len == 0 && c.shape.ear_point == 0.7f);
-    /* a version 1 file that already names the part keeps one */
+    KLY_REQUIRE(c.parts.len == 1);
+    KLY_EXPECT(c.parts.data[0].params[0] == 0.7f && c.shape.ear_point == 0.0f);
+    /* a file that already names the part keeps its own point */
     const char *both = "kchar version=1\ncharacter {\n shape ear_point=0.4\n parts {\n  - id=\"ears_pointed\" {\n   params 0.9 0 0 0\n  }\n }\n}\n";
     KLY_EXPECT(kly_char_read_kdl(&c, kly_str(both), &g, &warn));
     KLY_REQUIRE(c.parts.len == 1);
     KLY_EXPECT(c.parts.data[0].params[0] == 0.9f);
+    KLY_EXPECT(c.shape.ear_point == 0.0f);
     kly_sb_free(&a);
     kly_sb_free(&warn);
     kly_char_fini(&c);
     kly_char_fini(&d);
+}
+
+/* The retired ear point is no control: never available, refused by
+ * kly_char_set, left alone by randomize and cleared by sanitizing. */
+KLY_TEST(char_recipe_ear_point_retired) {
+    KlyCharGates g = kly_char_gates_default();
+    int32_t i = kly_char_param_find("ear_point");
+    KLY_REQUIRE(i >= 0);
+    KLY_EXPECT(kly_char_param_info((uint32_t)i)->flags & KLY_CHAR_PARAM_RETIRED);
+    KlyCharacter c;
+    kly_char_init(&c);
+    KLY_EXPECT(!kly_char_param_available(&c, (uint32_t)i, &g));
+    KLY_EXPECT(!kly_char_set(&c, (uint32_t)i, 0.8f, &g));
+    KLY_EXPECT(c.shape.ear_point == 0.0f);
+    for (uint64_t seed = 1; seed < 40; ++seed) {
+        kly_char_randomize(&c, &g, seed, KLY_CHAR_RANDOM_ALL);
+        KLY_EXPECT(c.shape.ear_point == 0.0f);
+    }
+    c.shape.ear_point = 0.6f;
+    KLY_EXPECT(kly_char_sanitize(&c, &g) >= 1);
+    KLY_EXPECT(c.shape.ear_point == 0.0f);
+    kly_char_fini(&c);
 }
 
 /* Every part and wear field takes part in equality and the hash. */

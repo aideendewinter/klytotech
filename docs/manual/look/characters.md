@@ -243,8 +243,9 @@ it says what it would take off (*Takes off ...*). You can still tick it:
 it replaces the other item. Clothes over a part that replaces the body
 are cut round it, so trousers over goat legs end at the knee.
 
-The **Ears** section's **Ear point** slider is something else: it gives
-the human ear a slight point, where **Pointed ears** replaces the ear.
+**Pointed ears** has a **point** setting of its own for how far the
+ear comes to a point. Characters saved before it came in with an ear
+point value get the part with that point when they are opened.
 
 ## Wear
 
@@ -424,12 +425,15 @@ app, import them, and play them with an **Anim Player** or blend them in
 an [animation graph](look/anim-graphs). The player creator's preview
 shows four of them (below).
 
-:::warn
-**The editor doesn't preview a character's expressions.** The **Shape
-Keys** panel lists the shape keys of imported models, not of characters,
-so you see an expression only when the game plays it. See
-[Known issues](reference/known-issues).
-:::
+To see one in the editor, pick it in the Character panel's
+**Expression** list, under the front view, and set **Expression
+strength**. The front view and the character in the viewport both show
+it. It is only a preview: it isn't saved with the character.
+
+A script sets an expression on a character entity with
+`kly_set_expression(s, e, "mouthSmileLeft", 0.8f)`, between 0 and 1;
+`NAN` as the weight hands the shape back to its clips. The weight stays
+until it is changed, and replays record it like any other script call.
 
 ## Animation
 
@@ -472,6 +476,9 @@ Project Settings...**, under **Project**:
 - **Allow young ages** lets **Age** go below 18 (down to 6). Anatomy
   controls disappear as soon as the age is under 18, and any anatomy
   settings are cleared.
+- **Underwear on bodies** draws plain briefs on every body that doesn't
+  show anatomical detail, instead of a smooth surface; a character's
+  **Underwear top** (in **Clothing**) adds a top. Clothes go over them.
 
 The editor shows you what a player who opted in would see: with **Allow
 nudity** on, **May appear unclothed** appears on adult bodies, and once
@@ -500,12 +507,19 @@ The screen has:
   Colours are swatches; skin tone is a row of swatches along the tone
   scale.
 - **Randomize**, **Undo**, **Redo**, **Cancel** and **Done**.
-- Presets, when the game gives it folders of `.kchar` files, and
-  **Save preset**.
-- A 3D preview the player can turn by dragging and zoom with the wheel,
-  or with **Turn left**, **Turn right**, **Closer** and **Farther**; a
-  **Pose** (Rest, Idle, Wave) and an **Expression** (Neutral, Smile,
-  Surprise, Blink).
+- **Presets**: the project's `assets/characters/*.kchar`, the same
+  files as the Character panel's presets. Players can apply them but
+  not save over them.
+- The **Parts** list on the **Body** tab and the **Wear** list on the
+  **Clothing** tab, as in the Character panel, once the character base
+  has loaded.
+- A preview: the game's view turns to the character being edited, which
+  shows the look as it changes. The player turns it by dragging and
+  zooms with the wheel, or with **Turn left**, **Turn right**,
+  **Closer** and **Farther**; a **Pose** (Rest, Idle, Wave) and an
+  **Expression** (Neutral, Smile, Surprise, Blink) play on it. On
+  **Cancel** the character gets its own look back; either way its own
+  animation returns when the creator closes.
 
 It works with mouse, touch, keyboard and gamepad: every control can be
 focused, left and right change a focused slider, and back cancels.
@@ -513,14 +527,6 @@ Selected choices get an outline and a text mark, never colour alone. The
 rig options (**Live shape morphs**, **Bone-aligned rest**) aren't shown
 to players.
 
-:::warn
-**The creator a script opens is the plain one.** `kly_open_character_creator`
-opens it without presets, parts or wear, and without its 3D preview: the
-player sees the character in the game's own view behind it, and the
-**Pose**, **Expression** and **View** buttons do nothing. Presets,
-parts, wear and the preview need engine code (`kly/char_creator.h`); see
-[Known issues](reference/known-issues).
-:::
 
 ## Troubleshooting
 

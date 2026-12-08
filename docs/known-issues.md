@@ -13,27 +13,6 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   MakeHuman's breast macro (cup from chest size, firmness from chest
   shape, `humanoid_anatomy.kcbase`); it is never a live shape, so a chest
   slider re-bakes.
-- Underwear cover: the bake can draw an underwear layer over bodies
-  without anatomy (`KlyCharGates.cover`, `KLY_CHAR_COVER_UNDERWEAR`), but
-  neither the runtime nor the editor ever sets it, so bodies are always
-  the smooth cover and the Character panel's **Underwear top** toggle
-  (`cover_top`) has no visible effect.
-- The editor can't preview a character's expressions: the Shape Keys and
-  Animation panels read the selected entity's `KlyAnimRig` and
-  `KlySkinnedMesh`, which character entities get only in the runtime,
-  and the Character panel has no expression control. Scripts have no
-  call to set a morph weight either (`kly_anim_set_morph` is engine C
-  API), so expressions are played from clips and graphs only.
-- The creator a script opens (`kly_open_character_creator`,
-  `kly_runtime_char_creator` in `runtime_ui.c`) is opened without a
-  preview ECS, presets or a parts and wear library: no 3D preview, no
-  presets, the Pose, Expression and View buttons are shown but do
-  nothing, and the Parts and Wear lists say none are installed. Only engine code that calls `kly_char_creator_open` itself
-  gets the full screen.
-- Two ways to point an ear: the **Ear point** slider (MakeHuman's pointed
-  ear target, `mh_sliders.inc`) and the **Pointed ears** part. Version 1
-  `.kchar` files with an ear point get the part as well and keep the
-  slider's value, so both apply.
 - Skeletal sliders: body fat and muscle drive MakeHuman's macro corners,
   and face width, face length and jaw width targets that scale the whole
   head; all of them move the skeleton, so they re-bake (as presentation,
@@ -90,9 +69,6 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 - A bend corrective's weight is undefined with its bone turned right
   round (its rest direction reversed: the arm through the head), where
   the swing's axis is; the weight jumps there.
-- Worn hair draws a pale patch on the crown (`short03`, `long01`) and
-  `bob02` draws nearly white at the default tint: the converted items'
-  textures, not tinted towards the hair colour.
 - Worn hair (`mhclo_part`, `char_wear_skin`): every vertex of a wear item
   takes the skin weights of the three body vertices its MakeHuman
   binding names, so hair bound to the face and neck follows them: a bob's

@@ -525,9 +525,23 @@ bool kly_runtime_char_copy_look(KlyRuntime *rt, KlyEntity dst, KlyEntity src);
 /* The player character creator (kly/char_creator.h) over the game UI for
  * entity e, starting from its look: Done applies the result to e at the
  * start of the next tick (a KLY_GAME_UI_CHARACTER event, recorded with a
- * session like other UI events), Cancel changes nothing. One at a time;
- * false without ui or when one is open. */
+ * session like other UI events), Cancel changes nothing. It offers the
+ * parts and wear library (once the character base is in), the project's
+ * characters in assets/characters as presets, and previews on e itself:
+ * view 0 looks at e from the creator's orbit camera while it is open (the
+ * preview area beside the panel), and e shows the look being edited, the
+ * chosen pose and expression through KLY_GAME_UI_CHARACTER_PREVIEW events
+ * applied at tick starts (recorded like the others), until Done or Cancel
+ * hands its own pose, expressions and, on Cancel, look back. One at a
+ * time; false without ui or when one is open. */
 bool kly_runtime_char_creator(KlyRuntime *rt, KlyEntity e);
+/* An expression's weight on a character entity: `name` one of
+ * kly_char_expression_name's ("jawOpen", "mouthSmileLeft"), weight 0..1
+ * (clamped), NaN to hand it back to clips and graphs. An override on the
+ * entity's rig (kly_anim_set_morph), held until set again, so a tick sets
+ * it the same in a replay. False for an unknown name, an entity without a
+ * KlyCharacter, or one whose first bake hasn't landed yet. */
+bool kly_runtime_char_set_expression(KlyRuntime *rt, KlyEntity e, const char *name, float weight);
 bool kly_runtime_char_creator_open(const KlyRuntime *rt);
 /* Hot reload of assets: scan, cook and collect (the frame boundary does
  * this every 30 frames with KlyRuntimeDesc.hot_reload); re-cooked
@@ -692,6 +706,12 @@ typedef enum KlyGameUiEventType {
      * entity's GUID in hex, value 1 when Done (its look is the result by
      * the time the tick sees this) or 0 when cancelled */
     KLY_GAME_UI_CHARACTER,
+    /* the open creator's preview on its entity (the runtime applies it at
+     * the tick's start; scripts can ignore it): action "character.preview"
+     * with the look as KDL in text and value expression * 8 + pose
+     * (KlyCharExpression, KlyCharPose), then "character.preview.end" (or
+     * ".remove") when it closes, text the entity's own look on Cancel */
+    KLY_GAME_UI_CHARACTER_PREVIEW,
 } KlyGameUiEventType;
 typedef struct KlyGameUiEvent {
     uint32_t type;       /* KlyGameUiEventType */
@@ -805,6 +825,8 @@ typedef struct KlyGameApi {
     bool (*wind_at)(KlyRuntime *rt, KlyWorld *world, KlyDVec3 p, KlyVec3 *out);
     double (*sea_level)(KlyRuntime *rt, KlyWorld *world);
     bool (*add_force)(KlyRuntime *rt, KlyEntity e, KlyVec3 force, KlyVec3 torque);
+    /* ---- character expressions (kly_runtime_char_set_expression) ---- */
+    bool (*char_set_expression)(KlyRuntime *rt, KlyEntity e, const char *name, float weight);
 } KlyGameApi;
 
 const KlyGameApi *kly_runtime_game_api(const KlyRuntime *rt);

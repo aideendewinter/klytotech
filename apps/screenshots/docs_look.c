@@ -204,9 +204,6 @@ typedef struct Person {
     int hair;             /* a hair style instead of Jac's (0: Jac's) */
 } Person;
 
-/* worn hair tinted towards Jac's dark brown */
-#define HAIR_TINT { 0.42f, 0.30f, 0.24f }
-
 static bool jac_look(Ctx *c, KlyCharacter *out) {
     char p[1300];
     snprintf(p, sizeof p, "%s/assets/characters/jac.kchar", c->example);
@@ -248,9 +245,6 @@ static bool people(Ctx *c, KlyRuntime *rt, const Person *ps, int n, KlyEntity *o
             bool ok = lib && ch &&
                       (kly_char_library_find_part(lib, id) ? kly_char_add_part(ch, lib, id) : kly_char_add_wear(ch, lib, id));
             if (!ok) fprintf(stderr, "klyto-screenshots: no part or wear '%s'\n", id);
-            const KlyCharWearDesc *w = lib ? kly_char_library_find_wear(lib, id) : NULL;
-            int32_t at = ch ? kly_char_find_wear(ch, id) : -1;
-            if (w && w->kind == KLY_CHAR_WEAR_HAIR && at >= 0) ch->wear.data[at].tint = (KlyVec3)HAIR_TINT;
             int32_t pa = ch ? kly_char_find_part(ch, id) : -1;
             if (pa >= 0 && !strcmp(id, "horns")) ch->parts.data[pa].params[0] = 0.8f; /* longer: they read at this distance */
         }

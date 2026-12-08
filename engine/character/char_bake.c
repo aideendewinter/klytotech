@@ -416,6 +416,10 @@ struct KlyCharBaker {
     int32_t wear_ti[CHAR_WEAR_MAX][2];
     char wear_tex_names[CHAR_WEAR_MAX][2][64];
     uint64_t wear_key;
+    /* worn hair's and eyebrows' diffuse in the character's hair colour
+     * (wear_hair_colour), per item in drawing order, and what made it */
+    KlyCharBytes wear_recol[CHAR_WEAR_MAX];
+    uint64_t wear_recol_key[CHAR_WEAR_MAX], wear_recol_hash[CHAR_WEAR_MAX];
     /* the system eyelashes' texture (at lashes_size; tried once per size) */
     CharMaps lashes;
     uint64_t lashes_hash;
@@ -883,6 +887,7 @@ void kly_char_baker_destroy(KlyCharBaker *bk) {
     wear_cache_free(bk);
     part_cache_free(bk);
     char_maps_free(&bk->lashes);
+    for (uint32_t k = 0; k < CHAR_WEAR_MAX; ++k) kly_vec_free(&bk->wear_recol[k]);
     for (uint32_t i = 0; i < bk->parts.len; ++i) part_free(&bk->parts.data[i]);
     kly_vec_free(&bk->parts);
     for (uint32_t i = 0; i < RIGID_GEN_MAX; ++i) kly_vec_free(&bk->rgen[i].far);
@@ -1019,7 +1024,7 @@ static float target_weight(const CharTarget *t, const float *sp, const float mf[
 static bool target_can_be_live(const CharTarget *t) {
     if (t->kind != TK_SHAPE) return false;
     uint32_t fl = kly_char_param_info((uint32_t)t->param)->flags;
-    return (fl & KLY_CHAR_PARAM_MORPH) && !(fl & KLY_CHAR_PARAM_SKELETAL);
+    return (fl & KLY_CHAR_PARAM_MORPH) && !(fl & (KLY_CHAR_PARAM_SKELETAL | KLY_CHAR_PARAM_RETIRED));
 }
 
 static bool same_options(const KlyCharBakeOptions *a, const KlyCharBakeOptions *b) {
@@ -5155,12 +5160,54 @@ static void wear_resolve(KlyCharBaker *bk, KlyCharacter *c) {
     for (uint32_t k = 0; k < bk->wear_n; ++k) {
         const CharWear *w = bk->wcache.data[bk->wear_of[k]].w;
         key = kly_hash_combine(key, kly_hash_cstr(w->desc.id) + bk->wear_of[k]);
-        if (w->desc.kind == KLY_CHAR_WEAR_HAIR) c->hair.style = KLY_CHAR_HAIR_BALD;
+        /* worn hair in place of the made hair: the scalp under it still
+         * painted in the hair's colour (a buzz cut has no geometry), so
+         * what shows between its cards is hair, not skin */
+        if (w->desc.kind == KLY_CHAR_WEAR_HAIR) c->hair.style = KLY_CHAR_HAIR_BUZZ;
         if (w->desc.kind == KLY_CHAR_WEAR_EYEBROWS) c->hair.brows = 0;
     }
     key = kly_hash_combine(key, bk->wear_n);
     if (key != bk->wear_key) bk->bind_gen++;
     bk->wear_key = key;
+}
+
+/* A worn hair's or eyebrows' diffuse in the character's hair colour
+ * (hair_srgb): its value (luminance, the mean over what isn't
+ * transparent brought to the made hair's painted mean) through the made
+ * hair's colouring (hair_colorize), alpha kept; whatever colour the item's
+ * own texture was painted in (a blonde bob is as dark as the character's
+ * hair). Table lookups and integer sums only: the same bytes everywhere. */
+static void wear_hair_colour(const uint8_t *src, size_t len, KlyVec3 hair_srgb, KlyCharBytes *out) {
+    kly_vec_resize(out, len);
+    size_t texels = len / 4;
+    /* sRGB byte -> linear, and its luminance per texel (x 2^16) */
+    float lin[256];
+    for (int i = 0; i < 256; ++i) lin[i] = char_srgb_to_linear3(kly_v3((float)i / 255.0f, 0, 0)).x;
+    uint64_t sum = 0, cnt = 0;
+    for (size_t t = 0; t < texels; ++t) {
+        const uint8_t *p = src + 4 * t;
+        if (p[3] < 128) continue;
+        float y = 0.2126f * lin[p[0]] + 0.7152f * lin[p[1]] + 0.0722f * lin[p[2]];
+        sum += (uint64_t)(y * 65536.0f), cnt++;
+    }
+    float mean = cnt ? (float)((double)sum / (double)cnt) / 65536.0f : 0.82f;
+    float scale = mean > 1e-3f ? 0.82f / mean : 1.0f;
+    for (size_t t = 0; t < texels; ++t) {
+        const uint8_t *p = src + 4 * t;
+        uint8_t *q = out->data + 4 * t;
+        float y = cm_saturate((0.2126f * lin[p[0]] + 0.7152f * lin[p[1]] + 0.0722f * lin[p[2]]) * scale);
+        /* back to an sRGB byte: the nearest entry of the table */
+        int lo = 0, hi = 255;
+        while (lo < hi) {
+            int mid = (lo + hi) / 2;
+            if (lin[mid] < y) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo > 0 && y - lin[lo - 1] < lin[lo] - y) lo--;
+        q[0] = q[1] = q[2] = (uint8_t)lo;
+        q[3] = p[3];
+    }
+    hair_colorize(out->data, texels, hair_srgb);
 }
 
 static bool wear_has(const KlyCharBaker *bk, uint8_t kind) {
@@ -7659,13 +7706,26 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     for (uint32_t k = 0; textures && k < bk->wear_n; ++k) {
         WearCache *e = &bk->wcache.data[bk->wear_of[k]];
         wear_textures(bk, e, tex_size);
+        /* hair and eyebrows in the character's hair colour (made again only
+         * when the texture or the colour changes) */
+        uint8_t kind = e->w->desc.kind;
+        bool recol = (kind == KLY_CHAR_WEAR_HAIR || kind == KLY_CHAR_WEAR_EYEBROWS) && e->maps.albedo.len;
+        if (recol) {
+            KlyVec3 hc = kly_char_hair_srgb(&c.hair);
+            uint64_t rk = kly_hash_combine(e->hash[0], kly_hash_bytes(&hc, sizeof hc, 13));
+            if (rk != bk->wear_recol_key[k] || bk->wear_recol[k].len != e->maps.albedo.len) {
+                wear_hair_colour(e->maps.albedo.data, e->maps.albedo.len, hc, &bk->wear_recol[k]);
+                bk->wear_recol_key[k] = rk;
+                bk->wear_recol_hash[k] = kly_hash_bytes(bk->wear_recol[k].data, bk->wear_recol[k].len, 0);
+            }
+        }
         for (int i = 0; i < 2; ++i) {
-            const KlyCharBytes *px = i ? &e->maps.normal : &e->maps.albedo;
+            const KlyCharBytes *px = i ? &e->maps.normal : recol ? &bk->wear_recol[k] : &e->maps.albedo;
             if (!px->len || ntex >= KLY_CHAR_MAX_TEXTURES || (i && bk->wear_ti[k][0] < 0)) continue;
             snprintf(bk->wear_tex_names[k][i], sizeof bk->wear_tex_names[k][i], "wear.%s%s", e->id, i ? ".normal" : "");
             bk->wear_ti[k][i] = (int32_t)ntex;
             bk->o_tex[ntex++] = (KlyCharTexture){ bk->wear_tex_names[k][i], e->size[i][0], e->size[i][1], e->size[i][2], px->data, px->len,
-                                                  e->hash[i], i > 0 };
+                                                  !i && recol ? bk->wear_recol_hash[k] : e->hash[i], i > 0 };
         }
     }
     for (int m = 0; m < MAT_COUNT; ++m) {

@@ -521,11 +521,61 @@ KlyVec3 attach_mhclo_eval(const CharBind *bd, const CharBindScale *sc, const Kly
     return attach_mhclo_eval_at(bd, sc, q);
 }
 
+/* Clothes over the chest span its hollows instead of following the skin
+ * into them: a shell vertex of a top (not underwear) on the breasts' skin
+ * (off.z 2: shell_vertex) moves out to the average of the body within
+ * three rings of its vertex wherever that lies further out than the skin
+ * (the crease under the chest, the cleavage, the dip round a nipple);
+ * bumps and everywhere else keep the fit. Read from the body it is placed
+ * on, so every evaluation (attach_eval, attach_eval_points) agrees. */
+#define CHEST_RINGS 3
+#define CHEST_MAX 96
+static float chest_fill(const CharAttach *a, const CharPose *ps, const CharBind *bd) {
+    if (bd->kind != 0 || bd->off.z != 2.0f || a->material < MAT_GARMENT || a->material >= MAT_GARMENT + KLY_CHAR_GARMENT_COUNT) return 0.0f;
+    KlyCharGarmentKind g = (KlyCharGarmentKind)(a->material - MAT_GARMENT);
+    if (kly_char_garment_layer(g) == 0 || g == KLY_CHAR_GARMENT_SHOES) return 0.0f;
+    const CharBase *b = ps->base;
+    uint32_t v0 = bd->a;
+    if (v0 >= b->nv) return 0.0f;
+    uint32_t ring[CHEST_MAX];
+    uint8_t depth[CHEST_MAX];
+    uint32_t n = 1, head = 0;
+    ring[0] = v0, depth[0] = 0;
+    while (head < n) {
+        uint32_t v = ring[head];
+        uint8_t d = depth[head++];
+        if (d >= CHEST_RINGS) continue;
+        for (uint32_t k = b->vf_start[v]; k < b->vf_start[v + 1]; ++k) {
+            const uint32_t *q = &b->quads[4 * b->vf_list[k]];
+            for (int c = 0; c < 4; ++c) {
+                uint32_t u = q[c];
+                bool seen = false;
+                for (uint32_t j = 0; j < n && !seen; ++j) seen = ring[j] == u;
+                if (seen || n >= CHEST_MAX) continue;
+                ring[n] = u, depth[n] = (uint8_t)(d + 1), n++;
+            }
+        }
+    }
+    /* nearer rings count more */
+    static const float wr[CHEST_RINGS + 1] = { 0.0f, 1.0f, 0.7f, 0.45f };
+    KlyVec3 sum = kly_v3(0, 0, 0);
+    float ws = 0.0f;
+    for (uint32_t j = 1; j < n; ++j) sum = kly_v3_add(sum, kly_v3_scale(ps->p[ring[j]], wr[depth[j]])), ws += wr[depth[j]];
+    if (ws <= 0.0f) return 0.0f;
+    float out = kly_v3_dot(kly_v3_sub(kly_v3_scale(sum, 1.0f / ws), ps->p[v0]), ps->n[v0]);
+    return cm_clamp(out, 0.0f, 0.025f * ps->scale);
+}
+
+/* A shell vertex (kind 0) where its binding puts it. */
+static KlyVec3 shell_point(const CharAttach *a, const CharPose *ps, const CharBind *bd) {
+    return kly_v3_add(ps->p[bd->a], kly_v3_scale(ps->n[bd->a], bd->off.x * ps->scale + chest_fill(a, ps, bd)));
+}
+
 /* Vertex i where its binding puts it. */
 static KlyVec3 bind_point(const CharAttach *a, const CharPose *ps, uint32_t i) {
     const CharBind *bd = &a->bind.data[i];
     float S = ps->scale;
-    if (bd->kind == 0) return kly_v3_add(ps->p[bd->a], kly_v3_scale(ps->n[bd->a], bd->off.x * S));
+    if (bd->kind == 0) return shell_point(a, ps, bd);
     KlyVec3 pa = ps->p[bd->a], pb = ps->p[bd->b], pc = ps->p[bd->c];
     KlyVec3 q = kly_v3_add(kly_v3_add(kly_v3_scale(pa, 1.0f - bd->u - bd->v), kly_v3_scale(pb, bd->u)), kly_v3_scale(pc, bd->v));
     KlyVec3 n, t1, t2;
@@ -564,7 +614,7 @@ void attach_eval(const CharAttach *a, const CharPose *ps, CharPart *out) {
         KlyVec3 p;
         CharSkinW s;
         if (bd->kind == 0) {
-            p = kly_v3_add(ps->p[bd->a], kly_v3_scale(ps->n[bd->a], bd->off.x * S));
+            p = shell_point(a, ps, bd);
             for (int k = 0; k < 4; ++k) s.j[k] = b->sj[bd->a][k], s.w[k] = b->sw[bd->a][k];
         } else {
             KlyVec3 pa = ps->p[bd->a], pb = ps->p[bd->b], pc = ps->p[bd->c];

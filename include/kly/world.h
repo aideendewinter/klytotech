@@ -126,14 +126,17 @@ bool kly_project_remove_module(KlyProject *p, uint32_t i);
 bool kly_project_set_module(KlyProject *p, uint32_t i, const char *name);
 bool kly_project_move_module(KlyProject *p, uint32_t from, uint32_t to);
 
-/* Project-level content permissions (`content nudity=#true young-ages=#true`
- * in project.kproj, written only when one is set). Both default to off:
- * nudity is never available unless the project allows it, and character
- * ages below the adult range exist only when the project enables them
- * (kly/character.h, KlyCharGates). */
+/* Project-level content permissions (`content nudity=#true young-ages=#true
+ * underwear=#true` in project.kproj, written only when one is set). All
+ * default to off: nudity is never available unless the project allows it,
+ * character ages below the adult range exist only when the project
+ * enables them, and bodies without anatomy are a smooth surface unless
+ * the project dresses them in underwear (briefs, and a top for characters
+ * with KlyCharacter.cover_top; kly/character.h, KlyCharGates.cover). */
 typedef struct KlyProjectContent {
     bool nudity;
     bool young_ages;
+    bool underwear;
 } KlyProjectContent;
 void kly_project_set_content(KlyProject *p, KlyProjectContent c);
 KlyProjectContent kly_project_content(const KlyProject *p);

@@ -111,7 +111,7 @@ static bool flags_available(const KlyCharacter *c, uint32_t flags, KlyCharGroup 
 }
 
 bool kly_char_param_available(const KlyCharacter *c, uint32_t index, const KlyCharGates *g) {
-    if (index >= PARAM_COUNT) return false;
+    if (index >= PARAM_COUNT || (g_params[index].flags & KLY_CHAR_PARAM_RETIRED)) return false;
     return flags_available(c, g_params[index].flags, g_params[index].group, g);
 }
 
@@ -514,6 +514,11 @@ uint32_t kly_char_sanitize_with_library(KlyCharacter *c, const KlyCharGates *g, 
             *p = cm_clamp(*p, lo, hi);
             fixes++;
         }
+        /* retired parameters (kept for old files) are always 0 */
+        if ((g_params[i].flags & KLY_CHAR_PARAM_RETIRED) && *p != 0.0f) {
+            *p = 0.0f;
+            fixes++;
+        }
     }
     for (uint32_t i = 0; i < CHOICE_COUNT; ++i) {
         int32_t *v = choice_ptr(c, i);
@@ -598,7 +603,11 @@ KlyCharGates kly_char_gates_from_settings(const KlySettings *s, bool project_nud
 #define F_FLOAT_(S, f, lo, hi)                                                                             \
     { .name = #f, .type = KLY_TYPE_F32, .offset = (uint32_t)offsetof(S, f), .has_range = true,                \
       .range_min = (lo), .range_max = (hi) }
-#define R_SHAPE_(f, l, g, lo, hi, ...) F_FLOAT_(KlyCharShape, f, lo, hi),
+/* a retired shape parameter is read (old files) but never written */
+#define R_SHAPE_(f, l, g, lo, hi, def, fl, ...)                                                            \
+    { .name = #f, .type = KLY_TYPE_F32, .offset = (uint32_t)offsetof(KlyCharShape, f), .has_range = true,    \
+      .range_min = (lo), .range_max = (hi), .transient = ((fl) & KLY_CHAR_PARAM_RETIRED) != 0,               \
+      .hidden = ((fl) & KLY_CHAR_PARAM_RETIRED) != 0 },
 #define R_ANAT_(f, l, g, lo, hi, ...) F_FLOAT_(KlyCharAnatomy, f, lo, hi),
 #define R_SKIN_(f, l, g, lo, hi, ...) F_FLOAT_(KlyCharSkin, f, lo, hi),
 #define R_HAIR_(f, l, g, lo, hi, ...) F_FLOAT_(KlyCharHair, f, lo, hi),

@@ -45,6 +45,8 @@ When there is a character to edit:
 | *preset name* and **Save as preset** | Writes the character to `assets/characters/NAME.kchar`, overwriting a file of that name. The same naming rules as **New Character**. |
 | **Presets:** | A button per `.kchar` file in `assets/characters/`. Clicking one replaces the character with it (one undo step). |
 | Front view | The character from the front, 220 by 360 pixels, drawn as the viewport draws it, with its hair moving. |
+| **Expression** | None, or one of the 52 face shapes (*Expressions* in [The character creator](look/characters)). Shows that shape on the front view and on the character in the viewport. A preview only: it isn't saved in the `.kchar` and isn't an undo step. |
+| **Expression strength** | How strongly the previewed shape shows, 0 to 1; default 1. |
 | **Seed** | Where the small random details fall: freckles, birthmarks, scars, vitiligo. 0 and up; default 0 (**New Character** takes one from the name). |
 
 ## Body
@@ -125,7 +127,6 @@ otherwise.
 | Mouth | **Mouth height** | Low / High |
 | Ears | **Ear size** | Small / Large |
 | Ears | **Ear angle** | Flat / Protruding |
-| Ears | **Ear point** (0 to 1, default 0) | Round / Pointed |
 | Jaw and chin | **Jaw width** | Narrow / Wide |
 | Jaw and chin | **Chin length** | Short / Long |
 | Jaw and chin | **Chin width** | Pointed / Square |
@@ -228,7 +229,7 @@ comes first. A prosthesis shows only on a limb that isn't **Full**.
 | Control | Default | What it does |
 | --- | --- | --- |
 | **May appear unclothed** | Off | Shown only on adult bodies in a project with **Allow nudity** on. Lets this character show anatomical detail when the player has also turned nudity on. |
-| **Underwear top** | Off | Adds a top to the underwear the engine can draw over bodies without anatomy. Neither the editor nor the runtime draws that underwear yet, so it has no visible effect ([Known issues](reference/known-issues)). |
+| **Underwear top** | Off | Adds a top to the underwear drawn over bodies without anatomy. Shown only in a project with **Underwear on bodies** on (**Project Settings**), where bodies wear briefs under their clothes; without nudity allowed for the character. |
 | **T-shirt**, **Long sleeves**, **Shorts**, **Trousers**, **Skirt**, **Shoes**, **Coat** | Off | A checkbox per garment. Ticking one adds it in a slate blue (102, 115, 140). |
 | **NAME colour** | | Shown for each garment that is on. |
 | **NAME fabric** | Default | Default, Knit, Weave, Denim, Leather, Linen. Default is the garment's own: knit for tops, denim for trousers, weave for shorts and the coat, linen for the skirt, leather for shoes. |

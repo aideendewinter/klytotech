@@ -154,6 +154,15 @@ const char *kly_char_creator_tab_label(uint32_t tab);
 bool kly_char_creator_tab_visible(const KlyCharCreator *cc, uint32_t tab);
 void kly_char_creator_set_pose(KlyCharCreator *cc, KlyCharPose pose);
 void kly_char_creator_set_expression(KlyCharCreator *cc, KlyCharExpression e);
+/* What the Pose and Expression buttons chose (hosts that show the preview
+ * themselves read them). */
+KlyCharPose kly_char_creator_pose(const KlyCharCreator *cc);
+KlyCharExpression kly_char_creator_expression(const KlyCharCreator *cc);
+/* The expression shapes a preset expression sets (kly_char_expression_name)
+ * and their weights, NaN for the ones it leaves to clips (every preset
+ * writes the same names, so a change of preset clears the last one's): up
+ * to cap of them; returns how many there are. */
+uint32_t kly_char_creator_expression_weights(KlyCharExpression e, const char **names, float *weights, uint32_t cap);
 /* Orbit the preview camera: yaw and pitch in radians, zoom as a change of
  * the distance relative to the one that fits the whole body (1; 0.2 is a
  * close-up of the face). Games map a stick to it. */

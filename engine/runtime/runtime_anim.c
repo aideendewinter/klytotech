@@ -525,7 +525,8 @@ static int32_t carries_eye(const KlyRuntime *rt, KlyEntity e) {
     uint64_t guid = kly_entity_guid(rt->ecs, e);
     if (!guid) return -1;
     for (uint32_t v = 0; v < KLY_RUNTIME_MAX_VIEWS; ++v)
-        if (rt->views[v].used && rt->views[v].focus_guid == guid && !kly_get(rt->ecs, e, KlyCamera))
+        if (rt->views[v].used && rt->views[v].focus_guid == guid && !kly_get(rt->ecs, e, KlyCamera) &&
+            !rt_ui_creator_camera(rt, v, NULL, NULL, NULL, NULL)) /* (not while the creator looks at it) */
             return (int32_t)rt->views[v].body;
     return -1;
 }
