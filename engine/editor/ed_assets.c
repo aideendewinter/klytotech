@@ -59,6 +59,7 @@
 #include "kly/runtime.h"
 #include "kly/world.h"
 
+#include <cgltf.h>
 #include <ctype.h>
 #include <float.h>
 #include <stdio.h>
@@ -212,6 +213,13 @@ void ed_asset_db_close(EdAssets *a) {
 }
 
 KlyAssetDb *kly_editor_assets(const KlyEditor *ed) { return ed->assets ? ed->assets->db : NULL; }
+/* The asset selected in the Assets panel (0 = none). */
+uint64_t ed_assets_selected(const KlyEditor *ed);
+uint64_t ed_assets_selected(const KlyEditor *ed) { return ed->assets ? ed->assets->selected : 0; }
+uint64_t kly_editor_asset_selected(const KlyEditor *ed) { return ed_assets_selected(ed); }
+void kly_editor_asset_select(KlyEditor *ed, uint64_t guid) {
+    if (ed->assets) ed->assets->selected = guid;
+}
 uint64_t ed_asset_generation(const KlyEditor *ed) { return ed->assets ? ed->assets->generation : 0; }
 
 static void forget_failure(EdAssets *a, uint64_t guid) {
@@ -535,11 +543,17 @@ static void move_cmd_redo(void *d) { move_cmd_run(d, ((MoveCmd *)d)->from, ((Mov
 /* ---- delete: to the project's trash, an undo step ----
  * The file and its .kmeta sidecar move to <project>/.klyto/trash/<path>
  * (a number added when one of that name is there already); undo moves
- * them back, so the GUID and every reference come back with them. */
+ * them back, so the GUID and every reference come back with them. A .gltf
+ * takes its companions along: the .bin buffers and image files its JSON
+ * names by relative path, except those another .gltf in the same folder
+ * also names (shared textures stay). */
+#define TRASH_MAX_FILES 32
 typedef struct TrashCmd {
     KlyEditor *ed;
     char rel[512];       /* under assets/ */
     char trash[700];     /* absolute, in .klyto/trash */
+    uint32_t extra;      /* companions */
+    char extra_rel[TRASH_MAX_FILES][512], extra_trash[TRASH_MAX_FILES][700];
 } TrashCmd;
 
 static bool move_pair(const char *from, const char *to) {
@@ -559,6 +573,87 @@ static bool move_pair(const char *from, const char *to) {
     return true;
 }
 
+static void trash_slot(const KlyEditor *ed, const char *rel, char *out, size_t cap) {
+    snprintf(out, cap, "%s/.klyto/trash/%s", ed->root, rel);
+    for (uint32_t n = 2; kly_fs_exists(out) && n < 10000; n++) snprintf(out, cap, "%s/.klyto/trash/%s.%u", ed->root, rel, n);
+}
+
+/* Whether another .gltf in `dir` (absolute) names `uri` (as written). */
+static bool uri_shared(const char *dir, const char *self_name, const char *uri) {
+    KlyPathList names = { 0 };
+    bool shared = false;
+    char quoted[600];
+    snprintf(quoted, sizeof quoted, "\"%s\"", uri);
+    if (kly_fs_list(dir, &names)) {
+        kly_vec_foreach(char *, n, &names) {
+            if (shared || !strcmp(*n, self_name) || !kly_str_eq_c(kly_path_extension(kly_str(*n)), "gltf")) continue;
+            KlyStrBuf p = { 0 };
+            kly_path_join(&p, dir, *n);
+            size_t len;
+            char *text = kly_fs_read(kly_sb_cstr(&p), &len);
+            if (text) {
+                char *z = kly_alloc(len + 1); /* NUL-terminated for strstr */
+                memcpy(z, text, len);
+                z[len] = 0;
+                shared = strstr(z, quoted) != NULL;
+                kly_free(z);
+                kly_free(text);
+            }
+            kly_sb_free(&p);
+        }
+    }
+    kly_fs_list_free(&names);
+    return shared;
+}
+
+/* A .gltf's companion files (relative under assets/), into c->extra_rel. */
+static void gltf_companions(KlyEditor *ed, TrashCmd *c, const char *abs) {
+    if (!kly_str_eq_c(kly_path_extension(kly_str(c->rel)), "gltf")) return;
+    cgltf_options opt = { 0 };
+    cgltf_data *d = NULL;
+    if (cgltf_parse_file(&opt, abs, &d) != cgltf_result_success) return;
+    KlyStr rdir = kly_path_dirname(kly_str(c->rel)), adir = kly_path_dirname(kly_str(abs));
+    char dir_abs[700];
+    snprintf(dir_abs, sizeof dir_abs, "%.*s", KLY_STR_ARG(adir));
+    KlyStr self = kly_path_filename(kly_str(abs));
+    char self_name[256];
+    snprintf(self_name, sizeof self_name, "%.*s", KLY_STR_ARG(self));
+    cgltf_size total = d->buffers_count + d->images_count;
+    for (cgltf_size i = 0; i < total && c->extra < TRASH_MAX_FILES; i++) {
+        const char *uri = i < d->buffers_count ? d->buffers[i].uri : d->images[i - d->buffers_count].uri;
+        if (!uri || !uri[0] || !strncmp(uri, "data:", 5) || strstr(uri, "://") || uri[0] == '/' || strstr(uri, "..") ||
+            strchr(uri, '\\') || strchr(uri, ':'))
+            continue;
+        char dec[512];
+        snprintf(dec, sizeof dec, "%s", uri);
+        cgltf_decode_uri(dec);
+        char rel[512];
+        if (rdir.len) snprintf(rel, sizeof rel, "%.*s/%s", KLY_STR_ARG(rdir), dec);
+        else snprintf(rel, sizeof rel, "%s", dec);
+        bool dup = !strcmp(rel, c->rel);
+        for (uint32_t k = 0; k < c->extra && !dup; k++) dup = !strcmp(c->extra_rel[k], rel);
+        KlyStrBuf p = { 0 };
+        asset_abs(ed, rel, &p);
+        bool there = kly_fs_exists(kly_sb_cstr(&p)) && !kly_fs_is_dir(kly_sb_cstr(&p));
+        kly_sb_free(&p);
+        if (dup || !there || uri_shared(dir_abs, self_name, uri)) continue;
+        snprintf(c->extra_rel[c->extra++], sizeof c->extra_rel[0], "%s", rel);
+    }
+    cgltf_free(d);
+}
+
+/* Moves the companions out (to the trash) or back. */
+static void move_extras(TrashCmd *c, bool to_trash) {
+    for (uint32_t k = 0; k < c->extra; k++) {
+        KlyStrBuf abs = { 0 };
+        asset_abs(c->ed, c->extra_rel[k], &abs);
+        const char *from = to_trash ? kly_sb_cstr(&abs) : c->extra_trash[k], *to = to_trash ? c->extra_trash[k] : kly_sb_cstr(&abs);
+        if (kly_fs_exists(from) && !kly_fs_exists(to)) move_pair(from, to);
+        kly_sb_free(&abs);
+    }
+}
+
+
 static void trash_rescan(KlyEditor *ed) {
     EdAssets *a = ed->assets;
     if (!a || !a->db) return;
@@ -570,7 +665,10 @@ static void trash_undo(void *d) {
     TrashCmd *c = d;
     KlyStrBuf abs = { 0 };
     asset_abs(c->ed, c->rel, &abs);
-    if (!kly_fs_exists(kly_sb_cstr(&abs)) && move_pair(c->trash, kly_sb_cstr(&abs))) trash_rescan(c->ed);
+    if (!kly_fs_exists(kly_sb_cstr(&abs)) && move_pair(c->trash, kly_sb_cstr(&abs))) {
+        move_extras(c, false);
+        trash_rescan(c->ed);
+    }
     kly_sb_free(&abs);
 }
 
@@ -578,7 +676,10 @@ static void trash_redo(void *d) {
     TrashCmd *c = d;
     KlyStrBuf abs = { 0 };
     asset_abs(c->ed, c->rel, &abs);
-    if (!kly_fs_exists(c->trash) && move_pair(kly_sb_cstr(&abs), c->trash)) trash_rescan(c->ed);
+    if (!kly_fs_exists(c->trash) && move_pair(kly_sb_cstr(&abs), c->trash)) {
+        move_extras(c, true);
+        trash_rescan(c->ed);
+    }
     kly_sb_free(&abs);
 }
 
@@ -589,13 +690,16 @@ bool kly_editor_asset_delete(KlyEditor *ed, uint64_t guid) {
     TrashCmd *c = KLY_NEW(TrashCmd);
     c->ed = ed;
     snprintf(c->rel, sizeof c->rel, "%s", info.path);
-    snprintf(c->trash, sizeof c->trash, "%s/.klyto/trash/%s", ed->root, info.path);
-    for (uint32_t n = 2; kly_fs_exists(c->trash) && n < 10000; n++)
-        snprintf(c->trash, sizeof c->trash, "%s/.klyto/trash/%s.%u", ed->root, info.path, n);
+    trash_slot(ed, info.path, c->trash, sizeof c->trash);
     KlyStrBuf abs = { 0 };
     asset_abs(ed, info.path, &abs);
+    gltf_companions(ed, c, kly_sb_cstr(&abs)); /* before it moves */
     bool ok = move_pair(kly_sb_cstr(&abs), c->trash);
     kly_sb_free(&abs);
+    if (ok) {
+        for (uint32_t k = 0; k < c->extra; k++) trash_slot(ed, c->extra_rel[k], c->extra_trash[k], sizeof c->extra_trash[k]);
+        move_extras(c, true);
+    }
     if (!ok) {
         snprintf(a->status, sizeof a->status, "Could not delete %s", c->rel);
         ed_toast(ed, "%s", a->status);
@@ -603,7 +707,10 @@ bool kly_editor_asset_delete(KlyEditor *ed, uint64_t guid) {
         return false;
     }
     if (a->selected == guid) a->selected = 0;
-    snprintf(a->status, sizeof a->status, "Deleted %s (moved to .klyto/trash; Undo puts it back)", c->rel);
+    if (c->extra)
+        snprintf(a->status, sizeof a->status, "Deleted %s and %u file%s it uses (moved to .klyto/trash; Undo puts them back)", c->rel,
+                 c->extra, c->extra == 1 ? "" : "s");
+    else snprintf(a->status, sizeof a->status, "Deleted %s (moved to .klyto/trash; Undo puts it back)", c->rel);
     ed_toast(ed, "%s", a->status);
     trash_rescan(ed);
     if (ed->undo)
@@ -1158,6 +1265,15 @@ bool ed_open_project_file(KlyEditor *ed, const char *rel) {
         uint64_t id = anim_doc_of(ed, kly_sb_cstr(&abs), false);
         ok = id && kly_editor_timeline_open(ed, id);
         panel = "Timeline";
+    } else if (ext_is(ext, "kanim")) {
+        /* a clip: opened in the Animation panel and the Dope Sheet, on the
+         * selected entity (an override layer opens the clip it edits) */
+        EdAnim *an = ed_anim(ed);
+        uint64_t id = 0;
+        if (an) kly_vec_foreach(EdAnimDoc, d, &an->docs) if (d->path && same_path(d->path, kly_sb_cstr(&abs))) id = d->id;
+        ok = id && kly_editor_anim_open_clip(ed, id);
+        if (ok) kly_editor_show_panel(ed, "Animation", true);
+        panel = "Dope Sheet";
     } else if (ext_is(ext, "kmat") && guid) {
         ok = kly_editor_material_open(ed, guid);
         panel = "Material";
