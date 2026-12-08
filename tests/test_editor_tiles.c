@@ -410,3 +410,142 @@ KLY_TEST(editor_unpin_and_undoable_queued_solve) {
     KLY_EXPECT(!kly_editor_build_solve_queued(t.ed));
     edt_fini(&t);
 }
+
+/* The Build panel shows the layer the cell tools work on and sets it:
+ * picking a tile picks its layer, the Layer combo picks another (and a
+ * tile on it); Remove works on that layer. The pen opens the world's
+ * tileset; with the built-in kit it is disabled. */
+KLY_TEST(editor_build_layer_is_shown_and_drives_the_tools) {
+    EdT t;
+    edt_init(&t, "build_layer", 1400, 900, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Layer", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    kly_editor_show_panel(t.ed, "Build", true);
+    edt_frames(&t, 3);
+    /* the built-in kit: nothing to edit, the pen does nothing */
+    KLY_EXPECT(kly_editor_build_status(t.ed).builtin_tileset);
+    KLY_REQUIRE(kly_editor_ui_find(t.ed, "build.edit_tileset", NULL));
+    KLY_EXPECT(edt_click(&t, "build.edit_tileset", false));
+    edt_frames(&t, 2);
+    KLY_EXPECT(!kly_editor_panel_open(t.ed, "Tileset") || kly_editor_tileset(t.ed) == NULL);
+    /* a project tileset: the pen opens it */
+    kit_project(&t, "Layer2", "kit");
+    KLY_REQUIRE(kly_editor_new_tileset(t.ed, "other", true)); /* opens "other" */
+    KLY_EXPECT_STR(kly_editor_tileset(t.ed)->name, "other");
+    kly_editor_show_panel(t.ed, "Tileset", false);
+    kly_editor_show_panel(t.ed, "Build", true);
+    edt_frames(&t, 3);
+    KLY_EXPECT(!kly_editor_build_status(t.ed).builtin_tileset);
+    KLY_REQUIRE(edt_click(&t, "build.edit_tileset", false));
+    edt_frames(&t, 2);
+    KLY_EXPECT(kly_editor_panel_open(t.ed, "Tileset"));
+    KLY_EXPECT_STR(kly_editor_tileset(t.ed)->name, "kit");
+    kly_editor_show_panel(t.ed, "Tileset", false);
+    kly_editor_show_panel(t.ed, "Build", true);
+    edt_frames(&t, 2);
+    /* a room; picking the door (an opening) picks the Opening layer */
+    KLY_REQUIRE(room(&t, 4, 4, 10, 10));
+    KlyIVec3 c = kly_iv3(4, 0, 4);
+    KLY_REQUIRE(kly_editor_build_select_tile(t.ed, "door", KLY_TILE_LAYER_COUNT, 0, false));
+    KLY_EXPECT_EQ_INT(kly_editor_build_status(t.ed).layer, KLY_TILE_LAYER_OPENING);
+    KLY_EXPECT(!kly_editor_build_apply(t.ed, KLY_BUILD_REMOVE, c, c)); /* no opening in the corner */
+    /* the panel's Layer: Structure, then Remove takes the corner's wall */
+    edt_frames(&t, 2);
+    KLY_REQUIRE(edt_click(&t, "build.layer", false));
+    edt_frames(&t, 2);
+    KLY_REQUIRE(edt_click(&t, "build.layer.Structure", false));
+    edt_frames(&t, 2);
+    KLY_EXPECT_EQ_INT(kly_editor_build_status(t.ed).layer, KLY_TILE_LAYER_STRUCTURE);
+    uint64_t before = kly_editor_build_status(t.ed).tiles;
+    kly_editor_build_set_manual(t.ed, true); /* no solve fills it again */
+    KLY_EXPECT(kly_editor_build_apply(t.ed, KLY_BUILD_REMOVE, c, c));
+    KLY_EXPECT_EQ_U64(kly_editor_build_status(t.ed).tiles, before - 1);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_U64(kly_editor_build_status(t.ed).tiles, before);
+    /* the API sets it too; a layer past the last is refused */
+    KLY_EXPECT(kly_editor_build_set_layer(t.ed, KLY_TILE_LAYER_DECOR));
+    KLY_EXPECT_EQ_INT(kly_editor_build_status(t.ed).layer, KLY_TILE_LAYER_DECOR);
+    KLY_EXPECT(!kly_editor_build_apply(t.ed, KLY_BUILD_REMOVE, c, c));
+    KLY_EXPECT(!kly_editor_build_set_layer(t.ed, KLY_TILE_LAYER_COUNT));
+    KLY_EXPECT_EQ_INT(kly_editor_build_status(t.ed).layer, KLY_TILE_LAYER_DECOR);
+    edt_fini(&t);
+}
+
+static void right_click(EdT *t, const char *label) {
+    KlyEditorRect r;
+    if (!kly_editor_ui_find(t->ed, label, &r)) {
+        fprintf(stderr, "    (no UI anchor '%s')\n", label);
+        return;
+    }
+    float x = r.x + r.w * 0.5f, y = r.y + r.h * 0.5f;
+    KlyEvent e = { .type = KLY_EVENT_MOUSE_MOTION };
+    e.motion.x = x;
+    e.motion.y = y;
+    kly_editor_feed(t->ed, &e);
+    KlyEvent d = { .type = KLY_EVENT_MOUSE_BUTTON_DOWN };
+    d.button.button = KLY_MOUSE_RIGHT;
+    d.button.x = x;
+    d.button.y = y;
+    d.button.clicks = 1;
+    kly_editor_feed(t->ed, &d);
+    d.type = KLY_EVENT_MOUSE_BUTTON_UP;
+    kly_editor_feed(t->ed, &d);
+}
+
+static const char *spawn_of(KlyEditor *ed, const char *tile) {
+    const KlyTileset *ts = kly_editor_tileset(ed);
+    int32_t i = ts ? kly_tileset_find_tile(ts, tile) : -1;
+    return i >= 0 && ts->tiles.data[i].spawn ? ts->tiles.data[i].spawn : "";
+}
+
+/* A spawn component's Reset to defaults sets every field back (one undo
+ * step), and a face's Clear sets it back to the first socket of its kind,
+ * as a new tile has (one undo step). */
+KLY_TEST(editor_tileset_resets_a_spawn_component_and_clears_a_face) {
+    EdT t;
+    edt_init(&t, "tileset_reset", 1400, 900, false);
+    kit_project(&t, "Reset", "kit");
+    KlyTileset def;
+    kly_tileset_copy(&def, kly_editor_tileset(t.ed));
+    tile_of(&def, "door")->spawn = kly_strdup("spawn name=\"door\" {\n    offset 0.0 1.5 0.0\n"
+                                             "    KlyCollider { half_extents 0.5 1.3 0.1; }\n}\n");
+    KLY_REQUIRE(kly_editor_tileset_set(t.ed, &def));
+    kly_tileset_free(&def);
+    KLY_REQUIRE(strstr(spawn_of(t.ed, "door"), "half_extents") != NULL);
+    kly_editor_show_panel(t.ed, "Tileset", true);
+    edt_frames(&t, 3);
+    KLY_REQUIRE(kly_editor_tileset_select_tile(t.ed, "door"));
+    edt_frames(&t, 3);
+    /* Reset to defaults, from the component header's context menu */
+    KLY_REQUIRE(edt_scroll_to(&t, "KlyCollider"));
+    right_click(&t, "KlyCollider");
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "component.reset", false));
+    edt_frames(&t, 3);
+    const char *sp = spawn_of(t.ed, "door");
+    KLY_EXPECT(strstr(sp, "KlyCollider") != NULL);
+    KLY_EXPECT(strstr(sp, "half_extents") == NULL);
+    KLY_EXPECT(strstr(sp, "offset 0.0 1.5 0.0") != NULL);
+    KLY_EXPECT_STR(kly_undo_label(t.ed->undo), "Edit tileset");
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    edt_frames(&t, 2);
+    KLY_EXPECT(strstr(spawn_of(t.ed, "door"), "half_extents") != NULL);
+    /* Clear the wall's +Z face ("S"): back to "W", the first side socket */
+    const KlyTileset *ts = kly_editor_tileset(t.ed);
+    int32_t wall = kly_tileset_find_tile(ts, "wall");
+    KLY_REQUIRE(wall >= 0);
+    KLY_EXPECT_STR(ts->sockets.data[ts->tiles.data[wall].faces[KLY_FACE_PZ].socket].name, "S");
+    KLY_REQUIRE(kly_editor_tileset_select_tile(t.ed, "wall"));
+    edt_frames(&t, 3);
+    char an[64];
+    snprintf(an, sizeof an, "tileset.face.%u.clear", (unsigned)KLY_FACE_PZ);
+    KLY_REQUIRE(edt_scroll_to(&t, an));
+    KLY_REQUIRE(edt_click(&t, an, false));
+    edt_frames(&t, 3);
+    ts = kly_editor_tileset(t.ed);
+    KLY_EXPECT_STR(ts->sockets.data[ts->tiles.data[wall].faces[KLY_FACE_PZ].socket].name, "W");
+    KLY_EXPECT_STR(kly_undo_label(t.ed->undo), "Edit tileset");
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    ts = kly_editor_tileset(t.ed);
+    KLY_EXPECT_STR(ts->sockets.data[ts->tiles.data[wall].faces[KLY_FACE_PZ].socket].name, "S");
+    edt_fini(&t);
+}

@@ -39,7 +39,8 @@
  *     and writes by reflected field) and messages (log lines, profiler
  *     samples, field values, hot-reload reports). Edits made in the editor
  *     while the game runs reach it: the fields of the selected entity's
- *     components that changed (the Inspector, the gizmo) and each world's
+ *     components that changed (the Inspector; the viewport's gizmo and
+ *     editing tools are unavailable while the game runs) and each world's
  *     environment node (the Environment panel), applied by the child
  *     between ticks. They stay in the editor after Stop, like any edit.
  *  5. If the child dies, the editor shows its stack trace and last log lines
@@ -67,7 +68,10 @@ bool kly_editor_play_start(KlyEditor *ed);
 /* Record / Replay (the Play panel's buttons). Record plays like
  * kly_editor_play_start and records the session (its input and a digest of
  * the game's state every tick, kly_runtime_record_start) to
- * <project>/.klyto/replays/last.krec, written when the session stops.
+ * <project>/.klyto/replays/last.krec, written when the session stops; the
+ * recording that was there moves to replays/<n>.krec first (n one past
+ * the highest, the newest 10 kept). When the child stops it reports how
+ * the recording went ("Recorded N ticks: ...") in the replay status.
  * Replay plays that recording again from a new game with its input and
  * checks every tick against it (kly_runtime_replay_start with verify): the
  * status says "Replay verified: N ticks" or where it diverged first (the

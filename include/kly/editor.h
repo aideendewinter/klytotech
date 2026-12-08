@@ -6,7 +6,7 @@
  * executable and the tests drive:
  *
  *  - Shell: docking layout persisted per project, Klytotech theme
- *    (editor_theme.kstyle: colours, rounding, spacing, fonts; dark and light),
+ *    (editor_theme.kstyle: colours, rounding, spacing, font sizes; dark and light),
  *    Inter / JetBrains Mono / Font Awesome embedded, and the kui_ widget
  *    layer every panel uses (kly/editor_kui.h).
  *  - Welcome screen: recent projects, Open Project, New Project (name,
@@ -110,7 +110,11 @@ typedef struct KlyEditorDesc {
     bool safe_mode;
     /* Theme file; NULL = the built-in editor_theme.kstyle. */
     const char *theme_path;
+    /* Start with the light (or dark) theme for this session. Either wins
+     * over the theme saved in editor.kdl without changing it; toggling the
+     * theme in the editor saves the new choice. */
     bool light_theme;
+    bool dark_theme;
     /* UI scale (fonts and spacing); 0 = 1. */
     float ui_scale;
     /* Executable and arguments that start a play-mode child, followed by
@@ -374,11 +378,18 @@ typedef struct KlyEditorBuildStatus {
     uint32_t spawns_drawn;    /* tile spawn outlines the last frame drew (door boxes) */
     bool manual_mode;
     char tileset[64];         /* the active world's tileset */
+    uint32_t layer;           /* the layer Place, Remove, Eyedrop, Pin and Unpin work on (the panel's Layer) */
+    bool builtin_tileset;     /* the world builds with the built-in kit (nothing to edit in the Tileset panel) */
 } KlyEditorBuildStatus;
 
 bool kly_editor_build_apply(KlyEditor *ed, KlyEditorBuildTool tool, KlyIVec3 a, KlyIVec3 b);
 bool kly_editor_build_select_tile(KlyEditor *ed, const char *tile, uint32_t layer, uint32_t rotation, bool mirror);
 void kly_editor_build_set_manual(KlyEditor *ed, bool manual);
+/* The layer the cell tools (Place, Remove, Eyedrop, Pin, Unpin) work on, as
+ * the panel's Layer sets it; picking a tile (kly_editor_build_select_tile)
+ * sets it too. A picked tile on another layer gives way to the layer's
+ * first tile. False without a world or for a bad layer. */
+bool kly_editor_build_set_layer(KlyEditor *ed, uint32_t layer);
 /* Manual mode's Solve queued changes: solves what is queued as one undoable
  * step (undo brings the tiles and the queue back). False when nothing is
  * queued or a cell failed. */

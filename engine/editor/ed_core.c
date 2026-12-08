@@ -230,7 +230,8 @@ KlyEditor *kly_editor_create(const KlyEditorDesc *desc) {
     ed->desc.host = NULL;
     if (desc->projects_dir) snprintf(ed->projects_dir, sizeof ed->projects_dir, "%s", desc->projects_dir);
     ed->desc.projects_dir = NULL;
-    ed->light = desc->light_theme;
+    ed->light = desc->light_theme && !desc->dark_theme;
+    ed->theme_forced = desc->light_theme || desc->dark_theme;
     ed->scale = desc->ui_scale > 0 ? desc->ui_scale : 1.0f;
     ed->first_frame = true;
     ed->zone_map_zoom = 1.0f;
@@ -263,12 +264,12 @@ KlyEditor *kly_editor_create(const KlyEditorDesc *desc) {
     io->ConfigFlags |= ImGuiConfigFlags_DockingEnable | ImGuiConfigFlags_NavEnableKeyboard;
     io->ConfigWindowsMoveFromTitleBarOnly = true;
     ed_platform_init(ed);
+    ed_recents_load(ed); /* the saved theme choice, before the fonts and style are built from it */
     ed_fonts_load(ed);
     ed_theme_apply(ed);
 
     ed->gpu = ed_gpu_create(desc->rhi);
     ed_console_init(ed);
-    ed_recents_load(ed);
 
     ed_register_panel(ed, "Viewport", KUI_ICON_CUBE, ed_viewport_panel, NULL, 0);
     ed_register_panel(ed, "Outliner", KUI_ICON_LAYERS, ed_outliner_panel, NULL, 0);

@@ -23,11 +23,12 @@ Undo covers:
 | Area | Steps |
 | --- | --- |
 | Entities | Create, delete (with children), move, rotate, scale, rename, add, remove and reset components, every Inspector field, resize handles, picked positions, dropped models. |
-| Zones | Renames, overlaps, links and edge levels, adding, removing, merging and splitting cells. |
+| Zones | Creating a zone, renames, overlaps (and their reset), notes, links and edge levels, adding, removing, merging and splitting cells. |
 | Terrain and plants | Strokes, heightmap imports, layers, plant types, scatters, planting and erasing. |
 | Tiles | Build tool uses, solves, tileset edits, a world's tileset. |
 | Worlds and the project | World and project settings, the environment, wind and ocean, generator settings and generated zones, portal links. |
 | Content | Materials, effects, the input map, animation keys and clips, timelines and splines. |
+| Assets | **Rename / Move** (undo moves the file back). |
 
 Graphs (shader and animation graphs) keep a history of their own: while
 the **Graph** panel has focus, Ctrl+Z and Ctrl+Y undo and redo in the
@@ -37,12 +38,9 @@ undoes typing.
 ## Not undoable
 
 - The camera, the selection, the active zone, snapping and brush settings.
-- File operations: **Import Assets**, **Rename / Move**, **Reimport**,
+- File operations: **Import Assets**, **Reimport** (it asks first),
   **Add Starter Content**, new effects, new tilesets.
 - Saving.
-- A zone's **Notes**.
-- Creating a zone: undoing the first edit in an empty cell leaves the
-  zone.
 
 ## History
 

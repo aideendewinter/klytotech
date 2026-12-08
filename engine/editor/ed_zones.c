@@ -9,7 +9,7 @@
  * never loses work and never writes files behind the designer's back.
  *
  * An empty cell can be active as an implicit zone; the first edit creates
- * the real zone (ed_zones_materialize_active). */
+ * the real zone (ed_zones_materialize_active), as an undo step of its own. */
 #include "ed_internal.h"
 #include "kly/ecs.h"
 #include "kly/editor_undo.h"
@@ -247,6 +247,86 @@ KlyZoneKey kly_editor_active_zone(const KlyEditor *ed) { return ed->zones.active
 KlyIVec3 kly_editor_active_anchor(const KlyEditor *ed) { return ed->zones.anchor; }
 bool kly_editor_active_is_implicit(const KlyEditor *ed) { return ed->zones.implicit; }
 
+/* ---- creating a zone: an undo step of its own ----
+ * Undo removes the zone again (what was made in it was undone before) and
+ * the active zone goes back to being the empty cell; redo puts the zone
+ * back from a snapshot taken when it was made. */
+typedef struct ZoneMadeCmd {
+    KlyEditor *ed;
+    char world[KLY_WORLD_KEY_MAX + 1];
+    KlyIVec3 anchor;
+    KlyZoneKey key;
+    KlyZoneSnapshot *made;
+} ZoneMadeCmd;
+
+static void zone_made_undo(void *d) {
+    ZoneMadeCmd *c = d;
+    KlyEditor *ed = c->ed;
+    KlyWorld *w = ed->project ? kly_project_world(ed->project, c->world) : NULL;
+    if (!w || !kly_world_zone_exists(w, c->key)) return;
+    kly_zone_despawn(w, c->key);
+    kly_world_zone_destroy(w, c->key);
+    for (uint32_t i = 0; i < ed->zones.resident.len; i++)
+        if (ed->zones.resident.data[i].key == c->key) {
+            kly_vec_remove_at(&ed->zones.resident, i);
+            break;
+        }
+    /* a file saved since is deleted at the next save */
+    bool listed = false;
+    kly_vec_foreach(EdGoneZone, g, &ed->zones.gone) listed |= !strcmp(g->world, c->world) && kly_iv3_eq(g->anchor, c->anchor);
+    if (!listed) {
+        EdGoneZone g = { .anchor = c->anchor };
+        snprintf(g.world, sizeof g.world, "%s", c->world);
+        kly_vec_push(&ed->zones.gone, g);
+    }
+    if (ed->zones.world == w && ed->zones.active == c->key) {
+        KlyZoneRef ref = kly_world_zone_ref_at_cell(w, c->anchor);
+        ed->zones.active = ref.key;
+        ed->zones.anchor = ref.anchor;
+        ed->zones.implicit = ref.implicit;
+    }
+    ed_zones_refresh(ed);
+}
+
+static void zone_made_redo(void *d) {
+    ZoneMadeCmd *c = d;
+    KlyEditor *ed = c->ed;
+    KlyWorld *w = ed->project ? kly_project_world(ed->project, c->world) : NULL;
+    if (!w || kly_world_zone_exists(w, c->key)) return;
+    kly_world_zones_restore(w, c->made, NULL, 0);
+    EdResident *r = ed_zones_find(ed, c->key);
+    if (!r) {
+        kly_vec_push(&ed->zones.resident, (EdResident){ .key = c->key, .anchor = c->anchor, .tier = KLY_EDITOR_TIER_NONE });
+        r = &kly_vec_last(&ed->zones.resident);
+    }
+    r->loaded = true;
+    r->dirty = true;
+    r->revision++;
+    if (ed->zones.world == w && ed->zones.implicit && kly_iv3_eq(ed->zones.anchor, c->anchor)) {
+        ed->zones.implicit = false;
+        ed->zones.active = c->key;
+    }
+    ed_zones_refresh(ed);
+}
+
+static void zone_made_free(void *d) {
+    ZoneMadeCmd *c = d;
+    kly_zone_snapshot_free(c->made);
+    kly_free(c);
+}
+
+static void zone_made_record(KlyEditor *ed, KlyWorld *w, KlyZoneKey key) {
+    if (!ed->undo) return;
+    ZoneMadeCmd *c = KLY_NEW(ZoneMadeCmd);
+    c->ed = ed;
+    snprintf(c->world, sizeof c->world, "%s", kly_world_key(w));
+    c->anchor = kly_world_zone_anchor(w, key);
+    c->key = key;
+    c->made = kly_world_zones_snapshot(w, &key, 1);
+    kly_undo_push(ed->undo, &(KlyUndoCommandDesc){ .label = "Create zone", .redo = zone_made_redo, .undo = zone_made_undo,
+                                                   .free = zone_made_free, .data = c });
+}
+
 KlyZoneKey ed_zones_materialize_active(KlyEditor *ed) {
     EdZoneState *zs = &ed->zones;
     if (!zs->world) return 0;
@@ -262,6 +342,7 @@ KlyZoneKey ed_zones_materialize_active(KlyEditor *ed) {
         r->revision++;
     }
     ed_zones_refresh(ed);
+    zone_made_record(ed, zs->world, key);
     ed_toast(ed, "Created zone on first edit");
     ed_gen_zone_created(ed, key);
     return key;
@@ -591,6 +672,7 @@ KlyZoneKey ed_zones_edit_at(KlyEditor *ed, KlyDVec3 p, bool create) {
     kly_vec_push(&ed->zones.resident, (EdResident){ .key = z, .anchor = cell, .tier = KLY_EDITOR_TIER_NONE, .loaded = true,
                                                     .dirty = true, .revision = 1 });
     ed_zones_refresh(ed); /* a neighbour of the active zone becomes Full */
+    zone_made_record(ed, w, z);
     char id[KLY_ZONE_ID_MAX];
     kly_zone_id_format(cell, id, sizeof id);
     ed_toast(ed, "Created zone %s for the tiles reaching into it", id);

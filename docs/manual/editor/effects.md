@@ -27,7 +27,7 @@ time.
 | **Effect** | Picks an effect to open, from every `.kfx` in the project. Asks first when the open one has unsaved changes. |
 | Name field | The name for a new effect; default `shift_new`. |
 | **New Effect** | Writes `assets/fx/NAME.kfx` (a one-second dissolve) and opens it. Saves the open effect first, without asking. |
-| **Save** | Saves the open effect (enabled when it has changes). **File > Save** saves it too while the panel has focus. |
+| **Save** | Saves the open effect, and any effect whose changes undo kept aside (see Undo and play mode below); enabled when the open effect has changes. **File > Save** saves it too while the panel has focus. |
 
 With nothing open the panel says *Pick an effect or make a new one.*
 
@@ -46,7 +46,7 @@ value, and names each cue as it passes. Cues that name a sound play it.
 | Field | Range | What it does |
 | --- | --- | --- |
 | **Composite** | **crossfade**, **dissolve**, **radial-wipe**, **heat-haze**, **custom** | How the two worlds' views are blended. **radial-wipe** spreads out from the player. |
-| **Shader** | | With **custom**: the name of a shader in your project. After choosing **custom**, type the shader's name: until you do, the effect is saved with the built-in it had. |
+| **Shader** | | With **custom**: the name of a shader in your project. Until you type one, the panel shows *Type the name of a shader in your project.* and the effect is saved as `custom`. Typing a built-in's name (such as `dissolve`) picks that built-in. |
 | **Duration** | 0 to 60 s | How long the transition takes (the preview uses 1 s when 0). |
 
 ## Curves
@@ -81,10 +81,11 @@ one, up to 8.
 
 ## Undo and play mode
 
-Each change (a whole drag) is one undo step, *Edit effect*; undoing a
-change to an effect that isn't open opens it first, and the open effect's
-unsaved changes are lost. **New Effect**, **Save** and the preview aren't
-undo steps.
+Each change (a whole drag) is one undo step, *Edit effect*. Undoing a
+change to an effect that isn't open opens it first; the open effect's
+unsaved changes are kept: it stays in the list of unsaved files, **Save**
+writes it, and opening it again brings the changes back. **New Effect**,
+**Save** and the preview aren't undo steps.
 
 The preview isn't drawn while the game runs, and changes to effects
 aren't sent to a running game.

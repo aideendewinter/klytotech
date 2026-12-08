@@ -30,17 +30,18 @@ Hover a tool for its name. Clicking a terrain tool turns off the
 | **Raise** | Raises the ground under the brush. |
 | **Lower** | Lowers it. |
 | **Smooth** | Softens bumps and edges. |
-| **Flatten** | Pulls the ground towards the height where you pressed. |
+| **Flatten** | Pulls the ground towards **Target height**. Ctrl-click the ground to set **Target height** to the height there (that click doesn't flatten). |
 | **Ramp** | Press at one end and release at the other: a straight slope between the two, as wide as twice the **Size**. Nothing shows until you release. |
 | **Noise** | Adds bumps. |
 | **Erode** | Slumps steep slopes, like weathering. |
-| **Paint** | Paints the layer last clicked under **Layers**. |
+| **Paint** | Paints the layer highlighted under **Layers**. |
 | **Hole** | Cuts holes in the ground (nothing collides there), or fills them back. |
 
 Tools use the left mouse button; hold it and drag to paint a stroke. The
 right and middle buttons still move the camera. There are no keyboard
-shortcuts, no modifier keys (Lower is its own tool, not Ctrl+Raise) and
-the wheel doesn't resize the brush.
+shortcuts and one modifier: with **Flatten**, Ctrl-click picks the
+**Target height**. Lower is its own tool, not Ctrl+Raise, and the wheel
+doesn't resize the brush.
 
 ## Brush settings
 
@@ -51,7 +52,8 @@ the wheel doesn't resize the brush.
 | **Hardness** | 0 to 1 | 0.3 | all | How much of the radius is at full strength: the inner ring. |
 | **Spacing** | 0.05 to 2 | 0.25 | all | How far apart the dabs of a stroke are, as a fraction of the radius. Smaller is smoother. |
 | **Falloff** | **Smooth**, **Linear**, **Sphere**, **Constant** | Smooth | all | How strength fades towards the rim. **Constant** is full strength right up to it. |
-| **Target height** | the world's height range | 0 | Flatten | The height Flatten pulls towards. Each stroke sets it to the height where you press, so typing a value doesn't change what a stroke does. |
+| **Target height** | the world's height range | 0 | Flatten | The height Flatten pulls towards. Type it, or pick it from the ground: strokes never change it. |
+| **Pick target** | | | Flatten | The eyedropper button: the next click on the ground sets **Target height** to the height there and doesn't flatten (the panel says *Click the terrain* until you do; click the button again to cancel). Ctrl-click with **Flatten** does the same without the button. |
 | **Noise scale** | 0 to 256 m | 0 | Noise | The size of the bumps; 0 is half the brush size. |
 | **Seed** | 0 and up | 1 | Noise | Which bumps. |
 | **Iterations** | 1 to 64 | 8 | Erode | How strong the erosion is. |
@@ -90,9 +92,9 @@ for the fields below, makes it the layer **Paint** uses, and switches to
 
 Adding, removing and moving a layer rewrites every piece of the world's
 ground, so they take a moment on a large world. Plants that grow on a
-layer follow it when it moves. After adding, moving or undoing, click the
-layer you want to paint again: the highlighted layer and the painted one
-can differ until you do.
+layer follow it when it moves. **Paint** always paints the highlighted
+layer: a new layer is highlighted when you add it, and a moved one stays
+highlighted.
 
 The selected layer's fields:
 
@@ -141,13 +143,16 @@ Each world's terrain settings are in **World Settings**, under **Terrain**:
 | **Terrain resolution** | 17, 33, 65, 129, 257, 513, 1025 | 129 | Height points along a side of each piece of ground. |
 | **Lowest terrain height** | | -256 m | The lowest the ground can go. |
 | **Highest terrain height** | | 768 m | The highest. |
-| **Wind strength** | 0 to 100 | 1 | How hard plants sway when the world has no **Wind** in **Environment** (0 still, 1 a breeze). |
-| **Wind direction** | -360 to 360 degrees | 0 | Where that wind blows towards, from +X (0) to +Z (90). |
+| **Foliage sway** | 0 to 100 | 1 | How much plants sway (0 still). Without an **Environment > Wind**, 1 is a breeze; with one, plants sway with that wind, and 1 sways them as a 5 m/s wind does. |
+| **Wind direction** | -360 to 360 degrees | 0 | Where plants sway towards, from +X (0) to +Z (90), while the world has no **Environment > Wind**. Once it has one, this row shows that wind's direction and speed, read-only. |
 
 Once the world has any terrain, resolution and heights are fixed and
 shown read-only (*Resolution and heights are fixed once the world has
-terrain tiles.*). The world's full **Wind**, which also drives waves, is in
-the Environment panel (see [Water](editor/water)).
+terrain tiles.*). A world has one wind: its **Wind** in the Environment
+panel (see [Water](editor/water)), which also drives waves and hair. Under
+the table the panel says which one plants follow: *Foliage sways in the
+world's wind: Environment > Wind.* or *No Environment > Wind: foliage
+sways by Foliage sway and Wind direction.*
 
 ## Undo, selection and play mode
 

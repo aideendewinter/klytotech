@@ -1,11 +1,13 @@
 /* Klytotech editor — theme (editor_theme.kstyle) and fonts.
  *
  * A .kstyle file holds one or more `theme` nodes (dark and light variants)
- * with named colours, rounding, spacing and fonts. The default theme is the
+ * with named colours, rounding, spacing and font sizes. The default theme is the
  * engine/editor/editor_theme.kstyle source file, embedded at build time
  * along with Inter, JetBrains Mono and Font Awesome (no runtime file
  * access, identical on every platform). Parsing is strict: unknown colour
- * names are errors with their line, so typos don't silently fall back. */
+ * names are errors with their line, so typos don't silently fall back.
+ * The faces are always the embedded Inter and JetBrains Mono: a theme sets
+ * their sizes only (ui= and mono= names are ignored with a warning). */
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "kly/log.h"
@@ -81,8 +83,6 @@ bool ed_theme_parse(EdTheme *out, KlyStr text, bool light, KlyStrBuf *err) {
     out->font_size = 15;
     out->mono_size = 14;
     out->icon_size = 14;
-    snprintf(out->ui_font, sizeof out->ui_font, "Inter");
-    snprintf(out->mono_font, sizeof out->mono_font, "JetBrains Mono");
     bool seen[ED_COL_COUNT] = { 0 };
     kly_kdl_foreach_child(theme, n) {
         if (strcmp(n->name, "colors") == 0) {
@@ -107,9 +107,9 @@ bool ed_theme_parse(EdTheme *out, KlyStr text, bool light, KlyStrBuf *err) {
             out->padding = prop_f(n, "window-padding", out->padding);
             out->frame_padding = prop_f(n, "frame-padding", out->frame_padding);
         } else if (strcmp(n->name, "fonts") == 0) {
-            snprintf(out->ui_font, sizeof out->ui_font, "%s", kly_kdl_as_str(kly_kdl_get_prop(n, "ui"), out->ui_font));
-            snprintf(out->mono_font, sizeof out->mono_font, "%s",
-                     kly_kdl_as_str(kly_kdl_get_prop(n, "mono"), out->mono_font));
+            if (kly_kdl_get_prop(n, "ui") || kly_kdl_get_prop(n, "mono"))
+                kly_log_warn("editor: theme: %u: font names are not supported (the fonts are always Inter and "
+                             "JetBrains Mono); only the sizes are used", n->line);
             out->font_size = prop_f(n, "size", out->font_size);
             out->mono_size = prop_f(n, "mono-size", out->mono_size);
             out->icon_size = prop_f(n, "icon-size", out->icon_size);
@@ -149,8 +149,6 @@ static void write_theme(KlyKdlDoc *doc, const EdTheme *t, const char *variant) {
     kly_kdl_prop(doc, s, "window-padding", kly_kdl_float(t->padding));
     kly_kdl_prop(doc, s, "frame-padding", kly_kdl_float(t->frame_padding));
     KlyKdlNode *f = kly_kdl_add(doc, n, "fonts");
-    kly_kdl_prop(doc, f, "ui", kly_kdl_str(doc, t->ui_font));
-    kly_kdl_prop(doc, f, "mono", kly_kdl_str(doc, t->mono_font));
     kly_kdl_prop(doc, f, "size", kly_kdl_float(t->font_size));
     kly_kdl_prop(doc, f, "mono-size", kly_kdl_float(t->mono_size));
     kly_kdl_prop(doc, f, "icon-size", kly_kdl_float(t->icon_size));

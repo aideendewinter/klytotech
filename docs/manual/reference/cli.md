@@ -22,7 +22,7 @@ A flag that takes a value takes the next argument (`--ticks 600`, not
 The editor.
 
 ```text
-klyto-editor [PROJECT | --project DIR] [--safe-mode] [--light] [--theme FILE]
+klyto-editor [PROJECT | --project DIR] [--safe-mode] [--light | --dark] [--theme FILE]
 klyto-editor --build-game PROJECT [klyto-build options]
 klyto-editor --self-test WORK_DIR
 klyto-editor --screenshot OUT.png [--project DIR] [--frames N]
@@ -33,8 +33,8 @@ klyto-editor --version
 | --- | --- | --- |
 | `PROJECT`, `--project DIR` | none: the welcome screen | Open this project at start. `PROJECT` may also be the path of its `project.kproj` (what opening the file from a file manager passes). |
 | `--safe-mode` | off | Load no editor extensions. The welcome screen says *Safe mode: extensions are disabled*. |
-| `--light` | dark | Start with the light theme. **Tools > Toggle Light / Dark** switches at any time; the choice is kept, and once kept it wins over `--light`. |
-| `--theme FILE` | the built-in theme | A theme file ([.kstyle](reference/formats#kstyle) with `theme` nodes) to use instead. A missing or broken file logs why and the built-in theme is used. |
+| `--light`, `--dark` | the theme you chose last (dark at first) | Use the light or the dark theme for this session, whatever theme you chose last. The kept choice doesn't change: the next start without the argument uses it again. **Tools > Toggle Light / Dark** still switches at any time, and a switch made there is kept. |
+| `--theme FILE` | the built-in theme | A theme file ([.kstyle](reference/formats#kstyle) with `theme` nodes) to use instead. It sets colours, rounding, spacing and font sizes; the fonts are always Inter and JetBrains Mono. A missing or broken file logs why and the built-in theme is used. |
 | `--build-game PROJECT ...` | | Build a game, exactly as [klyto-build](#klyto-build) does, with the same options. This is what **File > Build Game...** runs in a separate process. |
 | `--self-test WORK_DIR` | | Checks an installed editor end to end without a window: finds the bundled toolchain, headers, players and example; opens a copy of the example in `WORK_DIR`, compiles its scripts, plays it, builds it as a game, runs the game and compares its state with the editor's, then makes a new project with a script. Prints a line per step; exits 0 when everything passed. |
 | `--screenshot OUT.png` | off | Render the editor offscreen (no window) at 1280 x 800 after `--frames` frames, write a PNG and print frame statistics. Exits 1 without a Vulkan device. |

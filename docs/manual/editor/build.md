@@ -26,7 +26,7 @@ world to build with tiles.*
 | Control | What it does |
 | --- | --- |
 | **Tileset** | The tileset the active world builds with. Lists every tileset in the project's `tilesets/` folder. *(first)* after the name means the world names no tileset and the project's first one is used; *(built in)* means the editor's built-in interior kit is used. Changing it is one undo step and is the same setting as **World Settings > Tileset**. |
-| Pen | **Edit this tileset (Tileset panel)**: opens the world's tileset in the **Tileset** panel. Does nothing for the built-in kit. |
+| Pen | **Edit this tileset (Tileset panel)**: opens the world's tileset in the **Tileset** panel. Greyed out for the built-in kit, which has no file to edit: **Tileset > New** with **Interior kit** makes an editable copy in `tilesets/`. |
 | **Auto** | Every tool use re-solves the cells it changed at once. The default. |
 | **Manual** | Tool uses only queue the cells they change (**Dirty cells**); nothing is solved until you press **Solve queued changes**. |
 
@@ -57,21 +57,21 @@ the right and middle buttons. There are no keyboard shortcuts for the
 tools or the rotation (R is the Scale gizmo), and no modifier keys. A drag
 that you release outside the viewport isn't applied.
 
-**Remove**, **Eyedrop**, **Pin** and **Unpin** work on the layer of the
-tile you last picked in the palette (Structure, Opening, Trim or Decor).
-The panel doesn't show that layer: pick a tile of the layer you want
-first. See [Known issues](reference/known-issues).
+**Place**, **Remove**, **Eyedrop**, **Pin** and **Unpin** work on one
+layer of the cell, the one **Layer** shows (Structure, Opening, Trim or
+Decor; see below).
 
 One tool use can reach at most 64 world cells (*A tool use reaches at most
 64 cells of the world*). Every zone it reaches is loaded, and an empty
 cell becomes a zone.
 
-### Level and Room height
+### Level, Room height and Layer
 
 | Field | Range | Default | What it does |
 | --- | --- | --- | --- |
 | **Level** | -64 to 64 | 0 | The tile row every tool works on; the hovered cell is on this level. |
 | **Room height** | 1 to 8 | 3 | How many tiles tall the **Room** tool makes a room. |
+| **Layer** | Structure, Opening, Trim, Decor | Structure | The layer **Place**, **Remove**, **Eyedrop**, **Pin** and **Unpin** work on. Picking a tile in the palette sets it to that tile's layer; picking a layer here picks its first tile when the picked tile is on another layer. |
 
 ### The palette
 
@@ -111,12 +111,13 @@ that bring an entity are outlined in green.
 
 Each tool use that changes something is one undo step, named after the
 tool (*Build: Room*, *Build: Paint*, ...), and includes the solve it
-caused. **Eyedrop**, and changing the tool, tile, rotation, level or mode,
-are not undo steps. The Build tools don't change the selection; while a
+caused. **Eyedrop**, and changing the tool, tile, layer, rotation, level
+or mode, are not undo steps. The Build tools don't change the selection; while a
 tool is active, clicking in the viewport builds instead of selecting.
 
 While the game runs, the viewport shows the game, so the tools do nothing
-there. Play uses the tiles as they are in the editor, saved or not; tile
+there (the viewport says *Editing tools are unavailable while the game
+runs: Stop to edit*). Play uses the tiles as they are in the editor, saved or not; tile
 edits made while the game runs reach it the next time you press Play.
 
 ## The Tileset panel
@@ -169,15 +170,20 @@ The selected tile's fields:
 collider, a lamp's light). **Add Spawn** starts one; then **Entity name**,
 **Offset** (-1000 to 1000 m), its components with their fields as in the
 Inspector, **Add Component** and **Remove Spawn**. Right-click a
-component's header for **Remove component**. (**Reset to defaults** there
-does nothing.)
+component's header for **Remove component**, or **Reset to defaults**,
+which sets every field of the component back to its default; each is one
+undo step.
 
 **Faces** sets the socket on each of the six faces (+X, -X, +Y (top),
 -Y (bottom), +Z, -Z). Two tiles may sit side by side when the sockets on
 the faces that touch match. Side faces with an asymmetric socket have a
 **mirrored** box; top and bottom sockets that aren't fully symmetric have
-an orientation, 0 to 7 (*quarter turns, +4 mirrored*). A face can't be set
-back to no socket.
+an orientation, 0 to 7 (*quarter turns, +4 mirrored*). Every face needs a
+socket, so the eraser beside a face, *Clear the face: back to the first
+socket of its kind, as a new tile has*, sets it back to the first side
+socket (or the first vertical one, for the top and bottom) of the
+tileset, with no orientation; it shows when the face holds anything else
+and is one undo step.
 
 **Tags and rules**:
 
@@ -217,8 +223,8 @@ The panel edits a copy of the tileset; each finished change (a click, a
 whole drag) becomes one undo step, *Edit tileset*. Worlds that use the
 tileset update at once, and in Auto mode their tiles are solved again in
 the same step. Saving rewrites the `.ktiles` file, so comments you wrote
-in it by hand are not kept. Play doesn't save tilesets: save before
-pressing Play if you changed one.
+in it by hand are not kept. **Play** saves the tilesets with unsaved
+changes first, as it saves the project files.
 
 ## Next
 

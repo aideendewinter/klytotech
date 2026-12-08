@@ -37,6 +37,7 @@
 
 #define ED_PLAY_BUILD_TIMEOUT_MS 180000u
 #define ED_PLAY_START_TIMEOUT_MS 90000u
+#define ED_PLAY_KEPT_RECORDINGS 10u /* numbered recordings Record keeps beside last.krec */
 
 typedef struct FieldValue {
     uint64_t guid;
@@ -273,6 +274,7 @@ static void values_clear(EdPlay *p) {
 }
 
 static void live_clear(EdPlay *p);
+static void drain(EdPlay *p);
 
 static void end_session(EdPlay *p) {
     live_clear(p);
@@ -370,6 +372,49 @@ void ed_play_settings_path(const KlyEditor *ed, char *out, size_t cap) {
     snprintf(out, cap, "%s/.klyto/settings.user", ed->root);
 }
 
+/* Record keeps the recordings before: last.krec (and its .khash) moves to
+ * replays/<n>.krec, n one past the highest there, and only the newest
+ * ED_PLAY_KEPT_RECORDINGS numbered ones stay. last.krec is always the
+ * latest, the one Replay plays (and klyto-player --replay takes). */
+static void keep_last_recording(const char *rec) {
+    if (!kly_fs_exists(rec)) return;
+    KlyStr dir = kly_path_dirname(kly_str(rec));
+    char d[700];
+    snprintf(d, sizeof d, "%.*s", KLY_STR_ARG(dir));
+    KlyPathList all = { 0 };
+    uint64_t top = 0;
+    KlyVec(uint64_t) nums = { 0 };
+    if (kly_fs_list(d, &all)) {
+        kly_vec_foreach(char *, n, &all) {
+            char *end = NULL;
+            unsigned long long v = strtoull(*n, &end, 10);
+            if (end == *n || !end || strcmp(end, ".krec") != 0 || !v) continue;
+            kly_vec_push(&nums, (uint64_t)v);
+            top = KLY_MAX(top, (uint64_t)v);
+        }
+    }
+    kly_fs_list_free(&all);
+    char to[760], from_h[720], to_h[780];
+    snprintf(to, sizeof to, "%s/%llu.krec", d, (unsigned long long)(top + 1));
+    snprintf(from_h, sizeof from_h, "%s.khash", rec);
+    snprintf(to_h, sizeof to_h, "%s.khash", to);
+    if (!kly_fs_rename(rec, to)) {
+        kly_log_warn("play: could not keep the last recording as %s; it is replaced", to);
+    } else {
+        if (kly_fs_exists(from_h)) kly_fs_rename(from_h, to_h);
+        /* the oldest beyond the bound go */
+        kly_vec_foreach(uint64_t, v, &nums) {
+            if (*v + ED_PLAY_KEPT_RECORDINGS > top + 1) continue;
+            char old[760], old_h[780];
+            snprintf(old, sizeof old, "%s/%llu.krec", d, (unsigned long long)*v);
+            snprintf(old_h, sizeof old_h, "%s.khash", old);
+            kly_fs_remove(old);
+            kly_fs_remove(old_h);
+        }
+    }
+    kly_vec_free(&nums);
+}
+
 static bool start_with(KlyEditor *ed, KlyPlayRecordMode mode) {
     EdPlay *p = ed->play;
     if (!p || !ed->project || ed_play_running(ed)) return false;
@@ -385,6 +430,7 @@ static bool start_with(KlyEditor *ed, KlyPlayRecordMode mode) {
         char d[700];
         snprintf(d, sizeof d, "%.*s", KLY_STR_ARG(dir));
         kly_fs_mkdirs(d);
+        keep_last_recording(rec);
         kly_fs_remove(rec); /* the new one, or none: never the last one by mistake */
         char hash[720];
         snprintf(hash, sizeof hash, "%s.khash", rec);
@@ -418,9 +464,9 @@ bool kly_editor_play_start(KlyEditor *ed) {
     p->prof_count = 0;
     p->modules_ok = p->modules_failed = 0;
     /* The child's runtime reads the project and world files from disk, so
-     * structural edits (new zones, edges, names, terrain settings) and the
-     * animation clips are saved first; zone content and terrain tiles, saved
-     * or not, travel in the snapshot. */
+     * structural edits (new zones, edges, names, terrain settings), the
+     * animation clips and the tilesets are saved first; zone content and
+     * terrain tiles, saved or not, travel in the snapshot. */
     engine_include(p->include, sizeof p->include);
     kly_sb_clear(&p->snap);
     kly_sb_clear(&p->blob);
@@ -428,6 +474,7 @@ bool kly_editor_play_start(KlyEditor *ed) {
     ed_terrain_apply_settings(ed);
     ed_files_save_project(ed, NULL, NULL);   /* only the project files that changed */
     ed_anim_save(ed); /* edited clips and layers: the child's runtime loads .kanim files */
+    ed_build_tilesets_save(ed); /* edited tilesets: the child's runtime loads .ktiles files */
     ed_files_adopt_all(ed);
     /* Cooks: whatever changed since the last poll is scheduled now. */
     kly_editor_assets_poll(ed);
@@ -578,8 +625,14 @@ void kly_editor_play_stop(KlyEditor *ed) {
     }
     if (!p->sh) return;
     if (ed_play_running(ed)) ed_ring_send(&p->sh->to_child, ED_MSG_STOP, NULL, 0);
-    end_session(p); /* the child saves a recording before it exits */
-    if (strncmp(p->replay_status, "Recording (", 11) == 0)
+    /* The child saves a recording before it exits and says how it went
+     * (ED_MSG_REPLAY, "Recorded N ticks: ..."): its last messages are read
+     * before the shared memory goes. */
+    int code;
+    if (p->proc && !ed_proc_wait(p->proc, 2000, &code)) ed_proc_kill(p->proc);
+    drain(p);
+    end_session(p);
+    if (strncmp(p->replay_status, "Recording (", 11) == 0) /* no word from the child */
         snprintf(p->replay_status, sizeof p->replay_status, "%s",
                  kly_editor_play_has_recording(ed) ? "Recorded: Replay plays the session again" : "The recording was not saved");
     if (p->state != KLY_PLAY_CRASHED && p->state != KLY_PLAY_FAILED) p->state = KLY_PLAY_STOPPED;
@@ -643,7 +696,8 @@ static void last_log_lines(KlyEditor *ed, KlyStrBuf *out, uint32_t n) {
     }
 }
 
-static void pump(EdPlay *p) {
+/* The child's messages so far. */
+static void drain(EdPlay *p) {
     KlyEditor *ed = p->ed;
     EdPlayShared *sh = p->sh;
     static uint8_t buf[64 * 1024];
@@ -722,6 +776,11 @@ static void pump(EdPlay *p) {
         default: break;
         }
     }
+}
+
+static void pump(EdPlay *p) {
+    EdPlayShared *sh = p->sh;
+    drain(p);
     uint32_t cs = atomic_load(&sh->state);
     if (cs == ED_CHILD_RUNNING) p->state = KLY_PLAY_RUNNING;
     if (cs == ED_CHILD_PAUSED) p->state = KLY_PLAY_PAUSED;
@@ -736,7 +795,8 @@ static void pump(EdPlay *p) {
 /* ---- live edits ----
  *
  * While the game runs, what is edited in the editor reaches it: the
- * selected entity's components (the Inspector, the gizmo) as the fields
+ * selected entity's components (the Inspector: the viewport shows the
+ * game, so its gizmo and editing tools are unavailable) as the fields
  * that changed since the last frame, and each world's environment node.
  * The child applies them between ticks, so the simulation stays a pure
  * function of its inputs from there on. */
@@ -1100,6 +1160,17 @@ bool ed_play_viewport(KlyEditor *ed, float x, float y, float w, float h) {
     char label[96];
     snprintf(label, sizeof label, KUI_ICON_PLAY "  %s  tick %llu", kly_play_state_name(p->state), (unsigned long long)p->ticks);
     ImDrawList_AddText_Vec2(dl, ed_v2(x + 10, y + h - 24), ed_rgba(t->colors[ED_COL_SUCCESS]), label, NULL);
+    /* The viewport shows the game: its gizmo, picking and editing tools are
+     * unavailable until Stop (the Inspector still edits the selection). */
+    const char *hint = "Editing tools are unavailable while the game runs: Stop to edit";
+    ImVec2 hs = igCalcTextSize(hint, NULL, false, -1);
+    if (hs.x + 40 < w * 0.6f) {
+        igSetCursorScreenPos(ed_v2(x + w - hs.x - 10, y + h - 24));
+        igPushStyleColor_U32(ImGuiCol_Text, ed_rgba(t->colors[ED_COL_SUCCESS]));
+        igTextUnformatted(hint, NULL);
+        igPopStyleColor(1);
+        ed_kui_anchor("viewport.play.hint");
+    }
     return true;
 }
 
@@ -1120,7 +1191,7 @@ void ed_play_panel(KlyEditor *ed, void *user) {
         if (kui_button("\xef\x84\x91 Record")) kly_editor_play_record(ed); /* circle */
         ed_kui_anchor("play.record");
         kui_tooltip("Play and record the session (its input and a digest of the game's state every tick) to "
-                    ".klyto/replays/last.krec");
+                    ".klyto/replays/last.krec; the recording before is kept as .klyto/replays/<n>.krec");
         igSameLine(0, -1);
         bool can_replay = kly_editor_play_has_recording(ed);
         if (!can_replay) igBeginDisabled(true);

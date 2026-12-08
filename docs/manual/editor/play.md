@@ -28,7 +28,8 @@ The game ticks 60 times a second; one **Step** is one tick (1/60 s).
 ### What Play does
 
 1. Saves the project and world files that changed (new zones, links,
-   names, terrain settings) and your animation clips.
+   names, terrain settings), your animation clips and the tilesets you
+   changed.
 2. Takes the zones as they are in the editor, saved or not, with unsaved
    terrain. Your scene doesn't have to be saved to play it.
 3. Cooks assets that need it and builds your scripts and game modules
@@ -56,12 +57,12 @@ bottom. It opens by itself when the game fails to start or crashes.
 | --- | --- |
 | State | **Stopped**, **Preparing**, **Starting**, **Running**, **Paused**, **Crashed** or **Failed**. |
 | **Play** (**Retry** after a failure, **Restart** after a crash) | Starts the game. |
-| **Record** | *Play and record the session (its input and a digest of the game's state every tick) to .klyto/replays/last.krec*. Replaces the last recording. |
-| **Replay** | *Play the last recording again with its input, checking every tick against the recorded state*. Greyed out until there is a recording. |
+| **Record** | *Play and record the session (its input and a digest of the game's state every tick) to .klyto/replays/last.krec*. The recording that was there is kept as `.klyto/replays/N.krec` first (see **Record and replay** below). |
+| **Replay** | *Play the last recording again with its input, checking every tick against the recorded state*: the latest, `last.krec`. Greyed out until there is one. |
 | **Stop**, **Pause** / **Resume**, **Step** | While the game runs. |
 | **Crash child** | *Debug: makes the play process crash, to check that the editor survives it*. |
 | Progress | What Play is doing: *Building game module ...*, *Cooking N assets*, *Starting: loading the zones*, ... |
-| Replay status | *Replay verified: N ticks match the recording*, or *Replay diverged at tick N: ...* with the component and entity that first differ (see [Deterministic replays](gameplay/replays)). |
+| Replay status | While recording, *Recording (saved when the session stops)*; after **Stop**, what the game reports: *Recorded N ticks: Replay plays them again*, or *The recording could not be saved* in red. After a replay, *Replay verified: N ticks match the recording*, or *Replay diverged at tick N: ...* with the component and entity that first differ (see [Deterministic replays](gameplay/replays)). |
 | Profiler | The tick, the time per tick in milliseconds, the number of entities, the frame time, and a graph of the last 30 seconds of tick times. |
 | **Live: KlyTransform** | The selected entity's transform as the game holds it. |
 
@@ -90,18 +91,29 @@ stay in the editor when you stop, and **Undo** takes them back. What the
 game does to its own copy (an entity it moves, a door it opens) never
 comes back to the editor.
 
-While the game runs, the viewport's editing tools, gizmos and overlays are
-unavailable, the effect preview is hidden, the editor stops checking for
+While the game runs, the viewport shows the game, so its editing tools
+(selecting, the gizmos, the Build and brush tools) and overlays are
+unavailable until you press **Stop**: its bottom-right corner says
+*Editing tools are unavailable while the game runs: Stop to edit*. Edit
+the selected entity in the **Inspector** instead. The effect preview is
+hidden, the editor stops checking for
 files changed on disk, and a world can't be deleted.
 
 ## Record and replay
 
 **Record** (or **Play > Play and Record**) plays and records everything
-you do; **Stop** saves it (*Recorded: Replay plays the session again*).
-**Replay** (or **Play > Replay Last Recording**) plays the recording
-again and checks that the game reaches the same state on every tick. At
-the end it pauses on the last frame. There is one recording per project,
-`.klyto/replays/last.krec`.
+you do; **Stop** saves it, and the Play panel shows what the game
+reports (*Recorded N ticks: Replay plays them again*). **Replay** (or
+**Play > Replay Last Recording**) plays the latest recording again and
+checks that the game reaches the same state on every tick. At the end it
+pauses on the last frame.
+
+The latest recording is `.klyto/replays/last.krec` (with its digests in
+`last.krec.khash`), the file `klyto-player --replay` takes too. Each
+**Record** first moves the one before to `.klyto/replays/N.krec`, N one
+past the highest number there, and keeps the newest ten of those; to
+replay an older one, copy it over `last.krec`. If a new recording can't
+be saved, **Replay** is greyed out until you record again.
 
 ## Next
 

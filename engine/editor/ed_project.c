@@ -63,7 +63,8 @@ void ed_recents_load(KlyEditor *ed) {
                 kly_vec_push(&ed->recents, r);
                 ed->recent_stamp = KLY_MAX(ed->recent_stamp, r.opened);
             } else if (strcmp(n->name, "theme") == 0) {
-                ed->light = strcmp(kly_kdl_as_str(kly_kdl_get_arg(n, 0), "dark"), "light") == 0;
+                ed->theme_saved_light = strcmp(kly_kdl_as_str(kly_kdl_get_arg(n, 0), "dark"), "light") == 0;
+                if (!ed->theme_forced) ed->light = ed->theme_saved_light;
             } else if (strcmp(n->name, "blender") == 0) {
                 snprintf(ed->blender, sizeof ed->blender, "%s", kly_kdl_as_str(kly_kdl_get_arg(n, 0), ""));
             } else if (strcmp(n->name, "code-editor") == 0) {
@@ -95,7 +96,7 @@ void ed_recents_save(KlyEditor *ed) {
         kly_kdl_prop(&doc, n, "opened", kly_kdl_uint(r->opened));
     }
     KlyKdlNode *t = kly_kdl_add(&doc, &doc.root, "theme");
-    kly_kdl_arg(&doc, t, kly_kdl_str(&doc, ed->light ? "light" : "dark"));
+    kly_kdl_arg(&doc, t, kly_kdl_str(&doc, ed->theme_saved_light ? "light" : "dark"));
     KlyKdlNode *ce = kly_kdl_add(&doc, &doc.root, "code-editor");
     kly_kdl_arg(&doc, ce, kly_kdl_str(&doc, ed->code_external[0] ? "external" : "built-in"));
     if (ed->code_external[0]) kly_kdl_prop(&doc, ce, "command", kly_kdl_str(&doc, ed->code_external));

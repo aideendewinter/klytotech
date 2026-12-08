@@ -681,3 +681,73 @@ KLY_TEST(editor_assets_double_click_opens_each_kind_in_its_editor) {
     }
     edt_fini(&t);
 }
+
+/* The Other filter lists everything that isn't a model, image or audio:
+ * materials, characters, graphs and files of no known type. */
+KLY_TEST(editor_assets_other_filter_lists_materials_characters_and_graphs) {
+    EdT t;
+    edt_init(&t, "assets_other", 1280, 800, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Other", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    char dir[700], p[800];
+    assets_dir(&t, dir, sizeof dir);
+    write_png(dir, "tex.png", 0xd04030ff);
+    static const char *const others[] = { "stone.kmat", "hero.kchar", "walk.kgraph", "notes.txt" };
+    for (uint32_t i = 0; i < KLY_ARRAY_COUNT(others); i++) {
+        snprintf(p, sizeof p, "%s/%s", dir, others[i]);
+        KLY_REQUIRE(kly_fs_write(p, "x", 1));
+    }
+    kly_editor_assets_wait(t.ed);
+    kly_editor_show_panel(t.ed, "Assets", true);
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "assets.filter", false));
+    edt_frames(&t, 2);
+    KLY_REQUIRE(edt_click(&t, "Other", false));
+    edt_frames(&t, 3);
+    char an[300];
+    for (uint32_t i = 0; i < KLY_ARRAY_COUNT(others); i++) {
+        snprintf(an, sizeof an, "asset.%s", others[i]);
+        KLY_EXPECT(anchor(&t, an));
+    }
+    KLY_EXPECT(!anchor(&t, "asset.tex.png"));
+    edt_fini(&t);
+}
+
+/* Rename / Move is one undo step: undo moves the file and its sidecar back
+ * (GUID kept), redo moves it again. Reimport asks first. */
+KLY_TEST(editor_assets_move_is_undoable_and_reimport_confirms) {
+    EdT t;
+    edt_init(&t, "assets_move_undo", 1280, 800, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "MoveUndo", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    char dir[700], p[800];
+    assets_dir(&t, dir, sizeof dir);
+    write_png(dir, "logo.png", 0x3050e0ff);
+    kly_editor_assets_wait(t.ed);
+    KlyAssetDb *db = kly_editor_assets(t.ed);
+    KlyAssetRef logo = kly_assets_find(db, "logo.png");
+    KLY_REQUIRE(logo != 0);
+    KLY_REQUIRE(kly_editor_asset_move(t.ed, logo, "ui/logo2.png"));
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "ui/logo2.png"), logo);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "logo.png"), logo);
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "ui/logo2.png"), 0);
+    snprintf(p, sizeof p, "%s/logo.png.kmeta", dir);
+    KLY_EXPECT(kly_fs_exists(p));
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "ui/logo2.png"), logo);
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "logo.png"), 0);
+
+    /* Reimport shows a confirmation before it cooks */
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    kly_editor_show_panel(t.ed, "Assets", true);
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "asset.logo.png", false));
+    edt_frames(&t, 2);
+    KLY_EXPECT(!anchor(&t, "asset.reimport_confirm"));
+    KLY_REQUIRE(edt_click(&t, "asset.reimport", false));
+    edt_frames(&t, 2);
+    KLY_EXPECT(anchor(&t, "asset.reimport_confirm"));
+    KLY_REQUIRE(edt_click(&t, "asset.reimport_confirm", false));
+    edt_frames(&t, 2);
+    KLY_EXPECT(!anchor(&t, "asset.reimport_confirm"));
+    edt_fini(&t);
+}

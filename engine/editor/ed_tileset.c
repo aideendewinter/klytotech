@@ -469,6 +469,12 @@ static bool spawn_editor(KlyEditor *ed, KlyTileDef *d) {
         snprintf(title, sizeof title, t ? "%s" : "%s (unknown, kept)", c->name);
         bool open = kui_component_header(title, t ? NULL : KUI_ICON_WARNING, &act);
         if (act == KUI_HEADER_REMOVE) e.drop = k, changed = true;
+        if (act == KUI_HEADER_RESET && t && e.at < 0 && e.drop != k) {
+            /* every field back to its default: the component with no fields written */
+            e.edited = kly_kdl_add(&edited, NULL, c->name);
+            e.at = k;
+            changed = true;
+        }
         if (open && !t) {
             KlyKdlDoc one;
             kly_kdl_init(&one);
@@ -479,7 +485,7 @@ static bool spawn_editor(KlyEditor *ed, KlyTileDef *d) {
             kui_text_mono("%s", kly_sb_cstr(&sb));
             kly_sb_free(&sb);
             kly_kdl_free(&one);
-        } else if (open && t && t->size) {
+        } else if (open && t && t->size && e.at != k) {
             void *v = kly_alloc_aligned(t->size, t->align);
             void *base = kly_alloc_aligned(t->size, t->align);
             kly_value_init(reg, t->id, v, 1);
@@ -560,6 +566,18 @@ static bool socket_combo(const KlyTileset *ts, const char *label, uint32_t face,
     char an[64];
     snprintf(an, sizeof an, "tileset.face.%u", face);
     ed_kui_anchor(an);
+    /* Clear: every face needs a socket (the format requires one), so the
+     * face goes back to what a new tile has, the first socket of its kind. */
+    int32_t def = first_socket(ts, vertical);
+    if (def >= 0 && (ref->socket != (uint16_t)def || ref->orient)) {
+        igSameLine(0, 4);
+        igPushID_Int((int)face);
+        if (kui_icon_button(KUI_ICON_ERASER, "Clear the face: back to the first socket of its kind, as a new tile has", false))
+            ref->socket = (uint16_t)def, ref->orient = 0, ch = true;
+        igPopID();
+        snprintf(an, sizeof an, "tileset.face.%u.clear", face);
+        ed_kui_anchor(an);
+    }
     if (ref->socket < ts->sockets.len) {
         const KlySocketDef *s = &ts->sockets.data[ref->socket];
         igSameLine(0, 6);

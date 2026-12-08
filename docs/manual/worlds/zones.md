@@ -193,8 +193,10 @@ the Override colour, so they are easy to spot.
 
 ### Change one direction only
 Hold **Shift** and click the marker: only the edge going away from the
-active zone changes. Click without Shift to set both ways again, and leave
-it at Full.
+active zone changes. The marker splits into two lines, one on each side
+of the border: the line inside a zone's cell is what that zone loads of
+the other. Click without Shift to set both ways again, and leave it at
+Full.
 
 ### Link to a zone in another world
 Pick **LOD** in the small combo next to the link button, then press the

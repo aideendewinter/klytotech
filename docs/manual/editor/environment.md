@@ -73,8 +73,8 @@ you press **Earth**; they aren't saved.
 ### Preview
 
 The preview time is the editor's own: it moves the viewport's sky, moons
-and tides without changing the world. Hover **Preview** to see the date
-and time it shows.
+and tides without changing the world. The **Preview** row shows the date
+and time it is at.
 
 | Control | What it does |
 | --- | --- |
@@ -182,8 +182,10 @@ ocean's tides follow them (see [Water](editor/water)).
 | **Fog base height** | m | 0 | The height it is thickest at. |
 | **Fog anisotropy** | -0.9 to 0.9 | 0.6 | How much it glows towards the sun. |
 | **Fog distance** | 0 to 4096 m | 120 | How far the fog is computed. |
-| **Fog albedo** | | automatic | The fog's colour. Black in the picker means automatic (light grey). |
-| **Fog light** | | automatic | The light in the fog. Black means the sky's horizon colour. |
+| **Automatic fog albedo** | | on | **Fog albedo** follows the default light grey. Turning it off keeps the colour shown; turning it on goes back. |
+| **Fog albedo** | | light grey | The fog's colour. While automatic, the picker shows the automatic colour; changing it turns **Automatic fog albedo** off. |
+| **Automatic fog light** | | on | **Fog light** follows the sky's horizon colour (with suns, moons and stars, at the preview time). Turning it off keeps the colour shown; turning it on goes back. |
+| **Fog light** | | the sky's horizon | The light in the fog. While automatic, the picker shows the colour in use; changing it turns **Automatic fog light** off. |
 
 ## Colour grade
 

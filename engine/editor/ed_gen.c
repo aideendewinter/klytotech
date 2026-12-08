@@ -39,7 +39,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#define GEN_SPAWN_SCAN 4096u /* spawn numbers an earlier bake may have used */
+#define GEN_SPAWN_SCAN_BLOCK 4096u /* spawn numbers an earlier bake may have used: scanned in blocks */
 #define GEN_ROWS 16u         /* generators World Settings edits per world */
 
 struct EdGen {
@@ -50,6 +50,7 @@ struct EdGen {
     uint32_t version;     /* of the last bake */
     char params[GEN_ROWS][512]; /* World Settings' fields, per generator */
     char name[GEN_ROWS][64];
+    char error[GEN_ROWS][160];  /* a refused row keeps its typed text, with why, until fixed */
     const KlyWorld *shown;
     uint32_t shown_count;
     /* zones to bake again (a generator module reloaded), in this world */
@@ -198,9 +199,16 @@ static char *nodes_text(KlyWorld *w) {
     return t;
 }
 
+/* Why the last change of a row was refused, kept for World Settings. */
+static void refuse(KlyEditor *ed, char *why, size_t cap, const char *msg) {
+    ed_toast(ed, "%s", msg);
+    if (why) snprintf(why, cap, "%s", msg);
+}
+
 /* The generator node text for a row, NULL with an empty name; false
  * when the parameters don't parse. */
-static bool row_text(KlyEditor *ed, const char *name, const char *params, bool new_zones, char **out) {
+static bool row_text(KlyEditor *ed, const char *name, const char *params, bool new_zones, char **out, char *why,
+                     size_t cap) {
     *out = NULL;
     if (name && name[0]) {
         KlyStrBuf sb = { 0 };
@@ -213,7 +221,7 @@ static bool row_text(KlyEditor *ed, const char *name, const char *params, bool n
                   !kly_kdl_child(&d.root, "generator")->next;
         kly_kdl_free(&d);
         if (!ok) {
-            ed_toast(ed, "Generator parameters must be name=value pairs, like pillars=12 size=32.0");
+            refuse(ed, why, cap, "Generator parameters must be name=value pairs, like pillars=12 size=32.0");
             kly_sb_free(&sb);
             return false;
         }
@@ -239,17 +247,19 @@ static bool push_nodes(KlyEditor *ed, KlyWorld *w, char *after) {
     return true;
 }
 
-bool kly_editor_world_set_generator_at(KlyEditor *ed, const char *world_key, uint32_t index, const char *name,
-                                       const char *params, bool new_zones) {
+static bool set_generator_at(KlyEditor *ed, const char *world_key, uint32_t index, const char *name, const char *params,
+                             bool new_zones, char *why, size_t cap) {
     KlyWorld *w = ed->project ? kly_project_world(ed->project, world_key) : NULL;
     uint32_t n = gen_count(w);
     if (!w || !ed->undo || index > n) return false;
     char *row = NULL;
-    if (!row_text(ed, name, params, new_zones, &row)) return false;
+    if (!row_text(ed, name, params, new_zones, &row, why, cap)) return false;
     for (uint32_t i = 0; row && i < n; i++) {
         const char *other = kly_kdl_as_str(kly_kdl_get_prop(gen_node_at(w, i), "name"), "");
         if (i != index && !strcmp(other, name)) {
-            ed_toast(ed, "This world already has a generator named %s", name);
+            char msg[160];
+            snprintf(msg, sizeof msg, "This world already has a generator named %s", name);
+            refuse(ed, why, cap, msg);
             kly_free(row);
             return false;
         }
@@ -270,6 +280,11 @@ bool kly_editor_world_set_generator_at(KlyEditor *ed, const char *world_key, uin
     char *after = sb.len ? kly_strdup(kly_sb_cstr(&sb)) : NULL;
     kly_sb_free(&sb);
     return push_nodes(ed, w, after);
+}
+
+bool kly_editor_world_set_generator_at(KlyEditor *ed, const char *world_key, uint32_t index, const char *name,
+                                       const char *params, bool new_zones) {
+    return set_generator_at(ed, world_key, index, name, params, new_zones, NULL, 0);
 }
 
 bool kly_editor_world_set_generator(KlyEditor *ed, const char *world_key, const char *name, const char *params, bool new_zones) {
@@ -441,7 +456,9 @@ bool kly_editor_zone_generate(KlyEditor *ed, KlyZoneKey zone) {
     kly_kdl_prop(&d, n, "out", kly_kdl_str(&d, g->result));
     bool wrote = kly_kdl_write_file(&d, g->request);
     kly_kdl_free(&d);
-    /* the zone's unsaved edits: the child reads the files */
+    /* the zone's unsaved edits: the child reads the files, so the whole
+     * project is saved first (and the toast says so) */
+    bool had_unsaved = ed_unsaved(ed, NULL, false) != 0;
     if (!wrote || !kly_editor_save(ed)) {
         ed_toast(ed, "Couldn't save the project for the generator");
         return false;
@@ -466,15 +483,48 @@ bool kly_editor_zone_generate(KlyEditor *ed, KlyZoneKey zone) {
     }
     snprintf(g->world, sizeof g->world, "%s", kly_world_key(w));
     g->zone = k;
-    if (!g->quiet) ed_toast(ed, KUI_ICON_GEAR " Generating %s...", kly_world_zone_display_name(w, k));
+    if (had_unsaved)
+        ed_toast(ed, KUI_ICON_GEAR " Saved the project for the generator; generating %s...", kly_world_zone_display_name(w, k));
+    else if (!g->quiet)
+        ed_toast(ed, KUI_ICON_GEAR " Generating %s...", kly_world_zone_display_name(w, k));
     return true;
 }
 
 bool kly_editor_generate_busy(const KlyEditor *ed) { return ed->gen && ed->gen->proc; }
 
-/* An entity of the zone made by an earlier bake (or the same spawn). */
-static void ids_of(uint64_t seed, KlyMap *out) {
-    for (uint64_t i = 0; i < GEN_SPAWN_SCAN; i++) kly_map_set(out, kly_zone_spawn_id(seed, i), 1);
+/* The GUIDs of a zone's entities. */
+static uint32_t zone_guids(KlyEditor *ed, KlyWorld *w, KlyZoneKey k, KlyMap *out) {
+    uint32_t n = 0;
+    KlyQueryDesc qd = { 0 };
+    qd.terms[0] = (KlyTerm){ kly_pair(KLY_ID(InZone), kly_world_zone_entity(w, k)), KLY_ACCESS_NONE, KLY_OPER_AND };
+    KlyQuery *q = kly_query_new(ed->ecs, &qd);
+    for (KlyIter it = kly_query_iter(ed->ecs, q); kly_query_next(&it);)
+        for (uint32_t i = 0; i < it.count; i++, n++) kly_map_set(out, kly_entity_guid(ed->ecs, it.entities[i]), 1);
+    kly_query_free(ed->ecs, q);
+    return n;
+}
+
+/* The GUIDs an earlier bake of the zone may have given its entities: spawn
+ * numbers from 0, a block of GEN_SPAWN_SCAN_BLOCK at a time, at least
+ * `count` of them (the zone's entities plus the new result's spawns), and
+ * on past that while a block still matches an entity of the zone. A bake
+ * that made N objects numbered them below N, so every one still in the
+ * zone is found, however many the generator makes: there is no fixed
+ * limit. */
+static void ids_of(KlyEditor *ed, KlyWorld *w, KlyZoneKey k, uint64_t count, KlyMap *out) {
+    KlyMap have = { 0 };
+    count += zone_guids(ed, w, k, &have);
+    uint64_t seed = kly_wfc_zone_seed(kly_world_seed(w), k);
+    bool hit = true;
+    for (uint64_t i = 0; i < count || hit;) {
+        hit = false;
+        for (uint64_t end = i + GEN_SPAWN_SCAN_BLOCK; i < end; i++) {
+            uint64_t id = kly_zone_spawn_id(seed, i);
+            kly_map_set(out, id, 1);
+            hit |= kly_map_has(&have, id);
+        }
+    }
+    kly_map_free(&have);
 }
 
 static bool apply_result(KlyEditor *ed, EdGen *g) {
@@ -504,7 +554,14 @@ static bool apply_result(KlyEditor *ed, EdGen *g) {
     KlyEcs *ecs = ed->ecs;
     KlyEntity zone_e = kly_world_zone_entity(w, k);
     KlyMap old = { 0 };
-    ids_of(kly_wfc_zone_seed(kly_world_seed(w), k), &old);
+    uint64_t spawns = 0;
+    kly_kdl_foreach_child(&d.root, n) {
+        if (strcmp(n->name, "spawn") != 0) continue;
+        uint64_t id = kly_kdl_as_uint(kly_kdl_get_prop(n, "id"), 0);
+        if (id) kly_map_set(&old, id, 1); /* the same spawn, baked before */
+        spawns++;
+    }
+    ids_of(ed, w, k, spawns, &old);
     kly_undo_begin(ed->undo, "Generate zone");
     /* what an earlier bake put here */
     KlyVec(KlyEntity) gone = { 0 };
@@ -572,7 +629,7 @@ static bool gen_finish(KlyEditor *ed, int code) {
 /* Does the loaded zone hold what a bake put there? */
 static bool holds_bake(KlyEditor *ed, KlyWorld *w, KlyZoneKey k) {
     KlyMap ids = { 0 };
-    ids_of(kly_wfc_zone_seed(kly_world_seed(w), k), &ids);
+    ids_of(ed, w, k, 0, &ids);
     bool found = false;
     KlyQueryDesc qd = { 0 };
     qd.terms[0] = (KlyTerm){ kly_pair(KLY_ID(InZone), kly_world_zone_entity(w, k)), KLY_ACCESS_NONE, KLY_OPER_AND };
@@ -603,8 +660,8 @@ void ed_gen_modules_reloaded(KlyEditor *ed) {
         if (!have) kly_vec_push(&g->rebake, *k);
     }
     kly_vec_free(&keys);
-    if (g->rebake.len) ed_toast(ed, KUI_ICON_GEAR " A zone generator changed: baking %u zone%s again", g->rebake.len,
-                                g->rebake.len == 1 ? "" : "s");
+    if (g->rebake.len) ed_toast(ed, KUI_ICON_GEAR " A zone generator changed: baking %u zone%s again (saves the project)",
+                                g->rebake.len, g->rebake.len == 1 ? "" : "s");
 }
 
 uint32_t kly_editor_generate_queued(const KlyEditor *ed) { return ed->gen ? ed->gen->rebake.len : 0; }
@@ -648,8 +705,10 @@ void ed_gen_world_settings(KlyEditor *ed, KlyWorld *w) {
     if (!kui_component_header("Generators", KUI_ICON_GEAR, NULL)) return;
     EdGen *g = gen_state(ed);
     uint32_t n = gen_count(w);
+    if (g->shown != w || g->shown_count != n) memset(g->error, 0, sizeof g->error); /* rows moved */
     if (g->shown != w || g->shown_count != n || !igIsAnyItemActive()) {
         for (uint32_t i = 0; i < GEN_ROWS; i++) {
+            if (g->error[i][0]) continue; /* keeps what was typed */
             const KlyKdlNode *gn = gen_node_at(w, i);
             snprintf(g->name[i], sizeof g->name[i], "%s", gn ? kly_kdl_as_str(kly_kdl_get_prop(gn, "name"), "") : "");
             params_text(gn, g->params[i], sizeof g->params[i]);
@@ -676,8 +735,19 @@ void ed_gen_world_settings(KlyEditor *ed, KlyWorld *w) {
                 if (kui_prop_bool("Generate new zones", &nz)) done = true;
             }
             kui_props_end();
-            if (done && (gn || g->name[i][0]))
-                kly_editor_world_set_generator_at(ed, kly_world_key(w), i, g->name[i], gn ? g->params[i] : "", nz);
+            if (done && (gn || g->name[i][0])) {
+                if (set_generator_at(ed, kly_world_key(w), i, g->name[i], gn ? g->params[i] : "", nz, g->error[i],
+                                     sizeof g->error[i]))
+                    g->error[i][0] = 0;
+            }
+            if (g->error[i][0]) {
+                igPushTextWrapPos(0);
+                kui_text_error(KUI_ICON_ERROR " %s", g->error[i]);
+                igPopTextWrapPos();
+                if (!i) ed_kui_anchor("generator.error");
+                if (kui_button(KUI_ICON_UNDO " Revert")) g->error[i][0] = 0; /* back to the world's values */
+                if (!i) ed_kui_anchor("generator.revert");
+            }
         }
         if (gn && kui_button(KUI_ICON_TRASH " Remove")) kly_editor_world_set_generator_at(ed, kly_world_key(w), i, "", "", false);
         igPopID();
@@ -691,6 +761,10 @@ void ed_gen_world_settings(KlyEditor *ed, KlyWorld *w) {
         kui_text_dim("The game modules register: %s", kly_sb_cstr(&sb));
         kly_sb_free(&sb);
     }
+}
+
+const char *ed_gen_params_text(const KlyEditor *ed, uint32_t row) {
+    return ed->gen && row < GEN_ROWS ? ed->gen->params[row] : "";
 }
 
 void ed_gen_zone_settings(KlyEditor *ed) {
@@ -708,5 +782,8 @@ void ed_gen_zone_settings(KlyEditor *ed) {
     if (kui_button(KUI_ICON_GEAR " Generate")) kly_editor_zone_generate(ed, z);
     if (busy) igEndDisabled();
     ed_kui_anchor("zone.generate");
-    if (igIsItemHovered(0)) igSetTooltip("Runs the world's generator for this zone and bakes what it makes into the zone (one undo step)");
+    if (igIsItemHovered(0))
+        igSetTooltip("Saves the whole project, then runs the world's generator for this zone and bakes what it makes into "
+                     "the zone (one undo step)");
+    kui_text_dim("Generate saves the project first: the generator reads the saved files.");
 }

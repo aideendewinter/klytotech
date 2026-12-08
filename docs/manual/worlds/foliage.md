@@ -121,10 +121,13 @@ caption: Reeds and marsh marigolds kept to the pond's shallows by their height l
 
 ## Wind
 
-Wind is a world setting: **View > World Settings**, under **Terrain**,
-**Wind strength** (0 is still, 1 a breeze) and **Wind direction** (in
-degrees). Set the strength to `3` and watch the Meadow: gusts roll across
-the grass and trees. Each type's **Wind** setting scales its own sway.
+How much plants sway is a world setting: **View > World Settings**, under
+**Terrain**, **Foliage sway** (0 is still, 1 a breeze). Set it to `3` and
+watch the Meadow: gusts roll across the grass and trees. While the world
+has no **Wind** in the **Environment** panel, **Wind direction** (in
+degrees) sets where plants sway towards; once it has one, plants sway
+with that wind, and **Foliage sway** scales how much (see
+[Water](editor/water)). Each type's **Wind** setting scales its own sway.
 
 Wind is only drawn: it never moves anything your scripts or physics see.
 

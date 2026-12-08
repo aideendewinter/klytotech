@@ -115,7 +115,6 @@ typedef struct EdTheme {
     float rounding, frame_rounding, tab_rounding;
     float spacing, padding, frame_padding;
     float font_size, mono_size, icon_size;
-    char ui_font[32], mono_font[32];
 } EdTheme;
 
 const char *ed_color_name(EdColor c);
@@ -1012,6 +1011,8 @@ struct KlyEditor {
     ImFont *font_ui, *font_bold, *font_mono;
     EdTheme theme_dark, theme_light;
     bool light;
+    bool theme_saved_light;         /* the choice kept in editor.kdl */
+    bool theme_forced;              /* --light / --dark: the session ignores the saved choice */
     float scale;
     EdGpu *gpu;
     ImDrawData *draw_data;          /* last built frame */
@@ -1376,6 +1377,8 @@ void ed_gen_free(KlyEditor *ed);
 void ed_gen_world_settings(KlyEditor *ed, KlyWorld *w);
 void ed_gen_zone_settings(KlyEditor *ed);
 void ed_gen_zone_created(KlyEditor *ed, KlyZoneKey zone);
+/* World Settings' Parameters text of a generator row as shown ("" if none). */
+const char *ed_gen_params_text(const KlyEditor *ed, uint32_t row);
 /* A game module that registers zone generators reloaded: queues the
  * loaded zones of the active world that hold a bake to be baked again. */
 void ed_gen_modules_reloaded(KlyEditor *ed);

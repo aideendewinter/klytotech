@@ -45,9 +45,9 @@ made. See [Known issues](reference/known-issues).
 
 ## Undo, selection and play mode
 
-Creating and deleting are undo steps; **Create child** makes two (the
-entity, then its parent link), so it takes two **Undo**s. Deleting an
-entity removes its children too and is one step. The Outliner selects the
+Creating and deleting are undo steps; **Create child** is one (the
+entity with its parent link). Deleting an entity removes its children too
+and is one step. The Outliner selects the
 same entity as the viewport and the Inspector.
 
 The Outliner works while the game runs. Selecting an entity there shows

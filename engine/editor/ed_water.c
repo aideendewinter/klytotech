@@ -226,7 +226,10 @@ void ed_water_sections(KlyEditor *ed, KlyWorld *w) {
     ed_world_read_water(w, &has_wind, &wind, &has_ocean, &ocean);
     bool wind_ch = false, ocean_ch = false;
     if (kui_component_header("Wind", KUI_ICON_GLOBE, NULL) && kui_props_begin("env.wind")) {
-        if (!has_wind) kui_text_dim("No wind: foliage sways by the terrain's settings. Any change gives the world a wind.");
+        if (!has_wind)
+            kui_text_dim("No wind: foliage sways by World Settings > Terrain (Foliage sway, Wind direction). Any change gives the "
+                         "world a wind, which then drives foliage too.");
+        else kui_text_dim("The world's one wind: waves, hair and foliage (World Settings > Terrain > Foliage sway scales how much).");
         wind_ch |= f32("Speed", &wind.speed, 0.05, 0.0, 60.0, "m/s");
         wind_ch |= f32("Direction", &wind.direction, 1.0, -360.0, 360.0, "deg");
         wind_ch |= f32("Gusts", &wind.gusts, 0.01, 0.0, 1.0, NULL);
