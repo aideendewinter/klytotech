@@ -246,7 +246,7 @@ KLY_TEST(terrain_editor_flatten_keeps_its_target_height_until_picked) {
     KLY_EXPECT(kly_editor_ui_find(t.ed, "terrain.flatten.target", NULL));
     KLY_EXPECT(kly_editor_ui_find(t.ed, "terrain.flatten.pick", NULL));
     /* the pick button: the next click samples the height there, and paints nothing */
-    KLY_REQUIRE(edt_scroll_to(&t, "terrain.flatten.pick")); /* below the bottom panel's fold */
+    KLY_REQUIRE(edt_scroll_to_bottom_panel(&t, "terrain.flatten.pick"));
     KLY_EXPECT(edt_click(&t, "terrain.flatten.pick", false));
     edt_frames(&t, 2);
     KLY_EXPECT(et->pick_target);
@@ -287,7 +287,7 @@ KLY_TEST(terrain_editor_paint_uses_the_highlighted_layer) {
     et->brush.falloff = KLY_FALLOFF_CONSTANT;
     /* highlight "rock" (2) in the list */
     edt_frames(&t, 2);
-    KLY_REQUIRE(edt_scroll_to(&t, "terrain.layer.2")); /* below the bottom panel's fold */
+    KLY_REQUIRE(edt_scroll_to_bottom_panel(&t, "terrain.layer.2"));
     KLY_REQUIRE(edt_click(&t, "terrain.layer.2", false));
     edt_frames(&t, 2);
     KLY_EXPECT_EQ_INT(et->layer_sel, 2);

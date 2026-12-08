@@ -842,13 +842,13 @@ KLY_TEST(editor_assets_move_is_undoable_and_reimport_confirms) {
     edt_frames(&t, 2);
     KLY_EXPECT(!anchor(&t, "asset.reimport_confirm"));
     /* the details are below the tiles: scrolled into the panel first */
-    KLY_REQUIRE(edt_scroll_to(&t, "asset.reimport"));
+    KLY_REQUIRE(edt_scroll_to_bottom_panel(&t, "asset.reimport"));
     KLY_REQUIRE(edt_click(&t, "asset.reimport", false));
     edt_frames(&t, 2);
     KLY_EXPECT(anchor(&t, "asset.reimport_confirm"));
-    KLY_REQUIRE(edt_scroll_to(&t, "asset.reimport_confirm"));
+    KLY_REQUIRE(edt_scroll_to_bottom_panel(&t, "asset.reimport_confirm"));
     KLY_REQUIRE(edt_click(&t, "asset.reimport_confirm", false));
-    edt_frames(&t, 2);
+    edt_frames(&t, 3); /* the click's own frame still draws the row */
     KLY_EXPECT(!anchor(&t, "asset.reimport_confirm"));
     edt_fini(&t);
 }
@@ -888,9 +888,9 @@ KLY_TEST(editor_assets_context_menu_deletes_to_the_trash) {
     KLY_REQUIRE(edt_click(&t, "asset.menu.delete", false));
     edt_frames(&t, 3);
     KLY_EXPECT_EQ_U64(kly_assets_find(db, "crate.png"), 0);
-    snprintf(p, sizeof p, "%s/.klyto/trash/crate.png", t.dir);
+    snprintf(p, sizeof p, "%s/.klyto/trash/crate.png", kly_editor_project_root(t.ed));
     KLY_EXPECT(kly_fs_exists(p));
-    snprintf(p, sizeof p, "%s/.klyto/trash/crate.png.kmeta", t.dir);
+    snprintf(p, sizeof p, "%s/.klyto/trash/crate.png.kmeta", kly_editor_project_root(t.ed));
     KLY_EXPECT(kly_fs_exists(p));
     KLY_EXPECT(!anchor(&t, "asset.crate.png"));
     /* undo: back, same GUID; redo: gone again */

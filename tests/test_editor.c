@@ -1082,8 +1082,8 @@ KLY_TEST(editor_outliner_rename_search_and_reparent) {
 
     /* rename: double-click, type, Enter */
     uint32_t depth = undo_depth(&t);
-    KLY_REQUIRE(edt_click(&t, "Lamp", true));
-    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "outliner.Lamp", true));
+    edt_frames(&t, 5); /* the second click's frame starts it; the field is drawn the next */
     KLY_REQUIRE(kly_editor_ui_find(t.ed, "outliner.rename", NULL));
     key(&t, KLY_KEY_A, KLY_MOD_CTRL);
     kly_editor_ui_type(t.ed, "Desk Lamp");
@@ -1102,14 +1102,14 @@ KLY_TEST(editor_outliner_rename_search_and_reparent) {
     edt_frames(&t, 2);
     kly_editor_ui_type(t.ed, "desk");
     edt_frames(&t, 3);
-    KLY_EXPECT(kly_editor_ui_find(t.ed, "Desk Lamp", NULL));
-    KLY_EXPECT(!kly_editor_ui_find(t.ed, "Home Crate", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "outliner.Desk Lamp", NULL));
+    KLY_EXPECT(!kly_editor_ui_find(t.ed, "outliner.Home Crate", NULL));
     KLY_REQUIRE(edt_click(&t, "outliner.search", false));
     edt_frames(&t, 2);
     key(&t, KLY_KEY_A, KLY_MOD_CTRL);
     key(&t, KLY_KEY_BACKSPACE, 0);
     edt_frames(&t, 3);
-    KLY_EXPECT(kly_editor_ui_find(t.ed, "Home Crate", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "outliner.Home Crate", NULL));
 
     /* drag the lamp onto the crate: its child, where it was */
     const KlyTransform *lt = kly_get(ecs, lamp, KlyTransform);
@@ -1119,7 +1119,7 @@ KLY_TEST(editor_outliner_rename_search_and_reparent) {
     KLY_REQUIRE(ht);
     KlyVec3 home_pos = ht->pos;
     depth = undo_depth(&t);
-    KLY_REQUIRE(edt_drag(&t, "Desk Lamp", "Home Crate"));
+    KLY_REQUIRE(edt_drag(&t, "outliner.Desk Lamp", "outliner.Home Crate"));
     edt_frames(&t, 3);
     KLY_EXPECT_EQ_U64(kly_target(ecs, lamp, KLY_ID(ChildOf), 0), home);
     KLY_EXPECT_EQ_INT(undo_depth(&t), depth + 1);
@@ -1241,7 +1241,7 @@ KLY_TEST(editor_fly_speed_on_the_wheel) {
     KlyEvent w = { .type = KLY_EVENT_MOUSE_WHEEL };
     w.wheel.y = 2.0f;
     kly_editor_feed(t.ed, &w);
-    edt_frames(&t, 1);
+    edt_frames(&t, 2); /* the label is drawn the frame after the wheel */
     KLY_EXPECT_NEAR(kly_editor_fly_speed(t.ed), 20.0 * 1.2 * 1.2, 1e-3);
     KLY_EXPECT(kly_editor_ui_find(t.ed, "viewport.fly_speed", NULL));
     w.wheel.y = -40.0f; /* clamped at 1 m/s */
