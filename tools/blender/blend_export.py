@@ -11,7 +11,9 @@ Writes into OUT_DIR:
   ``<action>_<slot>.kanim`` per slot with curves, each read on the object
   using that slot (blender_export.action_clips);
 - ``<file>.glb``: the scene's meshes, armatures and skins through Blender's
-  own glTF exporter (+Y up, the engine's model format), with its actions as
+  own glTF exporter (+Y up, the engine's model format; custom properties
+  as extras, so ``kly_material``, ``kly_detail`` and ``kly_portal`` come
+  across; modifiers are not applied), with its actions as
   the model's animations (a placed model plays its first; the .kanim clips
   are the ones to edit and drive from graphs); left out when the scene has
   nothing to export;
@@ -63,7 +65,7 @@ def main(argv):
         stem = os.path.splitext(os.path.basename(bpy.data.filepath or "scene"))[0] or "scene"
         glb = os.path.join(out, blender_export.safe_name(stem) + ".glb")
         bpy.ops.export_scene.gltf(filepath=glb, export_format="GLB", export_yup=True, export_animations=True,
-                                  use_selection=False)
+                                  export_extras=True, use_selection=False)
         written.append(os.path.basename(glb))
     for w in warnings:
         print("blend_export: warning: " + w, file=sys.stderr)

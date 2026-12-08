@@ -2,6 +2,7 @@
 #include "shots.h"
 #include "kly/character.h"
 #include "kly/editor_anim.h"
+#include "kly/editor_shader.h"
 #include "kly/fs.h"
 #include "kly/mem.h"
 #include "kly/platform.h"
@@ -9,6 +10,7 @@
 #include "editor/ed_anim.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* docs_walkthrough.c */
@@ -332,6 +334,165 @@ static void shot_hud_after(Ctx *c) {
 }
 
 /* The second name of a pair: nothing to do when the first ran the shot. */
+/* ---- the Blender guides and the shader graph editor ---- */
+
+/* Scrolls the panel under (x, y) until the widget `label` is at most `top`
+ * pixels down the window (the Character panel's Parts and Wear sections). */
+static void scroll_to(Ed *e, const char *label, float x, float y, float top) {
+    for (int i = 0; i < 40; ++i) {
+        KlyEditorRect r;
+        if (!kly_editor_ui_find(e->ed, label, &r) || r.y <= top) return;
+        wt_wheel(e, x, y, -2.0f);
+    }
+}
+
+/* Tools > Blender Location... over the editor. */
+static void shot_blender_location(Ctx *c) {
+    Ed e;
+    if (!wt_editor(c, &e, "look-blender-location", "Main")) return;
+    kly_editor_run_command(e.ed, "tools.blender");
+    editor_frames(&e, 6);
+    editor_capture(c, &e, "look-blender-location");
+    editor_close(&e);
+}
+
+/* The kit's crate placed in the hall and selected; the Assets panel open
+ * on the kit folder with crate.gltf's details. */
+static void shot_blender_imported(Ctx *c) {
+    Ed e;
+    if (!wt_editor(c, &e, "look-blender-imported", "Main")) return;
+    kly_editor_show_panel(e.ed, "Assets", true);
+    editor_frames(&e, 3);
+    KlyAssetRef crate = kly_assets_find(kly_editor_assets(e.ed), "kit/crate.gltf");
+    KlyEntity ent = crate ? kly_editor_place_asset(e.ed, crate, kly_v3(17.0f, 0.2f, 14.0f)) : 0;
+    if (!ent) fprintf(stderr, "klyto-screenshots: crate.gltf not placed\n");
+    else kly_editor_select(e.ed, ent);
+    wt_aim(&e, kly_v3(17.0f, 1.8f, 11.0f), kly_v3(17.0f, 0.6f, 14.0f));
+    editor_frames(&e, 3);
+    KlyEditorRect r;
+    if (kly_editor_ui_find(e.ed, "assets.folder.kit", &r)) {
+        kly_editor_ui_click(e.ed, r.x + r.w * 0.5f, r.y + r.h * 0.5f, false);
+        editor_frames(&e, 1);
+        kly_editor_ui_click(e.ed, r.x + r.w * 0.5f, r.y + r.h * 0.5f, true);
+        editor_frames(&e, 4);
+    } else {
+        fprintf(stderr, "klyto-screenshots: no kit folder in Assets\n");
+    }
+    if (!click(&e, "asset.kit/crate.gltf")) fprintf(stderr, "klyto-screenshots: no crate.gltf tile\n");
+    wt_settle(&e, 20);
+    editor_capture(c, &e, "look-blender-imported");
+    editor_close(&e);
+}
+
+/* A character with the Parts section in view: the horns on, with their
+ * sliders and colour, the other parts listed. */
+static void shot_character_items(Ctx *c, const char *name, const char *section) {
+    Ed e;
+    if (!wt_editor(c, &e, name, "Main")) return;
+    kly_editor_show_panel(e.ed, "Character", true);
+    editor_frames(&e, 2);
+    KlyEntity ent = kly_editor_create_entity(e.ed, "Entity", kly_v3(17.0f, 0.2f, 14.0f));
+    if (ent) kly_editor_select(e.ed, ent);
+    editor_frames(&e, 3);
+    if (!click(&e, "Add character")) fprintf(stderr, "klyto-screenshots: no Add character\n");
+    editor_frames(&e, 2);
+    const KlyCharLibrary *lib = ed_char_library(e.ed);
+    KlyCharacter *ch = ent ? kly_get_mut(kly_editor_ecs(e.ed), ent, KlyCharacter) : NULL;
+    if (lib && ch && !strcmp(section, "Parts")) {
+        if (!kly_char_add_part(ch, lib, "horns")) fprintf(stderr, "klyto-screenshots: no horns part\n");
+    } else if (lib && ch) {
+        if (!kly_char_add_wear(ch, lib, "female_sportsuit01")) fprintf(stderr, "klyto-screenshots: no sportsuit\n");
+        kly_char_add_wear(ch, lib, "shoes02");
+    }
+    editor_frames(&e, 3);
+    wt_aim(&e, kly_v3(17.0f, 1.6f, 11.6f), kly_v3(17.0f, 1.3f, 14.0f));
+    KlyEditorRect r;
+    if (kly_editor_ui_find(e.ed, section, &r)) scroll_to(&e, section, r.x + 40.0f, (float)e.h * 0.5f, 120.0f);
+    else fprintf(stderr, "klyto-screenshots: no %s section\n", section);
+    wt_settle(&e, 200);
+    editor_capture(c, &e, name);
+    editor_close(&e);
+}
+static void shot_blender_part(Ctx *c) { shot_character_items(c, "look-blender-part", "Parts"); }
+static void shot_blender_wear(Ctx *c) { shot_character_items(c, "look-blender-wear", "Wear"); }
+
+/* The portal's graph in the Graph panel, the Shader Graph panel beside it
+ * (the Viewport hidden: the Graph tab shares its dock), as compiled. */
+static bool shader_graph_open(Ctx *c, Ed *e, const char *name) {
+    if (!wt_editor(c, e, name, "Main")) return false;
+    if (!kly_editor_shader_graph_open(e->ed, "materials/portal_glow.kgraph")) {
+        fprintf(stderr, "klyto-screenshots: portal_glow.kgraph didn't open\n");
+        c->failed++;
+    }
+    kly_editor_show_panel(e->ed, "Shader Graph", true);
+    kly_editor_show_panel(e->ed, "Graph", true);
+    kly_editor_show_panel(e->ed, "Viewport", false);
+    editor_frames(e, 4);
+    if (getenv("KLY_SLANGC")) kly_editor_shader_graph_compile(e->ed);
+    kly_editor_shader_graph_wait(e->ed);
+    kly_editor_shader_graph_previews_wait(e->ed);
+    editor_frames(e, 6);
+    kly_editor_shader_graph_previews_wait(e->ed);
+    wt_settle(e, 120); /* the material preview and the GPU node swatches */
+    kly_editor_shader_graph_previews_wait(e->ed);
+    return true;
+}
+
+static void shot_shader_graph_editor(Ctx *c) {
+    Ed e;
+    if (!shader_graph_open(c, &e, "look-shader-graph-editor")) return;
+    editor_capture(c, &e, "look-shader-graph-editor");
+    editor_close(&e);
+}
+
+/* The add-node search, opened by a right click on empty canvas left of
+ * the minimap. */
+static void shot_shader_node_menu(Ctx *c) {
+    Ed e;
+    if (!shader_graph_open(c, &e, "look-shader-node-menu")) return;
+    KlyEditorRect m;
+    if (!kly_editor_ui_find(e.ed, "graph.minimap", &m)) {
+        fprintf(stderr, "klyto-screenshots: no graph minimap\n");
+        c->failed++;
+        editor_close(&e);
+        return;
+    }
+    float x = m.x - 500.0f, y = m.y + 40.0f; /* below the Custom Slang node */
+    KlyEvent mv = { .type = KLY_EVENT_MOUSE_MOTION };
+    mv.motion.x = x, mv.motion.y = y;
+    kly_editor_feed(e.ed, &mv);
+    editor_frames(&e, 2);
+    KlyEvent dn = { .type = KLY_EVENT_MOUSE_BUTTON_DOWN };
+    dn.button.button = KLY_MOUSE_RIGHT, dn.button.x = x, dn.button.y = y, dn.button.clicks = 1;
+    kly_editor_feed(e.ed, &dn);
+    editor_frames(&e, 1);
+    KlyEvent up = { .type = KLY_EVENT_MOUSE_BUTTON_UP };
+    up.button.button = KLY_MOUSE_RIGHT, up.button.x = x, up.button.y = y;
+    kly_editor_feed(e.ed, &up);
+    editor_frames(&e, 4);
+    KlyEditorRect r;
+    if (!kly_editor_ui_find(e.ed, "graph.search", &r)) fprintf(stderr, "klyto-screenshots: the node search didn't open\n");
+    editor_capture(c, &e, "look-shader-node-menu");
+    editor_close(&e);
+}
+
+/* The Material panel on the portal's material, beside the viewport. */
+static void shot_shader_material_panel(Ctx *c) {
+    Ed e;
+    if (!wt_editor(c, &e, "look-shader-material", "Main")) return;
+    KlyAssetRef mat = kly_assets_find(kly_editor_assets(e.ed), "materials/portal_glow.kmat");
+    if (!mat || !kly_editor_material_open(e.ed, mat)) {
+        fprintf(stderr, "klyto-screenshots: portal_glow.kmat didn't open\n");
+        c->failed++;
+    }
+    kly_editor_show_panel(e.ed, "Material", true);
+    select_guid(&e, PORTAL_HALL_GUID);
+    wt_aim(&e, kly_v3(12.5f, 2.0f, 25.0f), kly_v3(10.0f, 1.4f, 20.0f));
+    wt_settle(&e, 200); /* the preview renders in the background */
+    editor_capture(c, &e, "look-shader-material-panel");
+    editor_close(&e);
+}
+
 static void shot_sky_on(Ctx *c) { if (!wanted(c, "look-sky-preview-off")) shot_sky_preview(c); }
 static void shot_characters_rand(Ctx *c) { if (!wanted(c, "look-characters-panel")) shot_characters(c); }
 static void shot_hud_before(Ctx *c) { if (!wanted(c, "look-hud-example")) shot_hud(c); }
@@ -353,5 +514,12 @@ const Shot docs_look_shots[] = {
     { "look-hud-example", shot_hud },
     { "look-hud-before", shot_hud_before },
     { "look-hud-after", shot_hud_after },
+    { "look-blender-location", shot_blender_location },
+    { "look-blender-imported", shot_blender_imported },
+    { "look-blender-part", shot_blender_part },
+    { "look-blender-wear", shot_blender_wear },
+    { "look-shader-graph-editor", shot_shader_graph_editor },
+    { "look-shader-node-menu", shot_shader_node_menu },
+    { "look-shader-material-panel", shot_shader_material_panel },
     { NULL, NULL },
 };
