@@ -418,6 +418,20 @@ static RtCharacter *char_find(KlyRuntime *rt, uint64_t sort, KlyEntity e) {
     return lo < rt->chars.len && char_cmp(&rt->chars.data[lo], &key) == 0 ? &rt->chars.data[lo] : NULL;
 }
 
+KlyCharacter *rt_character_of(const KlyRuntime *rt, KlyEntity e) {
+    kly_vec_foreach(const RtCharacter, c, &rt->chars) if (c->e == e) return c->ch;
+    return NULL;
+}
+
+const KlyPhysicsLayers *rt_physics_layers(KlyRuntime *rt) {
+    if (!rt->layers_read) {
+        const KlyKdlNode *n = rt->project ? kly_kdl_child(&kly_project_extras(rt->project)->root, "physics-layers") : NULL;
+        if (!kly_physics_layers_read(&rt->layers, n)) kly_log_warn("runtime: project.kproj's physics-layers has errors");
+        rt->layers_read = true;
+    }
+    return &rt->layers;
+}
+
 static uint64_t char_sort_key(KlyEcs *ecs, KlyEntity e) {
     uint64_t g = kly_entity_guid(ecs, e);
     return g ? g >> 1 : (1ull << 63) | e;

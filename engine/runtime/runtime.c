@@ -410,6 +410,11 @@ static void physics_create(KlyRuntime *rt, RtWorld *rw, KlyIVec3 origin) {
                                                     /* scripts' on_*_stay */
                                                     .report_persisted_contacts = true });
     KLY_CHECK(rw->physics);
+    /* the project's layer pairs that never collide (Project Settings) */
+    const KlyPhysicsLayers *pl = rt_physics_layers(rt);
+    for (uint32_t a = 1; a < KLY_LAYER_COUNT; ++a)
+        for (uint32_t b = a; b < KLY_LAYER_COUNT; ++b)
+            if ((pl->ignore[a] >> b) & 1u) kly_physics_world_set_layers_collide(rw->physics, a, b, false);
     rw->origin = origin;
     rw->binding = kly_physics_ecs_bind(rt->ecs, &(KlyPhysicsEcsDesc){
         .world = rw->physics, .world_entity = rw->entity, .transform = KLY_ID(KlyTransform),
@@ -1351,6 +1356,7 @@ uint32_t kly_runtime_outage_frame(KlyRuntime *rt, double frame_dt) {
 
 void kly_runtime_feed_event(KlyRuntime *rt, const KlyEvent *ev) {
     if (rt->ui && rt_ui_event(rt->ui, ev)) return; /* the UI's (a menu is open) */
+    if (rt_rebind_event(rt, ev)) return;          /* the answer to a listen (kly_input_listen) */
     kly_input_feed(rt->input, ev);
 }
 
@@ -1601,6 +1607,7 @@ static void load_settings(KlyRuntime *rt) {
 /* The player's settings into settings.user when they changed (the options
  * screen, a script): at a frame boundary and when the game exits. */
 static void save_settings(KlyRuntime *rt) {
+    rt_rebind_save(rt); /* the player's bindings (input.user) */
     if (!rt->settings_path || kly_settings_revision(rt->settings) == rt->settings_saved) return;
     if (kly_settings_save_user(rt->settings, rt->settings_path)) rt->settings_saved = kly_settings_revision(rt->settings);
 }
@@ -1739,6 +1746,7 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
     load_settings(rt);
     rt->desc.settings_default_text = NULL; /* borrowed: read once, above */
     load_input(rt);
+    rt_rebind_init(rt); /* the player's bindings over the project's */
     rt->physics = kly_physics_create(&(KlyPhysicsDesc){ .jobs = rt->jobs });
     if (!rt->physics) {
         kly_log_error("runtime: physics backend unavailable (only one KlyPhysics per process)");
@@ -1969,6 +1977,7 @@ void kly_runtime_destroy(KlyRuntime *rt) {
     }
     kly_audio_destroy(rt->audio);
     kly_settings_destroy(rt->settings);
+    rt_rebind_free(rt);
     kly_input_destroy(rt->input);
     kly_input_map_destroy(rt->input_map);
     kly_vec_foreach(RtTileset *, tp, &rt->tilesets) {

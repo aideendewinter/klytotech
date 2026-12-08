@@ -712,6 +712,12 @@ typedef enum KlyGameUiEventType {
      * (KlyCharExpression, KlyCharPose), then "character.preview.end" (or
      * ".remove") when it closes, text the entity's own look on Cancel */
     KLY_GAME_UI_CHARACTER_PREVIEW,
+    /* a control the player pressed for an action that was listening
+     * (KlyGameApi.input_listen): id is the action, value the binding's
+     * slot, action "input.bound" (text: the binding as an input.kdl node,
+     * `key "F"`, already in the map when the tick sees this) or
+     * "input.cancelled" (Escape) */
+    KLY_GAME_UI_REBIND,
 } KlyGameUiEventType;
 typedef struct KlyGameUiEvent {
     uint32_t type;       /* KlyGameUiEventType */
@@ -720,6 +726,30 @@ typedef struct KlyGameUiEvent {
     float value;         /* CHANGED: slider value, 1 / 0 for a toggle, list index */
     const char *text;    /* SUBMIT, TEXT: the edit's text ("" otherwise) */
 } KlyGameUiEvent;
+/* A shape a physics query sweeps or tests (KlyGameApi.cast and overlap;
+ * kly/script.h's kly_cast_sphere, kly_cast_capsule, kly_cast_box). */
+typedef struct KlyGameShape {
+    uint32_t type;          /* KLY_SHAPE_SPHERE, KLY_SHAPE_BOX or KLY_SHAPE_CAPSULE */
+    KlyQuat rot;            /* box and capsule, zone-local (all zero = identity); a capsule's axis is its y */
+    KlyVec3 half_extents;   /* box */
+    float radius;           /* sphere and capsule */
+    float half_height;      /* capsule: half the distance between its two sphere centres */
+} KlyGameShape;
+/* What a physics query sees (NULL: the defaults, all zero). */
+typedef struct KlyGameFilter {
+    uint32_t mask;          /* KLY_LAYER_BIT()s (kly/physics.h); 0 = every layer but Sensor */
+    bool characters;        /* also character controllers (the player), on the Character layer */
+} KlyGameFilter;
+/* Which controls KlyGameApi.input_listen takes (0: all of them). */
+enum {
+    KLY_LISTEN_KEYS = 1u << 0,
+    KLY_LISTEN_MOUSE_BUTTONS = 1u << 1,
+    KLY_LISTEN_MOUSE_MOTION = 1u << 2,
+    KLY_LISTEN_MOUSE_WHEEL = 1u << 3,
+    KLY_LISTEN_GAMEPAD_BUTTONS = 1u << 4,
+    KLY_LISTEN_GAMEPAD_AXES = 1u << 5,
+};
+
 /* What KlyGameApi.ui_set and ui_get address on a widget. */
 typedef enum KlyGameUiProp {
     KLY_GAME_UI_PROP_TEXT,    /* text, button, edit (ui_set: text) */
@@ -827,6 +857,41 @@ typedef struct KlyGameApi {
     bool (*add_force)(KlyRuntime *rt, KlyEntity e, KlyVec3 force, KlyVec3 torque);
     /* ---- character expressions (kly_runtime_char_set_expression) ---- */
     bool (*char_set_expression)(KlyRuntime *rt, KlyEntity e, const char *name, float weight);
+    /* ---- physics queries with shapes and layers (kly/script.h's
+     * kly_raycast_all, kly_shape_cast, kly_overlap, kly_layer) ----
+     * In from's world, positions zone-local to from, from itself (its body
+     * and its character) ignored. cast: a ray (shape NULL) or a shape swept
+     * from origin along dir (normalised here) up to max_dist; every hit,
+     * nearest first (equal distances: by entity GUID, terrain and tiles
+     * last), an entity once (at its nearest), a shape that starts inside
+     * something hits it at distance 0. overlap: the entities whose bodies
+     * (and characters, with filter->characters) touch the shape at center,
+     * by entity GUID, terrain and tiles left out. Both write up to cap and
+     * return how many there are. physics_layer: a layer by name, the
+     * project's (Project Settings) or built in, -1 if none. */
+    uint32_t (*cast)(const KlyRuntime *rt, KlyEntity from, const KlyGameShape *shape, KlyVec3 origin, KlyVec3 dir,
+                     float max_dist, const KlyGameFilter *filter, KlyGameHit *hits, uint32_t cap);
+    uint32_t (*overlap)(const KlyRuntime *rt, KlyEntity from, const KlyGameShape *shape, KlyVec3 center,
+                        const KlyGameFilter *filter, KlyEntity *out, uint32_t cap);
+    int32_t (*physics_layer)(const KlyRuntime *rt, const char *name);
+    /* ---- input rebinding (kly/script.h's kly_input_*; kly_runtime_rebind
+     * below) ----
+     * input_rebind: sets binding `slot` of an action (slot == its binding
+     * count: adds one; b NULL: removes the slot). input_listen: the next
+     * control the player presses (of `sources`, KLY_LISTEN_*) becomes that
+     * binding, delivered as a KLY_GAME_UI_REBIND event at the start of a
+     * later tick; Escape cancels; listening again replaces it.
+     * input_reset: an action's bindings (NULL: every action's) back to the
+     * project's input.kdl. input_binding: an action's i-th binding (false
+     * past the last); input_binding_label its name for a menu ("Space",
+     * "Mouse Left", "Gamepad South", "Mouse X"). Changes go into the
+     * player's input.user (beside settings.user), outside saves. */
+    bool (*input_rebind)(KlyRuntime *rt, const char *action, uint32_t slot, const KlyBinding *b);
+    bool (*input_listen)(KlyRuntime *rt, const char *action, uint32_t slot, uint32_t sources);
+    bool (*input_listening)(const KlyRuntime *rt, const char **action);
+    bool (*input_reset)(KlyRuntime *rt, const char *action);
+    bool (*input_binding)(const KlyRuntime *rt, const char *action, uint32_t i, KlyBinding *out);
+    bool (*input_binding_label)(const KlyRuntime *rt, const KlyBinding *b, char *buf, uint32_t cap);
 } KlyGameApi;
 
 const KlyGameApi *kly_runtime_game_api(const KlyRuntime *rt);
@@ -1043,6 +1108,47 @@ bool kly_runtime_replay_finished(const KlyRuntime *rt);
 /* Result so far; replay stops checking after the first divergence. */
 void kly_runtime_replay_result(const KlyRuntime *rt, KlyReplayResult *out);
 void kly_runtime_replay_stop(KlyRuntime *rt);
+
+/* What a recording keeps besides the per-tick action states (the input
+ * recording) and the digest stream: session events, each at the tick
+ * boundary it happened after, which a replay repeats there instead of
+ * taking them live:
+ *   - a save's streaming settle and when the character base appeared;
+ *   - every game UI event a tick saw (clicks, slider changes, the
+ *     character creator, answers to kly_input_listen);
+ *   - the input bindings in effect when recording started (the player's
+ *     input.user over the project's input.kdl), applied before the first
+ *     replayed tick so scripts that read them (kly_input_binding) see what
+ *     the recorded session saw; changes after that are script calls,
+ *     which repeat, or listen answers, which are UI events;
+ *   - debug edits (kly_runtime_debug_edit): fields, components added and
+ *     removed from the editor while the game ran.
+ * A replay writes nothing to the player's files. */
+
+/* ---- debug edits ----
+ * A change made to the running game from outside it (the editor's
+ * Inspector while Play is paused, its live edits), applied now, between
+ * ticks, and recorded as a session event, so a replay of the session
+ * makes the same change at the same boundary. op: set fields (kdl: a node
+ * whose properties and children are the fields, "c { pos 1.0 2.0 3.0 }"),
+ * add the component (kdl: its fields over the defaults, "" for a tag), or
+ * remove it (kdl ignored). False (nothing changed) while replaying (the
+ * recording's own edits apply), for an unknown entity or component, or
+ * bad text. */
+typedef enum KlyDebugEditOp {
+    KLY_DEBUG_EDIT_SET,
+    KLY_DEBUG_EDIT_ADD,
+    KLY_DEBUG_EDIT_REMOVE,
+} KlyDebugEditOp;
+bool kly_runtime_debug_edit(KlyRuntime *rt, KlyDebugEditOp op, uint64_t guid, const char *component, const char *kdl);
+
+/* ---- the player's bindings (KlyGameApi.input_rebind and friends) ----
+ * The same calls for tools and tests; the path of input.user (NULL when
+ * the runtime has no settings path). */
+bool kly_runtime_rebind(KlyRuntime *rt, const char *action, uint32_t slot, const KlyBinding *b);
+bool kly_runtime_rebind_listen(KlyRuntime *rt, const char *action, uint32_t slot, uint32_t sources);
+bool kly_runtime_rebind_reset(KlyRuntime *rt, const char *action);
+const char *kly_runtime_bindings_path(const KlyRuntime *rt);
 
 /* ---- rendering ------------------------------------------------------------------ */
 
