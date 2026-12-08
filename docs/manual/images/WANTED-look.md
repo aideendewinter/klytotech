@@ -60,6 +60,43 @@ Shots the look/ pages need that are not captured yet. Each is framed in `example
 - State: from the look-characters-panel state, click the widget labelled `Randomize` once and wait for the re-bake (and its refinement) before capturing.
 - Captured: docs_look.c shot_characters
 
+## look-character-panel-face, look-character-panel-hair, look-character-panel-clothing, look-character-panel-parts
+
+- Pages: look/characters (face, hair, clothing), look/character-panel (parts).
+- Shows: the Character panel on Jac, scrolled with the mouse wheel so a section is at the top: `-face` the Face section (its five sliders) with Eyes, Brows and Nose below; `-hair` the Hair section (Length to Eyebrows, Hair style, Facial hair, Dyed hair, Dye colour); `-clothing` the Clothing section with T-shirt, Trousers and Shoes ticked and their colour and fabric rows; `-parts` the Parts section with Horns ticked (Horns length, Horns curl, Horns colour) and the Wear list below.
+- Panels: default layout, Character open (`kly_editor_show_panel`).
+- World/zone/camera: Main, zone `x+0000.y+0000.z+0000`; an entity created at (17, 0.2, 14), the viewport framing it from 3 m in front at chest height, as walkthrough-character-panel.
+- State: **Add character**, then the `jac` preset; for `-parts` the `horns` part added (`kly_char_add_part`). Scrolled until the row `Face width`, `Length`, `T-shirt` or `Parts` is just under the panel's top (`panel_section`).
+- Captured: docs_look.c panel_section
+
+## look-characters-parts
+
+- Page: look/characters.
+- Shows: four copies of Jac in the Meadow, each with one part: Pointed ears, Horns, Goat legs (hooves, trousers ending at the knee, no shoes) and a Tail (the last turned to show it from the side). Full bodies, standing (the lineup's stand clip).
+- World/zone/camera: Outdoors, zone `x+0000.y+0000.z+0000`; people at x 30.6 to 33.45, z 30, facing +z; camera at (32, 1.3, 34.4) looking at (32, 0.95, 30), 38 degree field of view. 1280 x 720.
+- Captured: docs_look.c shot_parts
+
+## look-characters-wear
+
+- Page: look/characters.
+- Shows: three copies of Jac in the Meadow in worn items: the casual suit with short hair and shoes, the sports suit with the bob and shoes, and Jac's own clothes with long hair.
+- World/zone/camera: as look-characters-parts, three people at x 31.1, 32, 32.9; camera at (32, 1.3, 33.9).
+- Captured: docs_look.c shot_wear
+
+## look-characters-expressions
+
+- Page: look/characters.
+- Shows: four copies of Jac in the rest pose, faces close up: neutral, smile, surprise, blink, with the morph weights the player creator's preview uses for its Expression buttons (`kly_anim_set_morph`).
+- World/zone/camera: Outdoors, people 0.6 m apart from x 31.1, z 30; camera at (32, 1.52, 31.55) looking at (32, 1.5, 30), 36 degrees. 1280 x 480.
+- Captured: docs_look.c shot_expressions
+
+## look-characters-game-creator
+
+- Page: look/characters.
+- Shows: the player's character creator over the game, opened as `kly_open_character_creator` opens it (`kly_runtime_char_creator` on the player), on its Body tab, with Jac in the Entrance Hall behind it.
+- World/zone: the game started in the Entrance Hall (`wt_game`), 6 s past the intro, Jac placed at (19, 0.2, 17) facing +x.
+- Captured: docs_look.c shot_game_creator
+
 ## look-blender-animated-entity
 
 - Shows: the Inspector with the `swing_door` entity selected, its Transform, Anim Rig (Skeleton picker), Anim Player (Clip, Speed 0.5, Playing, Loop) and Skinned Mesh components visible by their readable names; the viewport showing the swinging door in the Entrance Hall.

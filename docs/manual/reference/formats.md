@@ -682,7 +682,7 @@ kchar version=2
 character seed=4866371 shading="soft" nudity=#false cover_top=#false live_morphs=#false aligned_rest=#false {
     shape presentation=0.25 height=1.65 age=30.0 muscle=0.4 fat=0.25 ...
     skin tone=0.62 freckles=0.25 undertone="warm" ...
-    hair length=0.3 volume=0.35 coil=0.6 fringe=0.0 melanin=0.85 style="curly" facial="none" dyed=#false {
+    hair length=0.3 volume=0.35 coil=0.6 fringe=0.0 melanin=0.95 style="curly" facial="none" dyed=#false {
         dye 0.55 0.2 0.65
     }
     eyes gaze=0.15 heterochromia=#false {
@@ -702,14 +702,25 @@ character seed=4866371 shading="soft" nudity=#false cover_top=#false live_morphs
 }
 ```
 
-Children: `shape` (body and face), `anatomy`, `skin`, `hair`, `eyes`,
-`limbs`, `accessories`, garments, parts, wear and `shading`, each field by
-name, as the panel labels them. Choices are written by name
-(`style="curly"`). `project.kproj`'s `player character=` names the one the
-player uses.
+Every setting is written, defaults included, in a fixed order, so the
+same character always gives the same file. `seed`, `shading`, `nudity`,
+`cover_top`, `live_morphs` and `aligned_rest` are on the `character`
+node; the rest are in its children, by the field names below (the
+Character panel's labels are in
+[The Character panel](look/character-panel)). Choices are written by
+name (`style="curly"`, `undertone="warm"`). `project.kproj`'s
+`player character=` names the one the player uses.
 
 | Key | Meaning |
 | --- | --- |
+| `shape ...` | The body and face sliders: `presentation`, `height` (metres), `age` (years), `frame`, `muscle`, `fat`, `posture`, the proportions (`shoulder_width` ... `foot_size`), fat distribution (`fat_abdomen` ... `fat_face`) and the face (`face_width` ... `feature_width`). |
+| `anatomy ...` | `chest_size`, `chest_shape`, `genital_size`, `genitals` (`none`, `vulva`, `penis`), `genital_variant` (0 to 2). Cleared on bodies under 18. |
+| `skin ...` | `tone`, `undertone_strength`, the skin features (`freckles` ... `stretch_marks`), body hair (`hair_arms` ... `hair_face`) and `undertone` (`cool`, `neutral`, `warm`, `olive`). |
+| `hair ... { dye R G B }` | The hair sliders (`length`, `volume`, `coil`, `clump`, `shrinkage`, `part`, `fringe`, `top`, `front`, `melanin`, `redness`, `gray`, `brows`), `style`, `facial`, `dyed`, and the dye colour. |
+| `eyes gaze= heterochromia= { iris; iris_right }` | The resting gaze and the iris colours (sRGB, 0 to 1). |
+| `limbs { - cut= prosthetic= { color } }` | Four entries: left arm, right arm, left leg, right leg. `cut` is `full`, `distal`, `middle` or `root`. |
+| `accessories glasses= hearing_aids= { glasses_color; hearing_aid_color }` | `glasses` is `none`, `round` or `rect`; `hearing_aids` is `none`, `left`, `right` or `both`. |
+| `garments { - kind= fabric= { color } }` | The garments: `kind` is `tshirt`, `longsleeve`, `shorts`, `pants`, `skirt`, `shoes`, `coat` (or the underwear `briefs` and `top`); `fabric` is `default`, `knit`, `weave`, `denim`, `leather` or `linen`. |
 | `parts { - id= { params; color } }` | Body parts from the parts library (pointed ears, horns, a tail, digitigrade legs), at most one of each. `params` are the part's own settings in the order the part declares them (up to 4, the rest 0); `color` is used by parts with their own material, such as horns. |
 | `wear { - id= { tint } }` | Clothing and hair from the wear library. `tint` multiplies the item's colours (`1.0 1.0 1.0` keeps them). |
 

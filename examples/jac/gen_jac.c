@@ -3389,8 +3389,8 @@ static void jac_character(KlyStrBuf *out) {
     c.hair.volume = 0.35f;
     c.hair.fringe = 0.0f;
     c.hair.brows = 0.3f;
-    c.hair.melanin = 0.85f;
-    c.hair.redness = 0.3f;
+    c.hair.melanin = 0.95f;
+    c.hair.redness = 0.1f;
     c.eyes.iris = kly_v3(0.36f, 0.24f, 0.12f);
     kly_char_add_garment(&c, KLY_CHAR_GARMENT_TSHIRT, kly_v3(0.22f, 0.45f, 0.62f));
     kly_char_add_garment(&c, KLY_CHAR_GARMENT_PANTS, kly_v3(0.25f, 0.22f, 0.20f));

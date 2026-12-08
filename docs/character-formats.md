@@ -26,7 +26,7 @@ Header: `u32 magic "KCB2"`, `u32 KLY_CHAR_BASE_VERSION`, `u64 source hash`. The 
 
 Vertex numbering: the `nv` render-visible body vertices come first, then the `nh` hidden helper vertices (tights, skirt, hair, eyes, teeth, tongue, eyelashes, genital). MakeHuman's `joint-*` cubes are dropped after their means are taken. Faces only reference body vertices. Helpers exist so bindings can follow them through every target.
 
-Chunk tags are four bytes, padded with spaces: `TOPO`, `UV␣␣`, `SKEL`, `SKIN`, `COR␣`, `RING`, `TGTS`, `FILD` (the `FIELD` chunk). `COR`, `RING` and `FIELD` are optional: without `RING` the limb cuts are off (limbs stay whole). The engine reads only these files; it no longer generates a base.
+Chunk tags are four bytes, padded with spaces: `TOPO`, `UV␣␣`, `SKEL`, `SKIN`, `COR␣`, `RING`, `TGTS`, `FILD` (the `FIELD` chunk). `COR`, `RING` and `FIELD` are optional: without `RING` the limb cuts are off (limbs stay whole). The engine reads only these files.
 
 | Tag | Contents |
 | --- | --- |
@@ -39,7 +39,7 @@ Chunk tags are four bytes, padded with spaces: `TOPO`, `UV␣␣`, `SKEL`, `SKIN
 | `TGTS` | `u32 target_count`; per target the CharTarget record below. |
 | `FIELD` | Head-and-neck signed distance grid: `f32×3 origin, f32 cell, u32 nx, ny, nz`, then `nx·ny·nz` `i16` distances in units of `cell / 256`. |
 | `SYSM` | System meshes (optional, after `FIELD`): `u32 mesh_count`; per mesh `u8 id` (`SYS_*`, ascending), `u8 part kind` (`PART_*`), `u8 material` (`MAT_*`), `u8 0`, `u16 joint` (`J_*`); per axis `u32 a, b, f32 d0` (the offset scale); `u32 nv`, per vertex `u32 a, b, c, f32 wa, wb, wc, f32×3 offset` (BIND_MHCLO, base vertices) and `f32 u, v`; `u32 ntri` and `3·ntri` vertex indices. |
-| `STEX` | System mesh textures (optional, after `SYSM`): `u32 count`; per texture `u8 id` (`SYS_*`, ascending, a mesh `SYSM` has), `u32 length` and the PNG file's bytes (under 8 MB). Today only the eyelashes' (their alpha draws the lashes). |
+| `STEX` | System mesh textures (optional, after `SYSM`): `u32 count`; per texture `u8 id` (`SYS_*`, ascending, a mesh `SYSM` has), `u32 length` and the PNG file's bytes (under 8 MB). The base carries the eyelashes' (their alpha draws the lashes). |
 | `BFIT` | Limb bend correctives' fitted shapes per macro corner (optional, last): `u32 corner_count`, `u32 bend_count` (`CHAR_BEND_COUNT`; a reader with another count ignores the chunk), then per corner `u8 gender, age, muscle, weight` (the corner on each axis: gender 0 female, 1 male; age 0 baby, 1 child, 2 young, 3 old; muscle and weight 0 least, 1 average, 2 most) and per bend `f32 reach, crease, gain, spread` (zeros for bends not fitted: all but the elbows', knees' and forward raises'). The importer fits them (`char_bend_fit_table`): it bakes the body at each corner (both genders; the child, young and old ages; the three muscle and weight levels) and fits each left elbow, knee and forward raise sample on it, the right's the same. A bake starts from the corners' shapes and their blend by its macro weights, keeps the best on its own body and refines it in a pass over the choices; an interactive bake takes the blend alone until its refinement. Without the chunk each bake fits its own from the default shape. The core's hash (which wear and parts files are checked against) covers the bytes before this chunk. |
 
 **CharTarget record:**
@@ -87,7 +87,7 @@ Names are `shape@0.500`, `a~c@ij` and `a^c@ij` (eighths). The bake gives the pai
 - **How the bake places them:**
   - The eyes are rigid on `J_EYE_L/R` about the eye joint (the helper eyeball's centre), scaled with the eyeball radius.
   - The teeth and tongue are rigid about the mouth landmark, their arch as wide as the mouth. The upper teeth hang on `J_HEAD` (`PART_RIGID`); the lower teeth (`PART_JAW`) and the tongue (`PART_TONGUE`) hang on `J_JAW`.
-  - The eyelashes (`PART_BOUND`, MAT_HAIR_CARDS) are stored but not baked yet.
+  - The eyelashes (`PART_BOUND`, MAT_HAIR_CARDS) follow their bindings and draw as alpha cards (the material `eyelashes`); worn eyelashes replace them.
 
 ## Anatomy: `humanoid_anatomy.kcbase` ("KCA2")
 
@@ -122,7 +122,7 @@ The runtime's library (`char_library.c`) reads only the header and `META`; `kly_
 
 | Tag | Contents |
 | --- | --- |
-| `META` | `u8 kind` (0 replace, 1 addon); `u8 mirror` (0 or 1); `u8 material` (0 skin, else its own); the label (string, cut at 63 bytes); ring names (list, at most 8, each under 24 bytes); conflicting part and wear ids (list, at most 16); parameters: `u8 count` (at most `KLY_CHAR_PART_PARAMS`), then per parameter its name (string, under 32 bytes) and `f32 min, max, default` (finite, `min < max`, default within). Optionally (older files end before it) `u8 1` and `f32×3` the own colour's default (sRGB, 0 to 1; the `.kpart`'s `color`). |
+| `META` | `u8 kind` (0 replace, 1 addon); `u8 mirror` (0 or 1); `u8 material` (0 skin, else its own); the label (string, cut at 63 bytes); ring names (list, at most 8, each under 24 bytes); conflicting part and wear ids (list, at most 16); parameters: `u8 count` (at most `KLY_CHAR_PART_PARAMS`), then per parameter its name (string, under 32 bytes) and `f32 min, max, default` (finite, `min < max`, default within). Optionally `u8 1` and `f32×3` the own colour's default (sRGB, 0 to 1; the `.kpart`'s `color`). |
 | `VERT` | `u32 n`; per vertex `u8 type`: 0 is a seam alias (`u32` body vertex); 1 is a binding; 2 is a blended vertex: two bindings and `f32` the second's weight, in (0, 1), the vertex at their mix. Then `f32 u, v` UVs. |
 | `TRIS` | `u32 count`, then `3·count` part vertex indices, counter-clockwise from outside. |
 | `SKIN` | Optional. Per vertex `u16 joint[4], f32 weight[4]`. Joint indices at or above `J_COUNT` name the part's bones in `BONE` order. Without it, each vertex takes the skin of the triangle it is bound to. |
