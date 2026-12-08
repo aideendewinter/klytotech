@@ -531,20 +531,40 @@ KlyVec3 attach_mhclo_eval(const CharBind *bd, const CharBindScale *sc, const Kly
  * on, so every evaluation (attach_eval, attach_eval_points) agrees. */
 #define CHEST_RINGS 4
 #define CHEST_MAX 128
-static float chest_fill(const CharAttach *a, const CharPose *ps, const CharBind *bd) {
-    if (bd->kind != 0 || a->material < MAT_GARMENT || a->material >= MAT_GARMENT + KLY_CHAR_GARMENT_COUNT || !ps->land) return 0.0f;
+#define CHEST_FADE0 0.09f
+#define CHEST_FADE1 0.14f
+static bool chest_garment(const CharAttach *a, const CharBind *bd) {
+    if (bd->kind != 0 || a->material < MAT_GARMENT || a->material >= MAT_GARMENT + KLY_CHAR_GARMENT_COUNT) return false;
     KlyCharGarmentKind g = (KlyCharGarmentKind)(a->material - MAT_GARMENT);
-    if (kly_char_garment_layer(g) == 0 || g == KLY_CHAR_GARMENT_SHOES) return 0.0f;
+    return kly_char_garment_layer(g) != 0 && g != KLY_CHAR_GARMENT_SHOES;
+}
+
+/* How far p lies from the segment between the nipples' landmarks, and
+ * where along it (0 at the left one). */
+static float chest_dist(const CharPose *ps, KlyVec3 p, float *t_out) {
+    KlyVec3 nl = ps->land[L_NIPPLE_L], nr = ps->land[L_NIPPLE_R];
+    KlyVec3 e = kly_v3_sub(nr, nl);
+    float ee = kly_v3_len2(e), t = ee > 0 ? cm_saturate(kly_v3_dot(kly_v3_sub(p, nl), e) / ee) : 0.0f;
+    *t_out = t;
+    return kly_v3_len(kly_v3_sub(p, kly_v3_add(nl, kly_v3_scale(e, t))));
+}
+
+bool attach_chest_near(const CharAttach *a, const CharPose *ps, const CharBind *bd, float margin) {
+    if (!chest_garment(a, bd) || !ps->land || bd->a >= ps->base->nv) return false;
+    float t;
+    return chest_dist(ps, ps->p[bd->a], &t) < CHEST_FADE1 * ps->scale + margin;
+}
+
+static float chest_fill(const CharAttach *a, const CharPose *ps, const CharBind *bd) {
+    if (!chest_garment(a, bd) || !ps->land) return 0.0f;
     const CharBase *b = ps->base;
     uint32_t v0 = bd->a;
     if (v0 >= b->nv) return 0.0f;
     /* the chest: round the nipples and the breastbone between them,
      * fading out (nothing changes elsewhere) */
     KlyVec3 nl = ps->land[L_NIPPLE_L], nr = ps->land[L_NIPPLE_R], pv = ps->p[v0];
-    KlyVec3 e = kly_v3_sub(nr, nl);
-    float ee = kly_v3_len2(e), t = ee > 0 ? cm_saturate(kly_v3_dot(kly_v3_sub(pv, nl), e) / ee) : 0.0f;
-    float dist = kly_v3_len(kly_v3_sub(pv, kly_v3_add(nl, kly_v3_scale(e, t)))), S = ps->scale;
-    float wgt = 1.0f - cm_smoothstep(0.09f * S, 0.14f * S, dist);
+    float t, dist = chest_dist(ps, pv, &t), S = ps->scale;
+    float wgt = 1.0f - cm_smoothstep(CHEST_FADE0 * S, CHEST_FADE1 * S, dist);
     if (wgt <= 0.0f) return 0.0f;
     uint32_t ring[CHEST_MAX];
     uint8_t depth[CHEST_MAX];
@@ -578,18 +598,18 @@ static float chest_fill(const CharAttach *a, const CharPose *ps, const CharBind 
      * forward. */
     KlyVec3 nv = ps->n[v0];
     if (nv.z > 0.2f) {
-        float bridge = -1e9f;
+        float hang = -1e9f;
         for (int sd = 0; sd < 2; ++sd) {
             KlyVec3 nip = sd ? nr : nl;
             float drop = nip.y - pv.y, lat = fabsf(pv.x - nip.x);
             if (drop > 0.0f && drop < 0.14f * S && lat < 0.07f * S)
-                bridge = fmaxf(bridge, nip.z - 0.5f * drop - 0.4f * lat - 0.25f * drop * drop / S);
+                hang = fmaxf(hang, nip.z - 0.5f * drop - 0.4f * lat - 0.25f * drop * drop / S);
         }
+        if (hang > pv.z) out = fmaxf(out, (hang - pv.z) * nv.z);
         if (fabsf(pv.y - 0.5f * (nl.y + nr.y)) < 0.05f * S && (pv.x - nl.x) * (pv.x - nr.x) < 0.0f) {
             float span = cm_lerp(nl.z, nr.z, t) - 0.012f * S * 4.0f * t * (1.0f - t) - 0.6f * fabsf(pv.y - cm_lerp(nl.y, nr.y, t));
-            bridge = fmaxf(bridge, span);
+            if (span > pv.z) out = fmaxf(out, (span - pv.z) * nv.z);
         }
-        if (bridge > pv.z) out = fmaxf(out, (bridge - pv.z) * nv.z);
     }
     return wgt * cm_clamp(out, 0.0f, 0.035f * S);
 }
