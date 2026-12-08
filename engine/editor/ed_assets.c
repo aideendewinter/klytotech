@@ -185,7 +185,7 @@ EdAssets *ed_asset_db_open(KlyEditor *ed) {
     }
     a->generation = 1;
     a->list_generation = 1;
-    a->charsrc = ed_charsrc_create();
+    a->charsrc = ed_charsrc_create(ed->root);
     a->charsrc_dirty = true; /* the sources as the project opens: compiled at the first update */
     if (a->db) blend_start(a); /* .blend files through Blender: picked up by a later poll */
     return a;
@@ -195,6 +195,7 @@ void ed_asset_db_close(EdAssets *a) {
     if (!a) return;
     blend_join(a);
     kly_free(a->root);
+    ed_charsrc_finish(a->charsrc); /* its batch runs on the cook jobs */
     if (a->db) kly_assets_close(a->db); /* waits for cooks in flight */
     kly_jobs_destroy(a->jobs);
     ed_charsrc_destroy(a->charsrc);
@@ -261,18 +262,31 @@ static uint32_t drain_events(KlyEditor *ed) {
     return n;
 }
 
-/* The character part and wear sources, compiled when a scan saw a change. */
+/* The character part and wear sources: a finished batch taken, and one
+ * started when a scan saw a change (on the cook jobs). */
 static void charsrc_update(KlyEditor *ed) {
     EdAssets *a = ed->assets;
-    if (!a->charsrc_dirty) return;
+    if (!a->charsrc_dirty && !ed_charsrc_busy(a->charsrc)) return;
+    bool dirty = a->charsrc_dirty;
     a->charsrc_dirty = false;
-    ed_charsrc_sync(ed, a->charsrc, a->db, false);
+    ed_charsrc_update(ed, a->charsrc, a->db, a->jobs, dirty);
 }
 
 EdCharSrc *ed_asset_charsrc(const KlyEditor *ed) { return ed->assets ? ed->assets->charsrc : NULL; }
 
 void ed_asset_charsrc_update(KlyEditor *ed) {
     if (ed->assets && ed->assets->db) charsrc_update(ed);
+}
+
+void ed_asset_charsrc_wait(KlyEditor *ed) {
+    EdAssets *a = ed->assets;
+    if (!a || !a->db) return;
+    charsrc_update(ed);
+    ed_charsrc_wait(ed, a->charsrc, a->db, a->jobs);
+}
+
+void ed_asset_charsrc_finish(KlyEditor *ed) {
+    if (ed->assets) ed_charsrc_finish(ed->assets->charsrc);
 }
 
 static void place_drops(KlyEditor *ed);
@@ -331,6 +345,7 @@ void kly_editor_assets_wait(KlyEditor *ed) {
     kly_assets_wait(a->db);
     drain_events(ed);
     charsrc_update(ed);
+    ed_charsrc_wait(ed, a->charsrc, a->db, a->jobs); /* and the character sources compiled */
     ed_gpu_set_assets(ed->gpu, a->db, a->generation);
 }
 
@@ -1088,7 +1103,11 @@ static void charsrc_details(EdAssets *a, const KlyAssetInfo *info) {
     EdCharSrcStatus st;
     if (!ed_charsrc_status(a->charsrc, info->path, &st)) return;
     const char *what = st.wear ? "wear" : "part";
-    if (st.compiled) kui_text_dim("Character %s \"%s\": compiled into the Character panel's %s.", what, st.id, st.wear ? "Wear" : "Parts");
+    if (st.compiling) kui_text_accent(KUI_ICON_ROTATE " Compiling the character %s%s%s%s...", what, st.id[0] ? " \"" : "", st.id,
+                                      st.id[0] ? "\"" : "");
+    if (st.compiling) ed_kui_anchor("asset.charsrc_compiling");
+    if (st.compiling && st.has_output) kui_text_dim("The last good compile is in use meanwhile.");
+    else if (st.compiled) kui_text_dim("Character %s \"%s\": compiled into the Character panel's %s.", what, st.id, st.wear ? "Wear" : "Parts");
     else if (!st.error) kui_text_dim("Character %s source: not compiled yet.", what);
     ed_kui_anchor("asset.charsrc");
     if (st.error) {

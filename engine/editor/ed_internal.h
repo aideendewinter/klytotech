@@ -454,6 +454,7 @@ typedef enum EdDialogPurpose {
     ED_DIALOG_HEIGHTMAP,       /* the Terrain panel's heightmap file */
     ED_DIALOG_BUILD_OUTPUT,    /* the Build Game panel's output folder */
     ED_DIALOG_UI_FONT,         /* the UI Layout panel's Add font (into ui/fonts/) */
+    ED_DIALOG_PART_GUIDE,      /* Export Part Guide: where the guide goes */
 } EdDialogPurpose;
 void ed_dialog_request(KlyEditor *ed, EdDialogPurpose purpose);
 
@@ -882,6 +883,15 @@ void ed_char_library_reload(KlyEditor *ed);
 /* The base the panel and the viewport bake with (loaded on first use; NULL
  * if there is none). */
 struct KlyCharBase *ed_char_base(KlyEditor *ed);
+/* The part guide of the project's base (what tools/blender/parts builds
+ * parts from) written to path (NULL: <project>/characters/part_guide.json);
+ * says where in the console. False if there is no base or no file. */
+bool ed_char_export_part_guide(KlyEditor *ed, const char *path);
+/* The default path above, into out. */
+void ed_char_part_guide_path(const KlyEditor *ed, char *out, size_t cap);
+/* The Blender scripts an install ships (share/klytotech/blender: the part
+ * scripts, blend_export.py, the .kanim add-on), into out; false if none. */
+bool ed_blender_scripts_dir(char *out, size_t cap);
 
 /* ---- character part and wear sources (ed_charsrc.c) ----
  * part.kpart folders and .mhclo files under assets/, compiled against the
@@ -891,16 +901,26 @@ typedef struct EdCharSrcStatus {
     bool wear;            /* a .mhclo (else a part.kpart) */
     bool compiled;        /* the last compile succeeded */
     bool has_output;      /* an output is in use (the last good one) */
+    bool compiling;       /* compiling now, on a worker */
     const char *id;       /* the item's id ("" before a compile) */
     const char *error;    /* why the last compile failed (NULL: it didn't) */
     const char *note;     /* a warning of the last compile (no licence given), or NULL */
 } EdCharSrcStatus;
-EdCharSrc *ed_charsrc_create(void);
+EdCharSrc *ed_charsrc_create(const char *root);
 void ed_charsrc_destroy(EdCharSrc *s);
-/* Compiles the sources whose inputs changed (force: all) and removes the
- * outputs of sources gone; true if an output was written. Opens the
- * Character panel's library again when anything changed. */
-bool ed_charsrc_sync(KlyEditor *ed, EdCharSrc *s, KlyAssetDb *db, bool force);
+/* The UI thread, every asset update (changed: a scan saw a change). Takes
+ * a finished batch's results; then, on a change, removes the outputs of
+ * sources gone and starts a batch of the sources whose inputs changed on
+ * jobs (NULL: compiles here). Opens the Character panel's library again
+ * when outputs changed; the old one stays meanwhile. */
+struct KlyJobSystem;
+void ed_charsrc_update(KlyEditor *ed, EdCharSrc *s, KlyAssetDb *db, struct KlyJobSystem *jobs, bool changed);
+/* Waits for the batch out and takes it (and one of changes seen meanwhile). */
+void ed_charsrc_wait(KlyEditor *ed, EdCharSrc *s, KlyAssetDb *db, struct KlyJobSystem *jobs);
+/* Waits for the batch out and records it, without opening the library (closing). */
+void ed_charsrc_finish(EdCharSrc *s);
+/* A batch out, or a change waiting for one. */
+bool ed_charsrc_busy(const EdCharSrc *s);
 /* The source at rel (relative to assets/) compiles at the next pass. */
 void ed_charsrc_forget(EdCharSrc *s, const char *rel);
 /* The source at rel: false if rel is none. Strings valid until the next pass. */
@@ -910,6 +930,10 @@ uint32_t ed_charsrc_stats(const EdCharSrc *s, uint32_t *failures, uint64_t *gene
 /* The project's (ed_assets.c), and a pass now if a scan saw a change. */
 EdCharSrc *ed_asset_charsrc(const KlyEditor *ed);
 void ed_asset_charsrc_update(KlyEditor *ed);
+/* Waits for the compiles out (a game build reads their outputs). */
+void ed_asset_charsrc_wait(KlyEditor *ed);
+/* Records the compiles out without opening the library (project close). */
+void ed_asset_charsrc_finish(KlyEditor *ed);
 /* Characters in the viewport (ed_char.c): an entity with a KlyCharacter
  * (and no KlySkinnedMesh of its own) is baked through the runtime's path
  * (KlyCharBaker -> kly_char_bake_anim_mesh_ex / _skeleton_ex, live shape

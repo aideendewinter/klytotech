@@ -21,3 +21,8 @@ KlyCharBase *kly_char_base_generate(const KlyCharBuildDesc *desc, char *err, siz
     kly_vec_free(&young);
     return (KlyCharBase *)b;
 }
+
+#include "char_sources.h"
+#include "kly/gamebuild.h"
+
+void kly_char_build_register_game_build_step(void) { kly_game_build_set_sources_step(char_sources_game_build_step, NULL); }

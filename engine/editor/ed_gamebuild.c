@@ -251,9 +251,11 @@ bool kly_editor_build_game(KlyEditor *ed) {
     if (g->proc) return false;
     kly_editor_save_all(ed); /* the build reads the files */
     save_settings(ed);
-    /* the project's character parts and wear, compiled from what is on disk
-     * now (the build copies the cooked character folder) */
+    /* the project's character parts and wear: the editor's compiles in
+     * flight finish first (the build compiles what changed since itself,
+     * with the same code, and copies the cooked character folder) */
     kly_editor_assets_poll(ed);
+    ed_asset_charsrc_wait(ed);
     clear_result(g);
     char dir[700];
     snprintf(dir, sizeof dir, "%s/.klyto/build", ed->root);

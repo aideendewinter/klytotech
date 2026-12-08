@@ -8,7 +8,9 @@
 #include "ed_internal.h"
 #include "kly/fs.h"
 #include "kly/kdl.h"
+#include "kly/log.h"
 #include "kly/module.h"
+#include "kly/platform.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -519,6 +521,32 @@ static bool cmd_starter(KlyEditor *ed, void *u) {
     return true;
 }
 
+bool ed_blender_scripts_dir(char *out, size_t cap) {
+    return kly_module_install_path("share/klytotech/blender", true, out, cap);
+}
+
+static bool cmd_blender_scripts(KlyEditor *ed, void *u) {
+    (void)u;
+    (void)ed;
+    char dir[700];
+    if (!ed_blender_scripts_dir(dir, sizeof dir)) {
+        kly_log_warn("editor: the Blender scripts aren't installed (share/klytotech/blender next to the editor's bin/)");
+        return false;
+    }
+    char url[800];
+    snprintf(url, sizeof url, "file://%s%s", dir[0] == '/' ? "" : "/", dir);
+    kly_log_info("editor: the Blender scripts: %s (parts/, blend_export.py, klytotech_kanim/)", dir);
+    if (!kly_platform_open_url(url)) kly_log_warn("editor: can't open %s", dir);
+    return true;
+}
+
+static bool cmd_part_guide(KlyEditor *ed, void *u) {
+    (void)u;
+    if (!ed->project) return false;
+    ed_dialog_request(ed, ED_DIALOG_PART_GUIDE);
+    return true;
+}
+
 void ed_dist_commands(KlyEditor *ed) {
     EdCommand c = { 0 };
     snprintf(c.name, sizeof c.name, "file.add_starter_content");
@@ -531,6 +559,18 @@ void ed_dist_commands(KlyEditor *ed) {
     snprintf(c.label, sizeof c.label, "About Klytotech");
     snprintf(c.menu, sizeof c.menu, "Help");
     c.fn = cmd_about;
+    ed_register_command(ed, &c);
+    memset(&c, 0, sizeof c);
+    snprintf(c.name, sizeof c.name, "help.blender_scripts");
+    snprintf(c.label, sizeof c.label, "%s", KUI_ICON_FOLDER_OPEN "  Open Blender Scripts Folder");
+    snprintf(c.menu, sizeof c.menu, "Help");
+    c.fn = cmd_blender_scripts;
+    ed_register_command(ed, &c);
+    memset(&c, 0, sizeof c);
+    snprintf(c.name, sizeof c.name, "character.export_part_guide");
+    snprintf(c.label, sizeof c.label, "%s", KUI_ICON_FILE "  Export Part Guide...");
+    snprintf(c.menu, sizeof c.menu, "Tools");
+    c.fn = cmd_part_guide;
     ed_register_command(ed, &c);
 }
 

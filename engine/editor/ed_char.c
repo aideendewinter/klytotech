@@ -36,6 +36,7 @@
 #include "kly/job.h"
 #include "kly/log.h"
 #include "kly/world.h"
+#include "character/build/mh_build.h"
 
 #include <float.h>
 #include <math.h>
@@ -1507,6 +1508,9 @@ void ed_char_panel(KlyEditor *ed, void *user) {
     const KlyCharLibrary *lib = load_library(ed, c);
     igPushID_Str("parts");
     if (kui_component_header("Parts", NULL, NULL)) {
+        /* what a modeller builds a part from in Blender (tools/blender/parts) */
+        if (kui_button(KUI_ICON_FILE "  Export Part Guide...")) ed_dialog_request(ed, ED_DIALOG_PART_GUIDE);
+        ed_kui_anchor("character.export_part_guide");
         if (!kly_char_library_part_count(lib) && !ch->parts.len) kui_text_dim("No parts installed");
         else if (kui_props_begin("rows")) {
             c->changed |= draw_parts(c, ch, lib);
@@ -1533,4 +1537,39 @@ void ed_char_panel(KlyEditor *ed, void *user) {
     }
     kly_char_fini(&before);
     retarget_section(ed, c);
+}
+
+/* ---- the part guide (Character panel > Parts > Export Part Guide...) ---- */
+
+void ed_char_part_guide_path(const KlyEditor *ed, char *out, size_t cap) {
+    snprintf(out, cap, "%s/characters/part_guide.json", ed->root);
+}
+
+bool ed_char_export_part_guide(KlyEditor *ed, const char *path) {
+    if (!ed->project) return false;
+    const KlyCharBase *b = ed_char_base(ed);
+    if (!b) {
+        kly_log_error("editor: no character base, so no part guide (.klyto/cooked/character, $KLY_CHAR_BASE_DIR or the "
+                      "install's share/klytotech/character)");
+        return false;
+    }
+    char def[1024];
+    if (!path || !path[0]) {
+        ed_char_part_guide_path(ed, def, sizeof def);
+        path = def;
+    }
+    KlyStr dir = kly_path_dirname(kly_str(path));
+    char *d = kly_strndup(dir.ptr, dir.len);
+    if (d[0]) kly_fs_mkdirs(d);
+    kly_free(d);
+    KlyStrBuf text = { 0 };
+    part_guide_write((const CharBase *)b, &text);
+    bool ok = kly_fs_write(path, text.data, text.len);
+    kly_sb_free(&text);
+    if (ok)
+        kly_log_info("editor: wrote the part guide for the character base %016llx to %s (build parts from it with "
+                     "Blender and the scripts in Help > Open Blender Scripts Folder, parts/)",
+                     (unsigned long long)kly_char_base_hash(b), path);
+    else kly_log_error("editor: cannot write the part guide to %s", path);
+    return ok;
 }

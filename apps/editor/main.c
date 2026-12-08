@@ -15,6 +15,7 @@
  * loop. Preferences and recent projects live in the user config dir;
  * extensions are loaded from <exe dir>/../extensions. */
 #include "kly/audio.h"
+#include "kly/char_build.h"
 #include "kly/editor.h"
 #include "kly/fs.h"
 #include "kly/gamebuild.h"
@@ -212,7 +213,10 @@ int main(int argc, char **argv) {
             return 0;
         }
         /* the rest are klyto-build's arguments (argv[i] stands in for its name) */
-        if (strcmp(argv[i], "--build-game") == 0) return kly_game_build_main(argc - i, argv + i);
+        if (strcmp(argv[i], "--build-game") == 0) {
+            kly_char_build_register_game_build_step(); /* the project's own character parts and wear */
+            return kly_game_build_main(argc - i, argv + i);
+        }
         if (strcmp(argv[i], "--play-child") == 0 && i + 1 < argc) a.play_child = argv[++i];
         else if (strcmp(argv[i], "--generate-child") == 0 && i + 1 < argc) return kly_editor_gen_child_main(argv[++i]);
         else if (strcmp(argv[i], "--project") == 0 && i + 1 < argc) a.project = argv[++i];
