@@ -26,7 +26,7 @@ static void Lifetime_on_destroy(KlyScript *s, Lifetime *self) {
  * stays: the one before is destroyed. The newest copy is kept as a GUID,
  * not a handle, so it is found again in later ticks and after a load. */
 #define SPAWNER_FIELDS(F)                                    \
-    F(uint64_t, template, KLY_ENTITY_REF)                    \
+    F(uint64_t, template, KLY_ENTITY_GUID)                   \
     F(float, every, KLY_RANGE(0.1, 60) KLY_UNITS("s"))      \
     F(uint32_t, limit, KLY_RANGE(1, 100))                    \
     F(bool, replace, KLY_NONE)                               \

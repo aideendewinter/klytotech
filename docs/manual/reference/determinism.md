@@ -57,8 +57,9 @@ reload keeps (matched by field name).
 - **Don't** keep an entity handle from one tick to the next in your own
   memory: an entity can be destroyed or unloaded with its zone. Keep its
   GUID (`kly_guid`) in a `uint64_t` field and find it again with
-  `kly_by_guid`, or use a field tagged `KLY_ENTITY_REF`, which zone files
-  and saves store as the target's GUID.
+  `kly_by_guid` (tag the field `KLY_ENTITY_GUID` to get a picker in the
+  Inspector), or use a `KlyEntity` field tagged `KLY_ENTITY_REF`, which
+  zone files and saves store as the target's GUID.
 
 ### Use simulation time
 

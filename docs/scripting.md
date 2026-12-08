@@ -74,7 +74,8 @@ stops getting updates and contacts until it's enabled again.
 | `F(KlyVec3, offset, KLY_UNITS("m"))` | X, Y and Z. |
 | `F(KlyVec4, tint, KLY_COLOR)` | A colour picker. |
 | `F(uint32_t, mode, KLY_ENUM("Idle Patrol Chase"))` | A list to pick from (saved as 0, 1, 2). A name can set its number: `"Idle Alert=10 Chase"`. |
-| `F(uint64_t, target, KLY_ENTITY_REF)` | Pick another entity, in the viewport or the Outliner. |
+| `F(uint64_t, target, KLY_ENTITY_GUID)` | Pick another entity, in the viewport or the Outliner. The field holds its GUID: get the entity with `kly_by_guid(s, self->target)` (0 while it isn't loaded). |
+| `F(KlyEntity, target, KLY_ENTITY_REF)` | The same picker, holding the entity's handle itself. Zone files and saves store it as the GUID and turn it back into a handle on load; it reads 0 once the entity is gone. Inside a [prefab](gameplay/prefabs), use this kind to point at the prefab's own entities. |
 | `F(uint64_t, sound, KLY_ASSET_REF_OF("audio"))` | Pick an asset of that kind, or drop one from the Assets panel (`"model"`, `"image"`, `"kmat"`, `"kfx"`, ...). |
 | `F(uint64_t, zone, KLY_ZONE_REF)` | Pick a zone, from a list or on the Zone Map. |
 | `F(KlyVec3, spot, KLY_POINT)` | A position you click in the viewport. |
@@ -410,7 +411,7 @@ work with these engine components as well as your scripts (the list is
 | `public float radius = 3;` | `F(float, radius, KLY_NONE)` and `KLY_DEFAULTS(Door, .radius = 3)` |
 | `[HideInInspector]`, `[Range(0, 10)]` | `KLY_HIDDEN`, `KLY_RANGE(0, 10)` |
 | `public Mode mode;` (an enum) | `F(uint32_t, mode, KLY_ENUM("Walk Run Swim"))` |
-| `public GameObject target;` | `F(uint64_t, target, KLY_ENTITY_REF)` |
+| `public GameObject target;` | `F(uint64_t, target, KLY_ENTITY_GUID)`, then `kly_by_guid(s, self->target)` |
 | `Awake`, `OnEnable`, `Start` | `on_awake`, `on_enable`, `on_start` |
 | `Update`, `FixedUpdate`, `LateUpdate` | `on_update`, `on_fixed_update`, `on_late_update` |
 | `OnDisable`, `OnDestroy` | `on_disable`, `on_destroy` |

@@ -108,6 +108,11 @@ path, when there is no field to pick it in.
   link to the prefab, for the editor), so a zone loads without the prefab.
   Spawned instances are entities like any other made while playing: a
   [save](gameplay/saves) keeps them when they have a save profile.
+- **References inside a prefab.** A `KlyEntity` field tagged
+  `KLY_ENTITY_REF` that points at another entity of the prefab points at
+  the matching entity of each instance. A `uint64_t` field tagged
+  `KLY_ENTITY_GUID` keeps the GUID it was given, so use it for entities
+  outside the prefab.
 - **Prefabs ship** with the game: they cook like any asset, and the game
   reads them when a script spawns one.
 - **Nested prefabs** aren't kept as such: a prefab made from entities
