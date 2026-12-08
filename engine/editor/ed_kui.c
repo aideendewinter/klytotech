@@ -14,6 +14,7 @@
 
 KlyEditor *ed_current;
 EdKuiKeySlot ed_kui_key;
+EdKuiKeySlot ed_kui_revert;
 
 static bool g_started, g_finished;
 
@@ -389,6 +390,27 @@ void kui_prop_label(const char *label, const char *tooltip) {
     if (label == g_display) ed_kui_anchor(g_display); /* the shown name finds the row too */
     g_display[0] = g_display_tip[0] = 0;
     if (tooltip) kui_tooltip(tooltip);
+    bool keyed = ed_kui_key.armed;
+    if (ed_kui_revert.armed) {
+        /* a prefab override's revert arrow: at the end of the label column,
+         * left of the key icon */
+        ed_kui_revert.armed = false;
+        float w = igGetColumnWidth(0), h = igGetFrameHeight();
+        igSameLine(0, 0);
+        ImVec2 cur = igGetCursorScreenPos();
+        float x = igGetWindowPos().x + igGetColumnOffset(0) + w - h * (keyed ? 2.0f : 1.0f) - 4.0f - igGetScrollX();
+        if (x > cur.x) igSetCursorScreenPos(ed_v2(x, cur.y));
+        igPushStyleColor_U32(ImGuiCol_Button, 0);
+        igPushStyleColor_Vec4(ImGuiCol_Text, tcol(ED_COL_ACCENT));
+        igPushStyleVar_Vec2(ImGuiStyleVar_FramePadding, ed_v2(2, 1));
+        char id[200];
+        snprintf(id, sizeof id, KUI_ICON_UNDO "##%s", ed_kui_revert.anchor);
+        ed_kui_revert.clicked = igSmallButton(id);
+        igPopStyleVar(1);
+        igPopStyleColor(2);
+        ed_kui_anchor(ed_kui_revert.anchor);
+        if (igIsItemHovered(0)) kui_tooltip("Overrides the prefab: click to revert");
+    }
     if (ed_kui_key.armed) {
         /* the inspector's "key this field": a key icon at the end of the label column */
         ed_kui_key.armed = false;

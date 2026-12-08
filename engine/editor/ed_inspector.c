@@ -598,7 +598,17 @@ static bool draw_struct_fields(DrawCtx *c, const KlyTypeDesc *t, void *base) {
             if (n > 1) snprintf(row, sizeof row, "%s [%u]", disp, k);
             else snprintf(row, sizeof row, "%s", disp);
             ed_kui_next_display(row, f->name);
+            /* a prefab instance's overridden field: a revert arrow by its label */
+            bool rev = k == 0 && c->entity && !c->graph && !c->prefix[0] &&
+                       ed_prefab_field_overridden(c->ed, c->entity, c->comp_name, f->name);
+            if (rev) {
+                ed_kui_revert.armed = true;
+                ed_kui_revert.clicked = false;
+                snprintf(ed_kui_revert.anchor, sizeof ed_kui_revert.anchor, "inspector.revert.%s.%s", c->comp_name, f->name);
+            }
             changed |= draw_value(c, label, f, ft, (uint8_t *)fp + (size_t)stride * k);
+            if (rev && ed_kui_revert.clicked) ask_revert(c->entity, c->comp_name, f->name);
+            ed_kui_revert.armed = false;
             ed_kui_next_display(NULL, NULL);
             c->prefix[plen] = 0;
             if (key && ed_kui_key.clicked) {
@@ -610,16 +620,7 @@ static bool draw_struct_fields(DrawCtx *c, const KlyTypeDesc *t, void *base) {
             ed_kui_key.armed = false;
         }
         if (f->read_only) igEndDisabled();
-        /* a prefab instance's overridden field: marked, with its Revert */
-        if (c->entity && !c->graph && !c->prefix[0] && ed_prefab_field_overridden(c->ed, c->entity, c->comp_name, f->name)) {
-            igSameLine(0, 4);
-            char id[160];
-            snprintf(id, sizeof id, KUI_ICON_UNDO "##revert.%s", f->name);
-            if (igSmallButton(id)) ask_revert(c->entity, c->comp_name, f->name);
-            snprintf(id, sizeof id, "inspector.revert.%s.%s", c->comp_name, f->name);
-            ed_kui_anchor(id);
-            if (igIsItemHovered(0)) igSetTooltip("Overrides the prefab: click to revert");
-        }
+
     }
     return changed;
 }

@@ -1010,6 +1010,10 @@ typedef struct EdKuiKeySlot {
     char anchor[160];
 } EdKuiKeySlot;
 extern EdKuiKeySlot ed_kui_key;
+/* A revert arrow the next kui_prop_label draws in its label column, left
+ * of the key icon (a prefab instance's overridden field); disarmed there,
+ * `clicked` set. */
+extern EdKuiKeySlot ed_kui_revert;
 /* What the next kui_prop_label shows instead of its label (the label stays
  * the widget's id and anchor), with tooltip on hover: the inspector's
  * friendly field names over the raw ones. NULL clears it. take: returns

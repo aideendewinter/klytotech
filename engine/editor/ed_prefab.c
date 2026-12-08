@@ -891,13 +891,14 @@ void ed_prefab_inspector(KlyEditor *ed, KlyEntity e, bool locked) {
     source_path(ed, l->prefab, NULL, rel, sizeof rel);
     bool open = root && s->open_root && kly_entity_guid(ed->ecs, root) == s->open_root;
     if (open) kui_text_accent(KUI_ICON_PEN "  Editing prefab %s", rel);
-    else kui_text_accent(KUI_ICON_CUBES "  Prefab %s%s", rel, root == e ? "" : " (part of an instance)");
+    else kui_text_accent(KUI_ICON_CUBES "  Prefab %s", rel);
     ed_kui_anchor("inspector.prefab");
     uint32_t n = 0;
     for (const char *q = l->overrides ? l->overrides : ""; *q; q++) n += *q == '\n';
     if (!open) {
-        if (n) kui_text_dim("%u override%s on this entity", n, n == 1 ? "" : "s");
-        else kui_text_dim("Same as the prefab");
+        const char *part = root == e ? "" : "Part of an instance; ";
+        if (n) kui_text_dim("%s%u override%s on this entity", part, n, n == 1 ? "" : "s");
+        else kui_text_dim("%s%s", part, root == e ? "Same as the prefab" : "same as the prefab");
     }
     if (locked) return;
     if (open) {
