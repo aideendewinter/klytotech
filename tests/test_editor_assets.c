@@ -469,6 +469,7 @@ KLY_TEST(editor_assets_blend_export_runs_in_the_background) {
 #endif
 }
 
+#ifndef _WIN32 /* the tests that use it are skipped on Windows */
 /* A stand-in Blender (a shell script): its export copies src into the
  * export folder as name, as Blender writes its .glb. */
 static bool fake_blender(const char *dir, const char *src, const char *name, char *fake, size_t cap) {
@@ -489,6 +490,7 @@ static bool fake_blender(const char *dir, const char *src, const char *name, cha
     kly_sb_free(&out);
     return ok;
 }
+#endif
 
 /* Blender's location is an editor preference (Tools > Blender Location,
  * kept in editor.kdl): exports run the Blender it names; empty finds one
