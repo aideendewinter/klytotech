@@ -48,6 +48,11 @@ the keyboard and mouse while the mouse is over the viewport. The editor's
 shortcuts (F5 to F7, Ctrl+Z, ...) still work there. There is no separate
 game window; the picture follows the viewport's size, up to 1920 × 1200.
 
+You hear the game too: its **Sound Emitters** and the sounds your scripts
+play ([Play sounds from scripts](gameplay/sounds)). Slots your scripts
+save go to the project's `.klyto/saves` folder ([Saves](gameplay/saves)),
+so they are there the next time you play.
+
 ## The Play panel
 
 Open it with **View > Play**; it is open in the default layout, along the
@@ -125,6 +130,11 @@ The latest recording is `.klyto/replays/last.krec` (with its digests in
 past the highest number there, and keeps the newest ten of those; to
 replay an older one, copy it over `last.krec`. If a new recording can't
 be saved, **Replay** is greyed out until you record again.
+
+A recording keeps what the game read from `.klyto/saves` (the slots it
+listed and the saves it loaded), so a session that saved and loaded
+replays the same even after you delete those slots; a replay never
+writes or deletes a slot.
 
 ## Next
 

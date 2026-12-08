@@ -324,16 +324,56 @@ sequences](gameplay/timers).
 
 ## Audio
 
-Scripts can't play sounds yet. Sound plays from a **Timeline**'s audio
-tracks (start one with `kly_play`) and from world shift effects. See
-[Known issues](reference/known-issues).
+Play an audio asset once or looping, in both ears, from an entity (it
+follows the entity) or from a point, on one of five buses: *Effects*,
+*Music*, *Ambience*, *Voice*, *Interface*. Each call returns a handle
+(`KlySound`) to keep in a field:
+
+```c
+self->music = kly_music_play(s, self->tune, 0.6f);        // looping, music bus
+kly_sound_play_on(s, kly_self(s), self->chime, 1.0f);     // once, from this entity
+kly_sound_set_volume(s, self->music, 0.2f);
+kly_sound_stop(s, self->music);
+```
+
+| Call | Does |
+| --- | --- |
+| `kly_sound_play`, `kly_sound_play_on`, `kly_sound_play_at` | Once: in both ears, from an entity, from a zone-local point. |
+| `kly_sound_loop`, `kly_music_play` | Looping, on the *Effects* or *Music* bus. |
+| `kly_sound_play_desc(s, &(KlySoundDesc){ ... })` | Any bus, place, pitch, loop and distances. |
+| `kly_sound_stop`, `kly_sound_set_volume`, `kly_sound_set_pitch`, `kly_sound_looping` | A playing sound. |
+| `kly_sound_set_bus_volume`, `kly_sound_bus_volume` | A bus (`KLY_SOUND_MUSIC`, ...). |
+| `kly_sound_emitter_play`, `kly_sound_emitter_stop` | A **Sound Emitter** component on an entity. |
+
+The calls are part of the simulation: a replay makes them at the same
+ticks and gets the same handles, and a save keeps looping sounds and bus
+volumes (a loaded game plays them on). What the speakers do never
+changes the game. The **Sound Emitter** component (**Add Component >
+Sound Emitter**) places a sound with no code. See [Play sounds from
+scripts](gameplay/sounds).
 
 ## Saves
 
 Saves keep every script field except `KLY_TRANSIENT` ones, matched by
 name, with the **Save Profile** component deciding which entities
-persist. Scripts can't save or load the game yet: a built game saves on
-exit with `--save` and loads with `--load`. See [Saves](gameplay/saves).
+persist. A game saves and loads itself through **slots**:
+
+```c
+kly_save_slot(s, 1, "Entrance Hall");     // or kly_save_game(s, "autosave", text)
+kly_load_slot(s, 1);
+KlySaveStatus st;
+if (kly_save_finished(s, &st) && !st.ok) kly_warn(s, "%s", st.error);
+KlySaveSlot slots[8];
+uint32_t n = kly_save_list(s, slots, 8);  // newest first: name, meta, saved_at, tick
+```
+
+A request is carried out at the end of the tick that makes it; the next
+tick's callbacks see the result (`kly_save_finished`, true for one tick)
+and, after a load, the loaded game (`kly_game_loaded`). `kly_save_busy`
+says a request is waiting. `kly_delete_game` and `kly_delete_slot`
+delete. A recorded session keeps what the game read from the save folder
+and its replay reads it from there, never touching the files. See
+[Saves](gameplay/saves).
 
 ## Debugging
 

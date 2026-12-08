@@ -102,8 +102,10 @@
 #include "platform.h"
 #include "portal.h"
 #include "save.h"
+#include "save_slots.h"
 #include "shift.h"
 #include "settings.h"
+#include "sound.h"
 #include "stream.h"
 #include "tiles.h"
 #include "water.h"
@@ -417,6 +419,9 @@ typedef struct KlyRuntimeDesc {
      * KLY_SETTINGS_DEFAULT_FILE (the editor's unsaved ones in Play); NULL =
      * the file, "" = none. */
     const char *settings_default_text;
+    /* Save slots (kly/save_slots.h): the directory they are kept in; NULL
+     * = <project>/.klyto/saves, "" = none (requests fail). */
+    const char *save_dir;
 } KlyRuntimeDesc;
 
 /* NULL (logged) if the project can't be loaded. */
@@ -857,6 +862,19 @@ typedef struct KlyGameApi {
     bool (*add_force)(KlyRuntime *rt, KlyEntity e, KlyVec3 force, KlyVec3 torque);
     /* ---- character expressions (kly_runtime_char_set_expression) ---- */
     bool (*char_set_expression)(KlyRuntime *rt, KlyEntity e, const char *name, float weight);
+    /* ---- sounds (kly/sound.h; kly/script.h's kly_sound_*) ----
+     * sound_play: kly_runtime_sound_play. sound_set: what 0 stops, 1 sets
+     * the volume, 2 the pitch (kly_runtime_sound_stop, _set_volume,
+     * _set_pitch), 3 asks whether a loop still plays (value unused).
+     * sound_bus: sets a bus's volume when volume >= 0, returns it. */
+    KlySound (*sound_play)(KlyRuntime *rt, KlyEntity from, const KlySoundDesc *desc);
+    bool (*sound_set)(KlyRuntime *rt, KlySound s, uint32_t what, float value);
+    float (*sound_bus)(KlyRuntime *rt, uint32_t bus, float volume);
+    /* ---- save slots (kly/save_slots.h; kly/script.h's kly_save_game,
+     * kly_load_game, kly_save_list, kly_save_status) ---- */
+    bool (*save_request)(KlyRuntime *rt, uint32_t op, const char *slot, const char *meta);
+    uint32_t (*save_slots)(KlyRuntime *rt, KlySaveSlot *out, uint32_t cap);
+    void (*save_status)(const KlyRuntime *rt, KlySaveStatus *out);
     /* ---- physics queries with shapes and layers (kly/script.h's
      * kly_raycast_all, kly_shape_cast, kly_overlap, kly_layer) ----
      * In from's world, positions zone-local to from, from itself (its body
@@ -1046,7 +1064,11 @@ uint32_t kly_runtime_instantiated(const KlyRuntime *rt, KlyZoneKey *out, uint32_
  * lockstep rounds a load runs, without advancing time), so the runtime
  * that saved and one that loads the save continue identically; a session
  * being recorded notes the settle and its replay repeats it. Call between
- * ticks. */
+ * ticks. Game code saves and loads through save slots instead
+ * (kly/save_slots.h), at the end of a tick; a load made here also counts
+ * as a finished load for kly_runtime_save_status (slot ""), so the next
+ * tick's scripts see that the game was loaded. The sound chunk keeps the
+ * looping sounds and bus volumes (kly/sound.h). */
 bool kly_runtime_save(KlyRuntime *rt, const char *path);
 bool kly_runtime_load(KlyRuntime *rt, const char *path, KlySaveReport *report);
 void kly_runtime_save_mem(KlyRuntime *rt, KlyBinWriter *out);
@@ -1111,8 +1133,11 @@ void kly_runtime_replay_stop(KlyRuntime *rt);
 
 /* What a recording keeps besides the per-tick action states (the input
  * recording) and the digest stream: session events, each at the tick
- * boundary it happened after, which a replay repeats there instead of
- * taking them live:
+ * boundary it happened after (counted in ticks since recording began, so
+ * a load turning the game's tick back doesn't move them), which a replay
+ * repeats there instead of taking them live:
+ *   - what save slot requests read and returned (kly_save_game and
+ *     friends: a load's file bytes, slot lists, results);
  *   - a save's streaming settle and when the character base appeared;
  *   - every game UI event a tick saw (clicks, slider changes, the
  *     character creator, answers to kly_input_listen);
@@ -1143,8 +1168,12 @@ typedef enum KlyDebugEditOp {
 bool kly_runtime_debug_edit(KlyRuntime *rt, KlyDebugEditOp op, uint64_t guid, const char *component, const char *kdl);
 
 /* ---- the player's bindings (KlyGameApi.input_rebind and friends) ----
- * The same calls for tools and tests; the path of input.user (NULL when
- * the runtime has no settings path). */
+ * The same calls for tools and tests, checked now (false: no such action,
+ * slot or control) and made at the start of the next tick as game UI
+ * events (KLY_GAME_UI_REBIND, action "input.set", "input.listen",
+ * "input.reset"), so a recording keeps them and a replay makes them at
+ * the same tick. bindings_path: input.user's path (NULL when the runtime
+ * has no settings path). */
 bool kly_runtime_rebind(KlyRuntime *rt, const char *action, uint32_t slot, const KlyBinding *b);
 bool kly_runtime_rebind_listen(KlyRuntime *rt, const char *action, uint32_t slot, uint32_t sources);
 bool kly_runtime_rebind_reset(KlyRuntime *rt, const char *action);

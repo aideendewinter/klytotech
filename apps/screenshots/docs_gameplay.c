@@ -228,6 +228,9 @@ static void shot_play_running(Ctx *c) {
     fprintf(stderr, "gameplay-play-running: %s %s\n%s\n", kly_play_state_name(s), kly_editor_play_error(e.ed),
             kly_editor_play_crash_report(e.ed));
     need(c, s == KLY_PLAY_RUNNING, "play running");
+    /* the Watch list: the swing door's clip time and the greeter's position */
+    kly_editor_play_watch_add(e.ed, 5350631499571922192ull, "KlyAnimPlayer", "time");
+    kly_editor_play_watch_add(e.ed, 5350631499571922176ull, "KlyTransform", "pos");
     /* let the game run a while: assets stream in, the profiler fills */
     for (int i = 0; i < 1500 && s == KLY_PLAY_RUNNING && kly_editor_play_ticks(e.ed) < 300; ++i) {
         editor_frames(&e, 1);

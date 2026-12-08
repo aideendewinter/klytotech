@@ -21,6 +21,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* Mouse motion (window pixels) that counts as an answer to a listen. */
@@ -321,13 +322,35 @@ bool rt_rebind_event(KlyRuntime *rt, const KlyEvent *ev) {
 }
 
 /* A KLY_GAME_UI_REBIND event as a tick takes it (live or replayed). */
+static bool api_input_rebind(KlyRuntime *rt, const char *action, uint32_t slot, const KlyBinding *b);
+static bool api_input_listen(KlyRuntime *rt, const char *action, uint32_t slot, uint32_t sources);
+static bool api_input_reset(KlyRuntime *rt, const char *action);
+
 void rt_rebind_tick_event(KlyRuntime *rt, const char *action, float slot, const char *how, const char *text) {
     RtRebind *r = rb_of(rt);
+    /* the outside calls (kly_runtime_rebind_*), taken at a tick's start */
+    if (!strcmp(how, "input.reset")) {
+        api_input_reset(rt, action[0] ? action : NULL);
+        return;
+    }
+    if (!strcmp(how, "input.listen")) {
+        api_input_listen(rt, action, slot >= 0 ? (uint32_t)slot : 0, (uint32_t)strtoul(text, NULL, 10));
+        return;
+    }
+    if (!(slot >= 0)) return;
+    if (!strcmp(how, "input.set")) {
+        if (!text[0]) api_input_rebind(rt, action, (uint32_t)slot, NULL);
+        else {
+            KlyBinding b;
+            if (binding_parse(text, &b)) api_input_rebind(rt, action, (uint32_t)slot, &b);
+        }
+        return;
+    }
     if (r && r->listening && strcmp(r->action, action) == 0) r->listening = false; /* a replay's answer */
     if (strcmp(how, "input.bound") != 0) return;
     uint32_t a = kly_input_map_find(rt->input_map, action);
     KlyBinding b;
-    if (a == KLY_ACTION_NONE || !(slot >= 0) || !binding_parse(text, &b)) return;
+    if (a == KLY_ACTION_NONE || !binding_parse(text, &b)) return;
     uint32_t s = (uint32_t)slot;
     if (s < kly_input_map_binding_count(rt->input_map, a)) kly_input_map_set_binding(rt->input_map, a, s, &b);
     else kly_input_map_bind(rt->input_map, a, &b);
@@ -397,11 +420,34 @@ void rt_rebind_api_init(KlyGameApi *g) {
 
 /* ---- public ---- */
 
+/* From outside the game (a tool, a test, the editor): checked now, made
+ * at the start of the next tick as a game UI event, so a recording keeps
+ * it and a replay makes it at the same point. */
+static uint32_t action_of(const KlyRuntime *rt, const char *action) {
+    return action && strlen(action) < sizeof rt->rebind->action ? kly_input_map_find(rt->input_map, action) : KLY_ACTION_NONE;
+}
+
 bool kly_runtime_rebind(KlyRuntime *rt, const char *action, uint32_t slot, const KlyBinding *b) {
-    return api_input_rebind(rt, action, slot, b);
+    uint32_t a = rt->rebind ? action_of(rt, action) : KLY_ACTION_NONE;
+    if (a == KLY_ACTION_NONE) return false;
+    uint32_t n = kly_input_map_binding_count(rt->input_map, a);
+    if (b ? slot > n || !kly_binding_code_name(b->source, b->code)[0] : slot >= n) return false;
+    KlyStrBuf t = { 0 };
+    if (b) binding_text(b, &t);
+    kly_runtime_ui_push_event(rt, KLY_GAME_UI_REBIND, action, "input.set", (float)slot, b ? kly_sb_cstr(&t) : "");
+    kly_sb_free(&t);
+    return true;
 }
 bool kly_runtime_rebind_listen(KlyRuntime *rt, const char *action, uint32_t slot, uint32_t sources) {
-    return api_input_listen(rt, action, slot, sources);
+    if (!rt->rebind || action_of(rt, action) == KLY_ACTION_NONE) return false;
+    char text[16];
+    snprintf(text, sizeof text, "%u", sources);
+    kly_runtime_ui_push_event(rt, KLY_GAME_UI_REBIND, action, "input.listen", (float)slot, text);
+    return true;
 }
-bool kly_runtime_rebind_reset(KlyRuntime *rt, const char *action) { return api_input_reset(rt, action); }
+bool kly_runtime_rebind_reset(KlyRuntime *rt, const char *action) {
+    if (!rt->rebind || (action && action_of(rt, action) == KLY_ACTION_NONE)) return false;
+    kly_runtime_ui_push_event(rt, KLY_GAME_UI_REBIND, action ? action : "", "input.reset", 0, "");
+    return true;
+}
 const char *kly_runtime_bindings_path(const KlyRuntime *rt) { return rt->rebind ? rt->rebind->path : NULL; }

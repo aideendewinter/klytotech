@@ -119,7 +119,8 @@ breakpoint again after a hot reload.
 The viewport shows the game, framed in green, with the state and the
 tick at the bottom left. The game gets your keyboard, mouse and gamepad
 while the mouse is over the viewport. While it starts, the viewport says
-what it is waiting for.
+what it is waiting for. The game's sounds play through your speakers,
+and its save slots go to the project's `.klyto/saves` folder.
 
 ## Editing while playing
 

@@ -1178,6 +1178,7 @@ void kly_runtime_tick(KlyRuntime *rt) {
     /* 1. input; edited tiles get their colliders before physics runs */
     kly_input_tick(rt->input);
     rt_ui_tick_begin(rt); /* the UI events since the last tick become this tick's */
+    rt_sound_tick_begin(rt); /* the last tick's sound events have been played */
     rt_tiles_update(rt);
     /* 1a. HLOD atlases' shader-graph triangles (presentation; parents wait for them) */
     rt_hlod_gpu_bakes(rt);
@@ -1208,12 +1209,18 @@ void kly_runtime_tick(KlyRuntime *rt) {
     rt_assign_worlds(rt);
     /* characters that changed this tick start baking */
     rt_char_schedule(rt);
+    /* sound emitters start and stop; loops on entities that went stop */
+    rt_sound_tick_end(rt);
     rt->tick++;
+    rt_session_advance(rt);
+    /* the tick's save slot requests (a load replaces the game here) */
+    rt_slots_tick_end(rt);
     /* 10. record / verify */
     if (rt->session) rt_session_tick(rt);
-    /* the tick's timeline and shift audio cues (presentation) */
+    /* the tick's timeline and shift audio cues and game sounds (presentation) */
     rt_cine_audio(rt);
     rt_shift_audio(rt, shift_events);
+    rt_sound_present(rt);
 }
 
 void kly_runtime_run_ticks(KlyRuntime *rt, uint64_t count) {
@@ -1661,6 +1668,7 @@ void kly_runtime_register_components(KlyEcs *ecs) {
     kly_agents_register_components(ecs);        /* KlyAgent (route tags are runtime-only) */
     register_start(ecs);                        /* after rt_char_create */
     kly_water_register(ecs);                    /* rt_water_init */
+    kly_sound_register_components(ecs);         /* rt_sound_init */
 }
 
 KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
@@ -1877,6 +1885,10 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
     register_start(rt->ecs); /* the player start and camera rig the editor places */
     /* water volumes and buoyancy (after the player start, for the same reason) */
     rt_water_init(rt);
+    /* sounds from game code: the Sound Emitter (after water, for the same
+     * reason) and the sound save chunk; save slots */
+    rt_sound_init(rt);
+    rt_slots_init(rt);
     if (rt->assets && rt->desc.cook_assets && has_character_assets(rt)) rt_char_cook_base(rt);
 
     /* Game modules register their components and systems before any zone
@@ -1952,6 +1964,8 @@ void kly_runtime_destroy(KlyRuntime *rt) {
     if (rt->q_env) kly_query_free(rt->ecs, rt->q_env);
     if (rt->q_lights) kly_query_free(rt->ecs, rt->q_lights);
     if (rt->q_probes) kly_query_free(rt->ecs, rt->q_probes);
+    rt_sound_fini(rt);   /* voices (audio), its query (ECS) */
+    rt_slots_fini(rt);
     rt_cine_destroy(rt); /* sphere shapes (physics), voices (audio), queries (ECS) */
     kly_physics_destroy(rt->physics);
     kly_zone_gen_registry_destroy(rt->zonegen);

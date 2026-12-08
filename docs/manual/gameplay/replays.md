@@ -117,9 +117,12 @@ caption: A replay that matched its recording, tick for tick.
 Besides your input (the actions' values every tick), a recording keeps
 what came from outside the game: game UI events (clicks, sliders, answers
 to `kly_input_listen`), the player's input bindings when it started, the
-debug edits made from the editor, and when a loaded save's streaming
-settled. A replay takes these from the recording instead of from you and
-writes nothing to the player's files.
+debug edits made from the editor, what save slot requests read and
+returned (a loaded save's bytes, the slots listed), and when a loaded
+save's streaming settled. Each is kept at the number of ticks since
+recording began, so a load that turns the game's own tick back doesn't
+move them. A replay takes these from the recording instead of from you
+and writes nothing to the player's files or the save folder.
 
 **Replay** plays the last recording you made,
 `.klyto/replays/last.krec`; each **Record** keeps the one before as

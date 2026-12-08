@@ -9,6 +9,7 @@
 
 #include "kly/fs.h"
 #include "kly/module.h"
+#include "kly/save_slots.h"
 #include "kly/script.h"
 
 #include "fixtures/scripts/Rebinder.c"
@@ -41,6 +42,14 @@ static void rebind_project(const char *root) {
 static KlyRuntime *rebind_runtime(const char *root, const char *settings, uint32_t workers) {
     KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = workers, .settings_path = settings,
                                                            .static_modules = &scripts_module, .static_module_count = 1 });
+    if (rt) kly_runtime_new_game(rt);
+    return rt;
+}
+
+static KlyRuntime *slot_runtime(const char *root, const char *settings, const char *save_dir, uint32_t workers) {
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = workers, .settings_path = settings,
+                                                           .save_dir = save_dir, .static_modules = &scripts_module,
+                                                           .static_module_count = 1 });
     if (rt) kly_runtime_new_game(rt);
     return rt;
 }
@@ -197,4 +206,80 @@ KLY_TEST(input_rebind_replay_of_a_session_that_rebinds) {
     char other_user[720];
     snprintf(other_user, sizeof other_user, "%s/other/input.user", root);
     KLY_EXPECT(!kly_fs_exists(other_user));
+}
+
+/* A session that saves, loads the slot (the game's tick goes back), then,
+ * between two ticks as the editor does while paused, makes a debug edit
+ * and a rebind from outside the game, then rebinds by listening: the
+ * replay (no save folder, no player files, 3 workers) makes each at the
+ * same point and verifies. */
+KLY_TEST(input_rebind_replay_after_a_load_with_debug_edits_and_rebinds) {
+    char root[512], dir[600], settings[700], saves[600], path[700];
+    rebind_project(rf_dir("input-rebind-load", root, sizeof root));
+    snprintf(dir, sizeof dir, "%s/player", root);
+    KLY_REQUIRE(kly_fs_mkdirs(dir));
+    snprintf(settings, sizeof settings, "%s/settings.user", dir);
+    snprintf(saves, sizeof saves, "%s/slots", root);
+    snprintf(path, sizeof path, "%s/session.krec", root);
+    KlyRuntime *rt = slot_runtime(root, settings, saves, 1);
+    KLY_REQUIRE(rt != NULL);
+    KLY_REQUIRE(kly_runtime_record_start(rt, path, KLY_DIGEST_ALL));
+    kly_runtime_run_ticks(rt, 3);
+    KLY_REQUIRE(kly_runtime_save_request(rt, KLY_SAVE_OP_SAVE, "s1", NULL));
+    kly_runtime_run_ticks(rt, 3);
+    uint64_t before = kly_runtime_tick_index(rt);
+    KLY_REQUIRE(kly_runtime_save_request(rt, KLY_SAVE_OP_LOAD, "s1", NULL));
+    kly_runtime_tick(rt);
+    KLY_EXPECT(kly_runtime_tick_index(rt) < before); /* loaded: the game's tick went back */
+    /* paused: a debug edit and a rebind from outside, between two ticks */
+    KLY_EXPECT(kly_runtime_debug_edit(rt, KLY_DEBUG_EDIT_SET, REBINDER_GUID, "Rebinder", "c jumps=7"));
+    KLY_EXPECT(!kly_runtime_debug_edit(rt, KLY_DEBUG_EDIT_SET, 999999u, "Rebinder", "c jumps=7")); /* no such entity */
+    KlyBinding l = { .source = KLY_BIND_KEY, .code = KLY_KEY_L, .gamepad = -1, .scale = 1, .threshold = 0.5f };
+    KLY_EXPECT(kly_runtime_rebind(rt, "jump", 1, &l));
+    kly_runtime_tick(rt);
+    const Rebinder *r = rebinder(rt);
+    KLY_REQUIRE(r != NULL);
+    KLY_EXPECT(r->jumps >= 7);
+    KlyInputMap *map = kly_runtime_input_map(rt);
+    uint32_t jump = kly_input_map_find(map, "jump");
+    KLY_REQUIRE(jump != KLY_ACTION_NONE && kly_input_map_binding_count(map, jump) == 2);
+    KLY_EXPECT_EQ_INT(kly_input_map_binding(map, jump, 1).code, KLY_KEY_L); /* applied at that tick's start */
+    /* the listen (re-armed when the loaded game's script reaches LISTEN_AT
+     * again) takes G; tapping L jumps */
+    while (rebinder(rt)->ticks < LISTEN_AT + 1) kly_runtime_tick(rt);
+    rf_key(rt, KLY_KEY_G, true);
+    kly_runtime_tick(rt);
+    rf_key(rt, KLY_KEY_G, false);
+    kly_runtime_run_ticks(rt, 2);
+    tap(rt, KLY_KEY_L);
+    kly_runtime_run_ticks(rt, 3);
+    KLY_EXPECT(kly_runtime_debug_edit(rt, KLY_DEBUG_EDIT_SET, REBINDER_GUID, "Rebinder", "c rebind_at=0"));
+    kly_runtime_run_ticks(rt, 20);
+    Rebinder rec = *rebinder(rt);
+    uint64_t end_tick = kly_runtime_tick_index(rt);
+    KLY_EXPECT_EQ_INT(rec.jump_code, KLY_KEY_G);
+    KLY_EXPECT(rec.jumps >= 8);
+    KLY_EXPECT(rec.move_code != KLY_KEY_K); /* rebind_at turned off by the second edit */
+    KLY_REQUIRE(kly_runtime_record_stop(rt));
+    kly_runtime_destroy(rt);
+    KLY_EXPECT(kly_fs_remove_tree(saves));
+
+    rt = slot_runtime(root, "", saves, 3);
+    KLY_REQUIRE(rt != NULL);
+    KLY_REQUIRE(kly_runtime_replay_start(rt, path, true));
+    while (!kly_runtime_replay_finished(rt)) kly_runtime_tick(rt);
+    KlyReplayResult res;
+    kly_runtime_replay_result(rt, &res);
+    if (res.diverged)
+        fprintf(stderr, "    diverged at tick %llu: %s of %016llx\n", (unsigned long long)res.tick, res.component,
+                (unsigned long long)res.guid);
+    KLY_EXPECT(!res.diverged);
+    KLY_EXPECT(res.verified > 30);
+    KLY_EXPECT_EQ_INT(kly_runtime_tick_index(rt), end_tick);
+    r = rebinder(rt);
+    KLY_REQUIRE(r != NULL);
+    KLY_EXPECT(memcmp(r, &rec, sizeof rec) == 0);
+    kly_runtime_replay_stop(rt);
+    KLY_EXPECT(!kly_fs_exists(saves)); /* nothing read from or written to the folder */
+    kly_runtime_destroy(rt);
 }

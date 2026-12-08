@@ -30,11 +30,12 @@ engine can't check them for you. This chest follows all of them:
 | Part of the simulation (deterministic) | Not part of it (presentation) |
 | --- | --- |
 | Every component field of every entity | Rendering, frame rate, smoothing between ticks |
-| Physics, contacts and character controllers | Audio mixing |
+| Physics, contacts and character controllers | Audio mixing (what the speakers play) |
 | Animation, timelines, cameras | UI animation (kgui transitions) |
 | Which zones are loaded, decided at tick boundaries | How long loading takes |
 | World shifts, portals, offscreen NPC agents | Graphics settings (`settings.user`) |
 | Tile solving, zone generators, foliage scatter, terrain brushes | The GUIDs the editor gives new entities |
+| Sound calls and Sound Emitters (which sounds start, stop and change, at which tick) | What the save folder holds (a recording keeps what the game read from it) |
 
 Drawing any number of frames never changes the simulation. The
 guarantee is the same results with the same build on the same platform;
