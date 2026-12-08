@@ -51,6 +51,7 @@ static void base_clear(CharBase *b) {
     char_base_derived_free(b);
     kly_free(b->chart_rect);
     kly_free(b->c0);
+    kly_free(b->mh_map);
     char_sys_free(b);
 }
 

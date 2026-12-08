@@ -52,6 +52,7 @@ pub const files = [_][]const u8{
     "engine/editor/ed_anim_camera.c",
     "engine/editor/ed_anim_spline.c",
     "engine/editor/ed_char.c",
+    "engine/editor/ed_charsrc.c",
     "engine/editor/ed_shader.c",
     "engine/editor/ed_material.c",
     "engine/editor/ed_ui.c",

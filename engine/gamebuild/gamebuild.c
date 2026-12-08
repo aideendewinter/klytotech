@@ -691,6 +691,64 @@ static bool add_engine_credits(Gb *g, const char *licenses, const char *file) {
     return ok;
 }
 
+/* The project's own character parts and wear (compiled by the editor into
+ * .klyto/cooked/character/project): their licences as
+ * licenses/project/character-items.txt, and a line each added to the
+ * game's copy of the project's credits, under its own heading, unless the
+ * credits carry it already. */
+static bool add_item_credits(Gb *g, const char *licenses, const char *file) {
+    KlyStrBuf own = { 0 }, p = { 0 }, text = { 0 };
+    kly_sb_appendf(&own, "%s/.klyto/cooked/character/" KLY_CHAR_PROJECT_ITEMS_DIR, g->d->project);
+    bool ok = true;
+    kly_path_join(&p, kly_sb_cstr(&own), KLY_CHAR_PROJECT_LICENCES_FILE);
+    if (kly_fs_exists(kly_sb_cstr(&p))) {
+        KlyStrBuf to = { 0 };
+        kly_sb_appendf(&to, "%s/project/character-items.txt", licenses);
+        ok &= copy_checked(g, kly_sb_cstr(&p), kly_sb_cstr(&to), false);
+        kly_sb_free(&to);
+    }
+    kly_sb_clear(&p);
+    kly_path_join(&p, kly_sb_cstr(&own), KLY_CHAR_PROJECT_CREDITS_FILE);
+    size_t n = 0;
+    char *lines = kly_fs_read(kly_sb_cstr(&p), &n);
+    kly_sb_clear(&p);
+    kly_sb_appendf(&p, "%s/project/%s", licenses, file);
+    size_t cn = 0;
+    char *cur = lines ? kly_fs_read(kly_sb_cstr(&p), &cn) : NULL;
+    if (cur) kly_sb_append(&text, (KlyStr){ cur, cn });
+    kly_free(cur);
+    uint32_t added = 0;
+    for (const char *l = lines, *end = lines ? lines + n : NULL; l && l < end;) {
+        const char *e = memchr(l, '\n', (size_t)(end - l));
+        if (!e) e = end;
+        char line[600];
+        snprintf(line, sizeof line, "%.*s", (int)(e - l), l);
+        l = e < end ? e + 1 : end;
+        if (!line[0] || (text.len && strstr(kly_sb_cstr(&text), line))) continue;
+        if (!added) {
+            if (text.len && text.data[text.len - 1] != '\n') kly_sb_append_char(&text, '\n');
+            if (text.len) kly_sb_append_char(&text, '\n');
+            kly_sb_append_c(&text, "## Character parts and wear\n\n");
+        }
+        kly_sb_appendf(&text, "%s\n", line);
+        added++;
+    }
+    kly_free(lines);
+    if (added) {
+        kly_sb_clear(&own);
+        kly_sb_appendf(&own, "%s/project", licenses);
+        kly_fs_mkdirs(kly_sb_cstr(&own));
+        bool w = kly_fs_write(kly_sb_cstr(&p), text.data, text.len);
+        if (w) gb_log(g, KLY_LOG_INFO, "credits: added %u character part and wear item(s) to licenses/project/%s", added, file);
+        else gb_log(g, KLY_LOG_ERROR, "cannot write %s", kly_sb_cstr(&p));
+        ok &= w;
+    }
+    kly_sb_free(&own);
+    kly_sb_free(&p);
+    kly_sb_free(&text);
+    return ok;
+}
+
 static bool copy_licenses(Gb *g, const char *engine_licenses) {
     KlyStrBuf to = { 0 }, a = { 0 }, b = { 0 };
     kly_path_join(&to, kly_sb_cstr(&g->game), KLY_GAME_BUILD_LICENSE_DIR);
@@ -735,6 +793,7 @@ static bool copy_licenses(Gb *g, const char *engine_licenses) {
             snprintf(credits, sizeof credits, "%s", *n);
     }
     kly_fs_list_free(&names);
+    ok &= add_item_credits(g, kly_sb_cstr(&to), credits[0] ? credits : "CREDITS.md");
     ok &= add_engine_credits(g, kly_sb_cstr(&to), credits[0] ? credits : "CREDITS.md");
     kly_sb_free(&to);
     kly_sb_free(&a);

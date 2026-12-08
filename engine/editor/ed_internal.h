@@ -875,6 +875,40 @@ void ed_char_free(KlyEditor *ed);
  * project's cooked character folder, then the installed one); opened on
  * first use. */
 const struct KlyCharLibrary *ed_char_library(KlyEditor *ed);
+/* The library opened again (the project's compiled items changed): the
+ * panel lists what is there now and every character re-bakes. */
+void ed_char_library_reload(KlyEditor *ed);
+/* The base the panel and the viewport bake with (loaded on first use; NULL
+ * if there is none). */
+struct KlyCharBase *ed_char_base(KlyEditor *ed);
+
+/* ---- character part and wear sources (ed_charsrc.c) ----
+ * part.kpart folders and .mhclo files under assets/, compiled against the
+ * editor's base into .klyto/cooked/character/project when they change. */
+typedef struct EdCharSrc EdCharSrc;
+typedef struct EdCharSrcStatus {
+    bool wear;            /* a .mhclo (else a part.kpart) */
+    bool compiled;        /* the last compile succeeded */
+    bool has_output;      /* an output is in use (the last good one) */
+    const char *id;       /* the item's id ("" before a compile) */
+    const char *error;    /* why the last compile failed (NULL: it didn't) */
+    const char *note;     /* a warning of the last compile (no licence given), or NULL */
+} EdCharSrcStatus;
+EdCharSrc *ed_charsrc_create(void);
+void ed_charsrc_destroy(EdCharSrc *s);
+/* Compiles the sources whose inputs changed (force: all) and removes the
+ * outputs of sources gone; true if an output was written. Opens the
+ * Character panel's library again when anything changed. */
+bool ed_charsrc_sync(KlyEditor *ed, EdCharSrc *s, KlyAssetDb *db, bool force);
+/* The source at rel (relative to assets/) compiles at the next pass. */
+void ed_charsrc_forget(EdCharSrc *s, const char *rel);
+/* The source at rel: false if rel is none. Strings valid until the next pass. */
+bool ed_charsrc_status(const EdCharSrc *s, const char *rel, EdCharSrcStatus *out);
+/* Compiles run, of which failed, and the passes that changed outputs (tests). */
+uint32_t ed_charsrc_stats(const EdCharSrc *s, uint32_t *failures, uint64_t *generation);
+/* The project's (ed_assets.c), and a pass now if a scan saw a change. */
+EdCharSrc *ed_asset_charsrc(const KlyEditor *ed);
+void ed_asset_charsrc_update(KlyEditor *ed);
 /* Characters in the viewport (ed_char.c): an entity with a KlyCharacter
  * (and no KlySkinnedMesh of its own) is baked through the runtime's path
  * (KlyCharBaker -> kly_char_bake_anim_mesh_ex / _skeleton_ex, live shape

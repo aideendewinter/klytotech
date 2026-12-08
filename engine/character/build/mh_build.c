@@ -15,7 +15,7 @@
 #include <string.h>
 
 /* Bump on any change to the importer's output. */
-#define MH_IMPORTER_VERSION 15u
+#define MH_IMPORTER_VERSION 16u
 /* Our rest pose (the procedural body's, which the clips, the creator's
  * poses and the retargeting assume), radians: the arms 45 degrees below
  * horizontal; the forearm all but continuing the upper arm (bent 5.4
@@ -926,6 +926,10 @@ static bool run(Ctx *c, const MhBuildDesc *d, MhBuild *out) {
             FAIL("base.obj: vertex %u has no exact mirror", v + 1);
     CharBase *b = c->b = out->base = KLY_NEW(CharBase);
     b->nv = c->nv, b->nh = c->nh;
+    /* the map itself, kept in the base (MHMAP): what .mhclo files convert through */
+    b->mh_no = c->no;
+    b->mh_map = kly_alloc(sizeof(int32_t) * c->no);
+    memcpy(b->mh_map, c->map, sizeof(int32_t) * c->no);
     c->ow = kly_calloc((size_t)c->no * J_COUNT, sizeof(float));
     c->cubej = kly_alloc(c->no ? c->no : 1);
     float *W = kly_calloc((size_t)c->nvh * J_COUNT, sizeof(float));
