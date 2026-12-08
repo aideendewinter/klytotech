@@ -803,7 +803,9 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
     vp->h = KLY_MAX(avail.y, 16.0f);
     ImDrawList *dl = igGetWindowDrawList();
 
-    /* Play mode shows the child's image here instead of the scene. */
+    /* Play mode shows the child's image here instead of the scene: no
+     * picking, gizmo, build or brush tools until Stop (the play overlay
+     * says so). */
     if (ed_play_running(ed) && ed_play_viewport(ed, vp->x, vp->y, vp->w, vp->h)) return;
 
     uint64_t t0 = kly_time_ns(); // determinism: editor scene timing (presentation only)

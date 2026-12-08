@@ -137,7 +137,9 @@ there, but it stays: your tiles are never undone. What can't fit is
 reported under **Conflicts**, and outlined in the viewport.
 
 ### Remove and eyedrop
-**Remove** clears the tile under the mouse on the current layer.
+**Remove** clears the tile under the mouse on the current layer, the one
+the panel's **Layer** shows (picking a tile in the palette sets it to
+that tile's layer).
 **Eyedrop** picks a placed tile up: the palette, rotation and mirror
 follow it, and a toast names it (*Picked wall_corner (auto)*).
 :::

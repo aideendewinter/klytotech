@@ -796,7 +796,9 @@ bool kui_component_header(const char *name, const char *icon, KuiHeaderAction *a
         *action = KUI_HEADER_NONE;
         if (igBeginPopupContextItem(NULL, ImGuiPopupFlags_MouseButtonRight)) {
             if (igMenuItem_Bool(KUI_ICON_TRASH "  Remove component", NULL, false, true)) *action = KUI_HEADER_REMOVE;
+            ed_kui_anchor("component.remove");
             if (igMenuItem_Bool(KUI_ICON_UNDO "  Reset to defaults", NULL, false, true)) *action = KUI_HEADER_RESET;
+            ed_kui_anchor("component.reset");
             igEndPopup();
         }
     }

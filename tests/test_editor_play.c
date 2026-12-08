@@ -17,6 +17,8 @@
 #include "kly/render.h"
 #include "kly/rhi.h"
 #include "kly/terrain.h"
+#include "kly/tiles.h"
+#include "kly/fs.h"
 
 #include <stdlib.h>
 #if defined(_WIN32)
@@ -159,6 +161,8 @@ KLY_TEST(editor_play_runs_in_a_child_process) {
         /* The runtime's sky shows inside the viewport. */
         KLY_EXPECT(edt_count_sky(&t, r.x, r.y, r.w, r.h) > 500);
         edt_shot(&t, "play_mode");
+        /* the viewport says its editing tools wait for Stop */
+        KLY_EXPECT(kly_editor_ui_find(t.ed, "viewport.play.hint", NULL));
         /* with external memory (lavapipe has it) the frames came through
          * shared textures, not pixels in shared memory */
         if (kly_rhi_info(t.rhi)->external_memory) {
@@ -293,6 +297,10 @@ KLY_TEST(editor_play_records_and_replays_a_session) {
     kly_editor_play_stop(t.ed);
     KLY_REQUIRE(kly_editor_play_wait(t.ed, is_stopped, 60000));
     KLY_EXPECT(kly_editor_play_has_recording(t.ed));
+    /* the child's own word at the end of the session: how many ticks it saved */
+    fprintf(stderr, "    %s\n", kly_editor_play_replay_status(t.ed));
+    KLY_EXPECT(strncmp(kly_editor_play_replay_status(t.ed), "Recorded ", 9) == 0);
+    KLY_EXPECT(strstr(kly_editor_play_replay_status(t.ed), " ticks: Replay plays them again") != NULL);
     KLY_REQUIRE(kly_editor_play_replay(t.ed));
     KLY_REQUIRE(wait_running(&t));
     KLY_EXPECT(kly_editor_play_wait(t.ed, replay_done, 120000));
@@ -302,6 +310,90 @@ KLY_TEST(editor_play_records_and_replays_a_session) {
     edt_frames(&t, 3);
     KLY_EXPECT(kly_editor_ui_find(t.ed, "play.replay_status", NULL));
     kly_editor_play_stop(t.ed);
+    edt_fini(&t);
+}
+
+static bool write_rel(EdT *t, const char *rel, const char *text) {
+    char p[900];
+    snprintf(p, sizeof p, "%s/%s", kly_editor_project_root(t->ed), rel);
+    return kly_fs_write(p, text, strlen(text));
+}
+static bool exists_rel(EdT *t, const char *rel) {
+    char p[900];
+    snprintf(p, sizeof p, "%s/%s", kly_editor_project_root(t->ed), rel);
+    return kly_fs_exists(p);
+}
+static bool holds_rel(EdT *t, const char *rel, const char *text) {
+    char p[900];
+    snprintf(p, sizeof p, "%s/%s", kly_editor_project_root(t->ed), rel);
+    size_t n = 0;
+    char *s = kly_fs_read(p, &n);
+    bool same = s && n == strlen(text) && memcmp(s, text, n) == 0;
+    kly_free(s);
+    return same;
+}
+
+/* Record keeps the recordings before it: last.krec (with its .khash) moves
+ * to replays/<n>.krec, n one past the highest, and only the newest ten
+ * numbered ones stay. Replay plays last.krec, the latest. (The start is
+ * cancelled while preparing: no game runs.) */
+KLY_TEST(editor_play_record_keeps_the_previous_recordings) {
+    EdT t;
+    play_editor(&t, "play_keep", false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Keep", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    char dir[900];
+    snprintf(dir, sizeof dir, "%s/.klyto/replays", kly_editor_project_root(t.ed));
+    KLY_REQUIRE(kly_fs_mkdirs(dir));
+    KLY_REQUIRE(write_rel(&t, ".klyto/replays/last.krec", "one"));
+    KLY_REQUIRE(write_rel(&t, ".klyto/replays/last.krec.khash", "one hash"));
+    KLY_EXPECT(kly_editor_play_has_recording(t.ed));
+    KLY_REQUIRE(kly_editor_play_record(t.ed));
+    kly_editor_play_stop(t.ed);
+    KLY_EXPECT(holds_rel(&t, ".klyto/replays/1.krec", "one"));
+    KLY_EXPECT(holds_rel(&t, ".klyto/replays/1.krec.khash", "one hash"));
+    KLY_EXPECT(!exists_rel(&t, ".klyto/replays/last.krec"));
+    KLY_EXPECT(!kly_editor_play_has_recording(t.ed)); /* the new one was never saved */
+    /* ten numbered ones and a last one: the oldest goes */
+    for (int i = 2; i <= 10; i++) {
+        char rel[96];
+        snprintf(rel, sizeof rel, ".klyto/replays/%d.krec", i);
+        KLY_REQUIRE(write_rel(&t, rel, "old"));
+    }
+    KLY_REQUIRE(write_rel(&t, ".klyto/replays/last.krec", "eleven"));
+    KLY_REQUIRE(kly_editor_play_record(t.ed));
+    kly_editor_play_stop(t.ed);
+    KLY_EXPECT(holds_rel(&t, ".klyto/replays/11.krec", "eleven"));
+    KLY_EXPECT(!exists_rel(&t, ".klyto/replays/1.krec"));
+    KLY_EXPECT(!exists_rel(&t, ".klyto/replays/1.krec.khash"));
+    KLY_EXPECT(exists_rel(&t, ".klyto/replays/2.krec"));
+    KLY_EXPECT(exists_rel(&t, ".klyto/replays/10.krec"));
+    edt_fini(&t);
+}
+
+/* Play saves edited tilesets first, like the project files and clips: the
+ * game's runtime reads the .ktiles files. */
+KLY_TEST(editor_play_saves_edited_tilesets_first) {
+    EdT t;
+    play_editor(&t, "play_tilesets", false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Tiles", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KLY_REQUIRE(kly_editor_new_tileset(t.ed, "kit", true));
+    KlyTileset def;
+    kly_tileset_copy(&def, kly_editor_tileset(t.ed));
+    int32_t w = kly_tileset_find_tile(&def, "wall_window");
+    KLY_REQUIRE(w >= 0);
+    def.tiles.data[w].weight = 77;
+    KLY_REQUIRE(kly_editor_tileset_set(t.ed, &def));
+    kly_tileset_free(&def);
+    KLY_REQUIRE(kly_editor_tileset_unsaved(t.ed));
+    KLY_REQUIRE(kly_editor_play_start(t.ed));
+    KLY_EXPECT(!kly_editor_tileset_unsaved(t.ed));
+    kly_editor_play_stop(t.ed); /* cancelled while preparing */
+    char p[900];
+    snprintf(p, sizeof p, "%s/tilesets/kit.ktiles", kly_editor_project_root(t.ed));
+    size_t n = 0;
+    char *text = kly_fs_read(p, &n);
+    KLY_EXPECT(text && strstr(text, "weight=77"));
+    kly_free(text);
     edt_fini(&t);
 }
 

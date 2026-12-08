@@ -112,8 +112,9 @@ caption: A replay that matched its recording, tick for tick.
 :::
 :::
 
-The editor keeps one recording per project, the last one you made; each
-**Record** replaces it. A replay runs the project as it is now, so after
+**Replay** plays the last recording you made,
+`.klyto/replays/last.krec`; each **Record** keeps the one before as
+`.klyto/replays/N.krec` (the newest ten). A replay runs the project as it is now, so after
 you change a script or the scene, record again.
 
 Your built game records and replays too, from its command line

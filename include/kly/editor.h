@@ -374,11 +374,18 @@ typedef struct KlyEditorBuildStatus {
     uint32_t spawns_drawn;    /* tile spawn outlines the last frame drew (door boxes) */
     bool manual_mode;
     char tileset[64];         /* the active world's tileset */
+    uint32_t layer;           /* the layer Place, Remove, Eyedrop, Pin and Unpin work on (the panel's Layer) */
+    bool builtin_tileset;     /* the world builds with the built-in kit (nothing to edit in the Tileset panel) */
 } KlyEditorBuildStatus;
 
 bool kly_editor_build_apply(KlyEditor *ed, KlyEditorBuildTool tool, KlyIVec3 a, KlyIVec3 b);
 bool kly_editor_build_select_tile(KlyEditor *ed, const char *tile, uint32_t layer, uint32_t rotation, bool mirror);
 void kly_editor_build_set_manual(KlyEditor *ed, bool manual);
+/* The layer the cell tools (Place, Remove, Eyedrop, Pin, Unpin) work on, as
+ * the panel's Layer sets it; picking a tile (kly_editor_build_select_tile)
+ * sets it too. A picked tile on another layer gives way to the layer's
+ * first tile. False without a world or for a bad layer. */
+bool kly_editor_build_set_layer(KlyEditor *ed, uint32_t layer);
 /* Manual mode's Solve queued changes: solves what is queued as one undoable
  * step (undo brings the tiles and the queue back). False when nothing is
  * queued or a cell failed. */
