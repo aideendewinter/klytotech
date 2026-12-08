@@ -68,7 +68,8 @@ Creating, renaming, reparenting and deleting are undo steps; **Create
 child** is one (the entity with its parent link), and so is a reparent
 (*Reparent* or *Unparent*, with the change of transform). Deleting an
 entity removes its children too and is one step. The Outliner selects the
-same entity as the viewport and the Inspector.
+same entity as the viewport and the Inspector; an entity selected in the
+viewport scrolls its row into view.
 
 The Outliner works while the game runs. Selecting an entity there shows
 its components in the Inspector, and changes to them reach the game (see

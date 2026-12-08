@@ -20,6 +20,7 @@
 static struct {
     char search[64];
     KlyEntity renaming;        /* the row being renamed in place, 0 = none */
+    KlyEntity scrolled_to;     /* the selection the list last scrolled to */
     bool rename_focus;
     char name[128];
 } g_out;
@@ -185,6 +186,13 @@ static void draw_node(KlyEditor *ed, const Tree *t, KlyEntity e, bool locked, in
     bool open = kui_tree_node(label, leaf, ed->selected == e, &clicked);
     const char *nm = kly_entity_name(ed->ecs, e);
     if (nm) ed_kui_anchor(nm);
+    if (!locked && ed->selected == e && g_out.scrolled_to != e) {
+        /* a selection made elsewhere (the viewport): its row comes into view
+         * (asked again until the whole row is in the window) */
+        ImVec2 a = igGetItemRectMin(), b = igGetItemRectMax(), wp = igGetWindowPos(), ws = igGetWindowSize();
+        if (a.y >= wp.y && b.y <= wp.y + ws.y) g_out.scrolled_to = e;
+        else igSetScrollHereY(0.5f);
+    }
     if (!locked) {
         bool rename = igIsItemHovered(0) && igIsMouseDoubleClicked_Nil(0);
         drag_drop(ed, e);
