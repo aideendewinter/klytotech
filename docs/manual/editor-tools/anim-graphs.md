@@ -79,15 +79,6 @@ panel; see [Animation graphs](look/anim-graphs#node-reference).
   graph; the preview plays the compiled one.
 - The file format is in [Reference > File formats](reference/formats#kgraph).
 
-## Limitations
-
-- **New Animation Graph replaces an existing graph.** Its tooltip says
-  the selected entity's **Animator** gets the new graph only when it has
-  none yet, but an entity that already has a graph gets the new one in
-  its place. Select nothing, or an entity without an animator, to make a
-  graph without assigning it, or undo the assignment with **Ctrl+Z**.
-  See [Known issues](reference/known-issues).
-
 ## See also
 
 - [Animation graphs](look/anim-graphs): build and preview a graph step

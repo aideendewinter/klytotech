@@ -166,6 +166,8 @@ bool ed_proc_poll(EdProc *p, int *exit_code);
 /* Waits up to timeout_ms; true if it ended. */
 bool ed_proc_wait(EdProc *p, uint32_t timeout_ms, int *exit_code);
 void ed_proc_kill(EdProc *p);
+/* The process's id (to attach a native debugger); 0 once it ended. */
+uint32_t ed_proc_id(const EdProc *p);
 void ed_proc_free(EdProc *p);
 /* This process's executable path. */
 bool ed_self_exe(char *buf, size_t cap);

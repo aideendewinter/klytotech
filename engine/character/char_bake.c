@@ -3516,6 +3516,19 @@ static void live_body(const KlyCharBaker *bk, const float *w, KlyVec3 *pu) {
     }
 }
 
+/* The landmarks at the live weights: the bake's plus every live target's
+ * landmark deltas at its weight (as a re-bake at those weights places
+ * them; garments over the chest read the nipples', chest_fill). */
+static void live_land(const KlyCharBaker *bk, const float *w, KlyVec3 *land) {
+    memcpy(land, bk->lw, sizeof(KlyVec3) * L_COUNT);
+    for (uint32_t t = 0; t < bk->ntt; ++t) {
+        if (!bk->live[t] || w[t] == 0.0f) continue;
+        const CharTarget *tg = &bk->b->targets[t];
+        for (int l = 0; l < L_COUNT; ++l)
+            if (tg->dl[l].x != 0 || tg->dl[l].y != 0 || tg->dl[l].z != 0) land[l] = kly_v3_add(land[l], kly_v3_scale(land_delta(bk, l, tg->dl[l]), w[t]));
+    }
+}
+
 /* The corrective's re-bake: the garments, the hair cap and facial hair
  * evaluated and pushed out on the body at the live weights (bk->lp_*; it
  * reads nothing the morph stage writes, so it runs on a job meanwhile). */
@@ -3540,7 +3553,9 @@ static void live_push_prepare(KlyCharBaker *bk) {
         pw[v] = scaled_rest(bk, v, pu[v]);
     }
     char_vertex_normals(b->nv, pw, b->nf, b->quads, nw);
-    CharPose ps = { b, pw, nw, bk->jw, bk->lw, bk->eu * S, S, &bk->shoe_fit };
+    KlyVec3 land[L_COUNT];
+    live_land(bk, bk->wl, land);
+    CharPose ps = { b, pw, nw, bk->jw, land, bk->eu * S, S, &bk->shoe_fit };
     for (int a = 0; a < FOLLOW_COUNT; ++a) {
         bk->lp_of[a] = -1;
         if (bk->follow_part[a] < 0) continue;
@@ -3572,7 +3587,9 @@ static void live_push_listed(KlyCharBaker *bk, const float *w, const uint32_t *g
         pw[v] = scaled_rest(bk, v, pu[v]);
     }
     char_vertex_normals(b->nv, pw, b->nf, b->quads, nw);
-    CharPose ps = { b, pw, nw, bk->jw, bk->lw, bk->eu * S, S, &bk->shoe_fit };
+    KlyVec3 land[L_COUNT];
+    live_land(bk, w, land);
+    CharPose ps = { b, pw, nw, bk->jw, land, bk->eu * S, S, &bk->shoe_fit };
     /* the listed vertices only, as compact parts (one per garment: what the
      * push reads, their place and binding) */
     CharPartVec parts = { 0 };
@@ -3765,14 +3782,19 @@ static void repush_build(KlyCharBaker *bk) {
      * those pushed under worn clothes and those the garment corrective
      * moves */
     uint8_t *mark = kly_calloc(out_nv ? out_nv : 1, 1);
+    /* (and a top's vertices over the chest, which the live shapes' sum
+     * doesn't fill out as a re-bake does: chest_fill reads the body round
+     * them and the nipples' landmarks, which the live shapes move) */
+    CharPose ps = { bk->b, bk->pw, bk->nw, bk->jw, bk->lw, bk->eu * bk->scale, bk->scale };
     for (int g = 0; g < FOLLOW_COUNT; ++g) {
         int32_t pi = bk->follow_part[g];
         if (pi < 0) continue;
         const CharPart *p = &bk->parts.data[pi];
         if (!(p->min_gap > 0)) continue;
+        const CharAttach *fa = follow_attach(bk, g);
         for (uint32_t i = 0; i < p->bind.len; ++i)
             if (g >= KLY_CHAR_GARMENT_COUNT || (p->bind.data[i].kind == 0 && p->bind.data[i].off.z != 0) ||
-                (i < p->pushed.len && p->pushed.data[i]))
+                (i < p->pushed.len && p->pushed.data[i]) || attach_chest_near(fa, &ps, &p->bind.data[i], 0.05f * bk->scale))
                 mark[bk->part_first[pi] + i] = 1;
     }
     for (uint32_t i = 0; i < bk->o_morph.len; ++i) {

@@ -37,6 +37,7 @@ struct EdPlayerSettings {
     /* a drag in progress: changes apply live, one undo step at the end */
     bool dragging;
     char *drag_before;
+    bool nudity;      /* the project allowed nudity when the registry was made */
 };
 
 static void file_path(const KlyEditor *ed, KlyStrBuf *out) {
@@ -49,7 +50,8 @@ static EdPlayerSettings *state(KlyEditor *ed) {
         EdPlayerSettings *ps = KLY_NEW(EdPlayerSettings);
         ps->s = kly_settings_create();
         kly_settings_register_engine_defaults(ps->s);
-        if (ed->project && kly_project_content(ed->project).nudity) kly_char_register_settings(ps->s);
+        ps->nudity = ed->project && kly_project_content(ed->project).nudity;
+        if (ps->nudity) kly_char_register_settings(ps->s);
         /* every capability: the defaults are the game's, not this machine's */
         static const KlySettingCap caps[] = {
             { "gpu.upscaler", 1 },         { "gpu.upscaler.fsr", 1 },   { "gpu.upscaler.temporal", 1 },
@@ -90,7 +92,25 @@ static bool parse_into(EdPlayerSettings *ps, KlyStr text) {
     return true;
 }
 
+/* Project Settings > Allow nudity changed (or its undo): the registry is
+ * made again with (or without) the character's settings, keeping the
+ * values, so the Nudity setting appears or goes at once. */
+static void sync_content(KlyEditor *ed) {
+    EdPlayerSettings *ps = ed->player_settings;
+    if (!ps || !ed->project || ps->nudity == kly_project_content(ed->project).nudity) return;
+    bool had = ps->has_file;
+    KlyStrBuf t = { 0 };
+    kly_settings_write_kdl(ps->s, &t);
+    if (ps->extras) kly_sb_append_c(&t, ps->extras);
+    ed_player_settings_close(ed);
+    ps = state(ed);
+    parse_into(ps, kly_sb_str(&t));
+    ps->has_file = had;
+    kly_sb_free(&t);
+}
+
 bool ed_player_settings_text(KlyEditor *ed, KlyStrBuf *out) {
+    sync_content(ed);
     EdPlayerSettings *ps = ed->player_settings;
     if (!ps || !ps->has_file) return false;
     kly_settings_write_kdl(ps->s, out);
@@ -184,10 +204,15 @@ static void edit_end(KlyEditor *ed, char *before, const char *label) {
 
 /* ---- API ---- */
 
-KlySettings *kly_editor_default_settings(KlyEditor *ed) { return ed->project ? state(ed)->s : NULL; }
+KlySettings *kly_editor_default_settings(KlyEditor *ed) {
+    if (!ed->project) return NULL;
+    sync_content(ed);
+    return state(ed)->s;
+}
 
 bool kly_editor_set_default_setting(KlyEditor *ed, const char *key, const char *value) {
     if (!ed->project || !key || !value) return false;
+    sync_content(ed);
     EdPlayerSettings *ps = state(ed);
     int32_t i = kly_settings_find(ps->s, key);
     KlySettingInfo info;
@@ -325,6 +350,7 @@ static void setting_row(KlyEditor *ed, EdPlayerSettings *ps, uint32_t idx) {
 }
 
 void ed_player_settings_section(KlyEditor *ed) {
+    sync_content(ed);
     EdPlayerSettings *ps = state(ed);
     KlySettings *s = ps->s;
     kui_text_dim(ps->has_file ? "The settings your game starts players on (settings.default)."

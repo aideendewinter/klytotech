@@ -55,6 +55,11 @@ typedef struct CodeTab {
     bool center_cursor;     /* go to line: the line in the middle */
     uint64_t width_version; /* doc version max_cells is for */
     uint32_t max_cells;
+    /* word wrap: the first row of each line (lines + 1 entries) */
+    KlyVec(uint32_t) row0;
+    KlyVec(uint32_t) rowx;  /* each row's first cell within its line */
+    uint64_t row_version;   /* doc version row0 is for */
+    uint32_t row_width;     /* the wrap width (cells) it is for */
 } CodeTab;
 
 typedef struct CodeMarker {
@@ -73,7 +78,7 @@ typedef struct EdCode {
     /* find / replace / go to line */
     bool find_open, replace_open, find_focus, goto_open, goto_focus;
     char find[256], replace[256], goto_line[16];
-    bool match_case, whole_word;
+    bool match_case, whole_word, regex;
     /* completion */
     bool comp_open, comp_member;
     KlyPathList comp;       /* names */
@@ -161,6 +166,8 @@ static const char *rel_of(const KlyEditor *ed, const char *abs) { return ed_file
 
 static void tab_free(CodeTab *t) {
     ed_code_doc_free(&t->doc);
+    kly_vec_free(&t->row0);
+    kly_vec_free(&t->rowx);
     kly_free(t);
 }
 
@@ -439,7 +446,17 @@ static void refresh_markers(KlyEditor *ed) {
 
 /* The build state of the modules for the panel's header. */
 static void build_status(KlyEditor *ed, char *out, size_t cap, int *level) {
-    uint32_t errors = 0, n = kly_editor_problem_count(ed, &errors);
+    /* the modules' own diagnostics: a Build Game's problems are its panel's */
+    uint32_t errors = 0, n = 0;
+    for (uint32_t i = 0; i < kly_editor_module_count(ed); i++) {
+        const KlyModuleDiagnostic *d = NULL;
+        uint32_t nd = kly_editor_module_diagnostics(ed, i, &d);
+        for (uint32_t k = 0; k < nd; k++) {
+            if (d[k].severity == KLY_DIAG_NOTE) continue;
+            n++;
+            errors += d[k].severity == KLY_DIAG_ERROR;
+        }
+    }
     *level = 0;
     if (!kly_editor_module_count(ed)) {
         snprintf(out, cap, "No scripts built yet");
@@ -704,7 +721,7 @@ static void reap(EdCode *c) {
 
 /* Runs the external editor's command with {file} {line} {column} filled
  * in, without waiting for it. */
-static bool launch_external(KlyEditor *ed, const char *abs, uint32_t line) {
+static bool launch_external(KlyEditor *ed, const char *abs, uint32_t line, uint32_t column) {
     KlyStrBuf cmd = { 0 };
     char num[16];
     for (const char *s = ed->code_external; *s;) {
@@ -720,7 +737,8 @@ static bool launch_external(KlyEditor *ed, const char *abs, uint32_t line) {
             kly_sb_append_c(&cmd, num);
             s += 6;
         } else if (!strncmp(s, "{column}", 8)) {
-            kly_sb_append_c(&cmd, "1");
+            snprintf(num, sizeof num, "%u", column ? column : 1);
+            kly_sb_append_c(&cmd, num);
             s += 8;
         } else {
             kly_sb_append_char(&cmd, *s++);
@@ -750,12 +768,23 @@ static bool launch_external(KlyEditor *ed, const char *abs, uint32_t line) {
 
 bool ed_code_open_source(void *user, KlyEditor *ed, const char *path, uint32_t line) {
     (void)user;
+    uint32_t column = ed->open_column; /* kly_editor_open_source_at's, 0 = none */
     if (ed->code_external[0]) {
-        if (launch_external(ed, path, line)) return true;
+        if (launch_external(ed, path, line, column)) return true;
         ed_toast(ed, "Could not run the external editor; opening it here");
     }
-    return kly_editor_code_open(ed, path, line);
+    bool ok = kly_editor_code_open(ed, path, line);
+    if (ok && line && column > 1) kly_editor_code_set_cursor(ed, line, column);
+    return ok;
 }
+
+void kly_editor_code_set_wrap(KlyEditor *ed, bool wrap) {
+    if (ed->code_wrap == wrap) return;
+    ed->code_wrap = wrap;
+    ed_recents_save(ed);
+}
+
+bool kly_editor_code_wrap(const KlyEditor *ed) { return ed->code_wrap; }
 
 void kly_editor_code_set_external(KlyEditor *ed, const char *command) {
     snprintf(ed->code_external, sizeof ed->code_external, "%s", command ? command : "");
@@ -830,7 +859,13 @@ bool kly_editor_code_redo(KlyEditor *ed) {
 bool kly_editor_code_save(KlyEditor *ed) { return ed_code_save_current(ed); }
 
 static uint32_t find_flags(uint32_t f) {
-    return (f & KLY_EDITOR_FIND_MATCH_CASE ? ED_CODE_FIND_CASE : 0) | (f & KLY_EDITOR_FIND_WHOLE_WORD ? ED_CODE_FIND_WORD : 0);
+    return (f & KLY_EDITOR_FIND_MATCH_CASE ? ED_CODE_FIND_CASE : 0) | (f & KLY_EDITOR_FIND_WHOLE_WORD ? ED_CODE_FIND_WORD : 0) |
+           (f & KLY_EDITOR_FIND_REGEX ? ED_CODE_FIND_REGEX : 0);
+}
+
+/* The find bar's options as search flags. */
+static uint32_t bar_flags(const EdCode *c) {
+    return (c->match_case ? ED_CODE_FIND_CASE : 0) | (c->whole_word ? ED_CODE_FIND_WORD : 0) | (c->regex ? ED_CODE_FIND_REGEX : 0);
 }
 
 static bool find_next(CodeTab *t, const char *what, uint32_t flags, bool back) {
@@ -857,10 +892,12 @@ static bool replace_one(CodeTab *t, const char *what, const char *with, uint32_t
     EdCodePos a, b;
     ed_code_sel_range(&t->doc, &a, &b);
     bool replaced = false;
-    if (!t->readonly && ed_code_is_match(&t->doc, what, flags, a, b)) {
-        ed_code_insert(&t->doc, with, ED_CODE_EDIT_OTHER);
+    KlyStrBuf rep = { 0 };
+    if (!t->readonly && ed_code_replacement(&t->doc, what, flags, a, b, with, &rep)) {
+        ed_code_insert(&t->doc, kly_sb_cstr(&rep), ED_CODE_EDIT_OTHER);
         replaced = true;
     }
+    kly_sb_free(&rep);
     find_next(t, what, flags, false);
     return replaced;
 }
@@ -928,22 +965,94 @@ typedef struct View {
     ImVec2 win_pos, win_size;
     float lh, cw, gutter_w, fs;
     ImFont *font;
+    /* word wrap: rows of at most `wrap` cells (0 = off); row0[i] is line i's
+     * first row, rowx[r] row r's first cell within its line */
+    uint32_t wrap;
+    const uint32_t *row0, *rowx;
+    uint32_t lines;
 } View;
 
+/* The x of a column within its (unwrapped) line. Drawing a wrapped line
+ * shifts the origin left to each row's first cell (draw_text). */
 static float cell_x(const View *v, KlyStr line, uint32_t col) {
     return v->origin.x + v->gutter_w + (float)ed_code_col_to_x(line, col) * v->cw;
 }
 
+/* The first row of a line (its line number without wrap). */
+static uint32_t row_of(const View *v, uint32_t line) { return v->row0 ? v->row0[KLY_MIN(line, v->lines)] : line; }
+static uint32_t rows_in(const View *v, uint32_t line) { return v->row0 ? v->row0[line + 1] - v->row0[line] : 1; }
+static float line_y(const View *v, uint32_t line) { return v->origin.y + (float)row_of(v, line) * v->lh; }
+
+/* A row's first cell within its line, and its width in cells (the last
+ * row: the wrap width). */
+static uint32_t row_x(const View *v, uint32_t line, uint32_t r) { return v->rowx ? v->rowx[row_of(v, line) + r] : 0; }
+static uint32_t row_w(const View *v, uint32_t line, uint32_t r) {
+    return r + 1 < rows_in(v, line) ? row_x(v, line, r + 1) - row_x(v, line, r) : v->wrap;
+}
+
+/* The row within its line a column sits on (a column at a break is the
+ * next row's start). */
+static uint32_t sub_row(const View *v, uint32_t line, KlyStr l, uint32_t col) {
+    if (!v->wrap || !v->rowx) return 0;
+    uint32_t x = ed_code_col_to_x(l, col), r = 0, n = rows_in(v, line);
+    while (r + 1 < n && row_x(v, line, r + 1) <= x) r++;
+    return r;
+}
+
+/* Where a column's cell starts on screen. */
+static ImVec2 cell_pos(const View *v, uint32_t line, KlyStr l, uint32_t col) {
+    uint32_t r = sub_row(v, line, l, col);
+    return ed_v2(cell_x(v, l, col) - (float)row_x(v, line, r) * v->cw, line_y(v, line) + (float)r * v->lh);
+}
+
+/* The line on a row (wrap: the last line starting at or before it). */
+static uint32_t line_at_row(const View *v, uint32_t row) {
+    if (!v->row0) return row;
+    uint32_t lo = 0, hi = v->lines; /* row0[lo] <= row < row0[hi] */
+    while (hi - lo > 1) {
+        uint32_t mid = (lo + hi) / 2;
+        if (v->row0[mid] <= row) lo = mid;
+        else hi = mid;
+    }
+    return lo;
+}
+
 static EdCodePos pos_at(const View *v, const EdCodeDoc *d, ImVec2 m) {
     float fy = (m.y - v->origin.y) / v->lh;
-    uint32_t line = fy < 0 ? 0 : (uint32_t)fy;
-    if (line >= ed_code_doc_line_count(d)) {
+    uint32_t row = fy < 0 ? 0 : (uint32_t)fy;
+    uint32_t line = line_at_row(v, row);
+    if (line >= ed_code_doc_line_count(d) || (v->row0 && row >= v->row0[v->lines])) {
         line = ed_code_doc_line_count(d) - 1;
         return (EdCodePos){ line, (uint32_t)ed_code_doc_line(d, line).len };
     }
+    uint32_t r = row - row_of(v, line);
     float fx = (m.x - v->origin.x - v->gutter_w) / v->cw + 0.5f;
+    if (v->wrap) fx = KLY_MIN(fx, (float)row_w(v, line, r) - 0.01f) + (float)row_x(v, line, r);
     uint32_t x = fx < 0 ? 0 : (uint32_t)fx;
     return (EdCodePos){ line, ed_code_x_to_col(ed_code_doc_line(d, line), x) };
+}
+
+/* Each line's first row and each row's first cell at a wrap width (cached
+ * per doc version). */
+static void wrap_rows(CodeTab *t, uint32_t width) {
+    if (t->row0.len && t->row_version == t->doc.version && t->row_width == width) return;
+    uint32_t n = ed_code_doc_line_count(&t->doc);
+    kly_vec_resize(&t->row0, n + 1);
+    t->rowx.len = 0;
+    uint32_t row = 0, buf[64];
+    for (uint32_t i = 0; i < n; i++) {
+        KlyStr l = ed_code_doc_line(&t->doc, i);
+        uint32_t k = ed_code_wrap_line(l, width, buf, 64);
+        uint32_t at = t->rowx.len;
+        kly_vec_resize(&t->rowx, at + k);
+        if (k <= 64) memcpy(t->rowx.data + at, buf, k * sizeof(uint32_t));
+        else ed_code_wrap_line(l, width, t->rowx.data + at, k);
+        t->row0.data[i] = row;
+        row += k;
+    }
+    t->row0.data[n] = row;
+    t->row_version = t->doc.version;
+    t->row_width = width;
 }
 
 static void wavy(ImDrawList *dl, float x0, float x1, float y, ImU32 col) {
@@ -991,6 +1100,21 @@ static void copy_selection(KlyEditor *ed, CodeTab *t, bool cut) {
 static bool pressed(ImGuiKey k, ImGuiID id) { return igIsKeyPressed_InputFlags(k, ImGuiInputFlags_Repeat, id); }
 
 /* Keyboard while the text area is active. */
+/* Global shortcuts the text area lets through while it owns the keyboard:
+ * the command palette, Save All and Play's keys (Ctrl+S is the tab's own
+ * save, below). Returns the command to run after the keys are handled. */
+static const char *passthrough(KlyEditor *ed, ImGuiID id) {
+    static const char *const names[] = { "edit.command_palette", "play.start", "play.stop", "play.pause", "play.step" };
+    for (uint32_t i = 0; i < ed->commands.len; i++) {
+        const EdCommand *cm = &ed->commands.data[i];
+        if (!cm->key) continue;
+        bool listed = false;
+        for (uint32_t k = 0; k < KLY_ARRAY_COUNT(names) && !listed; k++) listed = !strcmp(cm->name, names[k]);
+        if (listed && igIsKeyChordPressed_InputFlags((ImGuiKeyChord)(cm->key | (int)cm->mods), 0, id)) return cm->name;
+    }
+    return NULL;
+}
+
 static void handle_keys(KlyEditor *ed, CodeTab *t, const View *v, ImGuiID id) {
     EdCode *c = state(ed);
     EdCodeDoc *d = &t->doc;
@@ -1047,16 +1171,13 @@ static void handle_keys(KlyEditor *ed, CodeTab *t, const View *v, ImGuiID id) {
     bool up = pressed(ImGuiKey_UpArrow, id), down = pressed(ImGuiKey_DownArrow, id);
     bool pgup = pressed(ImGuiKey_PageUp, id), pgdn = pressed(ImGuiKey_PageDown, id);
     if (up || down || pgup || pgdn) {
-        if (d->want_x == UINT32_MAX) d->want_x = ed_code_col_to_x(line, p.col);
         uint32_t step = (pgup || pgdn) ? page : 1;
-        uint32_t n = ed_code_doc_line_count(d);
         if (ctrl && (up || down)) {
             /* Ctrl+Up/Down scrolls without moving */
             igSetScrollY_Float(igGetScrollY() + (up ? -v->lh : v->lh));
         } else {
-            if (up || pgup) p.line = p.line >= step ? p.line - step : 0;
-            else p.line = KLY_MIN(p.line + step, n - 1);
-            p.col = ed_code_x_to_col(ed_code_doc_line(d, p.line), d->want_x);
+            /* by row: a wrapped line's rows one at a time */
+            p = ed_code_row_move(d, p, v->wrap, (up || pgup) ? -(int32_t)step : (int32_t)step, &d->want_x);
             uint32_t keep = d->want_x;
             ed_code_move(d, p, shift);
             d->want_x = keep;
@@ -1108,7 +1229,7 @@ static void handle_keys(KlyEditor *ed, CodeTab *t, const View *v, ImGuiID id) {
         else ed_code_move(d, d->cur, false);
     }
     if (pressed(ImGuiKey_F3, id) && c->find[0]) {
-        uint32_t f = (c->match_case ? ED_CODE_FIND_CASE : 0) | (c->whole_word ? ED_CODE_FIND_WORD : 0);
+        uint32_t f = bar_flags(c);
         find_next(t, c->find, f, shift);
     }
     if (pressed(ImGuiKey_F12, id)) {
@@ -1171,8 +1292,11 @@ static void handle_keys(KlyEditor *ed, CodeTab *t, const View *v, ImGuiID id) {
         edited = true;
     }
 
+    /* Alt+Z: word wrap on or off (the Z it may also type is dropped) */
+    bool alt_z = io->KeyAlt && !ctrl && pressed(ImGuiKey_Z, id);
+    if (alt_z) kly_editor_code_set_wrap(ed, !ed->code_wrap);
     /* typed characters */
-    if (!ctrl || io->KeyAlt) {
+    if ((!ctrl || io->KeyAlt) && !alt_z) {
         for (int i = 0; i < io->InputQueueCharacters.Size; i++) {
             unsigned int ch = io->InputQueueCharacters.Data[i];
             if (ch < 32 || ch == 127 || ro) continue;
@@ -1256,7 +1380,8 @@ static void draw_popups(KlyEditor *ed, CodeTab *t, const View *v, const Palette 
     EdCode *c = state(ed);
     EdCodeDoc *d = &t->doc;
     KlyStr line = ed_code_doc_line(d, d->cur.line);
-    float cx = cell_x(v, line, d->cur.col), cy = v->origin.y + (float)d->cur.line * v->lh;
+    ImVec2 cp = cell_pos(v, d->cur.line, line, d->cur.col);
+    float cx = cp.x, cy = cp.y;
     ImDrawList *fg = igGetForegroundDrawList_ViewportPtr(igGetMainViewport());
     const EdTheme *th = ed->light ? &ed->theme_light : &ed->theme_dark;
     ImU32 bg = ed_rgba(th->colors[ED_COL_PANEL_ALT]), border = ed_rgba(th->colors[ED_COL_BORDER]);
@@ -1315,7 +1440,7 @@ static void draw_popups(KlyEditor *ed, CodeTab *t, const View *v, const Palette 
             const char *det = c->comp_detail.data[i];
             dw = KLY_MAX(dw, KLY_MIN(ImFont_CalcTextSizeA(v->font, v->fs, 1e9f, 0, det, NULL, NULL).x, v->cw * 48));
         }
-        float x = KLY_MAX(v->win_pos.x, cell_x(v, line, c->comp_start.col)), y = cy + v->lh + 2;
+        float x = KLY_MAX(v->win_pos.x, cell_pos(v, d->cur.line, line, c->comp_start.col).x), y = cy + v->lh + 2;
         float bw = w + dw + v->cw * 4, bh = (float)show * v->lh + 6;
         if (y + bh > v->win_pos.y + v->win_size.y && cy - bh - 2 > v->win_pos.y) y = cy - bh - 2;
         ImDrawList_AddRectFilled(fg, ed_v2(x, y), ed_v2(x + bw, y + bh), bg, 4, 0);
@@ -1340,68 +1465,85 @@ static void draw_popups(KlyEditor *ed, CodeTab *t, const View *v, const Palette 
     }
 }
 
-static void draw_text(KlyEditor *ed, CodeTab *t, const View *v, const Palette *pal, bool focused) {
+static void draw_text(KlyEditor *ed, CodeTab *t, const View *view, const Palette *pal, bool focused) {
+    const View *v = view;
     EdCode *c = state(ed);
     EdCodeDoc *d = &t->doc;
     ImDrawList *dl = igGetWindowDrawList();
     uint32_t n = ed_code_doc_line_count(d);
     float sy = igGetScrollY();
-    uint32_t first = (uint32_t)KLY_MAX(0.0f, sy / v->lh);
-    uint32_t last = KLY_MIN(n, first + (uint32_t)(v->win_size.y / v->lh) + 2);
+    uint32_t first_row = (uint32_t)KLY_MAX(0.0f, sy / v->lh);
+    uint32_t first = KLY_MIN(line_at_row(v, first_row), n ? n - 1 : 0);
+    uint32_t last = KLY_MIN(n, line_at_row(v, first_row + (uint32_t)(v->win_size.y / v->lh) + 2) + 1);
     EdCodePos sa, sb;
     ed_code_sel_range(d, &sa, &sb);
     bool has_sel = ed_code_has_sel(d);
     EdCodePos ba = { 0 }, bb = { 0 };
     bool bracket = focused && !t->markdown && ed_code_match_bracket(d, &ba, &bb);
-    uint32_t ff = (c->match_case ? ED_CODE_FIND_CASE : 0) | (c->whole_word ? ED_CODE_FIND_WORD : 0);
-    size_t fl = c->find_open ? strlen(c->find) : 0;
+    uint32_t ff = bar_flags(c);
+    EdCodeFinder *finder = c->find_open ? ed_code_finder_new(c->find, ff) : NULL;
     KlyVec(uint8_t) cls = { 0 };
     ImDrawList_AddRectFilled(dl, v->win_pos, ed_v2_add(v->win_pos, v->win_size), pal->bg, 0, 0);
     for (uint32_t i = first; i < last; i++) {
         KlyStr l = ed_code_doc_line(d, i);
-        float y = v->origin.y + (float)i * v->lh;
-        float tx = v->origin.x + v->gutter_w;
-        if (i == d->cur.line && !has_sel)
-            ImDrawList_AddRectFilled(dl, ed_v2(v->win_pos.x, y), ed_v2(v->win_pos.x + v->win_size.x, y + v->lh), pal->cur_line, 0, 0);
-        /* selection */
-        if (has_sel && i >= sa.line && i <= sb.line) {
-            uint32_t a = i == sa.line ? sa.col : 0, b = i == sb.line ? sb.col : (uint32_t)l.len;
-            float x0 = cell_x(v, l, a), x1 = cell_x(v, l, b) + (i < sb.line ? v->cw * 0.5f : 0);
-            ImDrawList_AddRectFilled(dl, ed_v2(x0, y), ed_v2(x1, y + v->lh), pal->sel, 0, 0);
+        if (i == d->cur.line && !has_sel) {
+            float y0 = line_y(v, i);
+            ImDrawList_AddRectFilled(dl, ed_v2(v->win_pos.x, y0), ed_v2(v->win_pos.x + v->win_size.x, y0 + (float)rows_in(v, i) * v->lh),
+                                     pal->cur_line, 0, 0);
         }
-        /* find matches */
-        if (fl)
-            for (uint32_t col = 0; col + fl <= l.len; col++)
-                if (ed_code_is_match(d, c->find, ff, (EdCodePos){ i, col }, (EdCodePos){ i, col + (uint32_t)fl })) {
-                    ImDrawList_AddRectFilled(dl, ed_v2(cell_x(v, l, col), y), ed_v2(cell_x(v, l, col + (uint32_t)fl), y + v->lh),
-                                             pal->find, 2, 0);
-                    col += (uint32_t)fl - 1;
-                }
-        if (bracket && (ba.line == i || bb.line == i)) {
-            EdCodePos bp[2] = { ba, bb };
-            for (int k = 0; k < 2; k++)
-                if (bp[k].line == i)
-                    ImDrawList_AddRect(dl, ed_v2(cell_x(v, l, bp[k].col), y), ed_v2(cell_x(v, l, bp[k].col + 1), y + v->lh),
-                                       pal->bracket, 2, 1.0f, 0);
-        }
-        /* the text, a run per class */
         kly_vec_resize(&cls, (uint32_t)l.len + 1);
         ed_code_classify(d, i, cls.data, t->markdown);
-        uint32_t s = 0;
-        while (s < l.len) {
-            if (l.ptr[s] == '\t') {
-                s++;
-                continue;
+        /* each row draws the whole line shifted left to the row's first cell,
+         * clipped to the row (without wrap: one row, unshifted) */
+        uint32_t rows = rows_in(v, i);
+        for (uint32_t r = 0; r < rows; r++) {
+            View rv = *v;
+            rv.origin.x -= (float)row_x(v, i, r) * v->cw;
+            float y = line_y(v, i) + (float)r * v->lh;
+            float tx = v->origin.x + v->gutter_w;
+            ImVec4 fine = { v->wrap ? tx : -1e9f, y, v->wrap ? tx + (float)row_w(v, i, r) * v->cw + 1 : 1e9f, y + v->lh };
+            if (v->wrap) ImDrawList_PushClipRect(dl, ed_v2(fine.x, fine.y), ed_v2(fine.z, fine.w), true);
+            v = &rv;
+            /* selection */
+            if (has_sel && i >= sa.line && i <= sb.line) {
+                uint32_t a = i == sa.line ? sa.col : 0, b = i == sb.line ? sb.col : (uint32_t)l.len;
+                float x0 = cell_x(v, l, a), x1 = cell_x(v, l, b) + (i < sb.line ? v->cw * 0.5f : 0);
+                ImDrawList_AddRectFilled(dl, ed_v2(x0, y), ed_v2(x1, y + v->lh), pal->sel, 0, 0);
             }
-            uint32_t e = s + 1;
-            while (e < l.len && cls.data[e] == cls.data[s] && l.ptr[e] != '\t') e++;
-            ImDrawList_AddText_FontPtr(dl, v->font, v->fs, ed_v2(cell_x(v, l, s), y + (v->lh - v->fs) * 0.5f),
-                                       pal->cls[cls.data[s]], l.ptr + s, l.ptr + e, 0, NULL);
-            s = e;
+            /* find matches */
+            if (finder)
+                for (uint32_t col = 0, fl; col < l.len; col++)
+                    if (ed_code_finder_at(finder, l, col, &fl)) {
+                        ImDrawList_AddRectFilled(dl, ed_v2(cell_x(v, l, col), y), ed_v2(cell_x(v, l, col + fl), y + v->lh),
+                                                 pal->find, 2, 0);
+                        col += fl - 1;
+                    }
+            if (bracket && (ba.line == i || bb.line == i)) {
+                EdCodePos bp[2] = { ba, bb };
+                for (int k = 0; k < 2; k++)
+                    if (bp[k].line == i)
+                        ImDrawList_AddRect(dl, ed_v2(cell_x(v, l, bp[k].col), y), ed_v2(cell_x(v, l, bp[k].col + 1), y + v->lh),
+                                           pal->bracket, 2, 1.0f, 0);
+            }
+            /* the text, a run per class */
+            uint32_t s = 0;
+            while (s < l.len) {
+                if (l.ptr[s] == '\t') {
+                    s++;
+                    continue;
+                }
+                uint32_t e = s + 1;
+                while (e < l.len && cls.data[e] == cls.data[s] && l.ptr[e] != '\t') e++;
+                ImDrawList_AddText_FontPtr(dl, v->font, v->fs, ed_v2(cell_x(v, l, s), y + (v->lh - v->fs) * 0.5f),
+                                           pal->cls[cls.data[s]], l.ptr + s, l.ptr + e, 0, v->wrap ? &fine : NULL);
+                s = e;
+            }
+            if (v->wrap) ImDrawList_PopClipRect(dl);
+            v = view;
         }
-        (void)tx;
     }
     kly_vec_free(&cls);
+    ed_code_finder_free(finder);
     /* diagnostics: an underline from the column to the end of its token */
     refresh_markers(ed);
     kly_vec_foreach(CodeMarker, m, &c->markers) {
@@ -1418,14 +1560,15 @@ static void draw_text(KlyEditor *ed, CodeTab *t, const View *v, const Palette *p
             a = 0;
             b = (uint32_t)l.len;
         }
-        float y = v->origin.y + (float)(m->line + 1) * v->lh - 2;
-        wavy(dl, cell_x(v, l, a), KLY_MAX(cell_x(v, l, b), cell_x(v, l, a) + v->cw), y,
-             m->severity == KLY_DIAG_ERROR ? pal->error : pal->warning);
+        ImVec2 pa = cell_pos(v, m->line, l, a), pb = cell_pos(v, m->line, l, b);
+        if (pb.y != pa.y) pb.x = cell_x(v, l, a) + (float)(b - a) * v->cw; /* wrapped: to the row's end */
+        wavy(dl, pa.x, KLY_MAX(pb.x, pa.x + v->cw), pa.y + v->lh - 2, m->severity == KLY_DIAG_ERROR ? pal->error : pal->warning);
     }
     /* the caret */
     if (focused) {
         KlyStr l = ed_code_doc_line(d, d->cur.line);
-        float x = cell_x(v, l, d->cur.col), y = v->origin.y + (float)d->cur.line * v->lh;
+        ImVec2 cp = cell_pos(v, d->cur.line, l, d->cur.col);
+        float x = cp.x, y = cp.y;
         ImDrawList_AddRectFilled(dl, ed_v2(x, y + 1), ed_v2(x + 2, y + v->lh - 1), pal->caret, 0, 0);
     }
     /* the gutter: fixed while the text scrolls sideways */
@@ -1433,7 +1576,7 @@ static void draw_text(KlyEditor *ed, CodeTab *t, const View *v, const Palette *p
     ImDrawList_AddRectFilled(dl, ed_v2(gx, v->win_pos.y), ed_v2(gx + v->gutter_w - v->cw * 0.5f, v->win_pos.y + v->win_size.y),
                              pal->gutter, 0, 0);
     for (uint32_t i = first; i < last; i++) {
-        float y = v->origin.y + (float)i * v->lh;
+        float y = line_y(v, i);
         char num[16];
         int len = snprintf(num, sizeof num, "%u", i + 1);
         float w = (float)len * v->cw;
@@ -1442,7 +1585,7 @@ static void draw_text(KlyEditor *ed, CodeTab *t, const View *v, const Palette *p
     }
     kly_vec_foreach(CodeMarker, m, &c->markers) {
         if (m->line < first || m->line >= last) continue;
-        float y = v->origin.y + (float)m->line * v->lh + v->lh * 0.5f, x = gx + v->cw * 0.9f, r = v->lh * 0.28f;
+        float y = line_y(v, m->line) + v->lh * 0.5f, x = gx + v->cw * 0.9f, r = v->lh * 0.28f;
         if (m->severity == KLY_DIAG_ERROR) ImDrawList_AddCircleFilled(dl, ed_v2(x, y), r, pal->error, 12);
         else ImDrawList_AddTriangleFilled(dl, ed_v2(x, y - r), ed_v2(x + r, y + r), ed_v2(x - r, y + r), pal->warning);
         char an[48];
@@ -1459,7 +1602,7 @@ static void hover_help(KlyEditor *ed, CodeTab *t, const View *v, bool hovered) {
     ImVec2 m = igGetMousePos();
     EdCodePos p = pos_at(v, d, m);
     float fy = (m.y - v->origin.y) / v->lh;
-    if (fy < 0 || (uint32_t)fy >= ed_code_doc_line_count(d)) return;
+    if (fy < 0 || (uint32_t)fy >= (v->row0 ? v->row0[v->lines] : ed_code_doc_line_count(d))) return;
     bool gutter = m.x < v->win_pos.x + v->gutter_w;
     KlyStrBuf tip = { 0 };
     kly_vec_foreach(CodeMarker, mk, &c->markers) {
@@ -1503,10 +1646,20 @@ static void text_area(KlyEditor *ed, CodeTab *t, float height) {
     for (uint32_t k = n; k >= 10; k /= 10) digits++;
     v.gutter_w = (float)(KLY_MAX(digits, 3) + 3) * v.cw;
     ImVec2 avail = igGetContentRegionAvail();
-    igSetNextWindowContentSize(ed_v2(v.gutter_w + (float)(max_cells(t) + 8) * v.cw, (float)n * v.lh + avail.y * 0.5f));
+    v.lines = n;
+    if (ed->code_wrap) {
+        /* rows as wide as the text area (less the gutter and a scrollbar) */
+        v.wrap = (uint32_t)KLY_MAX(20.0f, (avail.x - v.gutter_w - igGetStyle()->ScrollbarSize - v.cw) / v.cw);
+        wrap_rows(t, v.wrap);
+        v.row0 = t->row0.data;
+        v.rowx = t->rowx.data;
+        igSetNextWindowContentSize(ed_v2(0, (float)t->row0.data[n] * v.lh + avail.y * 0.5f));
+    } else {
+        igSetNextWindowContentSize(ed_v2(v.gutter_w + (float)(max_cells(t) + 8) * v.cw, (float)n * v.lh + avail.y * 0.5f));
+    }
     igPushStyleColor_U32(ImGuiCol_ChildBg, palette(ed).bg);
     igBeginChild_Str("##code_text", ed_v2(0, height), ImGuiChildFlags_None,
-                     ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_NoNavInputs | ImGuiWindowFlags_NoMove);
+                     (v.wrap ? 0 : ImGuiWindowFlags_HorizontalScrollbar) | ImGuiWindowFlags_NoNavInputs | ImGuiWindowFlags_NoMove);
     igPopStyleColor(1);
     v.win_pos = igGetWindowPos();
     v.win_size = igGetWindowSize();
@@ -1531,7 +1684,11 @@ static void text_area(KlyEditor *ed, CodeTab *t, float height) {
         igGetCurrentContext()->WantTextInputNextFrame = 1;
         ed->code_keys = true;
         if (hovered) igSetMouseCursor(ImGuiMouseCursor_TextInput);
-        handle_keys(ed, t, &v, id);
+        const char *global = passthrough(ed, id);
+        char run[64] = "";
+        if (global) snprintf(run, sizeof run, "%s", global);
+        else handle_keys(ed, t, &v, id);
+        if (run[0]) kly_editor_run_command(ed, run);
         t = cur_tab(ed); /* Ctrl+W may close it */
     } else if (hovered) {
         igSetMouseCursor(ImGuiMouseCursor_TextInput);
@@ -1540,7 +1697,8 @@ static void text_area(KlyEditor *ed, CodeTab *t, float height) {
         /* keep the cursor in view */
         if (t->scroll_to_cursor) {
             KlyStr l = ed_code_doc_line(&t->doc, t->doc.cur.line);
-            float y = (float)t->doc.cur.line * v.lh, x = (float)ed_code_col_to_x(l, t->doc.cur.col) * v.cw;
+            ImVec2 cp = cell_pos(&v, t->doc.cur.line, l, t->doc.cur.col);
+            float y = cp.y - v.origin.y, x = cp.x - v.origin.x - v.gutter_w;
             float sy = igGetScrollY(), sx = igGetScrollX(), vh = v.win_size.y - igGetStyle()->ScrollbarSize;
             float vw = v.win_size.x - v.gutter_w - igGetStyle()->ScrollbarSize;
             if (t->center_cursor && (y < sy || y + v.lh > sy + vh)) igSetScrollY_Float(KLY_MAX(0.0f, y - vh * 0.4f));
@@ -1563,7 +1721,7 @@ static void text_area(KlyEditor *ed, CodeTab *t, float height) {
 
 static void find_bar(KlyEditor *ed, CodeTab *t) {
     EdCode *c = state(ed);
-    uint32_t f = (c->match_case ? ED_CODE_FIND_CASE : 0) | (c->whole_word ? ED_CODE_FIND_WORD : 0);
+    uint32_t f = bar_flags(c);
     igPushID_Str("find");
     igSetNextItemWidth(220);
     if (c->find_focus) {
@@ -1588,6 +1746,11 @@ static void find_bar(KlyEditor *ed, CodeTab *t) {
     igCheckbox("Word", &c->whole_word);
     if (igIsItemHovered(0)) igSetTooltip("Whole word");
     ed_kui_anchor("code.find.word");
+    igSameLine(0, 4);
+    igCheckbox(".*", &c->regex);
+    if (igIsItemHovered(0))
+        igSetTooltip("Regular expression: . [a-z] \\d \\w \\s \\b ^ $ ( ) | * + ? {m,n}; Replace takes $0 and $1 .. $9");
+    ed_kui_anchor("code.find.regex");
     igSameLine(0, 8);
     if (igSmallButton("Prev")) find_next(t, c->find, f, true);
     igSameLine(0, 4);
@@ -1595,7 +1758,12 @@ static void find_bar(KlyEditor *ed, CodeTab *t) {
     ed_kui_anchor("code.find.next");
     igSameLine(0, 8);
     uint32_t count = c->find[0] ? ed_code_count(&t->doc, c->find, f) : 0;
-    if (c->find[0]) kui_text_dim("%u match%s", count, count == 1 ? "" : "es");
+    if (c->find[0] && c->regex && !ed_code_regex_valid(c->find)) {
+        kui_text_dim("not a valid pattern");
+        ed_kui_anchor("code.find.invalid");
+    } else if (c->find[0]) {
+        kui_text_dim("%u match%s", count, count == 1 ? "" : "es");
+    }
     igSameLine(0, 8);
     if (igSmallButton(c->replace_open ? "Hide Replace" : "Replace...")) c->replace_open = !c->replace_open;
     igSameLine(0, 8);
@@ -1688,6 +1856,11 @@ void ed_code_panel(KlyEditor *ed, void *user) {
         c->goto_line[0] = 0;
     }
     igEndDisabled();
+    igSameLine(0, 4);
+    bool wrap = ed->code_wrap;
+    if (kui_checkbox("Wrap", &wrap)) kly_editor_code_set_wrap(ed, wrap);
+    ed_kui_anchor("code.wrap");
+    if (igIsItemHovered(0)) igSetTooltip("Word wrap: long lines continue on the next row at the panel's edge (Alt+Z)");
     igSameLine(0, 4);
     if (kui_button(KUI_ICON_PLUS " New")) kly_editor_new_script_dialog(ed, false);
     ed_kui_anchor("code.new");

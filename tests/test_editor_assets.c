@@ -842,13 +842,13 @@ KLY_TEST(editor_assets_move_is_undoable_and_reimport_confirms) {
     edt_frames(&t, 2);
     KLY_EXPECT(!anchor(&t, "asset.reimport_confirm"));
     /* the details are below the tiles: scrolled into the panel first */
-    KLY_REQUIRE(edt_scroll_to(&t, "asset.reimport"));
+    KLY_REQUIRE(edt_scroll_to_bottom_panel(&t, "asset.reimport"));
     KLY_REQUIRE(edt_click(&t, "asset.reimport", false));
     edt_frames(&t, 2);
     KLY_EXPECT(anchor(&t, "asset.reimport_confirm"));
-    KLY_REQUIRE(edt_scroll_to(&t, "asset.reimport_confirm"));
+    KLY_REQUIRE(edt_scroll_to_bottom_panel(&t, "asset.reimport_confirm"));
     KLY_REQUIRE(edt_click(&t, "asset.reimport_confirm", false));
-    edt_frames(&t, 2);
+    edt_frames(&t, 3); /* the click's own frame still draws the row */
     KLY_EXPECT(!anchor(&t, "asset.reimport_confirm"));
     edt_fini(&t);
 }
@@ -888,9 +888,9 @@ KLY_TEST(editor_assets_context_menu_deletes_to_the_trash) {
     KLY_REQUIRE(edt_click(&t, "asset.menu.delete", false));
     edt_frames(&t, 3);
     KLY_EXPECT_EQ_U64(kly_assets_find(db, "crate.png"), 0);
-    snprintf(p, sizeof p, "%s/.klyto/trash/crate.png", t.dir);
+    snprintf(p, sizeof p, "%s/.klyto/trash/crate.png", kly_editor_project_root(t.ed));
     KLY_EXPECT(kly_fs_exists(p));
-    snprintf(p, sizeof p, "%s/.klyto/trash/crate.png.kmeta", t.dir);
+    snprintf(p, sizeof p, "%s/.klyto/trash/crate.png.kmeta", kly_editor_project_root(t.ed));
     KLY_EXPECT(kly_fs_exists(p));
     KLY_EXPECT(!anchor(&t, "asset.crate.png"));
     /* undo: back, same GUID; redo: gone again */
@@ -903,5 +903,61 @@ KLY_TEST(editor_assets_context_menu_deletes_to_the_trash) {
     KLY_REQUIRE(kly_editor_asset_delete(t.ed, crate));
     KLY_REQUIRE(kly_editor_undo(t.ed));
     KLY_EXPECT_EQ_U64(kly_assets_find(db, "crate.png"), crate);
+    edt_fini(&t);
+}
+
+/* Deleting a .gltf takes the .bin and the image it names to the trash with
+ * it (one undo step that brings all three back); an image another .gltf in
+ * the folder also names stays. */
+KLY_TEST(editor_assets_delete_gltf_takes_its_files) {
+    EdT t;
+    edt_init(&t, "assets_delete_gltf", 1280, 800, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "DeleteGltf", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    char dir[700], p[900];
+    assets_dir(&t, dir, sizeof dir);
+    const float red[4] = { 1, 0, 0, 1 };
+    write_png(dir, "box_paint.png", 0xc03030ff);
+    write_png(dir, "shared.png", 0x30c030ff);
+    write_cube(dir, "box", red, "box_paint.png");
+    write_cube(dir, "other", red, "shared.png");
+    write_cube(dir, "third", red, "shared.png"); /* box names box_paint.png only */
+    kly_editor_assets_wait(t.ed);
+    KlyAssetDb *db = kly_editor_assets(t.ed);
+    KlyAssetRef box = kly_assets_find(db, "box.gltf");
+    KlyAssetRef paint = kly_assets_find(db, "box_paint.png");
+    KLY_REQUIRE(box && paint);
+    KLY_REQUIRE(kly_editor_asset_delete(t.ed, box));
+    snprintf(p, sizeof p, "%s/box.bin", dir);
+    KLY_EXPECT(!kly_fs_exists(p));
+    snprintf(p, sizeof p, "%s/box_paint.png", dir);
+    KLY_EXPECT(!kly_fs_exists(p));
+    snprintf(p, sizeof p, "%s/.klyto/trash/box.bin", t.dir);
+    KLY_EXPECT(kly_fs_exists(p));
+    snprintf(p, sizeof p, "%s/.klyto/trash/box_paint.png", t.dir);
+    KLY_EXPECT(kly_fs_exists(p));
+    snprintf(p, sizeof p, "%s/.klyto/trash/box_paint.png.kmeta", t.dir);
+    KLY_EXPECT(kly_fs_exists(p));
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "box_paint.png"), 0);
+    /* the others keep theirs */
+    snprintf(p, sizeof p, "%s/other.bin", dir);
+    KLY_EXPECT(kly_fs_exists(p));
+    KLY_EXPECT(kly_assets_find(db, "shared.png") != 0);
+    /* undo: all three back, the image with its GUID */
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "box.gltf"), box);
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "box_paint.png"), paint);
+    snprintf(p, sizeof p, "%s/box.bin", dir);
+    KLY_EXPECT(kly_fs_exists(p));
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "box_paint.png"), 0);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    /* a file another .gltf in the folder names stays */
+    KlyAssetRef other = kly_assets_find(db, "other.gltf");
+    KLY_REQUIRE(other);
+    KLY_REQUIRE(kly_editor_asset_delete(t.ed, other));
+    snprintf(p, sizeof p, "%s/other.bin", dir);
+    KLY_EXPECT(!kly_fs_exists(p));
+    snprintf(p, sizeof p, "%s/shared.png", dir);
+    KLY_EXPECT(kly_fs_exists(p));
     edt_fini(&t);
 }

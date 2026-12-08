@@ -249,3 +249,4 @@ was when the zone loaded.
 - [Deterministic replays](gameplay/replays): the rules scripts follow.
 - [Determinism rules](reference/determinism) and [C API](reference/api):
   the complete lists.
+- See the reference: [Inspector](editor/inspector).

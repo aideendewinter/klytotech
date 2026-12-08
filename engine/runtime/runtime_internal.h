@@ -373,6 +373,12 @@ struct KlyRuntime {
     RtU32Vec s_tri_i;
     uint32_t hlod_gpu_bakes;            /* rt_hlod_gpu_bakes replacements */
     KlyVec(RtHlodMesh *) hlod_retired;  /* replaced bakes, kept until destroy (loads may read them) */
+
+    /* physics layers (project.kproj's physics-layers), read on first use */
+    KlyPhysicsLayers layers;
+    bool layers_read;
+    /* input rebinding (runtime_rebind.c) */
+    struct RtRebind *rebind;
 };
 
 /* runtime.c */
@@ -553,6 +559,22 @@ void rt_tiles_update(KlyRuntime *rt);
 void rt_characters_release_world(KlyRuntime *rt, RtWorld *rw);
 void rt_physics_restore_content(KlyRuntime *rt, RtWorld *rw);
 void rt_characters_restored(KlyRuntime *rt, RtWorld *rw);
+/* The character controller of entity e (NULL: none). */
+KlyCharacter *rt_character_of(const KlyRuntime *rt, KlyEntity e);
+/* The project's physics layers (read once). */
+const KlyPhysicsLayers *rt_physics_layers(KlyRuntime *rt);
+
+/* runtime_rebind.c: the player's bindings */
+void rt_rebind_init(KlyRuntime *rt);
+void rt_rebind_free(KlyRuntime *rt);
+void rt_rebind_save(KlyRuntime *rt);
+bool rt_rebind_event(KlyRuntime *rt, const KlyEvent *ev);
+void rt_rebind_tick_event(KlyRuntime *rt, const char *action, float slot, const char *how, const char *text);
+void rt_rebind_api_init(KlyGameApi *g);
+/* The map's actions and bindings as KDL (a recording's start), and
+ * applying such text's bindings to the map (actions matched by name). */
+char *rt_rebind_text(const KlyRuntime *rt);
+bool rt_rebind_apply_text(KlyRuntime *rt, const char *text);
 
 /* runtime_modules.c */
 void rt_game_api_init(KlyRuntime *rt);

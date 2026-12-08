@@ -1033,9 +1033,10 @@ sheets and rules. Properties may be children or node properties.
 
 The editor's own theme is a `.kstyle` with `theme` nodes instead
 (`engine/editor/editor_theme.kstyle`; use a copy with
-`klyto-editor --theme FILE`). `fonts` sets sizes only (`size`,
-`mono-size`, `icon-size`): the editor's fonts are always Inter and
-JetBrains Mono.
+`klyto-editor --theme FILE`, or save one from the Preferences panel).
+`fonts` sets sizes (`size`, `mono-size`, `icon-size`) and, optionally,
+font files: `ui="FILE"` and `mono="FILE"`, relative to the theme file
+(left out, the built-in Inter and JetBrains Mono).
 
 ```kdl
 kstyle version=1
@@ -1070,7 +1071,11 @@ starts and written like a game's.
 settings version=1 preset="high"
 render.shadows.quality "medium"
 interface.language "fr"
+audio.master_volume 60.0
 ```
+
+`audio.master_volume` is the player's master volume, 0 to 100 (%,
+default 100); no preset changes it.
 
 Choices are stored by option name, so reordering options never changes
 a saved setting.
@@ -1087,7 +1092,7 @@ Play in the editor). A game build ships it in `data/`; it never ships a
 | Save files (`--save`, any name; `.ksave` by convention) | Binary: a `KSAV` header with the type registry's hash and the types used, then the global state, one chunk per changed zone (field-level differences from the authored zone) and a checksum. See [Saves](gameplay/saves). |
 | Save slots (`kly_save_game`, `kly_save_slot`) | `<save folder>/NAME.ksave`, a save file as above, and `NAME.kslot`, KDL: `slot meta="..." saved_at=SECONDS tick=N seconds=S` (the game's text, the date in seconds since 1970, the game's clock). The save folder is `.klyto/saves` in the project; a built game's is `saves` in the player's settings folder, beside `settings.user`. See [Saves](gameplay/saves#a-save-menu-for-your-game). |
 | `FILE` (`--record`) | The input actions of every tick. |
-| `FILE.khash` | The state digest of every tick (`KLYH` header), compared by `--replay FILE --verify`, then the session's events: streaming settles, game UI events, and what save slot requests read and returned (the slots listed, each loaded save's bytes, each result), which a replay uses instead of the save folder. See [Determinism rules](reference/determinism#verify). |
+| `FILE.khash` | The state digest of every tick (`KLYH` header), compared by `--replay FILE --verify`, then the session's events, each at the ticks run since recording began: streaming settles, game UI events (with listen answers), what save slot requests read and returned (the slots listed, each loaded save's bytes, each result), which a replay uses instead of the save folder, the input bindings when recording started, and debug edits made from the editor (format version 6). See [Determinism rules](reference/determinism#verify). |
 
 ## Game builds {#build-kdl}
 

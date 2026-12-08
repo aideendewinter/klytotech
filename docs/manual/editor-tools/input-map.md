@@ -48,12 +48,17 @@ header to open it.
 | **Axis** | Ticked: an axis, whose value is the sum of its bindings. Unticked: a button, down or up. |
 | **Clamp to -1..1** | Axes only. Keeps the value between -1 and 1 however many controls push it. Untick for mouse look, where bigger movements should give bigger values. |
 | Bindings | One row each (below). |
-| **Capture binding** | Then press a key, mouse button, wheel or gamepad control: it becomes a new binding. The panel says *Press a key, mouse button, wheel or gamepad control (Escape cancels)*. |
+| **Capture binding** | Then press a key, mouse button, wheel or gamepad control, or move the mouse: it becomes a new binding. The panel says *Press a key, mouse button, wheel or gamepad control, or move the mouse (Escape cancels)*. |
 | **Add binding** | Adds a binding to **Space**, to change in its row. |
 
-Right-click an action's header for **Remove component**, which removes
-the action. (The menu's name is the Inspector's; it does remove the
-action.)
+Right-click an action's header for its menu:
+
+| Item | What it does |
+| --- | --- |
+| **Remove action** | Removes the action and its bindings. |
+| **Reset to defaults** | Gives the action the default map's bindings, kind and clamp (above) if it is one of `move_x`, `move_z`, `move_y`, `jump` and `look_x`; any other action is left with no bindings. |
+
+Each is one undo step.
 
 At the bottom: type a name in the **action name** field, then **Add
 button** or **Add axis**.
@@ -64,7 +69,7 @@ button** or **Add axis**.
 | --- | --- | --- |
 | Source | **Key**, **Mouse button**, **Mouse axis**, **Mouse wheel**, **Gamepad button** or **Gamepad axis**. | |
 | Control | Which key, button or axis. | |
-| **Capture** | Press a control to replace this one, keeping the other settings. | |
+| **Capture** | Press a control (or move the mouse) to replace this one, keeping the other settings. | |
 | Scale (*x 1.00*) | What the control adds to the action; -1 flips it. | -100 to 100, 1 |
 | Deadzone (*dz*) | Gamepad axes only. Stick values below it read 0. | 0 to 0.99, 0 (0.2 when captured) |
 | Threshold (*at*) | On a button action driven by an axis or the wheel: the button is down from this value. | 0.01 to 1, 0.5 |
@@ -72,6 +77,12 @@ button** or **Add axis**.
 | Bin button | Removes the binding. | |
 
 Hover a field for its description.
+
+**Capturing mouse motion.** Move the mouse about 100 pixels in one
+direction: the larger of the two directions wins, giving **Mouse axis**
+`x` or `y` with a scale of 0.1, or -0.1 when you moved left or up. When
+the binding replaced was already a mouse axis, its scale's size is kept.
+Small movements while you reach for a key don't capture.
 
 Controls by source:
 
@@ -90,15 +101,6 @@ Each change is one undo step (a drag is one step when you let go).
 formats](reference/formats#input). Nodes in the file the panel doesn't
 know are kept.
 
-## Limitations
-
-- Mouse motion can't be captured: choose **Mouse axis** in the row.
-- The action header's menu also offers **Reset to defaults**, which does
-  nothing here.
-- Players can't rebind controls in a built game.
-
-See [Known issues](reference/known-issues).
-
 ## See also
 
-- [Respond to input](gameplay/input).
+- [Respond to input](gameplay/input), and its [rebinding](gameplay/input#let-players-rebind) section for letting players change controls in the game.

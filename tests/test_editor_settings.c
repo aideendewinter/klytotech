@@ -9,6 +9,7 @@
 #include "../engine/editor/ed_internal.h"
 #include "kly/assets.h"
 #include "kly/ecs.h"
+#include "kly/physics.h"
 #include "kly/platform.h"
 #include "kly/render.h"
 #include "kly/runtime.h"
@@ -829,6 +830,164 @@ KLY_TEST(editor_settings_input_panel_capture_button) {
     edt_fini(&t);
 }
 
+/* Mouse motion past the capture distance becomes a mouse-axis binding: the
+ * larger direction wins, small motion doesn't capture. */
+KLY_TEST(editor_settings_input_map_capture_mouse_motion) {
+    EdT t;
+    edt_init(&t, "settings_input_motion", 1280, 800, false);
+    char root[600];
+    new_project(&t, "ControlsMotion", root, sizeof root);
+    uint32_t lx = kly_input_map_find(kly_editor_input_map(t.ed), "look_x");
+    KLY_REQUIRE(lx != KLY_ACTION_NONE);
+    uint32_t n = kly_input_map_binding_count(kly_editor_input_map(t.ed), lx);
+    KLY_EXPECT(kly_editor_input_capture(t.ed, lx, n));
+    edt_frames(&t, 1);
+    KlyEvent m = { .type = KLY_EVENT_MOUSE_MOTION };
+    m.motion.x = 600;
+    m.motion.y = 400;
+    m.motion.dx = 10;
+    m.motion.dy = 3;
+    kly_editor_feed(t.ed, &m); /* a stray move: not yet */
+    edt_frames(&t, 1);
+    KLY_EXPECT(kly_editor_input_capturing(t.ed));
+    for (int i = 0; i < 8; i++) {
+        m.motion.dx = 0;
+        m.motion.dy = -20; /* up, well past the distance */
+        kly_editor_feed(t.ed, &m);
+    }
+    edt_frames(&t, 1);
+    KLY_EXPECT(!kly_editor_input_capturing(t.ed));
+    const KlyInputMap *map = kly_editor_input_map(t.ed);
+    KLY_REQUIRE(kly_input_map_binding_count(map, lx) == n + 1);
+    KlyBinding b = kly_input_map_binding(map, lx, n);
+    KLY_EXPECT_EQ_INT(b.source, KLY_BIND_MOUSE_AXIS);
+    KLY_EXPECT_EQ_INT(b.code, 1);   /* y */
+    KLY_EXPECT(b.scale < 0);        /* moved up */
+    KLY_EXPECT(kly_editor_save(t.ed));
+    KLY_EXPECT(file_has(root, "input.kdl", "mouse-axis \"y\""));
+    /* one undo step */
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_input_map_binding_count(kly_editor_input_map(t.ed), lx), n);
+    edt_fini(&t);
+}
+
+static void right_click(EdT *t, const char *label) {
+    KlyEditorRect r;
+    if (!kly_editor_ui_find(t->ed, label, &r)) {
+        fprintf(stderr, "    (no UI anchor '%s')\n", label);
+        return;
+    }
+    float x = r.x + r.w * 0.5f, y = r.y + r.h * 0.5f;
+    KlyEvent e = { .type = KLY_EVENT_MOUSE_MOTION };
+    e.motion.x = x;
+    e.motion.y = y;
+    kly_editor_feed(t->ed, &e);
+    KlyEvent d = { .type = KLY_EVENT_MOUSE_BUTTON_DOWN };
+    d.button.button = KLY_MOUSE_RIGHT;
+    d.button.x = x;
+    d.button.y = y;
+    d.button.clicks = 1;
+    kly_editor_feed(t->ed, &d);
+    d.type = KLY_EVENT_MOUSE_BUTTON_UP;
+    kly_editor_feed(t->ed, &d);
+}
+
+/* The action header's menu says Remove action (not Remove component), and
+ * Reset to defaults puts the default bindings back (none for a new
+ * action); each is one undo step. */
+KLY_TEST(editor_settings_input_map_remove_and_reset_action) {
+    EdT t;
+    edt_init(&t, "settings_input_reset", 1280, 800, false);
+    char root[600];
+    new_project(&t, "ControlsReset", root, sizeof root);
+    uint32_t jump = kly_input_map_find(kly_editor_input_map(t.ed), "jump");
+    KLY_REQUIRE(jump != KLY_ACTION_NONE);
+    KlyBinding def0 = kly_input_map_binding(kly_editor_input_map(t.ed), jump, 0);
+    /* edit jump: a third binding, the first one removed */
+    KlyBinding k = { .source = KLY_BIND_KEY, .code = KLY_KEY_J, .gamepad = -1, .scale = 1, .threshold = 0.5f };
+    KLY_EXPECT(kly_editor_input_add_binding(t.ed, jump, &k));
+    KLY_EXPECT(kly_editor_input_remove_binding(t.ed, jump, 0));
+    KLY_EXPECT_EQ_INT(kly_input_map_binding_count(kly_editor_input_map(t.ed), jump), 2);
+    /* API */
+    KLY_EXPECT(kly_editor_input_reset_action(t.ed, jump));
+    const KlyInputMap *m = kly_editor_input_map(t.ed);
+    KLY_EXPECT_EQ_INT(kly_input_map_binding_count(m, jump), 2);
+    KLY_EXPECT_EQ_INT(kly_input_map_binding(m, jump, 0).code, def0.code);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_input_map_binding_count(kly_editor_input_map(t.ed), jump), 2);
+    KLY_EXPECT_EQ_INT(kly_input_map_binding(kly_editor_input_map(t.ed), jump, 1).code, KLY_KEY_J);
+    /* through the panel: right click the header, Reset to defaults */
+    KLY_EXPECT(kly_editor_show_panel(t.ed, "Input Map", true));
+    edt_frames(&t, 4);
+    right_click(&t, "input.jump");
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "input.jump.reset", false));
+    edt_frames(&t, 3);
+    m = kly_editor_input_map(t.ed);
+    KLY_EXPECT_EQ_INT(kly_input_map_binding_count(m, jump), 2);
+    KLY_EXPECT_EQ_INT(kly_input_map_binding(m, jump, 0).code, def0.code);
+    /* a new action resets to no bindings */
+    uint32_t crouch = kly_editor_input_add_action(t.ed, "crouch", KLY_ACTION_BUTTON);
+    KLY_REQUIRE(crouch != KLY_ACTION_NONE);
+    k.code = KLY_KEY_C;
+    KLY_EXPECT(kly_editor_input_add_binding(t.ed, crouch, &k));
+    KLY_EXPECT(kly_editor_input_reset_action(t.ed, crouch));
+    KLY_EXPECT_EQ_INT(kly_input_map_binding_count(kly_editor_input_map(t.ed), crouch), 0);
+    /* Remove action from the menu */
+    edt_frames(&t, 3);
+    right_click(&t, "input.crouch");
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "input.crouch.remove_action", &(KlyEditorRect){ 0 }));
+    KLY_EXPECT(!kly_editor_ui_find(t.ed, "Remove component", &(KlyEditorRect){ 0 }));
+    KLY_REQUIRE(edt_click(&t, "input.crouch.remove_action", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_input_map_find(kly_editor_input_map(t.ed), "crouch") == KLY_ACTION_NONE);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT(kly_input_map_find(kly_editor_input_map(t.ed), "crouch") != KLY_ACTION_NONE);
+    edt_fini(&t);
+}
+
+/* Physics layers: names and ignored pairs in project.kproj, one undo step
+ * each, read back on reopen. */
+KLY_TEST(editor_settings_physics_layers) {
+    EdT t;
+    edt_init(&t, "settings_layers", 1280, 800, false);
+    char root[600];
+    new_project(&t, "Layers", root, sizeof root);
+    KlyPhysicsLayers l;
+    kly_editor_physics_layers(t.ed, &l);
+    KLY_EXPECT_STR(l.names[KLY_LAYER_USER], "User6");
+    snprintf(l.names[KLY_LAYER_USER], sizeof l.names[0], "Enemies");
+    snprintf(l.names[KLY_LAYER_USER + 1], sizeof l.names[0], "Pickups");
+    KLY_EXPECT(kly_editor_set_physics_layers(t.ed, &l));
+    l.ignore[KLY_LAYER_USER] |= 1u << (KLY_LAYER_USER + 1);
+    l.ignore[KLY_LAYER_USER + 1] |= 1u << KLY_LAYER_USER;
+    KLY_EXPECT(kly_editor_set_physics_layers(t.ed, &l));
+    KlyPhysicsLayers bad = l;
+    snprintf(bad.names[KLY_LAYER_USER + 2], sizeof bad.names[0], "Enemies");
+    KLY_EXPECT(!kly_editor_set_physics_layers(t.ed, &bad)); /* a repeated name */
+    KLY_EXPECT(kly_editor_save(t.ed));
+    KLY_EXPECT(file_has(root, "project.kproj", "physics-layers"));
+    KLY_EXPECT(file_has(root, "project.kproj", "\"Enemies\""));
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KlyPhysicsLayers u;
+    kly_editor_physics_layers(t.ed, &u);
+    KLY_EXPECT_EQ_INT(u.ignore[KLY_LAYER_USER], 0);
+    KLY_EXPECT_STR(u.names[KLY_LAYER_USER], "Enemies");
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    KLY_EXPECT(kly_editor_save(t.ed));
+    reopen(&t, root);
+    kly_editor_physics_layers(t.ed, &u);
+    KLY_EXPECT_STR(u.names[KLY_LAYER_USER + 1], "Pickups");
+    KLY_EXPECT(((u.ignore[KLY_LAYER_USER] >> (KLY_LAYER_USER + 1)) & 1u) != 0);
+    KLY_EXPECT_EQ_INT(kly_physics_layers_find(&u, "Enemies"), KLY_LAYER_USER);
+    /* the panel's section draws with its anchors */
+    KLY_EXPECT(kly_editor_show_panel(t.ed, "Project Settings", true));
+    edt_frames(&t, 4);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "physics.layer.6", &(KlyEditorRect){ 0 }));
+    edt_fini(&t);
+}
+
 /* ---- characters ---- */
 
 KLY_TEST(editor_settings_character_asset_and_player_character) {
@@ -1048,5 +1207,71 @@ KLY_TEST(editor_settings_panel_shots) {
     }
     edt_frames(&t, 4);
     edt_shot(&t, "settings-character-asset");
+    edt_fini(&t);
+}
+
+/* Project Settings: the start zone can be cleared (zone 0: (none) in its
+ * combo); deleting a world from the panel asks first; Allow nudity adds
+ * the player's nudity setting to the defaults at once; Add module makes
+ * src/<name>/<name>.c when the module has no sources. */
+KLY_TEST(editor_settings_start_none_world_confirm_nudity_module_starter) {
+    EdT t;
+    edt_init(&t, "settings_v1", 1280, 1400, false);
+    char root[600];
+    new_project(&t, "V1", root, sizeof root);
+    KlyProject *p = kly_editor_project(t.ed);
+    KlyWorld *w = kly_project_world(p, "Main");
+    KlyIVec3 c = kly_iv3(1, 0, 0);
+    KlyZoneKey gallery = 0;
+    KLY_REQUIRE(kly_world_zone_create(w, &c, 1, "Gallery", &gallery));
+    KLY_REQUIRE(kly_editor_set_start_zone(t.ed, gallery));
+    KLY_EXPECT(kly_editor_set_start_zone(t.ed, 0));
+    KLY_EXPECT_EQ_U64(kly_project_start_zone(p), 0);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_U64(kly_project_start_zone(p), gallery);
+    /* nudity: the default settings get content.nudity as soon as it is allowed */
+    KLY_EXPECT(kly_settings_find(kly_editor_default_settings(t.ed), "content.nudity") < 0);
+    KLY_REQUIRE(kly_editor_set_project_content(t.ed, true, false));
+    KLY_EXPECT(kly_settings_find(kly_editor_default_settings(t.ed), "content.nudity") >= 0);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT(kly_settings_find(kly_editor_default_settings(t.ed), "content.nudity") < 0);
+    /* deleting a world from the panel: the bin asks, Cancel keeps it, Delete world deletes */
+    KlyEditorWorldDesc d = world_desc("Extra", 2, kly_iv3(64, 32, 64), 8.0f, NULL);
+    KLY_REQUIRE(kly_editor_new_world(t.ed, &d));
+    kly_editor_show_panel(t.ed, "Project Settings", true);
+    edt_frames(&t, 4);
+    KLY_REQUIRE(edt_scroll_to(&t, "world.Extra.delete"));
+    KLY_REQUIRE(edt_click(&t, "world.Extra.delete", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_project_world(p, "Extra") != NULL);
+    KLY_REQUIRE(edt_scroll_to(&t, "world.Extra.delete_cancel"));
+    KLY_REQUIRE(edt_click(&t, "world.Extra.delete_cancel", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_project_world(p, "Extra") != NULL);
+    KLY_EXPECT(!kly_editor_ui_find(t.ed, "world.Extra.delete_confirm", NULL));
+    KLY_REQUIRE(edt_click(&t, "world.Extra.delete", false));
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_scroll_to(&t, "world.Extra.delete_confirm"));
+    KLY_REQUIRE(edt_click(&t, "world.Extra.delete_confirm", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_project_world(p, "Extra") == NULL);
+    /* Add module: the folder and a starter source */
+    KLY_REQUIRE(kly_editor_add_module(t.ed, "doors"));
+    KLY_EXPECT(file_exists(root, "src/doors/doors.c"));
+    KLY_EXPECT(file_has(root, "src/doors/doors.c", "KLY_MODULE_DECLARE()"));
+    KLY_EXPECT(file_has(root, "src/doors/doors.c", "kly_module_load"));
+    /* a module that has sources already gets none */
+    char dir[800];
+    snprintf(dir, sizeof dir, "%s/src", root);
+    kly_fs_mkdirs(dir);
+    snprintf(dir, sizeof dir, "%s/src/lamps.c", root);
+    KLY_REQUIRE(kly_fs_write(dir, "/* mine */\n", 11));
+    KLY_REQUIRE(kly_editor_add_module(t.ed, "lamps"));
+    KLY_EXPECT(!file_exists(root, "src/lamps"));
+    /* undo takes the module off the list, the file stays */
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_project_module_count(p), 0);
+    KLY_EXPECT(file_exists(root, "src/doors/doors.c"));
     edt_fini(&t);
 }

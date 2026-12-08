@@ -153,3 +153,12 @@ Captured: docs_editor.c shot_generators
   Needs a play child (KLY_DOCS_PLAY_CHILD, as in docs_gameplay.c).
 - editor-welcome-recent: the welcome screen with several recent projects
   and the right-click menu on one.
+
+## editor-sound-emitter
+- Page: gameplay/sounds.
+- Shows: Outliner, Viewport and Inspector; a Sound Emitter on `hall_hum`
+  in the Entrance Hall (made by the shot, with its own tone
+  `sounds/hall_hum.wav`, both removed afterwards), selected: the
+  Inspector's Sound Emitter fields, the viewport's 2 m and 6 m spheres.
+
+Captured: docs_editor.c shot_sound_emitter

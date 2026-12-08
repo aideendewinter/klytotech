@@ -111,3 +111,4 @@ only touch the rows it is given.
 - [Scripting reference](gameplay/scripting): scripts reach the same API
   through `s->ctx`.
 - [Build steps](reference/build#scripts-module): how modules are compiled.
+- See the reference: [Problems and game modules](editor-tools/modules), [Code](editor-tools/code).

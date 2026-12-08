@@ -4,12 +4,14 @@
 #include "runtime_internal.h"
 #include "runtime_water.h"
 #include "kly/agents.h"
+#include "kly/audio.h"
 #include "kly/camera.h"
 #include "kly/char_anim.h"
 #include "kly/gamebuild.h"
 #include "kly/module.h"
 #include "kly/portal.h"
 #include "kly/prefab.h"
+#include "kly/settings.h"
 #include "kly/timeline.h"
 
 #include <math.h>
@@ -411,6 +413,11 @@ static void physics_create(KlyRuntime *rt, RtWorld *rw, KlyIVec3 origin) {
                                                     /* scripts' on_*_stay */
                                                     .report_persisted_contacts = true });
     KLY_CHECK(rw->physics);
+    /* the project's layer pairs that never collide (Project Settings) */
+    const KlyPhysicsLayers *pl = rt_physics_layers(rt);
+    for (uint32_t a = 1; a < KLY_LAYER_COUNT; ++a)
+        for (uint32_t b = a; b < KLY_LAYER_COUNT; ++b)
+            if ((pl->ignore[a] >> b) & 1u) kly_physics_world_set_layers_collide(rw->physics, a, b, false);
     rw->origin = origin;
     rw->binding = kly_physics_ecs_bind(rt->ecs, &(KlyPhysicsEcsDesc){
         .world = rw->physics, .world_entity = rw->entity, .transform = KLY_ID(KlyTransform),
@@ -1362,6 +1369,7 @@ uint32_t kly_runtime_outage_frame(KlyRuntime *rt, double frame_dt) {
 
 void kly_runtime_feed_event(KlyRuntime *rt, const KlyEvent *ev) {
     if (rt->ui && rt_ui_event(rt->ui, ev)) return; /* the UI's (a menu is open) */
+    if (rt_rebind_event(rt, ev)) return;          /* the answer to a listen (kly_input_listen) */
     kly_input_feed(rt->input, ev);
 }
 
@@ -1556,6 +1564,12 @@ static bool load_input(KlyRuntime *rt) {
     return ok;
 }
 
+static void master_volume_changed(KlySettings *s, const char *key, double old_value, double new_value, void *user) {
+    (void)s, (void)key, (void)old_value;
+    KlyRuntime *rt = user;
+    if (rt->audio) kly_audio_bus_set_volume(rt->audio, KLY_AUDIO_MASTER, (float)(new_value / 100.0));
+}
+
 static void load_settings(KlyRuntime *rt) {
     rt->settings = kly_settings_create();
     kly_settings_register_engine_defaults(rt->settings);
@@ -1612,6 +1626,7 @@ static void load_settings(KlyRuntime *rt) {
 /* The player's settings into settings.user when they changed (the options
  * screen, a script): at a frame boundary and when the game exits. */
 static void save_settings(KlyRuntime *rt) {
+    rt_rebind_save(rt); /* the player's bindings (input.user) */
     if (!rt->settings_path || kly_settings_revision(rt->settings) == rt->settings_saved) return;
     if (kly_settings_save_user(rt->settings, rt->settings_path)) rt->settings_saved = kly_settings_revision(rt->settings);
 }
@@ -1752,6 +1767,7 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
     load_settings(rt);
     rt->desc.settings_default_text = NULL; /* borrowed: read once, above */
     load_input(rt);
+    rt_rebind_init(rt); /* the player's bindings over the project's */
     rt->physics = kly_physics_create(&(KlyPhysicsDesc){ .jobs = rt->jobs });
     if (!rt->physics) {
         kly_log_error("runtime: physics backend unavailable (only one KlyPhysics per process)");
@@ -1819,6 +1835,14 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
         return NULL;
     }
     if (rt->desc.audio) rt->audio = kly_audio_create(&(KlyAudioDesc){ 0 });
+    if (rt->audio && rt->settings) {
+        /* the player's master volume: the mixer's master bus (the game's
+         * own buses, which are simulation state, sit under it) */
+        double v = 100;
+        kly_setting_applied(rt->settings, "audio.master_volume", &v);
+        master_volume_changed(rt->settings, "audio.master_volume", v, v, rt);
+        kly_settings_on_change(rt->settings, "audio.master_volume", master_volume_changed, rt);
+    }
     rt_game_api_init(rt);
     rt->modules = kly_module_host_create(&(KlyModuleHostDesc){ .ecs = rt->ecs, .first_module_id = RT_GAME_MODULE_BASE,
                                                                .user = &rt->game_api, .zone_generators = rt->zonegen });
@@ -1990,6 +2014,7 @@ void kly_runtime_destroy(KlyRuntime *rt) {
     }
     kly_audio_destroy(rt->audio);
     kly_settings_destroy(rt->settings);
+    rt_rebind_free(rt);
     kly_input_destroy(rt->input);
     kly_input_map_destroy(rt->input_map);
     kly_vec_foreach(RtTileset *, tp, &rt->tilesets) {

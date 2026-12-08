@@ -84,20 +84,16 @@ The camera you are looking through isn't drawn.
 
 ## Shortcuts
 
-The Cameras panel has no keys of its own. **Ctrl+Z** undoes a camera you
-created.
+| Key | What it does | When |
+| --- | --- | --- |
+| **Ctrl+S** | Saves everything: the zones with your cameras, and the timelines and splines a cutscene uses. | Cameras focused |
+| **Ctrl+Z** | Undoes a camera you created. | anywhere |
 
 ## Files and undo
 
 Creating a camera is one undo step. Cameras are entities: they are saved
-with the scene (**Ctrl+S** in the viewport, or **File > Save All**).
-Looking through and the gizmo setting aren't saved.
-
-## Limitations
-
-- **Ctrl+S with the Cameras panel focused saves the scene only**, not
-  timelines or splines you changed. Use **File > Save All**. See [Known
-  issues](reference/known-issues).
+with the scene (**Ctrl+S** in the viewport or in this panel, or **File >
+Save All**). Looking through and the gizmo setting aren't saved.
 
 ## See also
 

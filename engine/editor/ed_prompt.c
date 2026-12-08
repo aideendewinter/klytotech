@@ -68,7 +68,10 @@ void ed_prompt_free(KlyEditor *ed) {
 static bool focused(const KlyEditor *ed, const char *panel) { return strcmp(ed->focused_panel, panel) == 0; }
 
 uint32_t ed_save_scope_focused(KlyEditor *ed) {
-    if (focused(ed, "Graph") || focused(ed, "Shader Graph") || focused(ed, "Anim Graphs") || focused(ed, "Timeline") ||
+    /* a cutscene's timeline, splines and cameras go with the zone its
+     * director and cameras live in: both are written */
+    if (focused(ed, "Timeline") || focused(ed, "Splines") || focused(ed, "Cameras")) return ED_SAVE_ALL;
+    if (focused(ed, "Graph") || focused(ed, "Shader Graph") || focused(ed, "Anim Graphs") ||
         focused(ed, "Animation") || focused(ed, "Dope Sheet") || focused(ed, "Graph Editor") || focused(ed, "Rig Setup") ||
         focused(ed, "Shape Keys") || focused(ed, "Character") || focused(ed, "Effects") || focused(ed, "Tileset"))
         return ED_SAVE_DOCS;

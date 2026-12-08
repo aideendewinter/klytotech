@@ -1,10 +1,12 @@
 /* klyto-screenshots --set docs: the shots of docs/manual/editor/ (framed as docs/manual/images/WANTED-editor.md describes). */
 #include "shots.h"
+#include "kly/assets.h"
 #include "kly/ecs.h"
 #include "kly/editor_links.h"
 #include "kly/fs.h"
 #include "kly/mem.h"
 #include "kly/platform.h"
+#include "kly/sound.h"
 #include "kly/world.h"
 
 #include <math.h>
@@ -516,6 +518,63 @@ static void shot_generators(Ctx *c) {
     editor_close(&e);
 }
 
+/* A short tone (16-bit mono WAV) for the Sound Emitter's sound. */
+static void write_tone(const char *path) {
+    enum { RATE = 22050, FRAMES = 22050 };
+    uint8_t *b = kly_alloc(44 + FRAMES * 2);
+    uint32_t h[11] = { 0, 36 + FRAMES * 2, 0, 0, 16, 1u | (1u << 16), RATE, RATE * 2, 2u | (16u << 16), 0, FRAMES * 2 };
+    memcpy(&h[0], "RIFF", 4);
+    memcpy(&h[2], "WAVE", 4);
+    memcpy(&h[3], "fmt ", 4);
+    memcpy(&h[9], "data", 4);
+    memcpy(b, h, 44);
+    for (uint32_t i = 0; i < FRAMES; ++i) {
+        int16_t v = (int16_t)(6000.0f * sinf(2.0f * 3.14159265f * 110.0f * (float)i / RATE));
+        memcpy(b + 44 + i * 2, &v, 2);
+    }
+    kly_fs_write(path, b, 44 + FRAMES * 2);
+    kly_free(b);
+}
+
+/* A Sound Emitter in the Entrance Hall, selected: the Inspector shows its
+ * fields, the viewport its min and max distance spheres. The sound and the
+ * entity are the shot's own (removed afterwards: other shots don't see
+ * them). */
+static void shot_sound_emitter(Ctx *c) {
+    static const Win wins[] = { { "Viewport", 1 }, { "Outliner", 3 }, { "Inspector", 4 }, { NULL, 0 } };
+    char dir[1200], wav[1300];
+    snprintf(dir, sizeof dir, "%s/assets/sounds", c->example);
+    snprintf(wav, sizeof wav, "%s/hall_hum.wav", dir);
+    kly_fs_mkdirs(dir);
+    write_tone(wav);
+    Ed e;
+    if (!open_at(c, &e, "editor-sound-emitter", NULL, THREE_LAYOUT, wins)) {
+        fail(c, &e);
+        kly_fs_remove_tree(dir);
+        return;
+    }
+    kly_editor_set_active_zone(e.ed, "Main", kly_iv3(0, 0, 0));
+    kly_editor_assets_wait(e.ed);
+    editor_frames(&e, 3);
+    KlyEcs *ecs = kly_editor_ecs(e.ed);
+    KlyEntity ent = kly_editor_create_entity(e.ed, "hall_hum", kly_v3(14.0f, 1.2f, 15.0f));
+    need(c, ent != 0, "sound emitter entity");
+    if (ent) {
+        KlySoundEmitter *se = kly_ensure(ecs, ent, KlySoundEmitter);
+        *se = (KlySoundEmitter){ .sound = kly_assets_find(kly_editor_assets(e.ed), "sounds/hall_hum.wav"), .bus = KLY_SOUND_AMBIENCE,
+                                 .volume = 0.8f, .pitch = 1.0f, .loop = true, .autoplay = true, .spatial = true,
+                                 .min_distance = 2.0f, .max_distance = 6.0f };
+        need(c, se->sound != 0, "sounds/hall_hum.wav");
+        kly_editor_select(e.ed, ent);
+    }
+    cam_at(&e, kly_v3(19.5f, 3.6f, 23.5f), kly_v3(14.0f, 1.2f, 15.0f));
+    mouse(&e, 900, 860);
+    settle(&e);
+    editor_capture(c, &e, "editor-sound-emitter");
+    editor_close(&e);
+    kly_fs_remove_tree(dir);
+}
+
 const Shot docs_editor_shots[] = {
     { "editor-layout", shot_layout },
     { "editor-menus", shot_menus },
@@ -536,5 +595,6 @@ const Shot docs_editor_shots[] = {
     { "editor-build", shot_build },
     { "editor-effects", shot_effects },
     { "editor-generators", shot_generators },
+    { "editor-sound-emitter", shot_sound_emitter },
     { NULL, NULL },
 };

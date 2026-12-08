@@ -32,3 +32,44 @@ static void Sprint_on_update(KlyScript *s, Sprint *self, float dt) {
     }
 }
 // [/script]
+
+// [rebind]
+/* scripts/Controls.c: an options screen's Controls row. The "jump_button"
+ * button (a kgui layout with a "jump_label" text) waits for the next key
+ * and binds it to jump; "jump_reset" puts the project's keys back. The
+ * engine saves the player's bindings with their settings. */
+#define CONTROLS_FIELDS(F) F(bool, waiting, KLY_READ_ONLY)
+KLY_SCRIPT(Controls, CONTROLS_FIELDS, on_start, on_update)
+
+static void show_jump(KlyScript *s) {
+    char key[32], text[64];
+    if (!kly_input_binding_label(s, "jump", 0, key, sizeof key)) snprintf(key, sizeof key, "(none)");
+    snprintf(text, sizeof text, "Jump: %s", key);
+    kly_ui_set_text(s, "jump_label", text);
+}
+
+static void Controls_on_start(KlyScript *s, Controls *self) {
+    (void)self;
+    show_jump(s);
+}
+
+static void Controls_on_update(KlyScript *s, Controls *self, float dt) {
+    (void)dt;
+    if (kly_ui_clicked(s, "jump_button") && !self->waiting) {
+        /* the next key pressed becomes jump's first binding (Escape cancels) */
+        self->waiting = kly_input_listen(s, "jump", 0, KLY_LISTEN_KEYS | KLY_LISTEN_GAMEPAD_BUTTONS);
+        kly_ui_set_text(s, "jump_label", "Jump: press a key...");
+    }
+    if (kly_ui_clicked(s, "jump_reset")) {
+        kly_input_reset(s, "jump");
+        show_jump(s);
+    }
+    const char *action;
+    bool bound;
+    if (kly_input_rebound(s, &action, &bound)) {
+        self->waiting = false;
+        if (!bound) kly_print(s, "%s: kept", action);
+        show_jump(s);
+    }
+}
+// [/rebind]

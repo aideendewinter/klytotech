@@ -33,7 +33,7 @@ engine can't check them for you. This chest follows all of them:
 | Physics, contacts and character controllers | Audio mixing (what the speakers play) |
 | Animation, timelines, cameras | UI animation (kgui transitions) |
 | Which zones are loaded, decided at tick boundaries | How long loading takes |
-| World shifts, portals, offscreen NPC agents | Graphics settings (`settings.user`) |
+| World shifts, portals, offscreen NPC agents | Graphics and audio settings (`settings.user`; the master volume) |
 | Tile solving, zone generators, foliage scatter, terrain brushes | The GUIDs the editor gives new entities |
 | Sound calls and Sound Emitters (which sounds start, stop and change, at which tick) | What the save folder holds (a recording keeps what the game read from it) |
 

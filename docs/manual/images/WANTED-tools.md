@@ -42,13 +42,6 @@ Captured: docs_tools.c shot_prompt_unsaved
 
 Captured: docs_tools.c shot_preferences
 
-## tools-menus
-- Page: editor-tools/menus
-- Shows: the Play menu open.
-- How: open the menu bar's Play menu. `click(e, "Play")` hits the toolbar's Play button instead (it starts play), so the menu needs its own anchor or a click at the menu bar's position.
-
-Not captured yet (the page has no shot until then): docs_tools.c shot_menus is wrong as written.
-
 ## tools-ui-layout
 - Page: editor-tools/ui-layout
 - Shows: UI Layout on `ui/hud.kui` with the `health` text selected (Binding and Style sections), UI Preview beside the viewport.

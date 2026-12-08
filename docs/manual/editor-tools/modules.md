@@ -19,9 +19,9 @@ caption: The Problems panel and the Code panel after a failed build.
 ## Open it
 
 **View > Problems**, or click the build status at the top of the
-**Code** panel. It is docked along the bottom. A failed **Build Game**
-opens it by itself; a failed script build doesn't (the Code panel and a
-notification tell you).
+**Code** panel. It is docked along the bottom. It opens by itself when
+your scripts or a game module fail to build, and when a **Build Game**
+fails.
 
 ## The Problems panel
 
@@ -53,7 +53,7 @@ scripts in this project.*
 | --- | --- |
 | Code panel header | *Building...*, *Build failed: N errors*, *Built, N warnings*, *Built: hot reloaded*. |
 | Code panel text | Errors underlined red and warnings yellow, with a mark in the gutter. |
-| Notification | *Game module scripts did not build (see the Console)*. |
+| Notification | *Game module scripts did not build (see Problems)*, and the Problems panel opens. |
 | Console | *[modules] scripts loaded: N component(s), N system(s) (not run in the editor)*; on failure *... did not build (the loaded version stays):* and the compiler's output. |
 | Problems | Every message, clickable. |
 
@@ -76,16 +76,21 @@ hand-written modules:
 | Module name | One row per module. |
 | **Rename** | Turns the name into a field; **Enter** renames. |
 | Bin button | Removes the module from the project (its files stay). |
-| **module name** field and **Add module** | Lists a new module. A name uses letters, digits and `_`, up to 48. |
+| **module name** field and **Add module** | Adds a new module. A name uses letters, digits and `_`, up to 48. |
 
-Adding a module only lists it: put its C files in `src/<name>/` (or one
-file, `src/<name>.c`). If there are none, the build says *no sources under
-src/<name>/ or src/<name>.c*. See [Systems and queries](gameplay/modules).
+A module's C files are in `src/<name>/` (or one file, `src/<name>.c`).
+When the new module has none, **Add module** makes the folder and a
+starter, `src/<name>/<name>.c`: a module that builds and logs *<name>
+loaded* when it loads, with comments on where its components and
+systems go. It opens in the Code panel and a notification says
+*Module <name>: created src/<name>/<name>.c*. Every `.c` and `.h` file
+you add to the folder is part of the module. **Undo** takes the module
+off the list but leaves its files. See [Systems and
+queries](gameplay/modules).
 
 ## Limitations
 
 - There is no **Rebuild** command in a menu; use the Problems panel's.
-- The editor doesn't create a module's folder or files.
 
 See [Known issues](reference/known-issues).
 

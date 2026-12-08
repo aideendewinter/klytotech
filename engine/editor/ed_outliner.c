@@ -185,7 +185,12 @@ static void draw_node(KlyEditor *ed, const Tree *t, KlyEntity e, bool locked, in
     if (locked) igPushStyleColor_Vec4(ImGuiCol_Text, igGetStyle()->Colors[ImGuiCol_TextDisabled]);
     bool open = kui_tree_node(label, leaf, ed->selected == e, &clicked);
     const char *nm = kly_entity_name(ed->ecs, e);
-    if (nm) ed_kui_anchor(nm);
+    if (nm) {
+        ed_kui_anchor(nm);
+        char an[160];
+        snprintf(an, sizeof an, "outliner.%s", nm); /* the row's own (the Inspector shows the name too) */
+        ed_kui_anchor(an);
+    }
     if (!locked && ed->selected == e && g_out.scrolled_to != e) {
         /* a selection made elsewhere (the viewport): its row comes into view
          * (asked again until the whole row is in the window) */
@@ -197,6 +202,15 @@ static void draw_node(KlyEditor *ed, const Tree *t, KlyEntity e, bool locked, in
         bool rename = igIsItemHovered(0) && igIsMouseDoubleClicked_Nil(0);
         drag_drop(ed, e);
         if (rename) start_rename(ed, e);
+    } else if (igBeginDragDropTarget()) {
+        /* another zone's entity: refused, and why */
+        if (igAcceptDragDropPayload("KLY_OUTLINER_ENTITY", 0)) {
+            char id[KLY_ZONE_ID_MAX];
+            kly_zone_id_format(kly_world_zone_anchor(ed->zones.world, ed_entity_zone(ed, e)), id, sizeof id);
+            ed_toast(ed, "\"%s\" is in zone %s: a parent must be in its child's zone (each zone is saved and streamed on its own)",
+                     nm && nm[0] ? nm : "Entity", id);
+        }
+        igEndDragDropTarget();
     }
     if (locked) {
         igPopStyleColor(1);

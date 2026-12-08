@@ -109,6 +109,26 @@ extern "C" KlyShape *kly_physics_shape_capsule(KlyPhysics *phys, float half_heig
     return cached(phys, h.h, [&]() -> ShapeRef { return ShapeRef(new JPH::CapsuleShape(half_height, radius)); });
 }
 
+extern "C" KlyShape *kly_physics_shape_query(KlyShapeType type, KlyVec3 half, float radius, float half_height) {
+    JPH::Shape *s = nullptr;
+    switch (type) {
+    case KLY_SHAPE_SPHERE:
+        if (finite_pos(radius)) s = new JPH::SphereShape(radius);
+        break;
+    case KLY_SHAPE_BOX:
+        if (finite_pos(half.x) && finite_pos(half.y) && finite_pos(half.z))
+            s = new JPH::BoxShape(to_jph(half), KLY_MIN(kDefaultConvexRadius, KLY_MIN(half.x, KLY_MIN(half.y, half.z))));
+        break;
+    case KLY_SHAPE_CAPSULE:
+        if (finite_pos(radius) && finite_pos(half_height)) s = new JPH::CapsuleShape(half_height, radius);
+        else if (finite_pos(radius)) s = new JPH::SphereShape(radius);
+        break;
+    default: break;
+    }
+    if (s) s->AddRef();
+    return s ? kly_shape_of(s) : nullptr;
+}
+
 extern "C" KlyShape *kly_physics_shape_cylinder(KlyPhysics *phys, float half_height, float radius) {
     if (!finite_pos(half_height) || !finite_pos(radius)) return nullptr;
     Hasher h(KLY_SHAPE_CYLINDER);

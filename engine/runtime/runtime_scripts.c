@@ -1048,6 +1048,135 @@ static uint32_t api_overlap_sphere(const KlyRuntime *rt, KlyEntity from, KlyVec3
     return count;
 }
 
+/* ---- physics queries with shapes and layers (KlyGameApi.cast, overlap) ---- */
+
+typedef struct QueryHit {
+    KlyGameHit hit;
+    uint64_t guid;   /* the entity's GUID, UINT64_MAX for terrain and tiles (last at a tie) */
+    uint32_t order;  /* the physics' own order: a tie after both */
+    int64_t key;     /* the distance on a 0.1 mm grid: hits closer than that are a tie (by GUID) */
+} QueryHit;
+
+static int64_t query_dist_key(float d) { return (int64_t)((double)d * 10000.0 + 0.5); }
+
+static int query_hit_cmp(const void *pa, const void *pb) {
+    const QueryHit *a = pa, *b = pb;
+    if (a->key != b->key) return a->key < b->key ? -1 : 1;
+    if (a->guid != b->guid) return a->guid < b->guid ? -1 : 1;
+    return a->order < b->order ? -1 : a->order > b->order;
+}
+
+static uint64_t query_guid(const KlyRuntime *rt, KlyEntity e) {
+    uint64_t g = e && kly_entity_alive(rt->ecs, e) ? kly_entity_guid(rt->ecs, e) : 0;
+    return g ? g : UINT64_MAX;
+}
+
+static KlyQueryFilter query_filter(const KlyRuntime *rt, const RtWorld *rw, KlyEntity from, const KlyGameFilter *gf) {
+    return (KlyQueryFilter){ .layer_mask = gf ? gf->mask : 0, .ignore_body = own_body(rt, rw, from),
+                             .flags = gf && gf->characters ? KLY_QUERY_CHARACTERS : 0,
+                             .ignore_character = rt_character_of(rt, from) };
+}
+
+static KlyShape *query_shape(const KlyGameShape *sh) {
+    return sh ? kly_physics_shape_query((KlyShapeType)sh->type, sh->half_extents, sh->radius, sh->half_height) : NULL;
+}
+
+static KlyVec3 to_world_space(KlyVec3 p, KlyDVec3 off) {
+    return kly_v3((float)((double)p.x + off.x), (float)((double)p.y + off.y), (float)((double)p.z + off.z));
+}
+static KlyVec3 to_zone_space(KlyVec3 p, KlyDVec3 off) {
+    return kly_v3((float)((double)p.x - off.x), (float)((double)p.y - off.y), (float)((double)p.z - off.z));
+}
+
+static uint32_t api_cast(const KlyRuntime *rt, KlyEntity from, const KlyGameShape *shape, KlyVec3 origin, KlyVec3 dir,
+                         float max_dist, const KlyGameFilter *gf, KlyGameHit *out, uint32_t cap) {
+    KlyDVec3 off;
+    RtWorld *rw = query_world(rt, from, &off);
+    float len = sqrtf(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
+    if (!rw || !(len > 0) || !(max_dist > 0)) return 0;
+    float k = max_dist / len;
+    KlyVec3 o = to_world_space(origin, off), d = kly_v3(dir.x * k, dir.y * k, dir.z * k);
+    KlyQueryFilter f = query_filter(rt, rw, from, gf);
+    enum { MAX = 512 };
+    KlyVec(QueryHit) hits = { 0 };
+    if (!shape) {
+        static _Thread_local KlyRayHit rh[MAX];
+        uint32_t n = KLY_MIN(kly_physics_raycast_all(rw->physics, o, d, &f, rh, MAX), (uint32_t)MAX);
+        for (uint32_t i = 0; i < n; i++)
+            kly_vec_push(&hits, ((QueryHit){ { (KlyEntity)rh[i].user_data, to_zone_space(rh[i].point, off), rh[i].normal,
+                                               rh[i].fraction * max_dist },
+                                             0, i }));
+    } else {
+        KlyShape *sh = query_shape(shape);
+        if (!sh) return 0;
+        static _Thread_local KlyShapeCastHit ch[MAX];
+        uint32_t n = KLY_MIN(kly_physics_shape_cast(rw->physics, sh, o, shape->rot, d, &f, ch, MAX), (uint32_t)MAX);
+        kly_physics_shape_release(sh);
+        for (uint32_t i = 0; i < n; i++)
+            kly_vec_push(&hits, ((QueryHit){ { (KlyEntity)ch[i].user_data, to_zone_space(ch[i].point, off), ch[i].normal,
+                                               ch[i].fraction * max_dist },
+                                             0, i }));
+    }
+    /* an entity once, at its nearest (the physics gives them nearest first) */
+    uint32_t m = 0;
+    for (uint32_t i = 0; i < hits.len; i++) {
+        QueryHit h = hits.data[i];
+        if (h.hit.entity == from && from) continue;
+        bool dup = false;
+        for (uint32_t j = 0; j < m && h.hit.entity; j++) dup |= hits.data[j].hit.entity == h.hit.entity;
+        if (dup) continue;
+        h.guid = query_guid(rt, h.hit.entity);
+        h.key = query_dist_key(h.hit.distance);
+        hits.data[m++] = h;
+    }
+    if (m > 1) qsort(hits.data, m, sizeof *hits.data, query_hit_cmp);
+    for (uint32_t i = 0; i < m && i < cap; i++) out[i] = hits.data[i].hit;
+    kly_vec_free(&hits);
+    return m;
+}
+
+typedef struct OverlapEnt {
+    uint64_t guid;
+    KlyEntity e;
+} OverlapEnt;
+
+static int overlap_cmp(const void *pa, const void *pb) {
+    const OverlapEnt *a = pa, *b = pb;
+    if (a->guid != b->guid) return a->guid < b->guid ? -1 : 1;
+    return a->e < b->e ? -1 : a->e > b->e;
+}
+
+static uint32_t api_overlap(const KlyRuntime *rt, KlyEntity from, const KlyGameShape *shape, KlyVec3 center,
+                            const KlyGameFilter *gf, KlyEntity *out, uint32_t cap) {
+    KlyDVec3 off;
+    RtWorld *rw = query_world(rt, from, &off);
+    KlyShape *sh = rw ? query_shape(shape) : NULL;
+    if (!sh) return 0;
+    KlyQueryFilter f = query_filter(rt, rw, from, gf);
+    enum { MAX = 512 };
+    static _Thread_local KlyOverlapHit oh[MAX];
+    uint32_t n = KLY_MIN(kly_physics_overlap_shape(rw->physics, sh, to_world_space(center, off), shape->rot, &f, oh, MAX),
+                         (uint32_t)MAX);
+    kly_physics_shape_release(sh);
+    KlyVec(OverlapEnt) ents = { 0 };
+    for (uint32_t i = 0; i < n; i++) {
+        KlyEntity e = (KlyEntity)oh[i].user_data;
+        if (!e || e == from) continue;
+        bool dup = false;
+        kly_vec_foreach(OverlapEnt, x, &ents) dup |= x->e == e;
+        if (!dup) kly_vec_push(&ents, ((OverlapEnt){ query_guid(rt, e), e }));
+    }
+    if (ents.len > 1) qsort(ents.data, ents.len, sizeof *ents.data, overlap_cmp);
+    uint32_t count = ents.len;
+    for (uint32_t i = 0; i < count && i < cap; i++) out[i] = ents.data[i].e;
+    kly_vec_free(&ents);
+    return count;
+}
+
+static int32_t api_physics_layer(const KlyRuntime *rt, const char *name) {
+    return kly_physics_layers_find(rt_physics_layers((KlyRuntime *)rt), name);
+}
+
 /* The last tick's shift events: taken by this tick's on_shift delivery
  * (deliver_shift), or still in the shift system from where that tick's
  * update started adding them. */
@@ -1076,6 +1205,9 @@ void rt_scripts_api_init(KlyGameApi *g) {
     g->spawn = api_spawn;
     g->raycast = api_raycast;
     g->overlap_sphere = api_overlap_sphere;
+    g->cast = api_cast;
+    g->overlap = api_overlap;
+    g->physics_layer = api_physics_layer;
     g->timer_start = api_timer_start;
     g->timer_cancel = api_timer_cancel;
     g->timer_left = api_timer_left;

@@ -100,7 +100,7 @@ field.
 | **Ctrl+C** | Copies the selected keys. |
 | **Ctrl+V** | Pastes at the cursor. |
 | **Ctrl+Shift+V** | Pastes flipped. |
-| **A** | Selects every visible key. |
+| **A** | Selects every visible key (not with Alt: **Alt+A** only plays). |
 | **I** | Insert Keyframes (works anywhere). |
 | **Alt+A** | Play or pause (works anywhere). |
 | **Ctrl+S** | Saves clips and the other documents. |
@@ -114,9 +114,6 @@ Every move, scale, paste, delete and type change is one undo step
 
 ## Limitations
 
-- **Alt+A in the Dope Sheet also selects every key**, as well as playing
-  or pausing, because **A** there ignores Alt. See [Known
-  issues](reference/known-issues).
 - **The Keyframe type list doesn't show the selected key's type**: it
   always reads *Keyframe type*. See [Known
   issues](reference/known-issues).

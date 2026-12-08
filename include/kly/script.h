@@ -573,7 +573,8 @@ static inline bool kly_action_pressed(KlyScript *s, const char *action) {
 
 typedef KlyGameHit KlyHit;
 /* Closest hit along origin + t * dir (dir normalised here), t <= max_dist,
- * ignoring self. Character controllers aren't bodies: rays pass them. */
+ * ignoring self. Rays pass character controllers (kly_raycast_all's
+ * .characters hits them). */
 static inline bool kly_raycast(KlyScript *s, KlyVec3 origin, KlyVec3 dir, float max_dist, KlyHit *hit) {
     return s->game->raycast(s->game->rt, s->entity, origin, dir, max_dist, hit);
 }
@@ -1033,6 +1034,115 @@ static inline bool kly_save_finished(KlyScript *s, KlySaveStatus *out) {
 static inline bool kly_game_loaded(KlyScript *s) {
     KlySaveStatus st;
     return kly_save_finished(s, &st) && st.op == KLY_SAVE_OP_LOAD && st.ok;
+}
+
+/* ---- physics queries: every hit, shapes, layer masks, characters ----
+ * Like kly_raycast (self's world, zone-local positions, self ignored),
+ * with a filter (NULL: every layer but Sensor, no characters):
+ *   KlyHitFilter f = { .mask = KLY_LAYER_BIT(KLY_LAYER_STATIC) | KLY_LAYER_BIT(kly_layer(s, "Enemies")),
+ *                      .characters = true };
+ * Casts return every hit, nearest first (equal distances: by entity GUID,
+ * terrain and tiles last), each entity once at its nearest; write up to
+ * cap; return how many there are (cap 1: the nearest). A shape that
+ * starts inside something hits it at distance 0. Overlaps return the
+ * entities touching a shape, by GUID (terrain and tiles left out).
+ * .characters adds character controllers (the player), which rays and
+ * shapes otherwise pass through, on the Character layer. */
+typedef KlyGameFilter KlyHitFilter;
+typedef KlyGameShape KlyCastShape;
+static inline KlyCastShape kly_cast_sphere(float radius) { return (KlyCastShape){ .type = KLY_SHAPE_SPHERE, .radius = radius }; }
+/* A capsule whose axis is rot's y: half_height from the centre to each of
+ * its end spheres' centres. */
+static inline KlyCastShape kly_cast_capsule(float half_height, float radius, KlyQuat rot) {
+    return (KlyCastShape){ .type = KLY_SHAPE_CAPSULE, .rot = rot, .radius = radius, .half_height = half_height };
+}
+static inline KlyCastShape kly_cast_box(KlyVec3 half_extents, KlyQuat rot) {
+    return (KlyCastShape){ .type = KLY_SHAPE_BOX, .rot = rot, .half_extents = half_extents };
+}
+static inline uint32_t kly_raycast_all(KlyScript *s, KlyVec3 origin, KlyVec3 dir, float max_dist, const KlyHitFilter *f,
+                                       KlyHit *hits, uint32_t cap) {
+    return s->game->cast(s->game->rt, s->entity, NULL, origin, dir, max_dist, f, hits, cap);
+}
+static inline uint32_t kly_shape_cast(KlyScript *s, KlyCastShape shape, KlyVec3 center, KlyVec3 dir, float max_dist,
+                                      const KlyHitFilter *f, KlyHit *hits, uint32_t cap) {
+    return s->game->cast(s->game->rt, s->entity, &shape, center, dir, max_dist, f, hits, cap);
+}
+static inline uint32_t kly_sphere_cast(KlyScript *s, KlyVec3 center, float radius, KlyVec3 dir, float max_dist,
+                                       const KlyHitFilter *f, KlyHit *hits, uint32_t cap) {
+    return kly_shape_cast(s, kly_cast_sphere(radius), center, dir, max_dist, f, hits, cap);
+}
+static inline uint32_t kly_capsule_cast(KlyScript *s, KlyVec3 center, float half_height, float radius, KlyQuat rot,
+                                        KlyVec3 dir, float max_dist, const KlyHitFilter *f, KlyHit *hits, uint32_t cap) {
+    return kly_shape_cast(s, kly_cast_capsule(half_height, radius, rot), center, dir, max_dist, f, hits, cap);
+}
+static inline uint32_t kly_box_cast(KlyScript *s, KlyVec3 center, KlyVec3 half_extents, KlyQuat rot, KlyVec3 dir,
+                                    float max_dist, const KlyHitFilter *f, KlyHit *hits, uint32_t cap) {
+    return kly_shape_cast(s, kly_cast_box(half_extents, rot), center, dir, max_dist, f, hits, cap);
+}
+static inline uint32_t kly_overlap(KlyScript *s, KlyCastShape shape, KlyVec3 center, const KlyHitFilter *f,
+                                   KlyEntity *out, uint32_t cap) {
+    return s->game->overlap(s->game->rt, s->entity, &shape, center, f, out, cap);
+}
+static inline uint32_t kly_overlap_box(KlyScript *s, KlyVec3 center, KlyVec3 half_extents, KlyQuat rot,
+                                       const KlyHitFilter *f, KlyEntity *out, uint32_t cap) {
+    return kly_overlap(s, kly_cast_box(half_extents, rot), center, f, out, cap);
+}
+static inline uint32_t kly_overlap_capsule(KlyScript *s, KlyVec3 center, float half_height, float radius, KlyQuat rot,
+                                           const KlyHitFilter *f, KlyEntity *out, uint32_t cap) {
+    return kly_overlap(s, kly_cast_capsule(half_height, radius, rot), center, f, out, cap);
+}
+/* A layer by name, as Project Settings > Physics Layers names it ("Enemies")
+ * or built in ("Static", "Character"); -1 if none. A mask of no layer (0)
+ * means every layer, so check for -1. */
+static inline int32_t kly_layer(KlyScript *s, const char *name) { return s->game->physics_layer(s->game->rt, name); }
+
+/* ---- input rebinding (an options screen's controls) ----
+ * Bindings belong to the player: changes go into input.user beside the
+ * player's settings.user, not into saves, and a recording keeps the
+ * bindings it started with and each change, so a replay is exact.
+ *   kly_input_listen(s, "jump", 0, 0)   the next key, button, stick or
+ *       mouse motion pressed becomes jump's first binding (slot ==
+ *       kly_input_binding_count: a new one); a later tick sees
+ *       kly_input_rebound. Escape cancels. sources: KLY_LISTEN_* (0: all).
+ *   kly_input_rebind(s, "jump", 0, &b)  sets it from code (NULL removes it)
+ *   kly_input_reset(s, "jump")          the project's bindings (NULL: all)
+ * kly_input_binding / _label show what an action is bound to. */
+static inline bool kly_input_rebind(KlyScript *s, const char *action, uint32_t slot, const KlyBinding *b) {
+    return s->game->input_rebind(s->game->rt, action, slot, b);
+}
+static inline bool kly_input_listen(KlyScript *s, const char *action, uint32_t slot, uint32_t sources) {
+    return s->game->input_listen(s->game->rt, action, slot, sources);
+}
+/* Whether an action is listening (*action: which). */
+static inline bool kly_input_listening(KlyScript *s, const char **action) {
+    return s->game->input_listening(s->game->rt, action);
+}
+static inline bool kly_input_reset(KlyScript *s, const char *action) { return s->game->input_reset(s->game->rt, action); }
+static inline bool kly_input_binding(KlyScript *s, const char *action, uint32_t i, KlyBinding *out) {
+    return s->game->input_binding(s->game->rt, action, i, out);
+}
+static inline uint32_t kly_input_binding_count(KlyScript *s, const char *action) {
+    uint32_t n = 0;
+    while (kly_input_binding(s, action, n, NULL)) n++;
+    return n;
+}
+/* "Space", "Mouse Left", "Gamepad South", "Mouse X" (with a minus sign for
+ * a negative scale); false past the last binding. */
+static inline bool kly_input_binding_label(KlyScript *s, const char *action, uint32_t i, char *buf, uint32_t cap) {
+    KlyBinding b;
+    return kly_input_binding(s, action, i, &b) && s->game->input_binding_label(s->game->rt, &b, buf, cap);
+}
+/* Whether a listen ended this tick (*action: which; *bound: a control was
+ * taken rather than Escape pressed). */
+static inline bool kly_input_rebound(KlyScript *s, const char **action, bool *bound) {
+    KlyGameUiEvent e;
+    for (uint32_t i = 0; kly_ui_event(s, i, &e); i++)
+        if (e.type == KLY_GAME_UI_REBIND && (!strcmp(e.action, "input.bound") || !strcmp(e.action, "input.cancelled"))) {
+            if (action) *action = e.id;
+            if (bound) *bound = strcmp(e.action, "input.bound") == 0;
+            return true;
+        }
+    return false;
 }
 
 /* ======================================================================

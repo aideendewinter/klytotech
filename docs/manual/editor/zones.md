@@ -107,7 +107,7 @@ another world, like a level-streaming volume in Unreal.
 4. Right-click the map, or press **Add link** again, when you're done.
 
 To see every link at once, change a link's level or remove one, press
-**Links...** next to the level: it opens the **Links** panel.
+**Links...** next to the level (below it when the panel is narrow): it opens the **Links** panel.
 
 ### Cells
 

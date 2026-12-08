@@ -87,6 +87,9 @@ uint32_t kly_editor_scripts(const KlyEditor *ed, KlyPathList *names);
  * the opener set below first (a built-in code editor), then
  * KlyEditorHost.open_file, then the system's handler. */
 bool kly_editor_open_source(KlyEditor *ed, const char *path, uint32_t line);
+/* The same at a column too (1-based; 0 = the line's start): the built-in
+ * code editor puts its cursor there, an external one gets it as {column}. */
+bool kly_editor_open_source_at(KlyEditor *ed, const char *path, uint32_t line, uint32_t column);
 void kly_editor_set_source_opener(KlyEditor *ed, KlyEditorOpenSourceFn fn, void *user);
 /* Errors and warnings of every module's last build (the Problems panel
  * lists them; clicking one opens its file:line). */

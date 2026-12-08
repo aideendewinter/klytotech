@@ -1549,3 +1549,228 @@ KLY_TEST(editor_anim_graphs_list_and_node_titles) {
                kly_editor_ui_find(t.ed, "inspector.field.KlyAnimNodeLayer.Blend", NULL));
     edt_fini(&t);
 }
+
+/* ---- v1 fixes: Timeline Del and Ctrl+S, + Clip on audio and nested
+ * tracks, the Dope Sheet's Alt+A, unkeyed pose changes held, .kanim
+ * double-click, view.rig_setup ---- */
+
+static const KlyTimeline *tl_load_tracks(const char *path, KlyTimeline *out) { return kly_timeline_load(path, out) ? out : NULL; }
+
+KLY_TEST(editor_anim_timeline_delete_save_and_clips) {
+    EdT t;
+    edt_init(&t, "anim_timeline_v1", 1600, 1400, false);
+    char root[700], p[900];
+    jac_root(&t, root, sizeof root);
+    open_jac(&t, root);
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyEntity dir = kly_entity_by_guid(ecs, INTRO_DIRECTOR);
+    KLY_REQUIRE(dir);
+    kly_editor_select(t.ed, dir);
+    open_panels(&t, "Timeline", NULL);
+    KLY_REQUIRE(kly_editor_timeline(t.ed) && kly_editor_timeline(t.ed)->tracks.len == 4);
+    /* Del with the Timeline focused deletes its selection (the track), not the director */
+    KLY_REQUIRE(click(&t, "tl.track.3"));
+    edt_key(&t, KLY_KEY_DELETE, 0);
+    edt_frames(&t, 3);
+    KLY_EXPECT_EQ_INT(kly_editor_timeline(t.ed)->tracks.len, 3);
+    KLY_EXPECT(kly_entity_alive(ecs, dir));
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_editor_timeline(t.ed)->tracks.len, 4);
+    /* Ctrl+S with the Timeline focused saves the timeline */
+    KLY_REQUIRE(pick(&t, "tl.add_track", "tl.add_track.signal"));
+    KLY_EXPECT_EQ_INT(kly_editor_timeline(t.ed)->tracks.len, 5);
+    KLY_REQUIRE(click(&t, "tl.track.4"));
+    edt_key(&t, KLY_KEY_S, KLY_MOD_CTRL);
+    edt_frames(&t, 3);
+    snprintf(p, sizeof p, "%s/assets/cutscenes/intro.ktimeline", root);
+    KlyTimeline back;
+    KLY_REQUIRE(tl_load_tracks(p, &back));
+    KLY_EXPECT_EQ_INT(back.tracks.len, 5);
+    kly_timeline_free(&back);
+    /* + Clip on an audio track takes the audio asset selected in Assets */
+    snprintf(p, sizeof p, "%s/assets/audio", root);
+    kly_fs_mkdirs(p);
+    snprintf(p, sizeof p, "%s/assets/audio/ding.wav", root);
+    KLY_REQUIRE(fx_write_sine_wav(p, 22050, 1, 11025, 440.0f, 0.3f));
+    kly_editor_assets_wait(t.ed);
+    uint64_t ding = kly_assets_find(kly_editor_assets(t.ed), "audio/ding.wav");
+    KLY_REQUIRE(ding);
+    kly_editor_asset_select(t.ed, ding);
+    KLY_REQUIRE(pick(&t, "tl.add_track", "tl.add_track.audio"));
+    uint32_t audio = kly_editor_timeline(t.ed)->tracks.len - 1;
+    kly_editor_anim_set_frame(t.ed, 30);
+    KLY_REQUIRE(click(&t, "tl.add_clip"));
+    const KlyTimelineClip *c = tl_clip(&t, audio, 0);
+    KLY_REQUIRE(c);
+    KLY_EXPECT_EQ_U64(c->asset, ding);
+    KLY_EXPECT_NEAR(c->start, 1.0, 1e-4);
+    KLY_EXPECT_NEAR(c->volume, 1.0, 1e-6);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT(tl_clip(&t, audio, 0) == NULL);
+    /* + Clip on a nested track takes a selected .ktimeline (not the open
+     * one), as long as that timeline */
+    uint64_t intro = kly_assets_find(kly_editor_assets(t.ed), "cutscenes/intro.ktimeline");
+    KLY_REQUIRE(intro);
+    float intro_len = kly_editor_timeline(t.ed)->duration;
+    KLY_REQUIRE(kly_editor_timeline_new(t.ed, "outro", false) != 0);
+    edt_frames(&t, 3);
+    kly_editor_asset_select(t.ed, intro);
+    KLY_REQUIRE(pick(&t, "tl.add_track", "tl.add_track.nested"));
+    uint32_t nested = kly_editor_timeline(t.ed)->tracks.len - 1;
+    KLY_REQUIRE(click(&t, "tl.add_clip"));
+    c = tl_clip(&t, nested, 0);
+    KLY_REQUIRE(c);
+    KLY_EXPECT_EQ_U64(c->asset, intro);
+    KLY_EXPECT_NEAR(c->duration, intro_len, 1e-3);
+    edt_fini(&t);
+}
+
+static bool spl_set_two(KlySplineData *s, void *user) {
+    (void)user;
+    s->points.data[0].pos = kly_v3(1.0f, 2.0f, 3.0f);
+    return true;
+}
+
+/* X deletes the picked spline point (Viewport or Splines focused); Ctrl+S
+ * with the Splines panel focused saves the spline; the Cameras panel's
+ * Ctrl+S saves too. */
+KLY_TEST(editor_anim_spline_x_and_ctrl_s) {
+    EdT t;
+    edt_init(&t, "anim_spline_x", 1600, 1200, false);
+    KlyEntity e = simple_project(&t, "SplineX");
+    KLY_REQUIRE(e);
+    uint64_t guid = kly_editor_spline_new(t.ed, "path");
+    KLY_REQUIRE(guid);
+    open_panels(&t, "Splines", NULL);
+    KLY_REQUIRE(click(&t, "spl.add"));
+    KLY_REQUIRE(kly_editor_spline(t.ed)->points.len == 3);
+    KLY_REQUIRE(click(&t, "spl.row.1"));
+    KLY_EXPECT_EQ_INT(kly_editor_spline_selected(t.ed), 1);
+    edt_key(&t, KLY_KEY_X, 0);
+    edt_frames(&t, 3);
+    KLY_EXPECT_EQ_INT(kly_editor_spline(t.ed)->points.len, 2);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_editor_spline(t.ed)->points.len, 3);
+    /* Ctrl+S in the Splines panel writes the file */
+    KLY_REQUIRE(kly_editor_spline_edit(t.ed, "Move", spl_set_two, NULL));
+    KLY_REQUIRE(click(&t, "spl.row.0"));
+    edt_key(&t, KLY_KEY_S, KLY_MOD_CTRL);
+    edt_frames(&t, 3);
+    char p[900];
+    snprintf(p, sizeof p, "%s/assets/anim/path.kspline", t.dir);
+    KlySplineData back;
+    KLY_REQUIRE(kly_spline_data_load(p, &back));
+    KLY_EXPECT_EQ_INT(back.points.len, 3);
+    KLY_EXPECT_NEAR(back.points.data[0].pos.y, 2.0, 1e-4);
+    kly_spline_data_free(&back);
+    edt_fini(&t);
+}
+
+/* Alt+A in the Dope Sheet plays the clip and leaves the selection alone
+ * (A alone selects every key). */
+KLY_TEST(editor_anim_dope_alt_a_plays_without_selecting) {
+    EdT t;
+    edt_init(&t, "anim_alt_a", 1600, 1400, false);
+    KlyEntity e = simple_project(&t, "AltA");
+    open_panels(&t, "Animation", NULL);
+    KLY_REQUIRE(click(&t, "anim.new_clip"));
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    open_panels(&t, "Inspector", NULL);
+    KLY_REQUIRE(click(&t, "inspector.key.KlyTransform.pos"));
+    kly_editor_anim_set_frame(t.ed, 10);
+    kly_get_mut(ecs, e, KlyTransform)->pos.x = 12.0f;
+    edt_frames(&t, 2);
+    KLY_REQUIRE(click(&t, "inspector.key.KlyTransform.pos"));
+    open_panels(&t, "Dope Sheet", NULL);
+    KLY_REQUIRE(click(&t, "dope.key.loc[0]@10"));
+    KLY_EXPECT_EQ_INT(kly_editor_anim_selected_keys(t.ed, NULL, 0), 1);
+    edt_key(&t, KLY_KEY_A, KLY_MOD_ALT);
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_anim_playing(t.ed));
+    KLY_EXPECT_EQ_INT(kly_editor_anim_selected_keys(t.ed, NULL, 0), 1);
+    edt_key(&t, KLY_KEY_A, KLY_MOD_ALT);
+    edt_frames(&t, 2);
+    KLY_EXPECT(!kly_editor_anim_playing(t.ed));
+    KLY_REQUIRE(click(&t, "dope.key.loc[0]@10"));
+    edt_key(&t, KLY_KEY_A, 0);
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_anim_selected_keys(t.ed, NULL, 0) > 1);
+    edt_fini(&t);
+}
+
+/* Unkeyed pose changes are held while the cursor moves; Key at Cursor keys
+ * them as one undo step; Discard drops them; a new clip drops them. */
+KLY_TEST(editor_anim_unkeyed_pose_is_held) {
+    EdT t;
+    edt_init(&t, "anim_unkeyed", 1600, 1400, false);
+    char root[700];
+    jac_root(&t, root, sizeof root);
+    KlyEntity g = open_jac(&t, root);
+    KLY_REQUIRE(g);
+    open_panels(&t, "Animation", NULL);
+    KLY_REQUIRE(click(&t, "anim.new_clip"));
+    KLY_REQUIRE(click(&t, "anim.pose_mode"));
+    EdAnim *a = ed_anim(t.ed);
+    KLY_REQUIRE(a);
+    edt_frames(&t, 2);
+    int32_t fore = bone_index(a, "Forearm");
+    KLY_REQUIRE(fore >= 0);
+    KlyTransform local = { .pos = kly_v3(0, 0, 0), .rot = kly_quat_axis_angle(kly_v3(1, 0, 0), 0.6f), .scale = kly_v3(1, 1, 1) };
+    ed_anim_override_bone(a, (uint32_t)fore, local);
+    KLY_EXPECT_EQ_INT(ed_anim_unkeyed_count(a), 1);
+    /* moving the cursor keeps the change */
+    kly_editor_anim_set_frame(t.ed, 12);
+    edt_frames(&t, 2);
+    KLY_EXPECT_EQ_INT(ed_anim_unkeyed_count(a), 1);
+    KLY_REQUIRE(edt_scroll_to(&t, "anim.unkeyed"));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "anim.unkeyed", NULL));
+    /* Key at Cursor: keys at frame 12, nothing held */
+    KLY_REQUIRE(edt_scroll_to(&t, "anim.unkeyed.key"));
+    KLY_REQUIRE(click(&t, "anim.unkeyed.key"));
+    KLY_EXPECT_EQ_INT(ed_anim_unkeyed_count(a), 0);
+    const KlyClip *c = kly_editor_anim_clip(t.ed);
+    KLY_REQUIRE(c);
+    KLY_EXPECT(key_at(c, "bone:Forearm.rot", 0, 12.0f / 30.0f) != NULL);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT(key_at(kly_editor_anim_clip(t.ed), "bone:Forearm.rot", 0, 12.0f / 30.0f) == NULL);
+    /* Discard */
+    ed_anim_override_bone(a, (uint32_t)fore, local);
+    edt_frames(&t, 2);
+    KLY_REQUIRE(edt_scroll_to(&t, "anim.unkeyed.discard"));
+    KLY_REQUIRE(click(&t, "anim.unkeyed.discard"));
+    KLY_EXPECT_EQ_INT(ed_anim_unkeyed_count(a), 0);
+    KLY_EXPECT(!kly_editor_ui_find(t.ed, "anim.unkeyed", NULL));
+    /* a clip change drops them */
+    ed_anim_override_bone(a, (uint32_t)fore, local);
+    KLY_EXPECT_EQ_INT(ed_anim_unkeyed_count(a), 1);
+    KLY_REQUIRE(edt_scroll_to(&t, "anim.new_clip"));
+    KLY_REQUIRE(click(&t, "anim.new_clip"));
+    KLY_EXPECT_EQ_INT(ed_anim_unkeyed_count(a), 0);
+    edt_fini(&t);
+}
+
+/* Double-clicking a .kanim opens it in the Animation panel and the Dope
+ * Sheet; view.rig_setup opens Rig Setup. */
+KLY_TEST(editor_anim_kanim_opens_and_rig_setup_command) {
+    EdT t;
+    edt_init(&t, "anim_kanim_open", 1600, 1200, false);
+    char root[700];
+    jac_root(&t, root, sizeof root);
+    open_jac(&t, root);
+    EdAnim *a = ed_anim(t.ed);
+    KLY_REQUIRE(a);
+    uint64_t id = 0;
+    kly_vec_foreach(EdAnimDoc, d, &a->docs) if (d->path && strstr(d->path, "greeter_idle.kanim")) id = d->id;
+    KLY_REQUIRE(id);
+    KLY_REQUIRE(ed_open_project_file(t.ed, "assets/anim/greeter_idle.kanim"));
+    edt_frames(&t, 3);
+    KLY_EXPECT_EQ_U64(kly_editor_anim_current_clip(t.ed), id);
+    KLY_EXPECT(kly_editor_panel_open(t.ed, "Animation"));
+    KLY_EXPECT(kly_editor_panel_open(t.ed, "Dope Sheet"));
+    kly_editor_show_panel(t.ed, "Rig Setup", false);
+    edt_frames(&t, 2);
+    KLY_REQUIRE(kly_editor_run_command(t.ed, "view.rig_setup"));
+    edt_frames(&t, 2);
+    KLY_EXPECT(kly_editor_panel_open(t.ed, "Rig Setup"));
+    edt_fini(&t);
+}

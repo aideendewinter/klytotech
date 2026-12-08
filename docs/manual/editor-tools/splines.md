@@ -72,7 +72,7 @@ viewport** is ticked and a spline is open.
 | Drag a Bezier handle | Reshapes the curve. Dragging an **Auto** handle makes the point **Aligned**. |
 | **Ctrl**+click | Adds a point after the selected one. |
 | **Shift**+click on the curve | Inserts a point there. |
-| **Del** | Deletes the selected point. |
+| **Del** or **X** | Deletes the selected point. |
 
 The open spline's file name is drawn at its first point.
 
@@ -81,15 +81,18 @@ The open spline's file name is drawn at its first point.
 | Key | What it does | When |
 | --- | --- | --- |
 | **Del** | Deletes the selected spline point | a point picked, editing points |
-| **Ctrl+Shift+S** | Save All: writes your splines | anywhere |
+| **X** | Deletes the selected spline point | a point picked, editing points, the viewport or the Splines panel focused |
+| **Ctrl+S** | Saves everything: your splines, the other documents and the zones | Splines focused |
+| **Ctrl+Shift+S** | Save All: the same, from anywhere | anywhere |
 | **Ctrl+Z**, **Ctrl+Y** | Undo, redo | anywhere |
 
 ## Files and undo
 
 - **New Spline** writes `assets/anim/<name>.kspline` at once (with `_2`,
   `_3`, ... when the name is taken; an empty name makes `spline`).
-- Your edits are written with **File > Save All**, or **Ctrl+S** while an
-  animation panel such as the Timeline is focused.
+- Your edits are written with **File > Save All**, or **Ctrl+S** while the
+  Splines panel or another animation panel such as the Timeline is
+  focused.
 - Every point added, moved, inserted or deleted, and every field you
   change, is one undo step.
 
@@ -97,11 +100,6 @@ The file format is in [Reference > File formats](reference/formats#kspline).
 
 ## Limitations
 
-- **Ctrl+S with the Splines panel focused doesn't save splines**: it
-  saves the scene only. Use **File > Save All** (**Ctrl+Shift+S**). See
-  [Known issues](reference/known-issues).
-- **X doesn't delete a spline point**; only **Del** does. See [Known
-  issues](reference/known-issues).
 - **While the panel is open with Edit points on, clicks on spline points
   go to the spline**, not to the objects behind them. Untick **Edit
   points in the viewport** or close the panel to select those. See

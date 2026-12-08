@@ -46,10 +46,11 @@ and nothing else.
 
 | Control | What it does |
 | --- | --- |
-| **Add** | Adds a widget: **box**, **text**, **image**, **button**, **slider**, **list**, **scroll** or **edit**. Inside the selected widget when it is a container (box, button, list, scroll), else after it; with nothing selected, at the end. |
+| **Add** | Adds a widget: **box**, **text**, **image**, **button**, **slider**, **list**, **scroll**, **edit** or **custom** (a widget your game draws: set its **Custom Type** under Behaviour). Inside the selected widget when it is a container (box, button, list, scroll), else after it; with nothing selected, at the end. |
 | **Move up**, **Move down** | Move the selected widget among its siblings. |
-| Bin button | Deletes the selected widget and its children. |
-| The tree | Every widget as *kind #id "text"*, with a link mark when it is bound. Click to select; drag its bottom edge to make the list taller. |
+| **Move out** (left arrow) | Moves the selected widget out of its parent, to just after it. |
+| Bin button | Deletes the selected widget and its children. **Del** does the same while UI Layout or UI Preview has focus. |
+| The tree | Every widget as *kind #id "text"*, with a link mark when it is bound. Click to select; drag its bottom edge to make the list taller. Drag a row onto a container (box, button, list, scroll) to move the widget inside it, at the end; onto any other widget to move it just after that one. A widget can't go inside itself or its own children (*A widget can't go inside itself or its own children*). |
 
 ### Widget
 
@@ -110,8 +111,12 @@ remove it. **Add property** lists every property not yet set:
 - Text: `font`, `font-size`, `line-height`, `text-align`, `text-wrap`.
 - Animation: `transition`, `transition-duration`, `transition-easing`.
 
-Colours get a colour picker, numbers a drag field, and everything else a
-text field. The meanings are in [File formats](reference/formats#kui).
+Colours get a colour picker, numbers a drag field, on/off properties a
+check box, properties with a fixed set of values (`direction`, `wrap`,
+`justify`, `align-items`, `align-self`, `position`, `overflow`,
+`text-align`, `transition-easing`) a list of those values, and everything
+else a text field. **Add property** starts a property with a fixed set of
+values at its first value. The meanings are in [File formats](reference/formats#kui).
 
 ## Style sheets
 
@@ -147,23 +152,16 @@ lost; nodes it doesn't know are kept.
 | --- | --- |
 | **Resolution** | **Panel size**, **1280 x 720** (default), **1920 x 1080** or **1024 x 768**. Scaled to fit, keeping its shape. |
 | Status | The layout shown (the open one, else `ui/hud.kui`), or an error. |
-| The preview | The layout with every style sheet and font, in the reference language. Click a widget to select it in UI Layout; it is outlined. |
+| The preview | The layout with every style sheet and font, in the reference language, with its images drawn from their files. Click a widget to select it in UI Layout; it is outlined. |
 
 Bound text shows the field's name in place of its value (`<health>`).
 
 ## Limitations
 
-- A widget can't be moved to another parent, only up and down among its
-  siblings.
-- The **custom** widget isn't in **Add**; it needs the file edited by
-  hand.
-- Style properties with a fixed set of values (such as `justify`) are
-  plain text fields, and **Add property** starts some of them empty.
 - UI files can't be renamed or deleted, and fonts removed, from the panel.
-- The preview draws images as grey boxes, uses all fonts as one family,
-  and has no safe-area, scale or language choice, no hover states and no
-  zoom.
-- **Delete** (**Edit > Delete**) acts on the selected entity, not the selected widget: use the bin button.
+- The preview uses all fonts as one family, draws images over the boxes
+  that follow them (not between them), and has no safe-area, scale or
+  language choice, no hover states and no zoom.
 
 See [Known issues](reference/known-issues).
 
