@@ -354,6 +354,10 @@ bool kly_editor_rename_entity(KlyEditor *ed, KlyEntity e, const char *name);
  * step. Both must be in the active zone; false for an entity under itself
  * or one of its own children. */
 bool kly_editor_reparent(KlyEditor *ed, KlyEntity e, KlyEntity parent);
+/* Scripted gizmo scale of the selection along an axis (0..2) to `ratio`
+ * times its size when the drag began, through the same path as a mouse
+ * drag (scale snapping), one undo step when `end`. */
+void kly_editor_scale_selected(KlyEditor *ed, int axis, float ratio, bool end);
 /* The viewport camera's fly speed, m/s (the wheel with the right button
  * held changes it). */
 float kly_editor_fly_speed(const KlyEditor *ed);

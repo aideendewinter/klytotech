@@ -86,13 +86,15 @@ The toolbar at the top left of the viewport:
 | Grid unit | 0.05 to 64 m | 1 m | The grid step. The grid on the active zone's floor is drawn every 8 units. Goes back to 1 m when you switch world. |
 | **Rotation snapping** | | on | Rotating turns in steps. |
 | Rotation step | 1 to 90 degrees | 15 | The step. |
+| **Scale snapping** | | off | Scaling changes the dragged axis in steps, never below one step. |
+| Scale step | 0.01 to 10 | 0.1 | The step. |
 | Object snap | **No object snap**, **Vertex**, **Edge**, **Face**, **Pivot** | No object snap | While moving, snaps to the nearest corner, edge, face or centre of another entity's bounding box, within two grid units. Wins over grid snapping. |
 | **Align to surface** | | off | With **Face** snapping, turns the moved entity so its up matches the face it snaps to. |
 | **Sky preview (the world's sky behind the scene)** | | off | Draws the world's sky behind the scene, at the Environment panel's preview time. Off, the background is plain but the sky still lights the scene. |
 
 Object snapping works on bounding boxes, not on the mesh, so **Vertex**
-and **Edge** mean the box's corners and edges. Scale has no snapping in the
-editor. Snap settings aren't saved with the project.
+and **Edge** mean the box's corners and edges. Snap settings aren't saved
+with the project.
 
 Editor extensions can add their own tool buttons after these (see [Editor
 extensions](gameplay/extensions)).

@@ -1257,3 +1257,33 @@ KLY_TEST(editor_fly_speed_on_the_wheel) {
     KLY_EXPECT_NEAR(kly_editor_fly_speed(t.ed), 1.0, 1e-4);
     edt_fini(&t);
 }
+
+/* Scale snapping (the viewport toolbar's scale button and step): a scale
+ * drag lands on multiples of the step; off, it doesn't. */
+KLY_TEST(editor_scale_snapping) {
+    EdT t;
+    edt_init(&t, "scalesnap", 1280, 800, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Scale", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyEntity e = kly_editor_create_entity(t.ed, "Pillar", kly_v3(8, 1, 8));
+    KLY_REQUIRE(e);
+    kly_editor_select(t.ed, e);
+    kly_editor_show_panel(t.ed, "Viewport", true);
+    edt_frames(&t, 3);
+    kly_ensure(ecs, e, KlyTransform)->scale = kly_v3(1, 1, 1);
+    /* off: the exact ratio */
+    kly_editor_scale_selected(t.ed, 1, 1.37f, true);
+    KLY_EXPECT_NEAR(kly_get(ecs, e, KlyTransform)->scale.y, 1.37, 1e-3);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_NEAR(kly_get(ecs, e, KlyTransform)->scale.y, 1.0, 1e-4);
+    /* on, step 0.1 (the default): 1.4 */
+    KLY_REQUIRE(edt_click(&t, "snap.scale", false));
+    edt_frames(&t, 2);
+    kly_editor_scale_selected(t.ed, 1, 1.37f, true);
+    KLY_EXPECT_NEAR(kly_get(ecs, e, KlyTransform)->scale.y, 1.4, 1e-3);
+    /* never below one step */
+    kly_editor_scale_selected(t.ed, 0, 0.01f, true);
+    KLY_EXPECT_NEAR(kly_get(ecs, e, KlyTransform)->scale.x, 0.1, 1e-3);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "snap.scale_step", NULL));
+    edt_fini(&t);
+}
