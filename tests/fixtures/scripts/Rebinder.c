@@ -1,6 +1,8 @@
 /* Test script: an options screen's controls. At listen_at it listens for
  * jump's first binding; at rebind_at it binds move_x's first binding to K
- * from code; it counts jumps and keeps what jump is bound to. */
+ * from code; it counts jumps and keeps what jump is bound to. At save_at
+ * it saves slot "s1", at load_at loads it (once: loads counts the loads
+ * seen, which the loaded game then has). */
 #include "kly/script.h"
 
 #define REBINDER_FIELDS(F)                        \
@@ -16,12 +18,18 @@
     F(int32_t, jump_code, KLY_NONE)               \
     F(uint32_t, jump_bindings, KLY_NONE)          \
     F(int32_t, move_code, KLY_NONE)               \
-    F(uint32_t, label_ok, KLY_NONE)
+    F(uint32_t, label_ok, KLY_NONE)               \
+    F(uint32_t, save_at, KLY_NONE)                \
+    F(uint32_t, load_at, KLY_NONE)                \
+    F(uint32_t, loads, KLY_NONE)
 KLY_SCRIPT(Rebinder, REBINDER_FIELDS, on_update)
 
 static void Rebinder_on_update(KlyScript *s, Rebinder *self, float dt) {
     (void)dt;
     self->ticks++;
+    if (kly_game_loaded(s)) self->loads++;
+    if (self->save_at && self->ticks == self->save_at) kly_save_game(s, "s1", NULL);
+    if (self->load_at && self->ticks == self->load_at && !self->loads) kly_load_game(s, "s1");
     if (kly_action_pressed(s, "jump")) self->jumps++;
     const char *which = NULL;
     bool bound = false;

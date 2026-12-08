@@ -51,9 +51,13 @@ private:
     }
 };
 
+// One filter for every world, in static storage (embedded: bodies' refs
+// never free it), so nothing is allocated for it.
 const JPH::GroupFilter *mask_filter() {
-    static JPH::Ref<MaskFilter> f = new MaskFilter();
-    return f.GetPtr();
+    static const MaskFilter f;
+    static const bool embedded = (f.SetEmbedded(), true);
+    (void)embedded;
+    return &f;
 }
 
 JPH::CollisionGroup mask_group(uint32_t mask, uint32_t layer) {

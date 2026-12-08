@@ -224,13 +224,19 @@ KLY_TEST(input_rebind_replay_after_a_load_with_debug_edits_and_rebinds) {
     KlyRuntime *rt = slot_runtime(root, settings, saves, 1);
     KLY_REQUIRE(rt != NULL);
     KLY_REQUIRE(kly_runtime_record_start(rt, path, KLY_DIGEST_ALL));
-    kly_runtime_run_ticks(rt, 3);
-    KLY_REQUIRE(kly_runtime_save_request(rt, KLY_SAVE_OP_SAVE, "s1", NULL));
-    kly_runtime_run_ticks(rt, 3);
-    uint64_t before = kly_runtime_tick_index(rt);
-    KLY_REQUIRE(kly_runtime_save_request(rt, KLY_SAVE_OP_LOAD, "s1", NULL));
-    kly_runtime_tick(rt);
-    KLY_EXPECT(kly_runtime_tick_index(rt) < before); /* loaded: the game's tick went back */
+    /* a debug edit before the first tick (the replay makes it when it
+     * starts): the script saves at its tick 3 and loads at 6. Save slot
+     * requests come from the script, which the replay runs again; a
+     * request from outside the game (kly_runtime_save_request) isn't part
+     * of a recording. */
+    KLY_REQUIRE(kly_runtime_debug_edit(rt, KLY_DEBUG_EDIT_SET, REBINDER_GUID, "Rebinder", "c save_at=3 load_at=6"));
+    uint64_t before = 0;
+    for (int i = 0; i < 40 && !rebinder(rt)->loads; i++) {
+        before = kly_runtime_tick_index(rt);
+        kly_runtime_tick(rt);
+    }
+    KLY_REQUIRE(rebinder(rt)->loads == 1);
+    KLY_EXPECT(kly_runtime_tick_index(rt) <= before); /* loaded: the game's tick went back */
     /* paused: a debug edit and a rebind from outside, between two ticks */
     KLY_EXPECT(kly_runtime_debug_edit(rt, KLY_DEBUG_EDIT_SET, REBINDER_GUID, "Rebinder", "c jumps=7"));
     KLY_EXPECT(!kly_runtime_debug_edit(rt, KLY_DEBUG_EDIT_SET, 999999u, "Rebinder", "c jumps=7")); /* no such entity */

@@ -1264,6 +1264,8 @@ void ed_dist_free(KlyEditor *ed);
 void ed_outliner_panel(KlyEditor *ed, void *user);
 void ed_history_panel(KlyEditor *ed, void *user); /* ed_history.c: the undo history */
 void ed_inspector_panel(KlyEditor *ed, void *user);
+/* Frees the Inspector's live view (Play's game values) of this editor. */
+void ed_inspector_live_free(KlyEditor *ed);
 void ed_zonemap_panel(KlyEditor *ed, void *user);
 void ed_zone_settings_panel(KlyEditor *ed, void *user);
 void ed_build_panel(KlyEditor *ed, void *user);

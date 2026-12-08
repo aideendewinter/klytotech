@@ -333,6 +333,7 @@ void kly_editor_destroy(KlyEditor *ed) {
     igSetCurrentContext(ed->imgui);
     ed_current = ed;
     ed_play_destroy(ed->play);
+    ed_inspector_live_free(ed);
     ed->play = NULL;
     kly_editor_close_project(ed);
     ed_prompt_free(ed);
