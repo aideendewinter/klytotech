@@ -52,6 +52,9 @@ typedef struct Child {
     /* Record / Replay (kly_editor_play_record / _replay) */
     bool recording, replaying, replay_reported;
     char record_path[700];
+    /* game sounds (kly/sound.h): the child's own device, none with
+     * KLY_NO_AUDIO=1 or when there is none */
+    KlyAudioDevice *audio;
 } Child;
 
 /* Zero-copy when the editor offers it on the same device and driver. */
@@ -173,8 +176,10 @@ static bool start_runtime(Child *c, KlyStr text) {
     const char *defaults = sd ? kly_kdl_as_str(kly_kdl_get_arg(sd, 0), NULL) : NULL;
     atomic_store(&c->sh->stage, ED_STAGE_RUNTIME);
     uint64_t t0 = kly_time_ns(); // determinism: startup timing for the log (presentation only)
+    const char *no_audio = getenv("KLY_NO_AUDIO");
+    bool audio = !(no_audio && no_audio[0] == '1');
     c->rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = c->root, .renderer = true, .settings_path = settings,
-                                                  .build_modules = true, .hot_reload = true, .ui = true,
+                                                  .build_modules = true, .hot_reload = true, .ui = true, .audio = audio,
                                                   .engine_include = include_dir[0] ? include_dir : NULL,
                                                   .settings_default_text = defaults });
     if (!c->rt) {
@@ -183,6 +188,10 @@ static bool start_runtime(Child *c, KlyStr text) {
         return false;
     }
     kly_log_info("play: runtime ready in %.0f ms", (double)(kly_time_ns() - t0) / 1e6); // determinism: log only
+    KlyAudio *mix = kly_runtime_audio(c->rt);
+    if (mix)
+        c->audio = kly_platform_audio_open(NULL, kly_audio_sample_rate(mix), kly_audio_channels(mix),
+                                           kly_audio_device_callback, mix);
     atomic_store(&c->sh->stage, ED_STAGE_WORLD);
     c->ecs = kly_runtime_ecs(c->rt);
     ed_register_types(c->ecs); /* template components the zones may hold */
@@ -633,6 +642,7 @@ int kly_editor_play_child_main(const char *shm_name) {
     }
     if (kly_runtime_rhi(c.rt)) kly_rhi_wait_idle(kly_runtime_rhi(c.rt));
     for (uint32_t b = 0; b < 2; b++) ext_release(&c, b);
+    kly_platform_audio_close(c.audio); /* before the mixer goes */
     kly_runtime_destroy(c.rt);
     atomic_store(&sh->state, ED_CHILD_EXITED);
     kly_log_remove_sink(sink);

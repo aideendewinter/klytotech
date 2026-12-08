@@ -20,20 +20,38 @@
  *            (Version 4) a game UI event a tick saw (kind 3), at that
  *            tick's start: type varu, id, action and text strings, value
  *            f32; a replay delivers these instead of its live UI's.
+ *            (Version 5) save slot file input (kind 4, runtime_slots.c):
+ *            op varu (1 save, 2 load, 3 delete, 4 a list of slots read),
+ *            slot string, ok u8, error string, data (varu size, bytes: a
+ *            load's save file, a list's slots); a replay takes them in
+ *            order instead of touching the save folder. From version 5
+ *            every event's tick is the session clock, the ticks run since
+ *            recording began, which a load (turning the game's tick back)
+ *            doesn't move back; older versions' ticks are the game's
+ *            ticks, turned into the clock when the replay starts.
  *
  * Verifying rebuilds the recorded digest tick by tick and compares it with
  * the live one; the first mismatch names its tick and cell. */
 #include "runtime_internal.h"
 
 #define KHASH_MAGIC 0x48594c4bu /* "KLYH" */
-#define KHASH_VERSION 4u
+#define KHASH_VERSION 5u
 
-enum { EVENT_SETTLE = 1, EVENT_CHAR_BASE = 2, EVENT_UI = 3 };
+enum { EVENT_SETTLE = 1, EVENT_CHAR_BASE = 2, EVENT_UI = 3, EVENT_IO = 4 };
+
+typedef struct RtSessionIo {
+    uint32_t op;
+    char *slot, *error;
+    bool ok;
+    uint8_t *data;
+    size_t size;
+} RtSessionIo;
 
 typedef struct RtSessionEvent {
-    uint64_t tick;
+    uint64_t tick;            /* the session clock */
     uint32_t kind;
     RtUiEvent ui; /* EVENT_UI (owned strings) */
+    RtSessionIo io; /* EVENT_IO (owned) */
 } RtSessionEvent;
 
 typedef KlyVec(const char *) NameVec;
@@ -48,6 +66,9 @@ struct RtSession {
     uint32_t count_at, events_at;
     KlyVec(RtSessionEvent) events;
     uint32_t next_event;
+    uint32_t next_io;         /* replay: the next EVENT_IO to take */
+    uint64_t clock;           /* ticks since the session began */
+    bool io_mismatch;         /* warned once */
     uint32_t version;         /* of the replayed digest stream */
     bool char_base_marked;
     uint32_t ticks;
@@ -79,7 +100,14 @@ void rt_session_free(KlyRuntime *rt) {
     kly_bin_free(&s->out);
     kly_map_free(&s->name_index);
     kly_vec_free(&s->names);
-    kly_vec_foreach(RtSessionEvent, ev, &s->events) if (ev->kind == EVENT_UI) rt_ui_event_free(&ev->ui);
+    kly_vec_foreach(RtSessionEvent, ev, &s->events) {
+        if (ev->kind == EVENT_UI) rt_ui_event_free(&ev->ui);
+        if (ev->kind == EVENT_IO) {
+            kly_free(ev->io.slot);
+            kly_free(ev->io.error);
+            kly_free(ev->io.data);
+        }
+    }
     kly_vec_free(&s->events);
     kly_digest_free(&s->prev);
     kly_digest_free(&s->cur);
@@ -176,14 +204,14 @@ bool kly_runtime_record_start(KlyRuntime *rt, const char *path, uint32_t flags) 
 
 void rt_session_mark_settle(KlyRuntime *rt) {
     RtSession *s = rt->session;
-    if (s && s->recording) kly_vec_push(&s->events, ((RtSessionEvent){ rt->tick, EVENT_SETTLE }));
+    if (s && s->recording) kly_vec_push(&s->events, ((RtSessionEvent){ s->clock, EVENT_SETTLE }));
 }
 
 void rt_session_mark_char_base(KlyRuntime *rt) {
     RtSession *s = rt->session;
     if (!s || !s->recording || s->char_base_marked) return;
     s->char_base_marked = true;
-    kly_vec_push(&s->events, ((RtSessionEvent){ rt->tick, EVENT_CHAR_BASE }));
+    kly_vec_push(&s->events, ((RtSessionEvent){ s->clock, EVENT_CHAR_BASE }));
 }
 
 bool rt_session_recording(const KlyRuntime *rt) { return rt->session && rt->session->recording; }
@@ -199,24 +227,62 @@ static RtUiEvent ui_copy(const RtUiEvent *e) {
 void rt_session_record_ui(KlyRuntime *rt, const RtUiEvent *e) {
     RtSession *s = rt->session;
     if (!s || !s->recording) return;
-    kly_vec_push(&s->events, ((RtSessionEvent){ rt->tick, EVENT_UI, ui_copy(e) }));
+    kly_vec_push(&s->events, ((RtSessionEvent){ s->clock, EVENT_UI, ui_copy(e) }));
 }
 
 void rt_session_take_ui(KlyRuntime *rt, RtUiEventVec *out) {
     RtSession *s = rt->session;
     if (!s || !s->replaying) return;
     kly_vec_foreach(const RtSessionEvent, ev, &s->events)
-        if (ev->kind == EVENT_UI && ev->tick == rt->tick) kly_vec_push(out, ui_copy(&ev->ui));
+        if (ev->kind == EVENT_UI && ev->tick == s->clock) kly_vec_push(out, ui_copy(&ev->ui));
 }
 
 bool rt_session_char_base_tick(const KlyRuntime *rt, uint64_t *tick) {
     const RtSession *s = rt->session;
     if (!s || !s->replaying || s->version < 3) return false;
     *tick = UINT64_MAX;
+    /* in the game's ticks (the clock's offset from them now) */
     kly_vec_foreach(const RtSessionEvent, ev, &s->events) if (ev->kind == EVENT_CHAR_BASE) {
-        *tick = ev->tick;
+        *tick = ev->tick + (rt->tick - s->clock);
         break;
     }
+    return true;
+}
+
+void rt_session_advance(KlyRuntime *rt) {
+    if (rt->session) rt->session->clock++;
+}
+
+void rt_session_record_io(KlyRuntime *rt, uint32_t op, const char *slot, bool ok, const char *error, const void *data,
+                          size_t size) {
+    RtSession *s = rt->session;
+    if (!s || !s->recording) return;
+    RtSessionEvent ev = { .tick = s->clock, .kind = EVENT_IO };
+    ev.io = (RtSessionIo){ op, kly_strdup(slot ? slot : ""), kly_strdup(error ? error : ""), ok, NULL, size };
+    if (size) {
+        ev.io.data = kly_alloc(size);
+        memcpy(ev.io.data, data, size);
+    }
+    kly_vec_push(&s->events, ev);
+}
+
+bool rt_session_take_io(KlyRuntime *rt, uint32_t op, const char *slot, RtIoEvent *out) {
+    RtSession *s = rt->session;
+    if (!s || !s->replaying) return false;
+    while (s->next_io < s->events.len && s->events.data[s->next_io].kind != EVENT_IO) s->next_io++;
+    if (s->next_io >= s->events.len) return false;
+    const RtSessionEvent *ev = &s->events.data[s->next_io];
+    if (ev->tick != s->clock || ev->io.op != op || strcmp(ev->io.slot, slot ? slot : "") != 0) {
+        /* the replay asks for something else than the recording did: it
+         * has diverged already (the digest says where); go on live */
+        if (!s->io_mismatch)
+            kly_log_warn("runtime: replay asked for save slot input the recording doesn't have (tick %llu)",
+                         (unsigned long long)s->clock);
+        s->io_mismatch = true;
+        return false;
+    }
+    s->next_io++;
+    *out = (RtIoEvent){ ev->io.op, ev->io.slot, ev->io.error, ev->io.ok, ev->io.data, ev->io.size };
     return true;
 }
 
@@ -237,6 +303,14 @@ bool kly_runtime_record_stop(KlyRuntime *rt) {
             kly_bin_str(&s->out, ev->ui.action);
             kly_bin_str(&s->out, ev->ui.text);
             kly_bin_f32(&s->out, ev->ui.value);
+        }
+        if (ev->kind == EVENT_IO) {
+            kly_bin_varu(&s->out, ev->io.op);
+            kly_bin_str(&s->out, ev->io.slot);
+            kly_bin_u8(&s->out, ev->io.ok);
+            kly_bin_str(&s->out, ev->io.error);
+            kly_bin_varu(&s->out, ev->io.size);
+            kly_bin_bytes(&s->out, ev->io.data, ev->io.size);
         }
     }
     bool ok = kly_input_recording_save(s->rec, s->path);
@@ -281,6 +355,28 @@ static bool read_header(KlyRuntime *rt, RtSession *s) {
                 ev.ui.action = kly_strndup(action.ptr, action.len);
                 ev.ui.text = kly_strndup(text.ptr, text.len);
             }
+            if (ev.kind == EVENT_IO) {
+                ev.io.op = (uint32_t)kly_bin_read_varu(&er);
+                KlyStr slot = kly_bin_read_str(&er);
+                ev.io.ok = kly_bin_read_u8(&er) != 0;
+                KlyStr error = kly_bin_read_str(&er);
+                uint64_t size = kly_bin_read_varu(&er);
+                const void *data = size && size <= kly_bin_remaining(&er) ? kly_bin_read_bytes(&er, (size_t)size) : NULL;
+                if (er.failed || (size && !data)) {
+                    er.failed = true;
+                    break;
+                }
+                ev.io.slot = kly_strndup(slot.ptr, slot.len);
+                ev.io.error = kly_strndup(error.ptr, error.len);
+                ev.io.size = (size_t)size;
+                if (size) {
+                    ev.io.data = kly_alloc((size_t)size);
+                    memcpy(ev.io.data, data, (size_t)size);
+                }
+            }
+            /* before version 5, ticks are the game's: the clock counts
+             * from the tick the replay starts at, as the recording did */
+            if (version < 5) ev.tick = ev.tick >= rt->tick ? ev.tick - rt->tick : 0;
             if (!er.failed) kly_vec_push(&s->events, ev);
         }
         if (er.failed) return false;
@@ -419,9 +515,9 @@ void rt_session_tick(KlyRuntime *rt) {
     s->result.ticks++;
     verify_tick(rt, s);
     /* events recorded after this tick, repeated at the same boundary */
-    while (s->next_event < s->events.len && s->events.data[s->next_event].tick <= rt->tick) {
+    while (s->next_event < s->events.len && s->events.data[s->next_event].tick <= s->clock) {
         RtSessionEvent ev = s->events.data[s->next_event++];
-        if (ev.tick == rt->tick && ev.kind == EVENT_SETTLE) rt_settle_streaming(rt, 0);
+        if (ev.tick == s->clock && ev.kind == EVENT_SETTLE) rt_settle_streaming(rt, 0);
     }
 }
 

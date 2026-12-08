@@ -22,6 +22,7 @@ typedef struct PlayerArgs {
     bool modules, hot_reload, no_ui, tick_while_lost;
     bool cooked;               /* project is a cooked build's data folder (kly/gamebuild.h) */
     const char *settings_path; /* NULL: <project>/settings.user */
+    const char *save_dir;      /* save slots; NULL: <project>/.klyto/saves */
     const char *fonts[4];
     uint32_t font_count;
 } PlayerArgs;
@@ -155,7 +156,8 @@ static int run(const PlayerArgs *a) {
         .assets = true, .cook_assets = true, /* source projects: cook what's stale before playing */
         .cooked = a->cooked,                  /* a cooked build: nothing cooked or built (ignored) */
         .window = window, .build_modules = a->modules, .hot_reload = a->hot_reload,
-        .ui = !a->headless && !a->no_ui, .fonts = fonts, .font_count = a->font_count, .settings_path = a->settings_path });
+        .ui = !a->headless && !a->no_ui, .fonts = fonts, .font_count = a->font_count, .settings_path = a->settings_path,
+        .save_dir = a->save_dir });
     for (uint32_t i = 0; i < a->font_count; ++i) kly_free(font_data[i]); /* the runtime copied them */
     if (!rt) {
         if (a->cooked && window) kly_platform_error_box("Can't start the game", "The game's data or code is damaged or incomplete. "
@@ -259,11 +261,11 @@ static int run(const PlayerArgs *a) {
     return status;
 }
 
-/* A cooked build's settings.user: in the user's config folder, under the
- * game's name (build.kdl), never next to the game, whose folder may not be
- * writable (Program Files, a read-only image). "" (none kept) when there is
- * no config folder. */
-static void cooked_settings_path(const char *data_dir, KlyStrBuf *out) {
+/* A cooked build's settings.user (and its save slots' folder, "saves"):
+ * `file` in the user's config folder, under the game's name (build.kdl),
+ * never next to the game, whose folder may not be writable (Program Files,
+ * a read-only image). "" (none kept) when there is no config folder. */
+static void cooked_settings_path(const char *data_dir, const char *file, KlyStrBuf *out) {
     KlyKdlDoc d;
     kly_kdl_init(&d);
     KlyStrBuf p = { 0 };
@@ -272,7 +274,7 @@ static void cooked_settings_path(const char *data_dir, KlyStrBuf *out) {
     if (kly_kdl_parse_file(&d, kly_sb_cstr(&p))) name = kly_kdl_as_str(kly_kdl_get_prop(kly_kdl_child(&d.root, "game"), "name"), NULL);
     char base[1024];
     if (name && name[0] && kly_platform_user_folder(KLY_USER_FOLDER_CONFIG, base, sizeof base)) {
-        kly_sb_appendf(out, "%s/%s/settings.user", base, name);
+        kly_sb_appendf(out, "%s/%s/%s", base, name, file);
     }
     kly_sb_free(&p);
     kly_kdl_free(&d);
@@ -311,13 +313,17 @@ int kly_player_main(int argc, char **argv) {
         }
         kly_sb_free(&why);
     }
-    KlyStrBuf settings = { 0 };
+    KlyStrBuf settings = { 0 }, saves = { 0 };
     if (a.cooked) {
-        cooked_settings_path(a.project, &settings);
+        cooked_settings_path(a.project, "settings.user", &settings);
         a.settings_path = kly_sb_cstr(&settings);
+        /* save slots beside them; "" (none kept) when there is no config folder */
+        cooked_settings_path(a.project, "saves", &saves);
+        a.save_dir = kly_sb_cstr(&saves);
     }
     int status = run(&a);
     kly_sb_free(&settings);
+    kly_sb_free(&saves);
     kly_sb_free(&data);
     return status;
 }
