@@ -594,8 +594,11 @@ static float chest_fill(const CharAttach *a, const CharPose *ps, const CharBind 
     /* and the drape (the body at rest faces +Z): below each nipple the
      * fabric falls from it no steeper than a hang, so the crease under a
      * full chest is bridged; between them it spans from one to the other
-     * with a little sag. Along the normal, as far as the front faces
-     * forward. */
+     * with a little sag. Along the normal, as far as it takes the fabric
+     * forward to that line (forward by the normal's z per metre), the hang
+     * fading out as the normal turns to the side (the ribs below the
+     * chest's sides keep their fit: pushed out along a sideways normal
+     * they would bulge). */
     KlyVec3 nv = ps->n[v0];
     if (nv.z > 0.2f) {
         float hang = -1e9f;
@@ -603,12 +606,12 @@ static float chest_fill(const CharAttach *a, const CharPose *ps, const CharBind 
             KlyVec3 nip = sd ? nr : nl;
             float drop = nip.y - pv.y, lat = fabsf(pv.x - nip.x);
             if (drop > 0.0f && drop < 0.14f * S && lat < 0.07f * S)
-                hang = fmaxf(hang, nip.z - 0.5f * drop - 0.4f * lat - 0.25f * drop * drop / S);
+                hang = fmaxf(hang, nip.z - 0.3f * drop - 0.4f * lat - 0.25f * drop * drop / S);
         }
-        if (hang > pv.z) out = fmaxf(out, (hang - pv.z) * nv.z);
+        if (hang > pv.z) out = fmaxf(out, (hang - pv.z) / nv.z * cm_smoothstep(0.35f, 0.75f, nv.z));
         if (fabsf(pv.y - 0.5f * (nl.y + nr.y)) < 0.05f * S && (pv.x - nl.x) * (pv.x - nr.x) < 0.0f) {
             float span = cm_lerp(nl.z, nr.z, t) - 0.012f * S * 4.0f * t * (1.0f - t) - 0.6f * fabsf(pv.y - cm_lerp(nl.y, nr.y, t));
-            if (span > pv.z) out = fmaxf(out, (span - pv.z) * nv.z);
+            if (span > pv.z) out = fmaxf(out, (span - pv.z) / nv.z);
         }
     }
     return wgt * cm_clamp(out, 0.0f, 0.035f * S);

@@ -3707,30 +3707,52 @@ KLY_TEST_SLOW(character_bake_timings) {
     kly_char_baker_destroy(bk);
 }
 
-/* The deepest hollow in a front profile: per 5 mm band of height (from
- * y0 down to y1) the furthest forward of the submesh's vertices in a
- * 3 cm column at x; how far a band lies behind the lower of the furthest
- * forward above it and below it. */
-static float front_hollow(const KlyCharBake *r, const KlySubmesh *sm, float x, float y0, float y1) {
-    enum { BANDS = 64 };
-    float z[BANDS];
-    int n = (int)((y0 - y1) / 0.005f);
-    if (n > BANDS) n = BANDS;
-    for (int i = 0; i < n; ++i) z[i] = -1e9f;
-    for (uint32_t k = 0; k < sm->index_count; ++k) {
-        KlyVec3 p = r->positions[r->indices[sm->first_index + k]];
-        int i = (int)((y0 - p.y) / 0.005f);
-        if (i < 0 || i >= n || fabsf(p.x - x) > 0.015f) continue;
-        if (p.z > z[i]) z[i] = p.z;
+/* The front of a submesh at (x, y): where a ray along -z meets its
+ * triangles furthest forward (-1e9: it misses). Through the triangles: a
+ * band of vertices is sparser than the body's spacing and reads the back
+ * of the body in its gaps. */
+static float front_z(const KlyCharBake *r, const KlySubmesh *sm, float x, float y) {
+    float z = -1e9f;
+    for (uint32_t k = 0; k + 2 < sm->index_count; k += 3) {
+        KlyVec3 a = r->positions[r->indices[sm->first_index + k]], b = r->positions[r->indices[sm->first_index + k + 1]],
+                c = r->positions[r->indices[sm->first_index + k + 2]];
+        float d = (b.y - c.y) * (a.x - c.x) + (c.x - b.x) * (a.y - c.y);
+        if (fabsf(d) < 1e-12f) continue;
+        float l1 = ((b.y - c.y) * (x - c.x) + (c.x - b.x) * (y - c.y)) / d, l2 = ((c.y - a.y) * (x - c.x) + (a.x - c.x) * (y - c.y)) / d;
+        float l3 = 1.0f - l1 - l2;
+        if (l1 < 0 || l2 < 0 || l3 < 0) continue;
+        z = fmaxf(z, l1 * a.z + l2 * b.z + l3 * c.z);
     }
+    return z;
+}
+
+/* The cleavage: the deepest hollow of the front across x from -x0 to x0
+ * at height y (how far it lies behind the lower of the furthest forward
+ * either side of it). */
+static float front_hollow_across(const KlyCharBake *r, const KlySubmesh *sm, float x0, float y) {
+    enum { STEPS = 160 };
+    float z[STEPS];
+    int n = 0;
+    for (float x = -x0; x <= x0 + 1e-4f && n < STEPS; x += 0.002f) z[n++] = front_z(r, sm, x, y);
     float worst = 0;
     for (int i = 1; i + 1 < n; ++i) {
         if (z[i] < -1e8f) continue;
-        float above = -1e9f, below = -1e9f;
-        for (int j = 0; j < i; ++j) above = fmaxf(above, z[j]);
-        for (int j = i + 1; j < n; ++j) below = fmaxf(below, z[j]);
-        float lid = fminf(above, below);
+        float left = -1e9f, right = -1e9f;
+        for (int k = 0; k < i; ++k) left = fmaxf(left, z[k]);
+        for (int k = i + 1; k < n; ++k) right = fmaxf(right, z[k]);
+        float lid = fminf(left, right);
         if (lid > -1e8f) worst = fmaxf(worst, lid - z[i]);
+    }
+    return worst;
+}
+
+/* The fold under the chest: the steepest the front falls back (z per y,
+ * over 1 cm of height) in the column at x, from y0 down 14 cm. */
+static float front_steepest_fall(const KlyCharBake *r, const KlySubmesh *sm, float x, float y0) {
+    float worst = 0;
+    for (float y = y0; y > y0 - 0.14f; y -= 0.002f) {
+        float a = front_z(r, sm, x, y), b = front_z(r, sm, x, y - 0.01f);
+        if (a > -1e8f && b > -1e8f) worst = fmaxf(worst, (a - b) / 0.01f);
     }
     return worst;
 }
@@ -3763,13 +3785,18 @@ KLY_TEST(character_tshirt_spans_the_chest) {
         if (p.x > 0.03f && p.x < 0.16f && p.y > 0.62f * H && p.y < 0.78f * H && p.z > apex.z) apex = p;
     }
     KLY_REQUIRE(apex.z > 0);
-    float y0 = apex.y + 0.04f, y1 = apex.y - 0.2f;
-    float skin_hollow = front_hollow(r, skin, apex.x, y0, y1), shirt_hollow = front_hollow(r, shirt, apex.x, y0, y1);
-    float mid_skin = front_hollow(r, skin, 0.0f, y0, y1), mid_shirt = front_hollow(r, shirt, 0.0f, y0, y1);
-    fprintf(stderr, "    note: chest hollows: under the chest skin %.1f mm, T-shirt %.1f mm; middle skin %.1f mm, T-shirt %.1f mm\n",
-            skin_hollow * 1e3f, shirt_hollow * 1e3f, mid_skin * 1e3f, mid_shirt * 1e3f);
-    KLY_EXPECT(shirt_hollow <= 0.5f * skin_hollow + 0.001f);
-    KLY_EXPECT(mid_shirt <= 0.5f * mid_skin + 0.001f);
+    /* the cleavage across the apexes' height, and the fold under the chest
+     * in the column through the breast (2 cm inside its apex). Measured
+     * (full chest): cleavage 58.7 mm on the skin, 26.8 mm on the T-shirt
+     * (39.6 when it followed the skin further in); the fold falls 6.16 z
+     * per y on the skin, 3.42 on the T-shirt (4.32 before the hang) */
+    float cl_skin = front_hollow_across(r, skin, apex.x, apex.y), cl_shirt = front_hollow_across(r, shirt, apex.x, apex.y);
+    float fold_skin = front_steepest_fall(r, skin, apex.x - 0.02f, apex.y), fold_shirt = front_steepest_fall(r, shirt, apex.x - 0.02f, apex.y);
+    fprintf(stderr, "    note: the chest: cleavage skin %.1f mm, T-shirt %.1f mm; the fold under it falls %.2f (skin), %.2f (T-shirt)\n",
+            cl_skin * 1e3f, cl_shirt * 1e3f, fold_skin, fold_shirt);
+    KLY_EXPECT(cl_skin > 0.03f && fold_skin > 3.0f);
+    KLY_EXPECT(cl_shirt <= 0.5f * cl_skin);
+    KLY_EXPECT(fold_shirt <= 0.6f * fold_skin);
     /* at the waist (no chest there) the shirt sits as close as before: within
      * a centimetre of the skin's front */
     float wy = 0.58f * H, skin_z = -1e9f, shirt_z = -1e9f;
