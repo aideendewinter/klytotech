@@ -32,9 +32,11 @@ following a few rules.
 4. **No threads of your own.** Callbacks already run in a fixed order.
 5. **Don't depend on memory addresses.** Don't sort or pick by pointer
    values; sort by GUID or name.
-6. **Don't hot reload or edit while recording.** When a reload happens
-   depends on when you saved, and an Inspector edit made while the game
-   runs isn't part of the recording.
+6. **Don't hot reload while recording.** When a reload happens depends
+   on when you saved. Edits that reach the game while recording (the
+   Inspector's, on the game or the scene) are debug edits: the recording
+   keeps them, with the tick they arrived at, and a replay makes them
+   again there.
 
 Floating-point maths gives the same bits for the same build on the same
 platform; a replay recorded on Windows may not verify on Linux. The full
@@ -111,6 +113,13 @@ The Play panel at the end of a replay: Running, holding the last frame, with the
 caption: A replay that matched its recording, tick for tick.
 :::
 :::
+
+Besides your input (the actions' values every tick), a recording keeps
+what came from outside the game: game UI events (clicks, sliders, answers
+to `kly_input_listen`), the player's input bindings when it started, the
+debug edits made from the editor, and when a loaded save's streaming
+settled. A replay takes these from the recording instead of from you and
+writes nothing to the player's files.
 
 **Replay** plays the last recording you made,
 `.klyto/replays/last.krec`; each **Record** keeps the one before as

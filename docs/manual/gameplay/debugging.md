@@ -1,16 +1,17 @@
 ---
 title: Debug a script
-summary: Find out what a script is doing - log to the Console, read build errors in Problems, pause and step the game a tick at a time, read a crash report, and reproduce a bug with a recording.
+summary: Find out what a script is doing - log to the Console, watch its fields live in the Inspector, read build errors in Problems, pause, step and change values, read a crash report, reproduce a bug with a recording, and attach a native debugger.
 time: 20 minutes
 needs: Scripts and components (gameplay/components)
 ---
 
 When a script does something you didn't expect, the editor gives you
-four tools: the **Console** for what your script says, the **Problems**
-panel for code that doesn't build, **Pause** and **Step** to watch the
-game tick by tick, and **Record** and **Replay** to make a bug happen
-again exactly. There is no breakpoint debugger in the editor yet; this
-page also says what to do instead.
+five tools: the **Console** for what your script says, the
+**Inspector** and the **Watch** list for its values as the game has
+them, the **Problems** panel for code that doesn't build, **Pause** and
+**Step** to go through the game tick by tick, and **Record** and
+**Replay** to make a bug happen again exactly. For breakpoints, attach a
+native debugger to the game's process (the end of this page).
 
 :::shot gameplay-play-running
 Play mode running the example: the Play panel in state Running with its profiler graph and the Stop, Pause and Step buttons, and the Console with the play session's lines
@@ -44,16 +45,20 @@ built game writes the same lines to its log.
 
 ## Watch values in the Inspector
 
-A field marked `KLY_READ_ONLY` shows in the Inspector but can't be typed
-into: good for values a script computes, such as `distance_left` above.
+While the game runs, select the entity: the **Inspector** shows its
+components and scripts **as the game has them**, refreshed four times a
+second. A script's fields show what the script has set them to, such as
+`distance_left` above, and the transform shows where the game has moved
+it. The values are read-only while the game runs; **Scene** at the top
+of the Inspector switches back to the scene's values.
 
-:::note
-**The Inspector shows the scene, not the running game.** While you play,
-the Inspector edits the scene and sends your changes to the game; it
-doesn't show the values the game has computed since. The one live view
-is the **Play** panel's **Live: KlyTransform** for the selected entity.
-To follow a script's state while it runs, log it.
-:::
+To keep a field in view while you select other things, right-click it
+and choose **Watch Patrol.distance_left**. It joins the **Watch** list in
+the **Play** panel with its value in the game. The list keeps its fields
+for the next play session too.
+
+A field marked `KLY_READ_ONLY` shows in the Inspector but can't be typed
+into, in the scene or the game: good for values a script computes.
 
 ## Pause and step
 
@@ -65,14 +70,25 @@ To follow a script's state while it runs, log it.
 
 The **Play** panel shows the state (*Running*, *Paused*), the tick
 number, and a graph of how long each tick takes. Pause, then press **F7**
-and watch the Console: each press is one tick of every script.
+and watch the Console and the Watch list: each press is one tick of
+every script.
+
+### Try a value while paused
+
+While the game is paused, the Inspector's game values can be edited:
+set `speed` to 0, press **F7**, and see what the script does. The change
+goes to the game only (the scene keeps its value) and is a **debug
+edit**: if you are recording, the recording keeps it, and **Replay**
+makes it again at the same tick, so the replay still verifies.
 
 ## When a script doesn't build
 
 Saving a script builds it. If it doesn't build, the Code panel's header
 says *Build failed: 1 error*, the line is underlined in red, and the
-**Problems** panel lists `scripts/Patrol.c:LINE: message`. Click the
-problem to go to the line. The last version that built keeps running, so
+**Problems** panel opens with `scripts/Patrol.c:LINE: message`. Click
+the problem to go to the line. The count in the Code panel's header is
+your scripts' and modules' own errors; a failed **Build Game** reports
+in Problems too but isn't counted there. The last version that built keeps running, so
 the game doesn't stop. See [Your first
 script](gameplay/first-module#in-the-editor).
 
@@ -112,11 +128,23 @@ means it did, or that a script breaks the [rules](gameplay/replays#rules).
 
 ## A native debugger
 
-There are no breakpoints in the editor. If you need to step through C
-code line by line, the game modules are built with debug information, so
-a debugger such as gdb, lldb or Visual Studio can attach to the play
-session's process. That happens outside the editor and isn't covered by
-this manual. See [Known issues](reference/known-issues).
+There are no breakpoints in the editor, but the game runs as its own
+process and your scripts and modules are built with debug information,
+so a native debugger can attach to it and stop in your code:
+
+1. Play, and read **Game process N** in the **Play** panel.
+2. Attach: `gdb -p N` on Linux (or `lldb -p N`), or Visual Studio's
+   **Debug > Attach to Process...** on Windows, choosing the
+   `klyto-editor` process with that id.
+3. Set a breakpoint on a callback, `break Patrol_on_update` in gdb, and
+   continue. When it stops, `bt` shows the stack and `print *self` the
+   script's fields.
+
+While stopped at a breakpoint the game is frozen, and the editor goes on
+working. Continue or detach before **Stop**. A hot reload loads a new
+copy of the script, so set its breakpoints again after saving. Some Linux
+systems only let a debugger attach to its own children; see
+[Play](editor-tools/play#attaching-a-debugger).
 
 ## Next
 

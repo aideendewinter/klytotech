@@ -32,7 +32,7 @@ that drives it:
 | --- | --- | --- |
 | **Key** | Any key: `W`, `Space`, `LShift`, `Enter`, ... | Buttons, and axes with a **Scale** of 1 or -1 |
 | **Mouse button** | `left`, `middle`, `right`, `x1`, `x2` | Buttons |
-| **Mouse axis** | `x`, `y` (motion) | Looking around |
+| **Mouse axis** | `x`, `y` (motion; **Capture binding** takes it when you move the mouse) | Looking around |
 | **Mouse wheel** | `x`, `y` | Zoom, scrolling through items |
 | **Gamepad button** | `south`, `east`, `west`, `north`, `start`, the shoulders, the d-pad, ... | Buttons |
 | **Gamepad axis** | `left_x`, `left_y`, `right_x`, `right_y`, `left_trigger`, `right_trigger` | Movement, and buttons from triggers |
@@ -114,12 +114,51 @@ The game only gets input while the mouse is over the viewport.
   UI events (`kly_ui_clicked`), not actions: see [A HUD with
   kgui](look/hud).
 
-## Limitations
+## Let players rebind
 
-- Mouse motion can't be captured; pick **Mouse axis** and its control in
-  the binding's drop-downs instead.
-- Players can't rebind controls in a built game yet: the bindings are the
-  ones in `input.kdl`. See [Known issues](reference/known-issues).
+An options screen can let players choose their own controls, as
+Unity's `PerformInteractiveRebinding` does:
+
+| Call | What it does |
+| --- | --- |
+| `kly_input_listen(s, "jump", 0, sources)` | The next key, mouse button, wheel, gamepad button, stick or mouse motion the player uses becomes `jump`'s binding 0. **Escape** cancels. `sources` limits what counts (`KLY_LISTEN_KEYS`, `KLY_LISTEN_MOUSE_MOTION`, ...; 0 for all) |
+| `kly_input_rebound(s, &action, &bound)` | True in the tick a listen ended; `bound` is false when it was cancelled |
+| `kly_input_rebind(s, "jump", 0, &binding)` | Sets binding 0 from code; `NULL` removes it. A slot one past the last adds a binding |
+| `kly_input_reset(s, "jump")` | The project's bindings again (`NULL`: every action) |
+| `kly_input_binding`, `kly_input_binding_count`, `kly_input_binding_label` | What an action is bound to, and a name for it to show (`Space`, `Mouse Left`, `-Mouse Y`) |
+
+:::snippet snippets/gameplay-input.c#rebind
+:::
+
+A listen keeps the slot's settings (scale, threshold, the gamepad it
+reads), as **Capture binding** does in the editor. Moving the mouse about
+40 pixels one way binds that mouse axis, with a negative scale for left
+or up. The key that a listen takes doesn't also reach the game, so it
+doesn't jump as it is bound.
+
+### Where the bindings go
+
+Bindings are the player's, like their settings. Changes are written to
+`input.user` beside the player's `settings.user` (in Play, the project's
+`.klyto` folder) when the settings are saved, holding only the actions
+that differ from `input.kdl`. When no action differs the file is
+removed. The next start reads it over `input.kdl`. Bindings aren't part
+of a saved game, so loading a save keeps the player's controls.
+
+### What a replay records
+
+A recording keeps the actions' values each tick, not the keys, so a
+replay doesn't depend on the bindings. It also keeps:
+
+- the bindings in effect when recording started, put back before the
+  first replayed tick, so `kly_input_binding` reads the same in the
+  replay;
+- each listen's answer, as a game UI event at the tick it came in.
+  Rebinds from code, and resets, are script calls, which the replay makes
+  again.
+
+A replay never writes `input.user`. See [Deterministic
+replays](gameplay/replays).
 
 ## Troubleshooting
 

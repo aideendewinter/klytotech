@@ -89,6 +89,8 @@ pool 2 m deep. There are no prefabs.
 | Colour | A colour swatch that opens a picker. |
 | Rotation | Three angles in degrees: X (pitch), Y (yaw), Z (roll). |
 | Flags | A checkbox per flag. |
+| Physics layer | A list of the layers by name: *Auto*, the built-in ones and the game layers named in **Project Settings > Physics layers**. A Rigid Body's **Layer**. |
+| Layer mask | A list with a checkbox per layer and **Everything** (all of them, the default). A Rigid Body's **Collides With**: the body only meets bodies on the ticked layers. |
 | Group of values | A tree you open. |
 | List | *Name (count)*, closed at first: **+** adds an element at the end, the trash button removes the last one. |
 | Entity, zone or asset | A picker (below). |
@@ -134,11 +136,16 @@ component, such as *Edit KlyTransform*; so are adding, removing and
 resetting a component. The Inspector always shows the selection of the
 viewport and the Outliner.
 
-While the game runs, the Inspector stays editable. Changes to the
-selected entity (its fields, components added or removed) reach the
-running game at once. They are ordinary edits: they stay when you stop,
-and **Undo** takes them back, in the game too. See [Play
-mode](editor/play).
+While the game runs, the top of the Inspector has a switch:
+
+| Choice | What the Inspector shows |
+| --- | --- |
+| **Game** (the default) | The selected entity's components and scripts as the game has them, refreshed four times a second. Read-only while the game runs. Right-click a field for **Watch Component.field**, which pins it to the Play panel's Watch list. While the game is paused, fields can be edited: each change goes to the game only, as a debug edit that a recording keeps. |
+| **Scene** | The scene, editable as usual. Changes to the selected entity (its fields, components added or removed) reach the running game at once. They are ordinary edits: they stay when you stop, and **Undo** takes them back, in the game too. |
+
+*This entity isn't in the game now* means the game destroyed it, or its
+zone isn't loaded. See [Play mode](editor/play) and [Debug a
+script](gameplay/debugging).
 
 ## Next
 

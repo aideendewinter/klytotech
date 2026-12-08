@@ -1,6 +1,6 @@
 ---
 title: Physics queries and triggers
-summary: Find what is in front of the player with a ray, react to things entering a trigger, gather the bodies in a sphere, push them, and notice hard collisions.
+summary: Find what is in front of the player with a ray, sweep shapes and filter by layer, react to things entering a trigger, gather the bodies in a sphere, push them, and notice hard collisions.
 time: 30 minutes
 needs: Respond to input (gameplay/input)
 ---
@@ -22,7 +22,11 @@ when it lands hard.
 | To | Use | Unity |
 | --- | --- | --- |
 | Find the first body along a line | `kly_raycast(s, origin, dir, max_distance, &hit)` | `Physics.Raycast` |
+| Find every body along a line | `kly_raycast_all(s, origin, dir, max_distance, &filter, hits, max)` | `Physics.RaycastAll` |
+| Sweep a shape along a line | `kly_sphere_cast`, `kly_capsule_cast`, `kly_box_cast` | `Physics.SphereCast`, `CapsuleCast`, `BoxCast` |
 | Find every body in a sphere | `kly_overlap_sphere(s, centre, radius, out, max)` | `Physics.OverlapSphere` |
+| Find every body in a box or capsule | `kly_overlap_box`, `kly_overlap_capsule`, `kly_overlap` | `Physics.OverlapBox`, `OverlapCapsule` |
+| Only some layers, or the player too | a `KlyHitFilter` (below) | `layerMask`, `QueryTriggerInteraction` |
 | Push a dynamic body | `kly_add_force(s, e, force, torque)` | `AddForce`, `AddTorque` |
 | Know something entered a trigger | `on_trigger_enter`, `_stay`, `_exit` | `OnTriggerEnter` ... |
 | Know something hit this body | `on_collision_enter`, `_stay`, `_exit` | `OnCollisionEnter` ... |
@@ -128,15 +132,66 @@ in `on_update` acts in the same tick, and the contacts you hear about
 are the ones it caused. The order never changes between runs, which is
 what keeps [replays](gameplay/replays) exact.
 
-## Limitations
+## Every hit, shapes and layers
 
-- There is no shape cast (box or capsule sweep), no ray that returns every
-  hit, and no layer mask for queries. The **Layer** on a Rigid Body
-  decides what collides, not what a ray sees.
-- Rays don't see the player's character controller: it isn't a body.
-  Use `kly_distance` to the player instead.
+`kly_raycast` stops at the first body. The calls below find them all,
+sweep a shape instead of a line, and choose what they see with a
+**filter**:
 
-See [Known issues](reference/known-issues).
+```c
+int32_t enemies = kly_layer(s, "Enemies"); /* -1 if no layer has that name */
+KlyHitFilter f = { .mask = KLY_LAYER_BIT(KLY_LAYER_STATIC) | (enemies > 0 ? KLY_LAYER_BIT(enemies) : 0),
+                   .characters = true };
+```
+
+| Filter field | What it does |
+| --- | --- |
+| `.mask` | The layers the query sees, as `KLY_LAYER_BIT(layer)`s. 0 (or no filter, `NULL`) sees every layer but **Sensor**; add `KLY_LAYER_BIT(KLY_LAYER_SENSOR)` to find triggers. |
+| `.characters` | Also hit character controllers, such as the player. They aren't bodies, so queries pass through them otherwise. They are on the **Character** layer, so a mask must include it. |
+
+A cast writes up to `max` hits and returns how many there are. Hits come
+nearest first, each entity once, at its nearest point. Hits at the same
+distance (within 0.1 mm) are ordered by the entity's GUID, with terrain
+and tiles after entities. The order is the same on every machine and
+with any number of worker threads, so it is safe in
+[replays](gameplay/replays). A shape that starts inside something hits it
+at distance 0. Overlaps return the entities touching the shape, ordered
+by GUID, and leave terrain and tiles out.
+
+This guard sweeps a sphere the size of a head down its line of sight. It
+sees walls, the Enemies layer and the player, but not crates:
+
+:::snippet snippets/gameplay-physics.c#sweep
+:::
+
+An overlap with only the Character layer tells you who stands in a
+doorway, without a sensor:
+
+:::snippet snippets/gameplay-physics.c#overlap
+:::
+
+Capsule shapes stand along the rotation's Y axis. `half_height` runs from
+the centre to each end sphere's centre, as on a Collider.
+
+### Layers
+
+A Rigid Body's **Layer** is *Auto* (from its Motion), one of the built-in
+layers (**Static**, **Dynamic**, **Kinematic**, **Sensor**, **Character**)
+or one of the ten game layers, 6 to 15. Name the game layers in
+**Project Settings > Physics layers**; the Inspector's Layer list then
+shows the names, and `kly_layer(s, "Enemies")` finds one from a script
+(-1 if there is none). The same section has a grid of which layers
+collide: untick a pair, such as *Enemies* and *Pickups*, and bodies on
+those layers pass through each other.
+
+A body's own **Collides With** narrows that further. It has a box for
+each layer, and *Everything* by default. A body collides with another
+only when each one's Collides With includes the other's layer. Use it
+for a ghost that walks through walls (untick *Static*) without making a
+new layer.
+
+Layers and masks are part of the scene and of saves, and they decide
+collisions and queries the same way in every run.
 
 ## Troubleshooting
 
@@ -145,9 +200,12 @@ See [Known issues](reference/known-issues).
 | *nothing to push* facing a crate | The ray starts 1.2 m up; a small crate may be under it. Lower the `1.2f`, or raise `Reach`. |
 | The trigger never fires | It needs a **Rigid Body** with **Sensor** and a **Collider**, and the box has to overlap where you walk. |
 | A crate doesn't move when pushed | Its **Motion** must be *Dynamic* and its **Mass** above 0. |
+| A cast with a mask misses a body | Check the layer's name in **Project Settings > Physics layers**: `kly_layer` returns -1 for a name it doesn't know. A body on *Auto* is on Static, Dynamic or Kinematic by its Motion, not on a game layer. |
+| A cast never finds the player | Set `.characters = true`, and include `KLY_LAYER_BIT(KLY_LAYER_CHARACTER)` when you give a mask. |
 
 ## Next
 
 - [Spawn and destroy entities](gameplay/spawning): make crates on the fly.
 - [Scripts and components](gameplay/components): triggers for pickups.
 - [Scripting reference](gameplay/scripting#physics): every physics call.
+- [Inspector](editor/inspector) and [Project Settings](editor-tools/project-settings): the Layer and Collides With fields, and the layer names.

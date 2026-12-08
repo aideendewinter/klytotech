@@ -107,3 +107,56 @@ static void Fragile_on_collision_enter(KlyScript *s, Fragile *self, const KlyCol
              self->last_speed);
 }
 // [/landing]
+
+// [sweep]
+/* scripts/Guard.c: a guard that looks down a corridor with a sphere the
+ * size of a head, seeing the player and the Enemies layer's bodies but
+ * not the crates; lists everything that blocks the view, nearest first. */
+#define GUARD_FIELDS(F)                                   \
+    F(float, sight, KLY_RANGE(0, 50) KLY_UNITS("m"))     \
+    F(uint32_t, seen, KLY_READ_ONLY)
+KLY_SCRIPT(Guard, GUARD_FIELDS, on_update)
+KLY_DEFAULTS(Guard, .sight = 12)
+
+static void Guard_on_update(KlyScript *s, Guard *self, float dt) {
+    (void)dt;
+    KlyTransform *tr = kly_transform(s);
+    KlyVec3 eyes = kly_v3_add(tr->pos, kly_v3(0, 1.6f, 0));
+    KlyVec3 ahead = kly_quat_rotate(tr->rot, kly_v3(0, 0, -1));
+    /* Static (walls) and the project's "Enemies" layer, plus characters */
+    int32_t enemies = kly_layer(s, "Enemies");
+    KlyHitFilter f = { .mask = KLY_LAYER_BIT(KLY_LAYER_STATIC) | (enemies > 0 ? KLY_LAYER_BIT(enemies) : 0),
+                       .characters = true };
+    KlyHit hits[8];
+    uint32_t n = kly_sphere_cast(s, eyes, 0.2f, ahead, self->sight, &f, hits, 8);
+    if (n > 8) n = 8;
+    self->seen = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        if (!hits[i].entity) break;                 /* terrain or tiles: the view ends */
+        if (hits[i].entity == kly_player(s)) {
+            kly_warn(s, "player seen %.1f m away", hits[i].distance);
+            self->seen++;
+            break;
+        }
+        const KlyRigidBody *body = kly_get(s, hits[i].entity, KlyRigidBody);
+        if (body && body->motion == KLY_MOTION_STATIC) break; /* a wall */
+    }
+}
+// [/sweep]
+
+// [overlap]
+/* scripts/Doorway.c: is anyone in the doorway's box right now? Characters
+ * only (the player and other controllers). */
+#define DOORWAY_FIELDS(F) F(KlyVec3, half_size, KLY_UNITS("m"))
+KLY_SCRIPT(Doorway, DOORWAY_FIELDS, on_update)
+KLY_DEFAULTS(Doorway, .half_size = { 1, 1.2f, 0.5f })
+
+static void Doorway_on_update(KlyScript *s, Doorway *self, float dt) {
+    (void)dt;
+    KlyTransform *tr = kly_transform(s);
+    KlyHitFilter f = { .mask = KLY_LAYER_BIT(KLY_LAYER_CHARACTER), .characters = true };
+    KlyEntity who[4];
+    if (kly_overlap_box(s, tr->pos, self->half_size, tr->rot, &f, who, 4))
+        kly_print(s, "%s is in the doorway", kly_name(s, who[0]));
+}
+// [/overlap]

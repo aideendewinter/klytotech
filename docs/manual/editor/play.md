@@ -9,7 +9,7 @@ ends the game, never the editor, and stopping it never changes your
 scene.
 
 :::shot gameplay-play-running
-The viewport showing the running game inside a green frame, the Play panel below with Running, the profiler line and the live transform of the selected entity
+The viewport showing the running game inside a green frame, the Play panel below with Running, the profiler line and the Watch list
 caption: The example running in the viewport, and the **Play** panel.
 :::
 
@@ -64,7 +64,8 @@ bottom. It opens by itself when the game fails to start or crashes.
 | Progress | What Play is doing: *Building game module ...*, *Cooking N assets*, *Starting: loading the zones*, ... |
 | Replay status | While recording, *Recording (saved when the session stops)*; after **Stop**, what the game reports: *Recorded N ticks: Replay plays them again*, or *The recording could not be saved* in red. After a replay, *Replay verified: N ticks match the recording*, or *Replay diverged at tick N: ...* with the component and entity that first differ (see [Deterministic replays](gameplay/replays)). |
 | Profiler | The tick, the time per tick in milliseconds, the number of entities, the frame time, and a graph of the last 30 seconds of tick times. |
-| **Live: KlyTransform** | The selected entity's transform as the game holds it. |
+| **Game process N** | The game's process id, to attach a debugger ([Play](editor-tools/play#attaching-a-debugger)). |
+| **Watch** | Fields pinned from the Inspector's game view, with their values in the game ([Play](editor-tools/play#live-values-and-watch)). |
 
 ### When it goes wrong
 
@@ -79,10 +80,20 @@ a message with **Restart**. The game's log lines appear in the
 You can keep editing while the game runs. These changes reach it at once:
 
 - the **selected entity**'s components: fields you change in the
-  Inspector, components you add or remove, and undo and redo of those;
+  Inspector set to **Scene**, components you add or remove, and undo and
+  redo of those;
 - each world's **Environment**, **Wind** and **Ocean**;
 - your scripts, rebuilt when you save them (see [Hot
   reload](gameplay/hot-reload)).
+
+While the game runs, the Inspector starts on **Game**: it shows the
+game's values of the selected entity, read-only, and editable while the
+game is paused. Those edits change only the game (see [Live values and
+Watch](editor-tools/play#live-values-and-watch)). Switch it to **Scene** to
+edit the scene.
+
+A recording keeps every edit that reaches the game, so **Replay** makes
+it again at the same tick.
 
 Everything else (new and deleted entities, other entities, terrain,
 plants, tiles, zones, links, materials, settings, the input map) reaches
