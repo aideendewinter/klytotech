@@ -923,8 +923,10 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
     /* a click on the snapping toolbar (a control over the image) is the
      * control's: no pick, no deselect, no tool stroke. This frame's hover
      * only (igIsAnyItemHovered also counts the last frame's: the control a
-     * click just left, in another panel, would swallow the click here). */
-    if (!vp->dragging && !posing && (igGetHoveredID() != 0 || igIsAnyItemActive())) return;
+     * click just left, in another panel, would swallow the click here). Not
+     * "any item active": a press on the image makes the window's move id
+     * active, and a handle drag must go on through it. */
+    if (!vp->dragging && !posing && igGetHoveredID() != 0) return;
     ImVec2 mouse = igGetMousePos();
     KlyVec3 ro, rd;
     ed_viewport_ray(ed, mouse.x, mouse.y, &ro, &rd);
