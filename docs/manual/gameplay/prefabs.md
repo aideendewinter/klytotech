@@ -1,0 +1,121 @@
+---
+title: Prefabs
+summary: Save an entity and its children as a prefab asset, place it in zones from the Assets panel, change single instances with overrides, and spawn prefabs from scripts.
+time: 20 minutes
+needs: Scripts and components (gameplay/components)
+---
+
+A **prefab** is an entity and its children saved as an asset, a
+`.kprefab` file under `assets/`. You place it in zones as often as you
+like, and scripts make new instances while the game runs. When you change
+the prefab, every placed instance changes with it, except where you
+changed that instance on purpose.
+
+In this guide you make a lamp prefab, place a few lamps, give one of
+them a brighter bulb, and write a cannon that fires a prefab.
+
+## Make a prefab
+
+:::steps
+### Build the entity
+Make the lamp the way you would any entity: drag a model from Assets into
+the viewport, then **Create Child** in the Outliner's right-click menu for
+the bulb, and give the bulb a **Light**.
+
+### Create Prefab...
+Right-click the lamp (the parent) in the Outliner and choose **Create
+Prefab...**. The path is filled in as `prefabs/lamp.kprefab`; change it
+if you like and click **Create**.
+
+The lamp and its children are written to the file, and the lamp in the
+zone becomes the prefab's first **instance**: the Inspector shows
+*Prefab prefabs/lamp.kprefab* above its components.
+:::
+
+The prefab keeps every component and field of the entities, and the
+links between them (a field that points at the bulb points at the new
+bulb in each instance). The root is saved at the origin: where an
+instance stands is up to the instance.
+
+## Place it
+
+Drag `lamp.kprefab` from the Assets panel into the viewport. Each drop is
+a new instance, standing where you dropped it, with entities and GUIDs of
+its own. **Ctrl+Z** takes a placement back.
+
+## Overrides
+
+Select the bulb of one lamp and raise its **intensity**. The field gets a
+small revert arrow next to it: it is now an **override**, a value this
+instance keeps whatever the prefab says. The prefab bar counts the
+entity's overrides.
+
+| You want | Do |
+| --- | --- |
+| One field back to the prefab | Click the arrow next to it |
+| A whole component back | **Revert** in the component's header (a component the instance added is removed) |
+| The whole instance back | **Revert All** in the prefab bar, on the root: every override, and children you deleted come back |
+| This instance as the new prefab | **Apply**: writes it to the file; every other instance takes the change and keeps its own overrides |
+| Plain entities again | **Unpack**: the entities stay, without their link |
+
+An instance's own position, rotation and name are never overrides: they
+always belong to the instance. Adding a component to an instance, or
+removing one, is an override too.
+
+## Edit the prefab itself
+
+Double-click `lamp.kprefab` in Assets (or click **Open** in the prefab
+bar). An instance of it appears where the view looks, and the bar reads
+*Editing prefab prefabs/lamp.kprefab*. Change it as you like, add or
+delete children, then click **Save Prefab**. **Close Prefab** removes the
+instance you edited in (Ctrl+Z brings it back).
+
+Every placed instance in a loaded zone takes the change right away. A
+zone that isn't loaded takes it the next time it loads, and shows as
+unsaved then. Changing the `.kprefab` file outside the editor does the
+same.
+
+## Spawn a prefab from a script
+
+`kly_spawn_prefab(s, prefab, pos)` makes an instance in the script's zone
+with its root at `pos`, and returns the root. Give the script a field for
+the prefab with `KLY_ASSET_REF_OF("kprefab")`, so the Inspector shows a
+picker for it (or drag the prefab from Assets onto the field):
+
+:::snippet snippets/gameplay-prefabs.c#cannon
+:::
+
+Put this script on the shot prefab's root, so each shot removes itself
+(destroying the root removes its children too):
+
+:::snippet snippets/gameplay-prefabs.c#expire
+:::
+
+`kly_spawn_prefab_path(s, "prefabs/shot.kprefab", pos)` does the same by
+path, when there is no field to pick it in.
+
+## What to know
+
+- **Instances start from the file.** A spawned instance has the values
+  saved in the prefab, not those of an instance that is already in the
+  game, and its scripts' `on_awake` and `on_start` run from the next
+  group of callbacks on, like `kly_spawn`'s copies. It has no timers.
+- **The same in every run.** Spawned entities get GUIDs from the game's
+  own counter, in the prefab's order, so a [replay](gameplay/replays)
+  makes the same entities with the same GUIDs, with any number of worker
+  threads.
+- **Saves.** Placed instances are saved into their zone whole (with a
+  link to the prefab, for the editor), so a zone loads without the prefab.
+  Spawned instances are entities like any other made while playing: a
+  [save](gameplay/saves) keeps them when they have a save profile.
+- **Prefabs ship** with the game: they cook like any asset, and the game
+  reads them when a script spawns one.
+- **Nested prefabs** aren't kept as such: a prefab made from entities
+  that include another prefab's instance holds a copy of those entities.
+
+## Next
+
+- [Spawn and destroy entities](gameplay/spawning): copies of entities
+  already in a zone.
+- [File formats](reference/formats#kprefab): the `.kprefab` file.
+- [Inspector](editor/inspector#prefabs): the prefab bar.
