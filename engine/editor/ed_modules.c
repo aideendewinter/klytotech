@@ -636,13 +636,18 @@ uint32_t kly_editor_scripts(const KlyEditor *ed, KlyPathList *names) {
     return n;
 }
 
-bool kly_editor_open_source(KlyEditor *ed, const char *path, uint32_t line) {
+bool kly_editor_open_source(KlyEditor *ed, const char *path, uint32_t line) { return kly_editor_open_source_at(ed, path, line, 0); }
+
+bool kly_editor_open_source_at(KlyEditor *ed, const char *path, uint32_t line, uint32_t column) {
     if (!path || !path[0]) return false;
     char abs[1024];
     if (path[0] == '/' || (path[0] && path[1] == ':')) snprintf(abs, sizeof abs, "%s", path);
     else snprintf(abs, sizeof abs, "%s/%s", ed->root, path);
     /* the hook a built-in code editor takes first, then the host's, then the system's */
-    if (ed->open_source && ed->open_source(ed->open_source_user, ed, abs, line)) return true;
+    ed->open_column = column; /* the opener reads it (its signature has the line only) */
+    bool opened = ed->open_source && ed->open_source(ed->open_source_user, ed, abs, line);
+    ed->open_column = 0;
+    if (opened) return true;
     if (ed->host.open_file && ed->host.open_file(ed->host.user, ed, abs, line)) return true;
     char url[1100];
     snprintf(url, sizeof url, "file://%s%s", abs[0] == '/' ? "" : "/", abs);
@@ -714,7 +719,7 @@ void ed_problems_panel(KlyEditor *ed, void *user) {
             char an[32];
             snprintf(an, sizeof an, "problem.%d", row - 1);
             ed_kui_anchor(an);
-            if (open && d->file[0]) kly_editor_open_source(ed, d->file, d->line);
+            if (open && d->file[0]) kly_editor_open_source_at(ed, d->file, d->line, d->column);
             if (igIsItemHovered(0)) igSetTooltip("%s (module %s): click to open", d->file[0] ? d->file : "link", x->name);
         }
     }

@@ -35,6 +35,7 @@ the panel only shows what you open with **API Docs**.
 | **Save** | Saves the current tab. Greyed out when it has no unsaved changes. |
 | **Find** | Shows or hides the find bar. |
 | **Go to Line** | Shows or hides the go-to bar. |
+| **Wrap** | Word wrap on or off (also **Alt+Z** in the text): see below. Remembered with your editor preferences. |
 | **New** | Opens the **New Script** dialog: "A new script or header in scripts/". |
 | **API Docs** | Opens the script reference (this manual's [Scripting reference](gameplay/scripting)) in a read-only tab, offline. |
 | Globe button | Opens klytotech.dev, the manual online, in your browser. |
@@ -75,13 +76,21 @@ When no tab is open the panel says *No files open.* and how to open one.
   one at the cursor.
 - **Status line** at the bottom: *Ln*, *Col*, the line endings (*LF* or
   *CRLF*), the file's path and *(unsaved)*.
-- Tabs show as four columns. Lines don't wrap; scroll sideways.
+- Tabs show as four columns. Long lines run off to the right and the
+  panel scrolls sideways, unless **Wrap** is on: then a line longer than
+  the panel is as wide continues on the next row, cut at the panel's edge
+  (not between words), with its line number on its first row only. The
+  rows follow the panel's width as you resize it. **Up** and **Down** move
+  by line, not by row.
 - C is coloured: keywords, types, the script API, preprocessor lines,
   strings, comments and numbers. The docs tab is coloured as Markdown.
 
 Clicking in the text gives it the keyboard: from then on it takes every
-key, so the editor's own shortcuts (**F5**, **W**, **Ctrl+N** ...) don't
-work until you click elsewhere.
+key, so the editor's own shortcuts (**W**, **Ctrl+N** ...) don't work
+until you click elsewhere. A few go through anyway: **Ctrl+S** (this
+tab) and **Ctrl+Shift+S** (Save All), **Ctrl+Shift+P** (the [command
+palette](editor/menus#command-palette)) and the Play keys **F5**,
+**Shift+F5**, **F6** and **F7**.
 
 ## Find and replace
 
@@ -93,6 +102,7 @@ line); **Ctrl+H** opens it with the replace row.
 | **Find** field | The text to find. **Enter** finds the next match, **Shift+Enter** the previous. **Escape** closes the bar. |
 | **Aa** | Match case. |
 | **Word** | Whole word: matches not touching letters, digits or `_`. |
+| **.\*** | Regular expression: the find text is a pattern (below). An invalid one shows *not a valid pattern* instead of the count. |
 | **Prev**, **Next** | The previous and next match. Search wraps at the end of the file. |
 | *N matches* | How many there are. Every match is highlighted while the bar is open. |
 | **Replace...** / **Hide Replace** | Shows or hides the replace row (not on read-only tabs). |
@@ -101,7 +111,23 @@ line); **Ctrl+H** opens it with the replace row.
 | **Replace** | Replaces the selected match and selects the next. |
 | **Replace All** | Replaces every match, as one undo step. |
 
-Search is plain text: there are no regular expressions and no search
+With **.\*** on, a pattern matches within one line:
+
+| Pattern | Matches |
+| --- | --- |
+| `.` | Any character. |
+| `[abc]`, `[a-z_]`, `[^0-9]` | One of the characters, a range, or any but them. |
+| `\d`, `\w`, `\s` (and `\D`, `\W`, `\S`) | A digit, a letter, digit or `_`, a space or tab (and their opposites). |
+| `\b` | A word boundary. |
+| `^`, `$` | The start and end of the line. |
+| `*`, `+`, `?`, `{m}`, `{m,}`, `{m,n}` | Repeats of what is before: as many as possible; add `?` (`*?`) for as few. |
+| `(...)`, `(?:...)`, <code>a&#124;b</code> | A group (numbered from 1), a group without a number, either side. |
+| `\.`, `\(` ... | The character itself. |
+
+**Aa** and **Word** still apply. In **Replace with**, `$1` to `$9` stand
+for the groups' text and `$0` (or `$&`) for the whole match; `$$` is a
+`$`. For example, find `kly_(\w+)_get\(` and replace with `get_$1(`.
+Matches are never empty, and none spans two lines. There is no search
 across files.
 
 ## Go to line
@@ -198,11 +224,12 @@ The gear button opens **Code editor settings**:
 | --- | --- |
 | **The built-in code editor** | Scripts open in the Code panel (the default). |
 | **An external editor:** | Scripts open with the command in the field. |
-| Command field | The command to run. `{file}` becomes the file's full path, `{line}` the line. Put quotes around `{file}` for paths with spaces. |
+| Command field | The command to run. `{file}` becomes the file's full path, `{line}` the line and `{column}` the column (1 when there is none: a double-click, **Edit Script**). Put quotes around `{file}` for paths with spaces. |
 
 For example `code -g "{file}:{line}"`, `subl "{file}:{line}"` or
-`gvim +{line} "{file}"`. From then on, double-clicking a script, **Edit
-Script** and clicking a problem run that command; the Console logs it. If
+`gvim +{line} "{file}"`; `code -g "{file}:{line}:{column}"` goes to the
+column too. From then on, double-clicking a script, **Edit Script** and
+clicking a problem (which has a column) run that command; the Console logs it. If
 the command fails, the editor says *Could not run the external editor;
 opening it here* and uses the Code panel. Saving from your editor still
 rebuilds: the editor watches the files.
@@ -212,11 +239,12 @@ preferences and theme](editor-tools/preferences)), not in the project.
 
 ## Limitations
 
-- No multiple cursors, regular expressions, search across files, word
-  wrap, code folding, auto-closing brackets, or renaming.
-- The external editor's `{column}` is always 1.
-- **New** makes files in `scripts/` only; files of a hand-written module
-  in `src/` are made outside the editor.
+- No multiple cursors, search across files, code folding, auto-closing
+  brackets, or renaming.
+- **New** makes files in `scripts/` only. Adding a game module makes its
+  first file in `src/` (see [Problems and game
+  modules](editor-tools/modules#game-modules-in-project-settings)); more
+  files there are made outside the editor.
 
 See [Known issues](reference/known-issues).
 
