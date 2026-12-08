@@ -176,7 +176,8 @@ examples/jac/              the example project (opened as a copy)
 share/klytotech/packs/     starter content (File > Add Starter Content)
 share/klytotech/licenses/  the licences every game build ships
 share/klytotech/character/ the character creator's generated base
-share/klytotech/blender/   the Blender export script
+share/klytotech/blender/   the Blender helpers (Help > Open Blender Scripts Folder):
+                           blend_export.py, the .kanim add-on, parts/ (the part scripts)
 licenses/                  Klytotech's licence and every third-party notice
 README.md, CHANGELOG.md, CREDITS.md, LICENSE, LINKING-EXCEPTION
 ```

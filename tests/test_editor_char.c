@@ -6,6 +6,7 @@
 #include "char_base.h"
 #include "char_parts_stub.h"
 #include "editor/ed_internal.h"
+#include "character/build/mh_build.h"
 #include "kly/anim.h"
 #include "kly/assets.h"
 #include "kly/char_anim.h"
@@ -1029,5 +1030,41 @@ KLY_TEST(editor_char_imports_part_and_wear_sources) {
         edt_frames(&t, 3);
         KLY_EXPECT(edt_scroll_to(&t, "Test shoes"));
     }
+    edt_fini(&t);
+}
+
+/* Character panel > Parts > Export Part Guide... (and Tools > Export Part
+ * Guide...): the project's base's guide, the same JSON klyto-charbase
+ * --emit-part-guide writes; by default to <project>/characters/
+ * part_guide.json. Without a native dialog the command asks for a typed
+ * path, offering that default. */
+KLY_TEST(editor_char_exports_the_part_guide) {
+    EdT t;
+    edt_init(&t, "char_guide", 1280, 800, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Guide", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KlyEditor *ed = t.ed;
+    install_base(kly_editor_project_root(ed));
+    char path[1000];
+    ed_char_part_guide_path(ed, path, sizeof path);
+    KLY_EXPECT(strstr(path, "/characters/part_guide.json") != NULL);
+    KLY_REQUIRE(ed_char_export_part_guide(ed, NULL));
+    size_t n = 0;
+    char *text = kly_fs_read(path, &n);
+    KLY_REQUIRE(text && n > 1000);
+    KLY_EXPECT(text[0] == '{');
+    /* the same bytes as the base's guide written directly */
+    KlyStrBuf want = { 0 };
+    part_guide_write((const CharBase *)ed_char_base(ed), &want);
+    KLY_EXPECT(want.len == n && !memcmp(want.data, text, n));
+    kly_sb_free(&want);
+    kly_free(text);
+    /* elsewhere */
+    char other[1000];
+    snprintf(other, sizeof other, "%s/out/guide.json", t.dir);
+    KLY_EXPECT(ed_char_export_part_guide(ed, other) && kly_fs_exists(other));
+    /* the command asks where */
+    KLY_EXPECT(kly_editor_run_command(ed, "character.export_part_guide"));
+    edt_frames(&t, 2);
+    KLY_EXPECT(kly_editor_prompt(ed) == KLY_EDITOR_PROMPT_PATH);
     edt_fini(&t);
 }

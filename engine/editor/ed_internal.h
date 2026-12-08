@@ -454,6 +454,7 @@ typedef enum EdDialogPurpose {
     ED_DIALOG_HEIGHTMAP,       /* the Terrain panel's heightmap file */
     ED_DIALOG_BUILD_OUTPUT,    /* the Build Game panel's output folder */
     ED_DIALOG_UI_FONT,         /* the UI Layout panel's Add font (into ui/fonts/) */
+    ED_DIALOG_PART_GUIDE,      /* Export Part Guide: where the guide goes */
 } EdDialogPurpose;
 void ed_dialog_request(KlyEditor *ed, EdDialogPurpose purpose);
 
@@ -882,6 +883,15 @@ void ed_char_library_reload(KlyEditor *ed);
 /* The base the panel and the viewport bake with (loaded on first use; NULL
  * if there is none). */
 struct KlyCharBase *ed_char_base(KlyEditor *ed);
+/* The part guide of the project's base (what tools/blender/parts builds
+ * parts from) written to path (NULL: <project>/characters/part_guide.json);
+ * says where in the console. False if there is no base or no file. */
+bool ed_char_export_part_guide(KlyEditor *ed, const char *path);
+/* The default path above, into out. */
+void ed_char_part_guide_path(const KlyEditor *ed, char *out, size_t cap);
+/* The Blender scripts an install ships (share/klytotech/blender: the part
+ * scripts, blend_export.py, the .kanim add-on), into out; false if none. */
+bool ed_blender_scripts_dir(char *out, size_t cap);
 
 /* ---- character part and wear sources (ed_charsrc.c) ----
  * part.kpart folders and .mhclo files under assets/, compiled against the

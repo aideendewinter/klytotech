@@ -133,6 +133,11 @@ pub fn build(b: *std.Build) void {
     // third-party libraries' linked into klyto-player.
     const licenses = addLicenses(b);
     b.installDirectory(.{ .source_dir = licenses, .install_dir = .prefix, .install_subdir = "share/klytotech/licenses" });
+    // The Blender helpers a modeller uses (the editor's Help > Open Blender
+    // Scripts Folder opens <prefix>/share/klytotech/blender), as a release
+    // lays them out (addDist).
+    inline for (blender_files) |f| b.getInstallStep().dependOn(&b.addInstallFileWithDir(b.path("tools/blender/" ++ f), .prefix, "share/klytotech/blender/" ++ f).step);
+    b.installDirectory(.{ .source_dir = b.path("tools/blender/klytotech_kanim"), .install_dir = .prefix, .install_subdir = "share/klytotech/blender/klytotech_kanim", .exclude_extensions = &.{".pyc"} });
     // Public headers, for game modules built outside this build (the runtime
     // and the editor's play mode look in <prefix>/include).
     b.installDirectory(.{ .source_dir = b.path("include/kly"), .install_dir = .header, .install_subdir = "kly" });
@@ -424,6 +429,21 @@ const char_base_suites = "charbase,character,character_anim,character_render,edi
 
 /// The MakeHuman importer of klyto-charbase (engine/character/build/):
 /// tool-only, never in the runtime library, and always optimised.
+/// The Blender helpers installed under share/klytotech/blender (with the
+/// klytotech_kanim add-on folder): the .blend import script and the part
+/// scripts (parts/: partlib.py, build_parts.py and the example parts),
+/// which build parts from the guide the editor exports.
+const blender_files = [_][]const u8{
+    "README.md",
+    "blend_export.py",
+    "parts/partlib.py",
+    "parts/build_parts.py",
+    "parts/ears_pointed.py",
+    "parts/horns.py",
+    "parts/tail.py",
+    "parts/goat_legs.py",
+};
+
 const charbuild_files = [_][]const u8{
     "engine/character/build/mh_num.c",
     "engine/character/build/mh_json.c",
@@ -878,7 +898,7 @@ const zig_trim = .{
 ///   share/klytotech/packs/    starter content: the example's kit, the CC0 art packs
 ///   share/klytotech/licenses/ the licences a game build ships
 ///   share/klytotech/character/ the generated character base
-///   share/klytotech/blender/  the Blender export script
+///   share/klytotech/blender/  the Blender helpers: blend_export.py, the .kanim add-on, parts/
 ///   share/klytotech/icons/, share/applications/ (Linux)  icon, .desktop file
 ///   licenses/                 GPL, linking exception and every third-party
 ///                             notice of what the tree holds (THIRD-PARTY-NOTICES.txt)
@@ -1055,8 +1075,7 @@ fn addDist(b: *std.Build, cfg: DistConfig) void {
     // ---- data: character base, Blender script, icons, desktop entry ----
     d.tree(charbase, "share/klytotech/character");
     d.tree(charbase_licences, "share/klytotech/licenses");
-    d.file(b.path("tools/blender/blend_export.py"), "share/klytotech/blender/blend_export.py");
-    d.file(b.path("tools/blender/README.md"), "share/klytotech/blender/README.md");
+    inline for (blender_files) |f| d.file(b.path("tools/blender/" ++ f), "share/klytotech/blender/" ++ f);
     d.tree(b.path("tools/blender/klytotech_kanim"), "share/klytotech/blender/klytotech_kanim");
     d.file(b.path("tools/dist/icons/klytotech.svg"), "share/klytotech/icons/klytotech.svg");
     d.file(b.path("tools/dist/icons/klytotech-256.png"), "share/klytotech/icons/klytotech.png");

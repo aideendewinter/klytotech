@@ -294,6 +294,7 @@ static const char *purpose_name(EdDialogPurpose p) {
     case ED_DIALOG_HEIGHTMAP: return "terrain_heightmap";
     case ED_DIALOG_BUILD_OUTPUT: return "build_output";
     case ED_DIALOG_UI_FONT: return "ui_font";
+    case ED_DIALOG_PART_GUIDE: return "part_guide";
     default: return "";
     }
 }
@@ -317,6 +318,10 @@ void ed_dialog_request(KlyEditor *ed, EdDialogPurpose purpose) {
     };
     static const KlyEditorDialogFilter font_filters[] = {
         { "Fonts (TrueType, OpenType)", "ttf;otf" },
+        { "All files", "*" },
+    };
+    static const KlyEditorDialogFilter guide_filters[] = {
+        { "Part guide (JSON)", "json" },
         { "All files", "*" },
     };
     static const KlyEditorDialogFilter heightmap_filters[] = {
@@ -369,6 +374,14 @@ void ed_dialog_request(KlyEditor *ed, EdDialogPurpose purpose) {
         req.filter_count = KLY_ARRAY_COUNT(font_filters);
         loc[0] = 0;
         break;
+    case ED_DIALOG_PART_GUIDE:
+        if (!ed->project) return;
+        req.kind = KLY_EDITOR_DIALOG_SAVE_FILE;
+        req.title = "Export Part Guide";
+        req.filters = guide_filters;
+        req.filter_count = KLY_ARRAY_COUNT(guide_filters);
+        ed_char_part_guide_path(ed, loc, sizeof loc);
+        break;
     case ED_DIALOG_BUILD_OUTPUT:
         if (!ed->project) return;
         req.kind = KLY_EDITOR_DIALOG_OPEN_FOLDER;
@@ -414,6 +427,10 @@ static void path_done(KlyEditor *ed, EdDialogPurpose purpose, const char *path) 
     case ED_DIALOG_NEW_LOCATION: snprintf(ed->new_location, sizeof ed->new_location, "%s", path); break;
     case ED_DIALOG_HEIGHTMAP: ed_terrain_heightmap_picked(ed, path); break;
     case ED_DIALOG_BUILD_OUTPUT: ed_gamebuild_output_picked(ed, path); break;
+    case ED_DIALOG_PART_GUIDE:
+        if (ed_char_export_part_guide(ed, path)) ed_toast(ed, "Wrote the part guide to %s", path);
+        else ed_toast(ed, "Could not write the part guide (see the Console)");
+        break;
     case ED_DIALOG_UI_FONT:
         if (kly_editor_ui_add_font(ed, path)) ed_toast(ed, "Added the font to ui/fonts/");
         else ed_toast(ed, "Could not add %s", path);
