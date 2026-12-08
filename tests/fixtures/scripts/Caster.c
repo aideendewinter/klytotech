@@ -78,7 +78,8 @@ static void Caster_on_fixed_update(KlyScript *s, Caster *self, float dt) {
     KlyEntity pl = kly_player(s);
     const KlyTransform *pt = pl ? kly_transform_of(s, pl) : NULL;
     if (pt) {
-        KlyVec3 from = kly_v3_add(pt->pos, kly_v3(-4, 0, 0));
+        /* from the side at chest height (the transform is at the feet) */
+        KlyVec3 from = kly_v3_add(pt->pos, kly_v3(-4, 0.9f, 0));
         KlyHitFilter chars = { .characters = true };
         self->char_n = kly_raycast_all(s, from, x, 8, &chars, h, 8);
         self->char0 = guid_at(s, h, self->char_n, 0);

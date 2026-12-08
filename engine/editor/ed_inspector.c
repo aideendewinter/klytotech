@@ -1176,6 +1176,10 @@ static void live_vals_free(void) {
     g_live.ed = NULL;
 }
 
+void ed_inspector_live_free(KlyEditor *ed) {
+    if (g_live.ed == ed || !g_live.ed) live_vals_free();
+}
+
 static LiveVal *live_val(KlyEditor *ed, uint64_t guid, const KlyTypeDesc *t) {
     if (g_live.ed != ed) live_vals_free();
     g_live.ed = ed;

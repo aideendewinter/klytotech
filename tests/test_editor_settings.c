@@ -921,29 +921,35 @@ KLY_TEST(editor_settings_input_map_remove_and_reset_action) {
     edt_frames(&t, 4);
     right_click(&t, "input.jump");
     edt_frames(&t, 3);
-    KLY_REQUIRE(edt_click(&t, "input.jump.reset", false));
+    KLY_EXPECT(edt_click(&t, "input.jump.reset", false));
     edt_frames(&t, 3);
     m = kly_editor_input_map(t.ed);
     KLY_EXPECT_EQ_INT(kly_input_map_binding_count(m, jump), 2);
     KLY_EXPECT_EQ_INT(kly_input_map_binding(m, jump, 0).code, def0.code);
     /* a new action resets to no bindings */
     uint32_t crouch = kly_editor_input_add_action(t.ed, "crouch", KLY_ACTION_BUTTON);
-    KLY_REQUIRE(crouch != KLY_ACTION_NONE);
+    KLY_EXPECT(crouch != KLY_ACTION_NONE);
     k.code = KLY_KEY_C;
     KLY_EXPECT(kly_editor_input_add_binding(t.ed, crouch, &k));
     KLY_EXPECT(kly_editor_input_reset_action(t.ed, crouch));
     KLY_EXPECT_EQ_INT(kly_input_map_binding_count(kly_editor_input_map(t.ed), crouch), 0);
-    /* Remove action from the menu */
+    /* Remove action from the menu (the new action's header is the last:
+     * scrolled into view first) */
     edt_frames(&t, 3);
+    KLY_EXPECT(edt_scroll_to(&t, "input.crouch"));
+    edt_frames(&t, 2);
     right_click(&t, "input.crouch");
     edt_frames(&t, 3);
     KLY_EXPECT(kly_editor_ui_find(t.ed, "input.crouch.remove_action", &(KlyEditorRect){ 0 }));
     KLY_EXPECT(!kly_editor_ui_find(t.ed, "Remove component", &(KlyEditorRect){ 0 }));
-    KLY_REQUIRE(edt_click(&t, "input.crouch.remove_action", false));
-    edt_frames(&t, 3);
-    KLY_EXPECT(kly_input_map_find(kly_editor_input_map(t.ed), "crouch") == KLY_ACTION_NONE);
-    KLY_EXPECT(kly_editor_undo(t.ed));
-    KLY_EXPECT(kly_input_map_find(kly_editor_input_map(t.ed), "crouch") != KLY_ACTION_NONE);
+    if (edt_click(&t, "input.crouch.remove_action", false)) {
+        edt_frames(&t, 3);
+        KLY_EXPECT(kly_input_map_find(kly_editor_input_map(t.ed), "crouch") == KLY_ACTION_NONE);
+        KLY_EXPECT(kly_editor_undo(t.ed));
+        KLY_EXPECT(kly_input_map_find(kly_editor_input_map(t.ed), "crouch") != KLY_ACTION_NONE);
+    } else {
+        KLY_EXPECT(!"the Remove action item");
+    }
     edt_fini(&t);
 }
 
