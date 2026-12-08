@@ -240,6 +240,9 @@ was when the zone loaded.
 
 ## Next
 
+- [Respond to input](gameplay/input), [Physics queries and triggers](gameplay/physics),
+  [Spawn and destroy entities](gameplay/spawning) and [Timers and sequences](gameplay/timers):
+  the next things most games need.
 - [Hot reload](gameplay/hot-reload): change these scripts while the game
   runs.
 - [Saves](gameplay/saves): which fields a save keeps.

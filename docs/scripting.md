@@ -124,7 +124,8 @@ the same; Klytotech has no variable-rate `Update`.
 | Move this entity | `kly_transform(s)->pos`, `->rot`, `->scale` (position within its zone, in metres); another entity's: `kly_transform_of(s, e)` |
 | Read another component | `kly_get(s, e, Door)` (read only), `kly_get_mut(s, e, Door)` (to change it), `kly_has(s, e, Door)` |
 | Add or remove one | `kly_add(s, e, Door)`, `kly_ensure`, `kly_set(s, e, Door, { .radius = 5 })`, `kly_remove(s, e, Door)` |
-| Find entities | `kly_find(s, "name")`, `kly_find_with(s, Door)`, `kly_find_all_with(s, Door, out, max)`, `kly_player(s)`, `kly_name(s, e)`, `kly_alive(s, e)` |
+| Find entities | `kly_find(s, "name")`, `kly_find_with(s, Door)`, `kly_find_all_with(s, Door, out, max)` (lowest GUID first), `kly_player(s)`, `kly_name(s, e)`, `kly_alive(s, e)` |
+| Remember an entity across ticks | `kly_guid(s, e)` (store it in a `uint64_t` field), `kly_by_guid(s, guid)` (0 once it is gone) |
 | Spawn and destroy | `kly_spawn(s, original, pos)` (a copy of an entity, like Instantiate, placed in this entity's zone; `original` 0 makes an empty one), `kly_destroy(s, e)` |
 | Measure | `kly_distance(s, a, b)` (works across zones), `kly_world_pos(s, e, &world, &pos)` |
 | Read input | `kly_action(s, "move_x")` (an axis, -1 to 1), `kly_action_down(s, "jump")` (held), `kly_action_pressed(s, "jump")` (pressed this tick). Actions are set up in the **Input Map** panel. |
@@ -139,6 +140,8 @@ the same; Klytotech has no variable-rate `Update`.
 | Drive an animation graph | `kly_anim_set(s, e, "speed", v)`, `kly_anim_get` |
 | Switch cameras | `kly_follow_camera(s, 0, "camera name")` |
 | Find an asset | `kly_asset_of(s, "characters/jac.kchar")` |
+| Drive the game's UI | `kly_ui_show`, `kly_ui_set_text`, `kly_ui_clicked`, ... (see Game UI below) |
+| Change a character's look | `kly_set_look`, `kly_copy_look`, `kly_open_character_creator` (see Characters below) |
 | Log | `kly_print(s, ...)`, `kly_warn`, `kly_error`: shown in the **Console**, labelled with the script's name |
 
 `kly_get` and friends work with your scripts and with the engine's
@@ -210,6 +213,145 @@ Two things work differently from Unity:
   build fails, the last working version stays loaded.
 - **Play** (**F5**) builds and runs the same scripts.
 
+## Physics
+
+`kly_raycast(s, origin, dir, max_distance, &hit)` finds the closest body
+along a ray from `origin` (relative to this entity's zone) in direction
+`dir` (normalised for you), up to `max_distance` metres, ignoring this
+entity. On a hit it fills a `KlyHit`: `entity` (0 for terrain and tiles),
+`point`, `normal` and `distance`. The player's character controller isn't
+a body, so rays pass through it.
+
+`kly_overlap_sphere(s, centre, radius, out, max)` writes up to `max`
+entities whose bodies overlap the sphere and returns how many there are
+(possibly more than `max`).
+
+`kly_add_force(s, e, force, torque)` pushes a dynamic body during the
+next physics step only; to change its speed by `v` at once, push with
+`mass * v / s->dt`. Contacts arrive as `on_trigger_*` (sensors) and
+`on_collision_*` (solid bodies) after the physics step. There are no
+shape casts or layer masks for queries.
+
+## Game UI
+
+Scripts drive the game's menus and HUD (layouts in `ui/`, made in the
+**UI Layout** panel) by widget id:
+
+| To... | Use |
+| --- | --- |
+| Show or hide a layout | `kly_ui_show(s, "pause")`, `kly_ui_hide(s, "pause")` (`ui/pause.kui`) |
+| Set a widget's text, or a string table key | `kly_ui_set_text(s, "score", "42")`, `kly_ui_set_loc(s, "title", "menu.title")` |
+| Set a slider, visibility, enabled, checked | `kly_ui_set_value`, `kly_ui_set_visible`, `kly_ui_set_enabled`, `kly_ui_set_checked` |
+| Read a slider or a toggle | `kly_ui_value(s, "volume", 1.0f)`, `kly_ui_checked(s, "subtitles", false)` |
+| React to the player | `kly_ui_clicked(s, "game.pause")` (a widget's **On click** or id), `kly_ui_changed(s, "volume", &v)`, `kly_ui_submitted(s, "name", &text)`, or every event with `kly_ui_event(s, i, &ev)` |
+
+What the player does in the UI between two ticks arrives at the start of
+the next, seen by that tick's callbacks only, and recordings replay it.
+Reads return what scripts wrote or the delivered changes set, never the
+UI's live state. Text can also follow a field with no code at all: a
+widget's **Bind** in the UI Layout panel. See [A HUD with kgui](look/hud).
+
+## Characters
+
+| To... | Use |
+| --- | --- |
+| Give a character another look | `kly_set_look(s, e, kly_asset_of(s, "characters/guard.kchar"))` |
+| Copy one character's look to another | `kly_copy_look(s, dst, src)` |
+| Let the player make their character | `kly_open_character_creator(s, e)`, then `kly_character_created(s, &done)` in a later tick (`done`: Done rather than Cancel) |
+
+## Events
+
+A script hears about things through its callbacks and a few per-tick
+lists, each seen in one tick only:
+
+| Event | How a script gets it |
+| --- | --- |
+| Contacts | `on_trigger_enter/stay/exit`, `on_collision_enter/stay/exit` |
+| World shifts | `on_shift`, or `kly_shift_tick_event(s, i, &ev)` |
+| Timeline signals | `kly_signal_fired(s, "name", director)`, `kly_timeline_signal(s, i, &name, &director)` |
+| UI | `kly_ui_clicked`, `kly_ui_changed`, `kly_ui_submitted`, `kly_ui_event` |
+| Input | `kly_action_pressed` (true for the tick it went down) |
+| Lifetime | `on_awake`, `on_enable`, `on_start`, `on_disable`, `on_destroy` |
+
+There is no event bus for your own events yet. Scripts tell each other
+things through fields: one script sets a field on another entity's
+component (`kly_get_mut`), or adds a tag component, and the other reacts
+in its next update.
+
+## Timers
+
+There are no timer objects or coroutines: keep a time in a field and
+count it in `on_update`. A cooldown stores `ready_at = s->time +
+cooldown`; a repeating timer counts `left -= dt` and adds the period back;
+a sequence keeps a step and the time spent on it. Fields save, replay and
+survive hot reload, so timers do too. See [Timers and
+sequences](gameplay/timers).
+
+## Audio
+
+Scripts can't play sounds yet. Sound plays from a **Timeline**'s audio
+tracks (start one with `kly_play`) and from world shift effects. See
+[Known issues](reference/known-issues).
+
+## Saves
+
+Saves keep every script field except `KLY_TRANSIENT` ones, matched by
+name, with the **Save Profile** component deciding which entities
+persist. Scripts can't save or load the game yet: a built game saves on
+exit with `--save` and loads with `--load`. See [Saves](gameplay/saves).
+
+## Debugging
+
+- `kly_print`, `kly_warn` and `kly_error` write to the **Console**,
+  labelled with the script's name (`[play] [Door] ...` while playing),
+  and to a built game's log.
+- `KLY_READ_ONLY` fields show in the Inspector. While the game runs, the
+  Inspector shows the scene, not the game's values; the **Play** panel
+  shows the selected entity's live transform.
+- **Pause / Resume** (**F6**) and **Step** (**F7**, one tick) in the
+  **Play** menu; **Play and Record** and **Replay Last Recording**
+  replay a session exactly.
+- In the editor scripts are built with debug information and checks that
+  stop the game on undefined behaviour (a `NULL` read, a signed
+  overflow). A crash ends only the game; the **Play** panel shows a stack
+  trace and **Restart**.
+- There are no breakpoints in the editor.
+
+See [Debug a script](gameplay/debugging).
+
+## Order within a tick
+
+Every callback runs on the main thread, in the same order every run:
+
+1. **Pre-update:** scripts with `.player = true` are added to the player.
+2. **Update:** `on_shift` (last tick's shift events, in order); then, for
+   every script, `on_awake`, `on_enable` and `on_disable` as needed,
+   `on_start`, `on_fixed_update`, `on_update`.
+3. **Post-update:** `on_late_update`.
+4. **Physics sync**, after every world has stepped: contacts, world by
+   world (by world key), each pair in a fixed order, the first entity's
+   scripts and then the second's; then character controllers (by entity
+   GUID) and what they touch.
+
+Each pass goes script by script (by `order`, then by name) and, within a
+script, entity by entity in GUID order. Changes made with `kly_add`,
+`kly_remove`, `kly_set`, `kly_spawn` and `kly_destroy` land at the end of
+each pass. `on_destroy` runs when a component is removed, its entity
+destroyed or its zone unloaded, never when the game shuts down.
+
+## Engine components
+
+`kly_get`, `kly_get_mut`, `kly_has`, `kly_add`, `kly_set` and `kly_remove`
+work with these engine components as well as your scripts (the list is
+`KLY_SCRIPT_ENGINE_COMPONENTS` in `kly/script.h`): `KlyName`, `KlyGuid`,
+`KlyTransform`, `KlyDynamic`, `KlyPlayer`, `KlyCharacterBody`,
+`KlyCamera`, `KlyCameraFocus`, `KlyLight`, `KlyStaticMesh`,
+`KlyEnvironment`, `KlyRigidBody`, `KlyCollider`, `KlyPortal`,
+`KlyPortalTraveller`, `KlyCharacterAsset`, `KlyDirector`,
+`KlyAnimPlayer`, `KlyVisibility`, `KlyFollowPath`, `KlyAnimator`,
+`KlyVirtualCamera`, `KlyCameraBrain`, `KlyAgent`, `KlyWater`,
+`KlyBuoyancy`, and the relations `ChildOf`, `InWorld` and `InZone`.
+
 ## Unity to Klytotech
 
 | Unity | Klytotech |
@@ -260,8 +402,10 @@ and read them in the Code panel.
 ## Going further: game modules
 
 Everything in `scripts/` is built into one game module for you. For
-things scripts can't do, such as an ECS system of your own or a zone
-generator, you can write a game module by hand in your project's `src/`
-folder (**Project Settings > Game modules > Add module**), against the
-lower-level `kly/module.h`. Scripts reach the same API through `s->ctx`
-and `s->game`. Most games never need it.
+things scripts can't do, such as an ECS system that runs over many
+entities at once with a query, an observer that runs when a component is
+added, or a zone generator, you can write a game module by hand against
+the lower-level `kly/module.h` and `kly/ecs.h`: list it in **Project
+Settings > Game modules** and put its C files in `src/<name>/`. See
+[Systems and queries](gameplay/modules). Scripts reach the same API
+through `s->ctx` and `s->game`. Most games never need it.
