@@ -1160,6 +1160,7 @@ void ed_dist_free(KlyEditor *ed);
 
 /* Per-panel entry points. */
 void ed_outliner_panel(KlyEditor *ed, void *user);
+void ed_history_panel(KlyEditor *ed, void *user); /* ed_history.c: the undo history */
 void ed_inspector_panel(KlyEditor *ed, void *user);
 void ed_zonemap_panel(KlyEditor *ed, void *user);
 void ed_zone_settings_panel(KlyEditor *ed, void *user);

@@ -27,9 +27,18 @@ Captured: docs_editor.c shot_menus
 Captured: docs_editor.c shot_shortcuts
 
 ## editor-undo
-- Page: editor/undo. Shows: the Edit menu open: Undo Ctrl+Z, Redo Ctrl+Y.
+- Page: editor/undo. Shows: the Edit menu open: Undo Ctrl+Z, Redo Ctrl+Y,
+  Undo History....
 
 Captured: docs_editor.c shot_undo
+
+## editor-history
+- Page: editor/undo. Shows: Outliner (left), Viewport on the Entrance Hall,
+  History (right) after Create Lantern, a move, Rename (Hall
+  Lantern) and a second move that was undone: that step greyed, Rename
+  highlighted.
+
+Captured: docs_editor.c shot_history
 
 ## editor-about
 - Page: editor/welcome. Shows: Help > About over the default layout

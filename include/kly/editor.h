@@ -343,6 +343,10 @@ KlyEntity kly_editor_create_entity(KlyEditor *ed, const char *name, KlyVec3 loca
 void kly_editor_drag_selected(KlyEditor *ed, int axis, float distance, bool end);
 bool kly_editor_undo(KlyEditor *ed);
 bool kly_editor_redo(KlyEditor *ed);
+/* Undoes or redoes, one step at a time, until `depth` steps are applied
+ * (the History panel's click; kly_undo_depth / kly_undo_count). False when
+ * a step can't be undone or redone, or depth is past the history. */
+bool kly_editor_undo_to(KlyEditor *ed, uint32_t depth);
 /* Renames an entity as one undo step (the Outliner's rename). */
 bool kly_editor_rename_entity(KlyEditor *ed, KlyEntity e, const char *name);
 /* Makes `parent` (0: none, the top level) the entity's parent, keeping

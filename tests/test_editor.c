@@ -1173,3 +1173,43 @@ KLY_TEST(editor_add_component_search) {
     KLY_EXPECT(!kly_has(ecs, e, KlyRigidBody));
     edt_fini(&t);
 }
+
+/* The History panel lists every step by its label, oldest first; clicking
+ * a step undoes or redoes up to it, Start undoes everything. */
+KLY_TEST(editor_history_panel_lists_and_jumps) {
+    EdT t;
+    edt_init(&t, "history", 1280, 800, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "History", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyUndoStack *u = kly_editor_undo_stack(t.ed);
+    KLY_REQUIRE(kly_editor_create_entity(t.ed, "Zero", kly_v3(0, 1, 1))); /* the zone exists from here */
+    uint32_t base = kly_undo_depth(u);
+    KlyEntity a = kly_editor_create_entity(t.ed, "Alpha", kly_v3(1, 1, 1));
+    KlyEntity b = kly_editor_create_entity(t.ed, "Beta", kly_v3(2, 1, 1));
+    KLY_REQUIRE(a && b);
+    KLY_REQUIRE(kly_editor_rename_entity(t.ed, b, "Gamma"));
+    KLY_EXPECT_EQ_INT(kly_undo_count(u), base + 3);
+    KLY_EXPECT_STR(kly_undo_entry_label(u, base + 2), "Rename");
+    KLY_EXPECT(kly_undo_entry_label(u, base + 3) == NULL);
+    KLY_REQUIRE(kly_editor_run_command(t.ed, "edit.history"));
+    edt_frames(&t, 3);
+    KLY_REQUIRE(kly_editor_ui_find(t.ed, "history.start", NULL));
+    char an[32];
+    snprintf(an, sizeof an, "history.%u", base + 1);
+    KLY_REQUIRE(edt_click(&t, an, false));
+    edt_frames(&t, 3);
+    KLY_EXPECT_EQ_INT(kly_undo_depth(u), base + 1);
+    KLY_EXPECT(kly_entity_alive(ecs, a));
+    KLY_EXPECT(find_named(ecs, "Gamma") == 0 && find_named(ecs, "Beta") == 0);
+    KLY_EXPECT_EQ_INT(kly_undo_count(u), base + 3); /* still listed, to redo */
+    snprintf(an, sizeof an, "history.%u", base + 3);
+    KLY_REQUIRE(edt_click(&t, an, false));
+    edt_frames(&t, 3);
+    KLY_EXPECT_EQ_INT(kly_undo_depth(u), base + 3);
+    KLY_EXPECT(find_named(ecs, "Gamma") != 0);
+    KLY_REQUIRE(edt_click(&t, "history.start", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT_EQ_INT(kly_undo_depth(u), 0);
+    KLY_EXPECT(!kly_editor_undo_to(t.ed, kly_undo_count(u) + 1));
+    edt_fini(&t);
+}
