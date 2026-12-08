@@ -15,9 +15,48 @@
 KLY_COMPONENT_IMPL(KlyPrefabLink, KLY_PREFAB_LINK_FIELDS)
 
 void kly_prefab_register(KlyEcs *ecs) {
+    KlyTypeRegistry *reg = kly_ecs_types(ecs);
+    if (!kly_types_find(reg, "KlyPrefabLevel")) {
+        static const KlyFieldDesc level_fields[] = {
+            { .name = "prefab", .type = KLY_TYPE_U64, .offset = offsetof(KlyPrefabLevel, prefab) },
+            { .name = "node", .type = KLY_TYPE_U32, .offset = offsetof(KlyPrefabLevel, node) },
+            { .name = "overrides", .type = KLY_TYPE_STRING, .offset = offsetof(KlyPrefabLevel, overrides) },
+            { .name = "hash", .type = KLY_TYPE_U64, .offset = offsetof(KlyPrefabLevel, hash) },
+        };
+        static const KlyTypeDesc level_desc = { .name = "KlyPrefabLevel", .kind = KLY_KIND_STRUCT,
+                                                .size = sizeof(KlyPrefabLevel), .align = _Alignof(KlyPrefabLevel),
+                                                .fields = level_fields, .field_count = KLY_ARRAY_COUNT(level_fields) };
+        kly_types_register(reg, &level_desc);
+    }
     KlyId id = kly_component_lookup(ecs, "KlyPrefabLink");
     if (id) KlyPrefabLink__kly_type = (KlyTypeId)id;
     else kly_register(ecs, KlyPrefabLink);
+}
+
+uint32_t kly_prefab_link_stack(const KlyPrefabLink *l, KlyPrefabLevel *out, uint32_t cap) {
+    if (!l || !l->prefab) return 0;
+    if (cap > 0) out[0] = (KlyPrefabLevel){ l->prefab, l->node, l->overrides, l->hash };
+    for (uint32_t i = 0; i < l->levels.len; i++)
+        if (i + 1 < cap) out[i + 1] = l->levels.data[i];
+    return 1 + l->levels.len;
+}
+
+void kly_prefab_link_set_stack(KlyPrefabLink *l, const KlyPrefabLevel *stack, uint32_t n) {
+    /* copies first: stack may point into l */
+    KlyPrefabLevel *copy = kly_calloc(n ? n : 1, sizeof(KlyPrefabLevel));
+    for (uint32_t i = 0; i < n; i++) {
+        copy[i] = stack[i];
+        copy[i].overrides = stack[i].overrides && stack[i].overrides[0] ? kly_strdup(stack[i].overrides) : NULL;
+    }
+    kly_free(l->overrides);
+    kly_vec_foreach(KlyPrefabLevel, v, &l->levels) kly_free(v->overrides);
+    kly_vec_clear(&l->levels);
+    l->prefab = n ? copy[0].prefab : 0;
+    l->node = n ? copy[0].node : 0;
+    l->overrides = n ? copy[0].overrides : NULL;
+    l->hash = n ? copy[0].hash : 0;
+    for (uint32_t i = 1; i < n; i++) kly_vec_push(&l->levels, copy[i]);
+    kly_free(copy);
 }
 
 struct KlyPrefab {
@@ -26,6 +65,8 @@ struct KlyPrefab {
     KlyVec(uint64_t) ids;               /* their prefab ids */
     KlyVec(int32_t) parents;            /* index of the ChildOf target, -1 none */
     char *name;
+    KlyPrefabLink scratch;              /* kly_prefab_levels' last read */
+    bool scratch_set;
 };
 
 /* ---- parsing ---- */
@@ -122,6 +163,7 @@ void kly_prefab_free(KlyPrefab *p) {
     kly_vec_free(&p->nodes);
     kly_vec_free(&p->ids);
     kly_vec_free(&p->parents);
+    if (p->scratch_set) kly_prefab_link_set_stack(&p->scratch, NULL, 0), kly_vec_free(&p->scratch.levels);
     kly_free(p->name);
     kly_free(p);
 }
@@ -164,6 +206,57 @@ bool kly_prefab_read_component(const KlyPrefab *p, KlyEcs *ecs, uint32_t i, KlyI
     ctx.remap_entity = remap_read;
     ctx.remap_user = &rc;
     return kly_serial_read_kdl(&ctx, t->id, value, n);
+}
+
+/* Entity i's KlyPrefabLink in the file into *l (initialised; fini it). */
+static bool read_link(const KlyPrefab *p, KlyEcs *ecs, uint32_t i, KlyPrefabLink *l) {
+    KlyId lid = kly_component_lookup(ecs, "KlyPrefabLink");
+    memset(l, 0, sizeof *l);
+    if (!lid) return false;
+    kly_value_init(kly_ecs_types(ecs), (KlyTypeId)lid, l, 1);
+    return kly_prefab_read_component(p, ecs, i, lid, l, NULL, NULL) && l->prefab;
+}
+
+static void fini_link(KlyEcs *ecs, KlyPrefabLink *l) {
+    KlyId lid = kly_component_lookup(ecs, "KlyPrefabLink");
+    if (lid) kly_value_fini(kly_ecs_types(ecs), (KlyTypeId)lid, l, 1);
+}
+
+uint32_t kly_prefab_levels(const KlyPrefab *p, KlyEcs *ecs, uint32_t i, KlyPrefabLevel *out, uint32_t cap) {
+    if (!p || !ecs || i >= p->nodes.len) return 0;
+    KlyPrefab *mp = (KlyPrefab *)p;
+    if (mp->scratch_set) fini_link(ecs, &mp->scratch);
+    mp->scratch_set = read_link(p, ecs, i, &mp->scratch);
+    if (!mp->scratch_set) {
+        fini_link(ecs, &mp->scratch);
+        memset(&mp->scratch, 0, sizeof mp->scratch);
+        return 0;
+    }
+    return kly_prefab_link_stack(&mp->scratch, out, cap);
+}
+
+static int u64_cmp(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+uint32_t kly_prefab_nested(const KlyPrefab *p, KlyEcs *ecs, uint64_t *out, uint32_t cap) {
+    KlyVec(uint64_t) all = { 0 };
+    for (uint32_t i = 0; p && i < p->nodes.len; i++) {
+        if (!kly_prefab_component_node(p, i, "KlyPrefabLink")) continue;
+        KlyPrefabLink l;
+        if (read_link(p, ecs, i, &l)) {
+            bool seen = false;
+            kly_vec_foreach(uint64_t, g, &all) seen |= *g == l.prefab;
+            if (!seen) kly_vec_push(&all, l.prefab);
+        }
+        fini_link(ecs, &l);
+    }
+    if (all.len > 1) world_sort(all.data, all.len, sizeof(uint64_t), u64_cmp);
+    for (uint32_t i = 0; i < all.len && i < cap; i++) out[i] = all.data[i];
+    uint32_t n = all.len;
+    kly_vec_free(&all);
+    return n;
 }
 
 /* ---- instances ---- */
@@ -213,7 +306,7 @@ KlyEntity kly_prefab_spawn(KlyEcs *ecs, const KlyPrefab *p, const KlyPrefabSpawn
             }
             KlyId id = kly_component_lookup(ecs, c->name);
             const KlyTypeDesc *t = id ? kly_component_type(ecs, id) : NULL;
-            if (!t || id == KLY_ID(KlyGuid) || (link_id && id == link_id) || strcmp(c->name, "KlyZoneRaw") == 0) {
+            if (!t || id == KLY_ID(KlyGuid) || strcmp(c->name, "KlyPrefabLink") == 0 || strcmp(c->name, "KlyZoneRaw") == 0) {
                 if (!t) kly_log_warn("prefab %s: unknown component \"%s\" skipped", kly_prefab_name(p), c->name);
                 continue;
             }
@@ -244,8 +337,18 @@ KlyEntity kly_prefab_spawn(KlyEcs *ecs, const KlyPrefab *p, const KlyPrefabSpawn
         if (desc.zone) kly_add_id(ecs, e, kly_pair(KLY_ID(InZone), desc.zone));
         if (desc.world) kly_add_id(ecs, e, kly_pair(KLY_ID(InWorld), desc.world));
         if (link_id) {
-            KlyPrefabLink link = { .prefab = desc.link, .node = i };
+            /* this prefab's level, then the entity's nesting in the file */
+            KlyPrefabLevel stack[16] = { { .prefab = desc.link, .node = i } };
+            KlyPrefabLink file;
+            uint32_t depth = 1;
+            if (read_link(p, ecs, i, &file)) depth += kly_prefab_link_stack(&file, stack + 1, 15);
+            if (depth > 16) depth = 16;
+            KlyPrefabLink link = { 0 };
+            kly_prefab_link_set_stack(&link, stack, depth);
             kly_set_id(ecs, e, link_id, &link);
+            kly_prefab_link_set_stack(&link, NULL, 0);
+            kly_vec_free(&link.levels);
+            fini_link(ecs, &file);
         }
         if (desc.out && i < desc.out_cap) desc.out[i] = e;
     }
@@ -345,6 +448,26 @@ static int comp_cmp(const void *a, const void *b) {
 }
 
 bool kly_prefab_write(KlyEcs *ecs, KlyEntity root, KlyStrBuf *out) {
+    return kly_prefab_write_as(ecs, root, 0, NULL, NULL, out);
+}
+
+/* e's link as kept in prefab `self`: the levels below self's (all of
+ * them when self isn't in it), hashes filled in. False: nothing to keep. */
+static bool nested_link(const KlyPrefabLink *l, uint64_t self, KlyPrefabHashFn hash_of, void *user, KlyPrefabLink *out) {
+    KlyPrefabLevel stack[16];
+    uint32_t n = kly_prefab_link_stack(l, stack, 16);
+    if (n > 16) n = 16;
+    uint32_t from = 0;
+    for (uint32_t i = 0; self && i < n; i++)
+        if (stack[i].prefab == self) from = i + 1;
+    if (from >= n) return false;
+    for (uint32_t i = from; i < n; i++) stack[i].hash = hash_of ? hash_of(user, stack[i].prefab) : 0;
+    memset(out, 0, sizeof *out);
+    kly_prefab_link_set_stack(out, stack + from, n - from);
+    return true;
+}
+
+bool kly_prefab_write_as(KlyEcs *ecs, KlyEntity root, uint64_t self, KlyPrefabHashFn hash_of, void *user, KlyStrBuf *out) {
     if (!ecs || !root || !kly_entity_alive(ecs, root)) return false;
     EntVec members = { 0 };
     collect_members(ecs, root, &members, 0);
@@ -358,7 +481,8 @@ bool kly_prefab_write(KlyEcs *ecs, KlyEntity root, KlyStrBuf *out) {
     KlySerialCtx ctx = kly_serial_ctx(kly_ecs_types(ecs));
     ctx.remap_entity = remap_write;
     ctx.remap_user = &w;
-    CollectCtx cc = { &w, NULL, kly_component_lookup(ecs, "KlyPrefabLink"), kly_component_lookup(ecs, "KlyZoneRaw") };
+    KlyId link_id = kly_component_lookup(ecs, "KlyPrefabLink");
+    CollectCtx cc = { &w, NULL, 0, kly_component_lookup(ecs, "KlyZoneRaw") };
     for (uint32_t i = 0; i < members.len; i++) {
         KlyEntity e = members.data[i];
         KlyKdlNode *en = kly_kdl_add(&d, NULL, "entity");
@@ -368,6 +492,15 @@ bool kly_prefab_write(KlyEcs *ecs, KlyEntity root, KlyStrBuf *out) {
         kly_entity_each_id(ecs, e, collect_comp, &cc);
         if (comps.len > 1) world_sort(comps.data, comps.len, sizeof(CompName), comp_cmp);
         kly_vec_foreach(CompName, cn, &comps) {
+            KlyPrefabLink kept;
+            if (link_id && cn->id == link_id) {
+                if (!nested_link(kly_get_id(ecs, e, link_id), self, hash_of, user, &kept)) continue;
+                KlyKdlNode *node = kly_kdl_add(&d, en, cn->name);
+                kly_serial_write_kdl(&ctx, (KlyTypeId)link_id, &kept, NULL, &d, node);
+                kly_prefab_link_set_stack(&kept, NULL, 0);
+                kly_vec_free(&kept.levels);
+                continue;
+            }
             const KlyTypeDesc *t = kly_component_type(ecs, cn->pair ? kly_pair_rel(cn->id) : cn->id);
             KlyKdlNode *node;
             if (cn->pair) {
@@ -392,6 +525,309 @@ bool kly_prefab_write(KlyEcs *ecs, KlyEntity root, KlyStrBuf *out) {
     kly_kdl_write(&d.root, out);
     kly_kdl_free(&d);
     kly_vec_free(&members);
+    return true;
+}
+
+/* ---- nested prefabs ---- */
+
+uint64_t kly_prefab_hash(KlyStr text) { return kly_hash_bytes(text.ptr, text.len, 0x6b6d657461ull); }
+
+static bool ov_has(const char *list, const char *line) {
+    size_t n = strlen(line);
+    for (const char *q = list ? list : ""; *q;) {
+        const char *e = strchr(q, '\n');
+        size_t len = e ? (size_t)(e - q) : strlen(q);
+        if (len == n && memcmp(q, line, n) == 0) return true;
+        q += len + (e ? 1 : 0);
+    }
+    return false;
+}
+
+/* One nested instance in p being re-synced. */
+typedef struct Nested {
+    uint64_t prefab;
+    const KlyPrefab *q;
+    uint64_t hash;
+    int32_t *by_node;       /* q's index -> p's index (-1 none) */
+    uint64_t *ids;          /* q's index -> p's id after (0 none) */
+} Nested;
+
+typedef struct ResyncCtx {
+    const KlyPrefab *p;
+    KlyEcs *ecs;
+    const KlyPrefabResyncDesc *d;
+    int32_t *nest_of;       /* p's index -> its Nested (-1: p's own) */
+    uint32_t *q_node;       /* p's index -> its node in the nested prefab (after remap) */
+    KlyVec(Nested) nested;
+    const Nested *cur;      /* remapping q's ids */
+} ResyncCtx;
+
+static uint64_t remap_q(void *user, uint64_t i) {
+    const ResyncCtx *r = user;
+    return i < kly_prefab_count(r->cur->q) ? r->cur->ids[i] : 0;
+}
+static uint64_t remap_p(void *user, uint64_t i) {
+    const ResyncCtx *r = user;
+    return i < r->p->ids.len ? r->p->ids.data[i] : 0;
+}
+static uint64_t remap_same(void *user, uint64_t v) {
+    KLY_UNUSED(user);
+    return v;
+}
+
+typedef struct OutComp {
+    const char *name;
+    const KlyKdlNode *copy;  /* verbatim, or */
+    KlyTypeId type;          /* a value of this type */
+    void *value;
+} OutComp;
+
+static int out_comp_cmp(const void *a, const void *b) { return strcmp(((const OutComp *)a)->name, ((const OutComp *)b)->name); }
+
+static bool skip_nested_comp(const char *name, bool root) {
+    return strcmp(name, "pair") == 0 || strcmp(name, "KlyGuid") == 0 || strcmp(name, "KlyPrefabLink") == 0 ||
+           strcmp(name, "KlyZoneRaw") == 0 || (root && strcmp(name, "KlyName") == 0);
+}
+
+/* The new link of a nested entity: its first level (overrides kept,
+ * the new hash) on top of the nested prefab's own nesting of that node. */
+static void nested_link_node(ResyncCtx *r, const Nested *n, uint32_t qi, const char *ov, KlyKdlDoc *d, KlyKdlNode *en) {
+    KlyId lid = kly_component_lookup(r->ecs, "KlyPrefabLink");
+    KlyPrefabLevel stack[16] = { { n->prefab, qi, (char *)ov, n->hash } };
+    KlyPrefabLink inner;
+    uint32_t depth = 1;
+    if (read_link(n->q, r->ecs, qi, &inner)) depth += kly_prefab_link_stack(&inner, stack + 1, 15);
+    if (depth > 16) depth = 16;
+    KlyPrefabLink l = { 0 };
+    kly_prefab_link_set_stack(&l, stack, depth);
+    KlySerialCtx ctx = kly_serial_ctx(kly_ecs_types(r->ecs));
+    kly_serial_write_kdl(&ctx, (KlyTypeId)lid, &l, NULL, d, kly_kdl_add(d, en, "KlyPrefabLink"));
+    kly_prefab_link_set_stack(&l, NULL, 0);
+    kly_vec_free(&l.levels);
+    fini_link(r->ecs, &inner);
+}
+
+/* Entity pi of p (-1: new) as nested node qi of n, into en. */
+static void merge_entity(ResyncCtx *r, const Nested *n, int32_t pi, uint32_t qi, const char *ov, KlyKdlDoc *d, KlyKdlNode *en) {
+    KlyTypeRegistry *reg = kly_ecs_types(r->ecs);
+    bool root = qi == 0;
+    KlyVec(OutComp) comps = { 0 };
+    const KlyKdlNode *pn = pi >= 0 ? r->p->nodes.data[pi] : NULL;
+    char line[200];
+    r->cur = n;
+    /* the nested prefab's components, with what p overrides kept */
+    kly_kdl_foreach_child(kly_prefab_node(n->q, qi), c) {
+        if (skip_nested_comp(c->name, root)) continue;
+        snprintf(line, sizeof line, "-%s", c->name);
+        if (ov_has(ov, line)) continue;
+        const KlyKdlNode *mine = pn ? kly_kdl_child(pn, c->name) : NULL;
+        KlyId id = kly_component_lookup(r->ecs, c->name);
+        const KlyTypeDesc *t = id ? kly_component_type(r->ecs, id) : NULL;
+        if (!t || !t->size) {
+            kly_vec_push(&comps, ((OutComp){ c->name, mine ? mine : c, 0, NULL }));
+            continue;
+        }
+        void *qv = kly_alloc_aligned(t->size, t->align);
+        kly_value_init(reg, t->id, qv, 1);
+        kly_prefab_read_component(n->q, r->ecs, qi, id, qv, remap_q, r);
+        if (mine) {
+            void *pv = kly_alloc_aligned(t->size, t->align);
+            kly_value_init(reg, t->id, pv, 1);
+            kly_prefab_read_component(r->p, r->ecs, (uint32_t)pi, id, pv, remap_p, r);
+            for (uint32_t i = 0; i < t->field_count; i++) {
+                const KlyFieldDesc *f = &t->fields[i];
+                snprintf(line, sizeof line, "%s.%s", t->name, f->name);
+                bool own = root && id == KLY_ID(KlyTransform) && (strcmp(f->name, "pos") == 0 || strcmp(f->name, "rot") == 0);
+                if (f->transient || own || ov_has(ov, line)) continue;
+                uint32_t cnt = f->count > 1 ? f->count : 1;
+                kly_value_fini(reg, f->type, (uint8_t *)pv + f->offset, cnt);
+                kly_value_init(reg, f->type, (uint8_t *)pv + f->offset, cnt);
+                kly_value_copy(reg, f->type, (uint8_t *)pv + f->offset, (uint8_t *)qv + f->offset, cnt);
+            }
+            kly_value_fini(reg, t->id, qv, 1);
+            kly_free_aligned(qv);
+            qv = pv;
+        }
+        kly_vec_push(&comps, ((OutComp){ t->name, NULL, t->id, qv }));
+    }
+    /* p's own: ones it added, and the ones a nested prefab never rules */
+    if (pn)
+        kly_kdl_foreach_child(pn, c) {
+            if (strcmp(c->name, "pair") == 0 || strcmp(c->name, "KlyPrefabLink") == 0) continue;
+            if (kly_prefab_component_node(n->q, qi, c->name) && !skip_nested_comp(c->name, root)) continue;
+            snprintf(line, sizeof line, "+%s", c->name);
+            bool keep = ov_has(ov, line) || strcmp(c->name, "KlyTransform") == 0 || strcmp(c->name, "KlyName") == 0 ||
+                        strcmp(c->name, "KlyGuid") == 0;
+            if (keep) kly_vec_push(&comps, ((OutComp){ c->name, c, 0, NULL }));
+        }
+    if (comps.len > 1) world_sort(comps.data, comps.len, sizeof(OutComp), out_comp_cmp);
+    KlySerialCtx ctx = kly_serial_ctx(reg);
+    ctx.remap_entity = remap_same;
+    bool linked = false;
+    kly_vec_foreach(OutComp, oc, &comps) {
+        if (!linked && strcmp(oc->name, "KlyPrefabLink") > 0) {
+            nested_link_node(r, n, qi, ov, d, en);
+            linked = true;
+        }
+        if (oc->copy) {
+            kly_kdl_copy_node(d, en, oc->copy);
+        } else {
+            kly_serial_write_kdl(&ctx, oc->type, oc->value, NULL, d, kly_kdl_add(d, en, oc->name));
+            kly_value_fini(reg, oc->type, oc->value, 1);
+            kly_free_aligned(oc->value);
+        }
+    }
+    if (!linked) nested_link_node(r, n, qi, ov, d, en);
+    kly_vec_free(&comps);
+    /* pairs: p's (its parent and anything p set) */
+    if (pn)
+        kly_kdl_foreach_child(pn, c) if (strcmp(c->name, "pair") == 0) kly_kdl_copy_node(d, en, c);
+}
+
+static int32_t remapped(const KlyPrefabResyncDesc *d, uint64_t prefab, uint32_t node) {
+    if (!d->remap || prefab != d->only) return (int32_t)node;
+    return node < d->remap_count ? d->remap[node] : -1;
+}
+
+bool kly_prefab_resync(const KlyPrefab *p, KlyEcs *ecs, const KlyPrefabResyncDesc *d, KlyStrBuf *out, KlyStrBuf *log) {
+    if (!p || !ecs || !d || !d->source || !kly_component_lookup(ecs, "KlyPrefabLink")) return false;
+    uint32_t np = p->nodes.len;
+    ResyncCtx r = { p, ecs, d, kly_calloc(np, sizeof(int32_t)), kly_calloc(np, sizeof(uint32_t)), { 0 }, NULL };
+    char **ovs = kly_calloc(np, sizeof(char *));
+    /* the nested instances: p's entities whose first level is a node 0 */
+    for (uint32_t i = 0; i < np; i++) {
+        r.nest_of[i] = -1;
+        KlyPrefabLink l;
+        bool has = read_link(p, ecs, i, &l);
+        if (has) {
+            ovs[i] = l.overrides ? kly_strdup(l.overrides) : NULL;
+            r.q_node[i] = l.node;
+        }
+        if (has && l.node == 0 && (!d->only || l.prefab == d->only)) {
+            uint64_t h = 0;
+            const KlyPrefab *q = d->source(d->user, l.prefab, &h);
+            if (q && (d->only || !l.hash || l.hash != h)) {
+                Nested n = { l.prefab, q, h, kly_calloc(kly_prefab_count(q), sizeof(int32_t)),
+                             kly_calloc(kly_prefab_count(q), sizeof(uint64_t)) };
+                for (uint32_t k = 0; k < kly_prefab_count(q); k++) n.by_node[k] = -1;
+                kly_vec_push(&r.nested, n);
+                r.nest_of[i] = (int32_t)r.nested.len - 1;
+                if (log && l.hash != h && l.hash)
+                    kly_sb_appendf(log, "prefab %s: its nested prefab %s changed since it was saved; re-synced\n",
+                                   d->name ? d->name : kly_prefab_name(p), kly_prefab_name(q));
+            }
+        }
+        fini_link(ecs, &l);
+    }
+    if (!r.nested.len) {
+        kly_free(r.nest_of), kly_free(r.q_node), kly_free(ovs);
+        return false;
+    }
+    /* members: under a nested root, with the same first-level prefab */
+    for (uint32_t i = 0; i < np; i++) {
+        if (r.nest_of[i] >= 0) continue;
+        KlyPrefabLevel lv[1];
+        if (!kly_prefab_levels(p, ecs, i, lv, 1)) continue;
+        int32_t at = p->parents.data[i];
+        for (uint32_t steps = 0; at >= 0 && steps < np; steps++, at = p->parents.data[at])
+            if (r.nest_of[at] >= 0) break;
+        if (at < 0 || r.nested.data[r.nest_of[at]].prefab != lv[0].prefab) continue;
+        /* only when the chain between is all the same instance */
+        bool same = true;
+        for (int32_t up = p->parents.data[i]; up != at && up >= 0; up = p->parents.data[up]) {
+            KlyPrefabLevel ul[1];
+            same &= kly_prefab_levels(p, ecs, (uint32_t)up, ul, 1) && ul[0].prefab == lv[0].prefab;
+        }
+        if (same) r.nest_of[i] = r.nest_of[at];
+    }
+    /* renumbered nodes, and the map from the nested prefab into p */
+    for (uint32_t i = 0; i < np; i++) {
+        if (r.nest_of[i] < 0) continue;
+        Nested *n = &r.nested.data[r.nest_of[i]];
+        int32_t qi = remapped(d, n->prefab, r.q_node[i]);
+        if (qi >= 0 && (uint32_t)qi < kly_prefab_count(n->q) && n->by_node[qi] < 0) {
+            r.q_node[i] = (uint32_t)qi;
+            n->by_node[qi] = (int32_t)i;
+            n->ids[qi] = p->ids.data[i];
+        } else {
+            r.q_node[i] = UINT32_MAX; /* gone */
+        }
+    }
+    /* entities to make: the nested prefab's that p has none of */
+    uint64_t next_id = 0;
+    kly_vec_foreach(uint64_t, id, &p->ids) if (*id > next_id) next_id = *id;
+    kly_vec_foreach(Nested, n, &r.nested) {
+        int32_t ri = n->by_node[0];
+        char line[32];
+        for (bool made = true; made;) {
+            made = false;
+            for (uint32_t k = 1; k < kly_prefab_count(n->q); k++) {
+                snprintf(line, sizeof line, "-#%u", k);
+                int32_t parent = kly_prefab_parent(n->q, k);
+                if (n->ids[k] || parent < 0 || !n->ids[parent] || (ri >= 0 && ov_has(ovs[ri], line))) continue;
+                n->ids[k] = ++next_id;
+                made = true;
+            }
+        }
+    }
+    /* dropped: gone nodes and everything under them */
+    bool *drop = kly_calloc(np ? np : 1, sizeof(bool));
+    for (uint32_t i = 0; i < np; i++) {
+        int32_t at = (int32_t)i;
+        for (uint32_t steps = 0; at >= 0 && steps <= np; steps++, at = p->parents.data[at])
+            if (r.nest_of[at] >= 0 && r.q_node[at] == UINT32_MAX) drop[i] = true;
+    }
+    /* the new text */
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    kly_kdl_foreach_child(&p->doc.root, top) {
+        if (strcmp(top->name, "entity") != 0) {
+            kly_kdl_copy_node(&doc, NULL, top);
+            continue;
+        }
+        int32_t i = index_of(p, kly_kdl_as_uint(kly_kdl_get_arg(top, 0), 0));
+        if (i < 0 || drop[i]) continue;
+        if (r.nest_of[i] < 0) {
+            kly_kdl_copy_node(&doc, NULL, top);
+            continue;
+        }
+        const Nested *n = &r.nested.data[r.nest_of[i]];
+        KlyKdlNode *en = kly_kdl_add(&doc, NULL, "entity");
+        kly_kdl_arg(&doc, en, kly_kdl_uint(p->ids.data[i]));
+        /* the root's removed children are renumbered with the rest */
+        KlyStrBuf ov = { 0 };
+        for (const char *q = ovs[i] ? ovs[i] : ""; *q;) {
+            const char *nl = strchr(q, '\n');
+            size_t len = nl ? (size_t)(nl - q) : strlen(q);
+            unsigned old;
+            if (len > 2 && q[0] == '-' && q[1] == '#' && sscanf(q + 2, "%u", &old) == 1) {
+                int32_t to = remapped(d, n->prefab, old);
+                if (to > 0) kly_sb_appendf(&ov, "-#%d\n", to);
+            } else {
+                kly_sb_appendf(&ov, "%.*s\n", (int)len, q);
+            }
+            q += len + (nl ? 1 : 0);
+        }
+        merge_entity(&r, n, i, r.q_node[i], kly_sb_cstr(&ov), &doc, en);
+        kly_sb_free(&ov);
+    }
+    kly_vec_foreach(Nested, n, &r.nested) {
+        for (uint32_t k = 1; k < kly_prefab_count(n->q); k++) {
+            if (!n->ids[k] || n->by_node[k] >= 0) continue;
+            KlyKdlNode *en = kly_kdl_add(&doc, NULL, "entity");
+            kly_kdl_arg(&doc, en, kly_kdl_uint(n->ids[k]));
+            merge_entity(&r, n, -1, k, NULL, &doc, en);
+            KlyKdlNode *pr = kly_kdl_add(&doc, en, "pair");
+            kly_kdl_arg(&doc, pr, kly_kdl_str(&doc, "ChildOf"));
+            kly_kdl_arg(&doc, pr, kly_kdl_uint(n->ids[kly_prefab_parent(n->q, k)]));
+        }
+    }
+    kly_kdl_write(&doc.root, out);
+    kly_kdl_free(&doc);
+    kly_vec_foreach(Nested, n, &r.nested) kly_free(n->by_node), kly_free(n->ids);
+    kly_vec_free(&r.nested);
+    for (uint32_t i = 0; i < np; i++) kly_free(ovs[i]);
+    kly_free(ovs), kly_free(drop), kly_free(r.nest_of), kly_free(r.q_node);
     return true;
 }
 

@@ -46,16 +46,42 @@ KLY_EXTERN_C_BEGIN
 #define KLY_PREFAB_VERSION 1u
 #define KLY_COOKED_PREFAB 0x42465250u /* 'PRFB' */
 
+/* One level of a nested prefab link (below). */
+typedef struct KlyPrefabLevel {
+    uint64_t prefab;         /* the prefab asset */
+    uint32_t node;           /* which of its entities */
+    char *overrides;         /* KlyString: what the level above changed */
+    uint64_t hash;           /* the prefab's source hash when the file holding this was written (0: unknown) */
+} KlyPrefabLevel;
+
 /* On an entity the editor placed from a prefab: `prefab` is the asset,
  * `node` which of its entities this one is (0 = the root), `overrides`
  * the fields set on this instance rather than taken from the prefab, one
  * per line ("Component.field"; "+Component" / "-Component" for one added
- * or removed; on the root "-#n" for a child n removed). */
+ * or removed; on the root "-#n" for a child n removed).
+ *
+ * Nested prefabs: when the prefab itself holds an instance of another
+ * prefab, `levels` continues the stack inward (innermost last): each
+ * level names the inner prefab, the entity of it this one is, and what
+ * the level above (the prefab holding it) overrides of it. In a .kprefab
+ * file, the links of a nested instance's entities are kept this way, the
+ * first level being the nested prefab; `hash` (and each level's) is that
+ * prefab's source hash when the file was written, so a change made since
+ * is noticed (the editor re-syncs and rewrites the file; a game re-syncs
+ * it when loading, with a warning). Files with one level read as before. */
 #define KLY_PREFAB_LINK_FIELDS(F)                                       \
     F(uint64_t, prefab, KLY_ASSET_REF_OF("kprefab") KLY_READ_ONLY)      \
     F(uint32_t, node, KLY_READ_ONLY)                                    \
-    F(KlyString, overrides, KLY_HIDDEN)
+    F(KlyString, overrides, KLY_HIDDEN)                                 \
+    F(uint64_t, hash, KLY_HIDDEN)                                       \
+    F(KlyVec(KlyPrefabLevel), levels, KLY_HIDDEN)
 KLY_COMPONENT(KlyPrefabLink, KLY_PREFAB_LINK_FIELDS)
+
+/* The link as a stack, outermost first (the link's own fields, then its
+ * levels): up to cap into out (pointers into the link); returns the depth. */
+uint32_t kly_prefab_link_stack(const KlyPrefabLink *l, KlyPrefabLevel *out, uint32_t cap);
+/* Sets the link from a stack (outermost first; strings copied). */
+void kly_prefab_link_set_stack(KlyPrefabLink *l, const KlyPrefabLevel *stack, uint32_t n);
 
 /* Registers KlyPrefabLink (idempotent). */
 void kly_prefab_register(KlyEcs *ecs);
@@ -84,6 +110,38 @@ const KlyKdlNode *kly_prefab_component_node(const KlyPrefab *p, uint32_t i, cons
  * entity i has no such component or it doesn't read. */
 bool kly_prefab_read_component(const KlyPrefab *p, KlyEcs *ecs, uint32_t i, KlyId id, void *value,
                                KlyEntityRemapFn remap, void *remap_user);
+/* Entity i's nesting in the file (its KlyPrefabLink, outermost first:
+ * the nested prefab it belongs to, then deeper ones); 0 when it is the
+ * prefab's own. Strings point into an internal copy kept until the next
+ * call for this prefab. */
+uint32_t kly_prefab_levels(const KlyPrefab *p, KlyEcs *ecs, uint32_t i, KlyPrefabLevel *out, uint32_t cap);
+
+/* ---- nested prefabs ---- */
+
+/* A prefab source's hash, as the asset database has it (content_hash). */
+uint64_t kly_prefab_hash(KlyStr text);
+/* Finds a nested prefab for kly_prefab_resync: NULL when it isn't there
+ * (or would make a loop); *hash its source hash. */
+typedef const KlyPrefab *(*KlyPrefabSourceFn)(void *user, uint64_t prefab, uint64_t *hash);
+typedef struct KlyPrefabResyncDesc {
+    KlyPrefabSourceFn source;
+    void *user;
+    uint64_t only;           /* the nested prefab to re-sync (0: every one whose hash changed) */
+    /* only's entities were renumbered (old index -> new, -1 gone) */
+    const int32_t *remap;
+    uint32_t remap_count;
+    const char *name;        /* this prefab's name, for messages */
+} KlyPrefabResyncDesc;
+/* Brings p's nested instances (their first level) up to date with their
+ * prefabs: values the level overrides are kept, the rest taken (entity
+ * references mapped into p), entities the nested prefab gained added and
+ * ones it lost removed, the recorded hash updated. Writes the new text to
+ * out and returns true when anything changed; a line per nested prefab
+ * re-synced goes to log. */
+bool kly_prefab_resync(const KlyPrefab *p, KlyEcs *ecs, const KlyPrefabResyncDesc *d, KlyStrBuf *out, KlyStrBuf *log);
+/* The prefab GUIDs p nests directly (first levels), sorted, each once;
+ * returns how many (up to cap into out). */
+uint32_t kly_prefab_nested(const KlyPrefab *p, KlyEcs *ecs, uint64_t *out, uint32_t cap);
 
 /* ---- making instances ---- */
 
@@ -112,6 +170,11 @@ KlyEntity kly_prefab_spawn(KlyEcs *ecs, const KlyPrefab *p, const KlyPrefabSpawn
  * first) as a .kprefab: GUIDs, zone and world pairs, KlyPrefabLink and
  * kept data are left out, the root at the origin. False if root is dead. */
 bool kly_prefab_write(KlyEcs *ecs, KlyEntity root, KlyStrBuf *out);
+/* kly_prefab_write for prefab `self` (0: a new one): links are kept as
+ * nesting, each stack without its levels down to and including `self`'s;
+ * hash_of gives a nested prefab's source hash to record (NULL: 0). */
+typedef uint64_t (*KlyPrefabHashFn)(void *user, uint64_t prefab);
+bool kly_prefab_write_as(KlyEcs *ecs, KlyEntity root, uint64_t self, KlyPrefabHashFn hash_of, void *user, KlyStrBuf *out);
 /* The entities kly_prefab_write would write, in its order (up to cap;
  * returns how many there are). */
 uint32_t kly_prefab_members(KlyEcs *ecs, KlyEntity root, KlyEntity *out, uint32_t cap);
