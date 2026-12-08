@@ -131,7 +131,7 @@ KlyCameraSystem *kly_runtime_cameras(const KlyRuntime *rt) { return rt->cams; }
 
 /* ---- timeline audio (presentation) ---- */
 
-static KlyAudioClip sound_of(KlyRuntime *rt, uint64_t asset) {
+KlyAudioClip rt_cine_clip(KlyRuntime *rt, uint64_t asset) {
     kly_vec_foreach(RtSound, s, &rt->tl_sounds) if (s->asset == asset) return s->clip;
     RtSound s = { .asset = asset };
     if (rt->assets && kly_assets_map(rt->assets, asset, &s.file)) {
@@ -164,7 +164,7 @@ void rt_shift_audio(KlyRuntime *rt, uint32_t first) {
     for (uint32_t i = first; i < n; i++) {
         if (ev[i].type != KLY_SHIFT_EVENT_CUE) continue;
         uint64_t asset = cue_asset(rt, ev[i].cue);
-        KlyAudioClip clip = asset ? sound_of(rt, asset) : 0;
+        KlyAudioClip clip = asset ? rt_cine_clip(rt, asset) : 0;
         if (clip) kly_audio_play(rt->audio, &(KlyAudioPlayDesc){ .clip = clip, .volume = 1.0f });
     }
 }
@@ -188,7 +188,7 @@ void rt_cine_audio(KlyRuntime *rt) {
                 }
             continue;
         }
-        KlyAudioClip clip = sound_of(rt, c->asset);
+        KlyAudioClip clip = rt_cine_clip(rt, c->asset);
         if (!clip) continue;
         KlyVoice v = kly_audio_play(rt->audio, &(KlyAudioPlayDesc){ .clip = clip, .volume = c->volume, .loop = c->loop,
                                                                      .start_seconds = c->offset > 0 ? c->offset : 0 });

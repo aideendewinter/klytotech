@@ -849,6 +849,14 @@ static const void *added_value(KlyId id) {
         water = (KlyWater){ .half_extents = kly_v3(5, 1, 5) };
         return &water;
     }
+    /* a sound at full volume that starts with the game, heard from 1 m
+     * out to 30 m */
+    static KlySoundEmitter emitter;
+    if (id == KLY_ID(KlySoundEmitter)) {
+        emitter = (KlySoundEmitter){ .volume = 1.0f, .pitch = 1.0f, .autoplay = true, .spatial = true,
+                                     .min_distance = 1.0f, .max_distance = 30.0f };
+        return &emitter;
+    }
     return NULL;
 }
 

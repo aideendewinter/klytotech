@@ -43,7 +43,7 @@ MyGame/
   CREDITS.md, LICENSE, NOTICE*       your credits, licence and notices, shipped with the game
   settings.default                   the game's default settings, shipped with the game
   settings.user                      settings of klyto-player runs of the project (not committed)
-  .klyto/                            generated: cooked assets, builds, editor layout
+  .klyto/                            generated: cooked assets, builds, editor layout, save slots of play mode
 ```
 
 **File > New Project...** creates `project.kproj`, `input.kdl`,
@@ -1002,8 +1002,9 @@ Play in the editor). A game build ships it in `data/`; it never ships a
 | File | What it is |
 | --- | --- |
 | Save files (`--save`, any name; `.ksave` by convention) | Binary: a `KSAV` header with the type registry's hash and the types used, then the global state, one chunk per changed zone (field-level differences from the authored zone) and a checksum. See [Saves](gameplay/saves). |
+| Save slots (`kly_save_game`, `kly_save_slot`) | `<save folder>/NAME.ksave`, a save file as above, and `NAME.kslot`, KDL: `slot meta="..." saved_at=SECONDS tick=N seconds=S` (the game's text, the date in seconds since 1970, the game's clock). The save folder is `.klyto/saves` in the project; a built game's is `saves` in the player's settings folder, beside `settings.user`. See [Saves](gameplay/saves#a-save-menu-for-your-game). |
 | `FILE` (`--record`) | The input actions of every tick. |
-| `FILE.khash` | The state digest of every tick (`KLYH` header), compared by `--replay FILE --verify`. See [Determinism rules](reference/determinism#verify). |
+| `FILE.khash` | The state digest of every tick (`KLYH` header), compared by `--replay FILE --verify`, then the session's events: streaming settles, game UI events, and what save slot requests read and returned (the slots listed, each loaded save's bytes, each result), which a replay uses instead of the save folder. See [Determinism rules](reference/determinism#verify). |
 
 ## Game builds {#build-kdl}
 

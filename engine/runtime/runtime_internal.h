@@ -341,6 +341,10 @@ struct KlyRuntime {
     /* record / replay */
     RtSession *session;
 
+    /* sounds from game code (runtime_sound.c) and save slots (runtime_slots.c) */
+    struct RtSounds *sounds;
+    struct RtSlots *slots;
+
     /* scratch (reused every tick) */
     KlyVec(KlyEntity) s_ents;
     KlyVec(KlyVec3) s_pos;
@@ -524,6 +528,9 @@ void rt_cine_destroy(KlyRuntime *rt);
 void rt_cine_crossed(KlyRuntime *rt, const KlyPortalCrossing *c);
 /* Rigid transform from `from`'s zone frame into `to`'s (KlyCameraEnv.frame_xf; user = the runtime). */
 bool rt_cine_frame_xf(void *user, KlyEntity from, KlyEntity to, KlyPortalXf *out);
+/* The mixer's clip of an audio asset, mapped and made on first use and
+ * kept until the runtime goes (presentation; 0 when it can't be). */
+KlyAudioClip rt_cine_clip(KlyRuntime *rt, uint64_t asset);
 /* After a tick: plays / stops that tick's timeline audio cues (presentation). */
 void rt_cine_audio(KlyRuntime *rt);
 /* Frame boundary: the sounds of the shift cues raised from event `first`
@@ -606,6 +613,44 @@ bool rt_session_recording(const KlyRuntime *rt);
 /* Replaying a session that records when the character base became
  * visible: true, with that tick in *tick (UINT64_MAX: never). */
 bool rt_session_char_base_tick(const KlyRuntime *rt, uint64_t *tick);
+/* Session clock: the ticks run since recording or replaying began
+ * (rt->tick may go back: a load), advanced where rt->tick is. Session
+ * events are stamped with it. */
+void rt_session_advance(KlyRuntime *rt);
+/* Save slot file input (runtime_slots.c): what a request read or returned
+ * (op: KlySaveOp, or 4 for a list of slots read), noted while recording;
+ * replaying, the next such note, if it is for this tick, op and slot
+ * (data and strings stay the session's). */
+typedef struct RtIoEvent {
+    uint32_t op;
+    const char *slot, *error;
+    bool ok;
+    const uint8_t *data;
+    size_t size;
+} RtIoEvent;
+void rt_session_record_io(KlyRuntime *rt, uint32_t op, const char *slot, bool ok, const char *error, const void *data,
+                          size_t size);
+bool rt_session_take_io(KlyRuntime *rt, uint32_t op, const char *slot, RtIoEvent *out);
+
+/* ---- sounds from game code (runtime_sound.c) ---- */
+typedef struct RtSounds RtSounds;
+void rt_sound_init(KlyRuntime *rt);           /* after the save exists */
+void rt_sound_fini(KlyRuntime *rt);
+void rt_sound_tick_begin(KlyRuntime *rt);     /* the last tick's events go */
+void rt_sound_tick_end(KlyRuntime *rt);       /* emitters; loops whose entity went */
+void rt_sound_after_load(KlyRuntime *rt);
+void rt_sound_present(KlyRuntime *rt);        /* after a tick: the mixer (presentation) */
+/* The "#sound" digest cell, false while the state is the default one. */
+bool rt_sound_digest(const KlyRuntime *rt, uint64_t *hash);
+void rt_sound_api_init(KlyGameApi *g);       /* the game API's sound entries */
+
+/* ---- save slots (runtime_slots.c) ---- */
+typedef struct RtSlots RtSlots;
+void rt_slots_init(KlyRuntime *rt);
+void rt_slots_fini(KlyRuntime *rt);
+void rt_slots_tick_end(KlyRuntime *rt);       /* after rt->tick moved on, before the session's digest */
+void rt_slots_note_load(KlyRuntime *rt, bool ok, const char *error);
+void rt_slots_api_init(KlyGameApi *g);       /* the game API's save slot entries */
 
 /* The project's cooked files: <project>/.klyto/cooked, or a cooked build's
  * <data>/cooked (kly/gamebuild.h). Appended to out. */

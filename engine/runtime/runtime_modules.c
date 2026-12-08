@@ -116,6 +116,8 @@ void rt_game_api_init(KlyRuntime *rt) {
     rt->game_api.char_copy_look = kly_runtime_char_copy_look;
     rt->game_api.char_creator = kly_runtime_char_creator;
     rt->game_api.char_set_expression = kly_runtime_char_set_expression;
+    rt_sound_api_init(&rt->game_api);
+    rt_slots_api_init(&rt->game_api);
 }
 
 const KlyGameApi *kly_runtime_game_api(const KlyRuntime *rt) { return &rt->game_api; }
