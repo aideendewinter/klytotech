@@ -1143,3 +1143,33 @@ KLY_TEST(editor_outliner_rename_search_and_reparent) {
     KLY_EXPECT_NEAR(lt->pos.z, before.z, 1e-3);
     edt_fini(&t);
 }
+
+/* Add Component's search keeps the components whose name matches (shown or
+ * type name, any case); Enter adds the first one. */
+KLY_TEST(editor_add_component_search) {
+    EdT t;
+    edt_init(&t, "add_search", 1280, 1400, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Search", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyEntity e = kly_editor_create_entity(t.ed, "Crate", kly_v3(4, 1, 4));
+    KLY_REQUIRE(e);
+    kly_editor_select(t.ed, e);
+    kly_editor_show_panel(t.ed, "Inspector", true);
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "inspector.add_component", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "inspector.add_component.search", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "KlyRigidBody", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "KlyWater", NULL));
+    kly_editor_ui_type(t.ed, "rigid");
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "KlyRigidBody", NULL));
+    KLY_EXPECT(!kly_editor_ui_find(t.ed, "KlyWater", NULL));
+    key(&t, KLY_KEY_RETURN, 0);
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_has(ecs, e, KlyRigidBody));
+    KLY_EXPECT(!kly_editor_ui_find(t.ed, "inspector.add_component.search", NULL)); /* closed */
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT(!kly_has(ecs, e, KlyRigidBody));
+    edt_fini(&t);
+}

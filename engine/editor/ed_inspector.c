@@ -852,7 +852,19 @@ static const void *added_value(KlyId id) {
     return NULL;
 }
 
+/* Add Component's search: the text in a name, upper and lower case alike. */
+static bool name_matches(const char *name, const char *search) {
+    if (!search[0]) return true;
+    for (const char *h = name; *h; h++) {
+        const char *a = h, *b = search;
+        while (*a && *b && ((*a | 32) == (*b | 32))) a++, b++;
+        if (!*b) return true;
+    }
+    return false;
+}
+
 static void add_component_menu(KlyEditor *ed, KlyEntity e) {
+    static char search[64];
     bool clicked = kui_button(KUI_ICON_PLUS " Add Component");
     ed_kui_anchor("inspector.add_component");
     if (!clicked) {
@@ -865,22 +877,35 @@ static void add_component_menu(KlyEditor *ed, KlyEntity e) {
             ed->new_script_mode = false;
             kly_fs_list_free(&ed->script_names);
             if (ed->root[0]) kly_module_project_script_names(ed->root, &ed->script_names);
+            search[0] = 0;
         }
         if (new_script_menu(ed, e)) {
             igEndPopup();
             return;
         }
+        /* Search: filters both lists by the name shown or the type's name;
+         * Enter adds the first match. */
+        if (igIsWindowAppearing()) igSetKeyboardFocusHere(0);
+        igSetNextItemWidth(260);
+        bool enter = igInputTextWithHint("##add_search", KUI_ICON_SEARCH " Search components", search, sizeof search,
+                                         ImGuiInputTextFlags_EnterReturnsTrue, NULL, NULL);
+        ed_kui_anchor("inspector.add_component.search");
+        bool any_match = false;
         /* the project's scripts first */
         bool any_script = false;
         kly_vec_foreach(char *, n, &ed->script_names) {
             KlyId id = kly_component_lookup(ed->ecs, *n);
             if (!id || kly_has_id(ed->ecs, e, id)) continue;
-            if (!any_script) igSeparatorText("Scripts");
-            any_script = true;
             char label[300], shown[128];
             ed_component_display_name(*n, shown, sizeof shown);
+            if (!name_matches(shown, search) && !name_matches(*n, search)) continue;
+            if (!any_script) igSeparatorText("Scripts");
+            any_script = true;
             snprintf(label, sizeof label, KUI_ICON_CODE " %s##%s", shown, *n);
-            if (igMenuItem_Bool(label, NULL, false, true)) {
+            bool first = enter && !any_match;
+            any_match = true;
+            if (igMenuItem_Bool(label, NULL, false, true) || first) {
+                if (first) igCloseCurrentPopup();
                 kly_undo_add_component(ed->undo, e, id, NULL);
                 ed_zones_mark_dirty(ed, ed->zones.active);
             }
@@ -898,14 +923,19 @@ static void add_component_menu(KlyEditor *ed, KlyEntity e) {
             if (id == kly_zone_raw_component(ed->ecs, false)) continue; /* kept zone data, not authored */
             char label[300], shown[128];
             ed_component_display_name(t->name, shown, sizeof shown);
+            if (!name_matches(shown, search) && !name_matches(t->name, search)) continue;
             snprintf(label, sizeof label, "%s##%s", shown, t->name);
-            if (igMenuItem_Bool(label, NULL, false, true)) {
+            bool first = enter && !any_match;
+            any_match = true;
+            if (igMenuItem_Bool(label, NULL, false, true) || first) {
+                if (first) igCloseCurrentPopup();
                 kly_undo_add_component(ed->undo, e, id, added_value(id));
                 ed_zones_mark_dirty(ed, ed->zones.active);
             }
             ed_kui_anchor(t->name);
             if (strcmp(shown, t->name) != 0) kui_tooltip(t->name);
         }
+        if (!any_match) kui_text_dim("No component matches \"%s\".", search);
         igEndPopup();
     }
 }
