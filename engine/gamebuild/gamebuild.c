@@ -344,6 +344,34 @@ static bool graph_lacks_spirv(const KlyAssetDb *db, KlyAssetRef ref) {
     return lacks;
 }
 
+static KlyGameBuildSourcesFn g_sources_fn;
+static void *g_sources_user;
+
+void kly_game_build_set_sources_step(KlyGameBuildSourcesFn fn, void *user) {
+    g_sources_fn = fn;
+    g_sources_user = user;
+}
+
+/* The project's own character parts and wear, compiled from what changed
+ * (the step registered; the outputs land in .klyto/cooked/character,
+ * which write_data copies). */
+static bool compile_sources(Gb *g, KlyAssetDb *db) {
+    if (!g_sources_fn) return true;
+    uint32_t compiled = 0;
+    KlyStrBuf err = { 0 };
+    bool ok = g_sources_fn(g_sources_user, g->d->project, db, &compiled, &err);
+    if (compiled) gb_log(g, KLY_LOG_INFO, "%u character part and wear source(s) compiled", compiled);
+    for (const char *s = kly_sb_cstr(&err); *s;) {
+        const char *e = strchr(s, '\n');
+        size_t n = e ? (size_t)(e - s) : strlen(s);
+        if (n) gb_log(g, KLY_LOG_ERROR, "%.*s", (int)n, s);
+        s += n + (e ? 1 : 0);
+    }
+    if (!ok && !err.len) gb_log(g, KLY_LOG_ERROR, "the project's character parts and wear didn't compile");
+    kly_sb_free(&err);
+    return ok;
+}
+
 static bool cook(Gb *g) {
     const char *project = g->d->project;
     kly_char_register_importer();
@@ -377,6 +405,7 @@ static bool cook(Gb *g) {
                 ok = false;
             }
         }
+        if (!compile_sources(g, db)) ok = false;
         kly_assets_close(db);
     } else {
         gb_log(g, KLY_LOG_ERROR, "can't open the asset database of %s", project);

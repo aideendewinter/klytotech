@@ -331,8 +331,9 @@ pub fn build(b: *std.Build) void {
                 .flags = cflags,
             });
             if (is_editor) mod.linkLibrary(editor);
-            // test_charbase drives the MakeHuman importer itself.
-            if (std.mem.eql(u8, suite, "charbase")) mod.linkLibrary(charbuild);
+            // test_charbase drives the MakeHuman importer itself;
+            // test_gamebuild builds with the character sources step.
+            if (std.mem.eql(u8, suite, "charbase") or std.mem.eql(u8, suite, "gamebuild")) mod.linkLibrary(charbuild);
             if (@hasDecl(m, "test_uses")) for (m.test_uses) |dep| third_party.useTest(mod, dep);
             mod.linkLibrary(engine);
             media.use(mod);
@@ -440,6 +441,7 @@ const charbuild_files = [_][]const u8{
     "engine/character/build/mh_system.c",
     "engine/character/build/mh_wear.c",
     "engine/character/build/part_compile.c",
+    "engine/character/build/char_sources.c",
     "engine/character/build/char_build.c",
 };
 
@@ -643,6 +645,10 @@ fn addApp(b: *std.Build, target: std.Build.ResolvedTarget, o: EngineOptions, eng
     mod.addIncludePath(b.path("include"));
     mod.addCSourceFiles(.{ .files = files, .flags = o.cflags });
     if (editor) |e| mod.linkLibrary(e);
+    // klyto-build compiles a project's own character parts and wear before
+    // packaging (kly/char_build.h); the editor gets the importer through
+    // its library. Never the players.
+    if (comptime std.mem.eql(u8, name, "klyto-build")) mod.linkLibrary(addCharBuild(b, target, o.cflags));
     mod.linkLibrary(eng.lib);
     eng.media.use(mod);
     const exe = b.addExecutable(.{ .name = name, .root_module = mod });
