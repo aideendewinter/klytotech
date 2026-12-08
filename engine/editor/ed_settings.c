@@ -24,6 +24,7 @@
 #include "kly/editor_play.h"
 #include "kly/fs.h"
 #include "kly/log.h"
+#include "kly/physics.h"
 #include "kly/render.h"
 #include "kly/world.h"
 
@@ -71,6 +72,8 @@ struct EdSettings {
     char title[128], version[32], new_module[64];
     char module_edit[64];
     int32_t module_editing;
+    /* Physics layers' names as typed (committed when a field loses focus) */
+    char layer_names[KLY_LAYER_COUNT][KLY_PHYSICS_LAYER_NAME_MAX];
     /* Streaming fields as shown (effective values; committed when a field
      * loses focus) */
     double st_prediction, st_view, st_error, st_sse, st_fade;
@@ -822,6 +825,120 @@ bool kly_editor_set_project_underwear(KlyEditor *ed, bool underwear) {
     return proj_edit(ed, "Project content", set_content, &c);
 }
 
+/* ---- physics layers (project.kproj's physics-layers) ---- */
+
+void kly_editor_physics_layers(const KlyEditor *ed, KlyPhysicsLayers *out) {
+    const KlyKdlNode *n = ed->project ? kly_kdl_child(&kly_project_extras(ed->project)->root, "physics-layers") : NULL;
+    kly_physics_layers_read(out, n);
+}
+
+static void layers_put(KlyEditor *ed, const KlyPhysicsLayers *l) {
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    if (kly_physics_layers_write(l, &doc, &doc.root)) kly_project_extras_set(ed->project, "physics-layers", doc.root.first_child);
+    else kly_project_extras_set(ed->project, "physics-layers", NULL);
+    kly_kdl_free(&doc);
+}
+
+typedef struct LayersCmd {
+    KlyEditor *ed;
+    KlyPhysicsLayers before, after;
+} LayersCmd;
+static void layers_undo(void *d) { LayersCmd *c = d; layers_put(c->ed, &c->before); }
+static void layers_redo(void *d) { LayersCmd *c = d; layers_put(c->ed, &c->after); }
+
+bool kly_editor_set_physics_layers(KlyEditor *ed, const KlyPhysicsLayers *l) {
+    if (!ed->project || !l) return false;
+    for (uint32_t i = 0; i < KLY_LAYER_COUNT; i++) {
+        if (!l->names[i][0]) {
+            ed_settings_fail(ed, "A layer needs a name");
+            return false;
+        }
+        for (uint32_t k = 0; k < i; k++)
+            if (!strcmp(l->names[i], l->names[k])) {
+                ed_settings_fail(ed, "Another layer is called %s", l->names[i]);
+                return false;
+            }
+    }
+    LayersCmd *c = KLY_NEW(LayersCmd);
+    c->ed = ed;
+    kly_editor_physics_layers(ed, &c->before);
+    c->after = *l;
+    if (!memcmp(&c->before, &c->after, sizeof c->before)) {
+        kly_free(c);
+        return true;
+    }
+    layers_put(ed, l);
+    if (ed->undo)
+        kly_undo_push(ed->undo, &(KlyUndoCommandDesc){ .label = "Physics layers", .redo = layers_redo, .undo = layers_undo,
+                                                       .free = kly_free, .data = c });
+    else kly_free(c);
+    return true;
+}
+
+/* The section: game layers' names, then which pairs collide (a triangle of
+ * checkboxes over the layers bodies use). */
+static void physics_layers_section(KlyEditor *ed, EdSettings *s) {
+    KlyPhysicsLayers l;
+    kly_editor_physics_layers(ed, &l);
+    kui_text_dim("Name the game layers; a Rigid Body's Layer and Collides With list them, and scripts find them with "
+                 "kly_layer. Untick a pair so those layers never collide.");
+    if (kui_props_begin("physics_layers")) {
+        for (uint32_t i = KLY_LAYER_USER; i < KLY_LAYER_COUNT; i++) {
+            char label[32], *buf = s->layer_names[i];
+            snprintf(label, sizeof label, "Layer %u", i);
+            if (!igIsAnyItemActive() || !buf[0]) snprintf(buf, sizeof s->layer_names[i], "%s", l.names[i]);
+            kui_prop_text(label, buf, sizeof s->layer_names[i]);
+            char an[48];
+            snprintf(an, sizeof an, "physics.layer.%u", i);
+            ed_kui_anchor(an);
+            if (igIsItemDeactivatedAfterEdit() && strcmp(buf, l.names[i])) {
+                KlyPhysicsLayers n = l;
+                snprintf(n.names[i], sizeof n.names[i], "%s", buf);
+                if (kly_editor_set_physics_layers(ed, &n)) l = n;
+            }
+        }
+        kui_props_end();
+    }
+    /* the matrix: rows and columns Static .. User15 (Auto is no layer) */
+    const uint32_t first = KLY_LAYER_STATIC;
+    uint32_t cols = KLY_LAYER_COUNT - first + 1;
+    if (igBeginTable("##layer_matrix", (int)cols, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_ScrollX, ed_v2(0, 0), 0)) {
+        igTableNextRow(0, 0);
+        for (uint32_t b = first; b < KLY_LAYER_COUNT; b++) {
+            igTableSetColumnIndex((int)(b - first + 1));
+            kui_text_dim("%.3s", l.names[b]);
+            if (igIsItemHovered(0)) igSetTooltip("%s", l.names[b]);
+        }
+        for (uint32_t a = first; a < KLY_LAYER_COUNT; a++) {
+            igTableNextRow(0, 0);
+            igTableSetColumnIndex(0);
+            kui_text("%s", l.names[a]);
+            for (uint32_t b = first; b <= a; b++) {
+                igTableSetColumnIndex((int)(b - first + 1));
+                igPushID_Int((int)(a * KLY_LAYER_COUNT + b));
+                bool dflt = kly_physics_layers_default_collide(a, b);
+                bool on = dflt && !((l.ignore[a] >> b) & 1u);
+                if (!dflt) igBeginDisabled(true);
+                if (igCheckbox("##c", &on)) {
+                    KlyPhysicsLayers n = l;
+                    if (on) n.ignore[a] &= (uint16_t)~(1u << b), n.ignore[b] &= (uint16_t)~(1u << a);
+                    else n.ignore[a] |= (uint16_t)(1u << b), n.ignore[b] |= (uint16_t)(1u << a);
+                    if (kly_editor_set_physics_layers(ed, &n)) l = n;
+                }
+                if (!dflt) igEndDisabled();
+                char an[64];
+                snprintf(an, sizeof an, "physics.collide.%u.%u", a, b);
+                ed_kui_anchor(an);
+                if (igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    igSetTooltip(dflt ? "%s and %s collide" : "%s and %s never collide (built in)", l.names[a], l.names[b]);
+                igPopID();
+            }
+        }
+        igEndTable();
+    }
+}
+
 static void set_streaming(KlyEditor *ed, const void *a) { kly_project_set_streaming(ed->project, a); }
 
 bool kly_editor_set_project_streaming(KlyEditor *ed, const KlyProjectStreaming *st) {
@@ -1190,6 +1307,7 @@ void ed_settings_panel(KlyEditor *ed, void *user) {
         }
     }
     if (kui_component_header("Streaming", KUI_ICON_MAP, NULL)) streaming_props(ed, s);
+    if (kui_component_header("Physics layers", KUI_ICON_CUBE, NULL)) physics_layers_section(ed, s);
     if (kui_component_header("Default player settings", KUI_ICON_CHART, NULL)) ed_player_settings_section(ed);
     if (kui_component_header("Game modules", KUI_ICON_PLUG, NULL)) {
         for (uint32_t i = 0; i < kly_project_module_count(p); i++) {

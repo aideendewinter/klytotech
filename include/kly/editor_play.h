@@ -37,12 +37,15 @@
  *     memory (a CPU readback in the child, an upload in the editor).
  *  4. Two ring buffers carry commands (pause, step, stop, input, field reads
  *     and writes by reflected field) and messages (log lines, profiler
- *     samples, field values, hot-reload reports). Edits made in the editor
- *     while the game runs reach it: the fields of the selected entity's
- *     components that changed (the Inspector; the viewport's gizmo and
- *     editing tools are unavailable while the game runs) and each world's
- *     environment node (the Environment panel), applied by the child
- *     between ticks. They stay in the editor after Stop, like any edit.
+ *     samples, field values, hot-reload reports). The Inspector shows the
+ *     game's values of the selected entity (the live view below). Edits
+ *     made in the scene while the game runs reach it: the fields of the
+ *     selected entity's components that changed (undo, panels other than
+ *     the Inspector; the viewport's gizmo and editing tools are
+ *     unavailable while the game runs) and each world's environment node
+ *     (the Environment panel), applied by the child between ticks as
+ *     recorded debug edits (kly_runtime_debug_edit). They stay in the
+ *     editor after Stop, like any edit.
  *  5. If the child dies, the editor shows its stack trace and last log lines
  *     and offers Restart; nothing in the editor changed. Stop ends the child,
  *     so there is nothing to restore. */
@@ -89,6 +92,9 @@ void kly_editor_play_step(KlyEditor *ed);
 KlyPlayState kly_editor_play_state(const KlyEditor *ed);
 /* Simulation ticks the child reported so far. */
 uint64_t kly_editor_play_ticks(const KlyEditor *ed);
+/* The game process's id while it runs (0 otherwise): a native debugger
+ * attaches to it (gdb -p, lldb -p, Visual Studio's Attach to Process). */
+uint32_t kly_editor_play_process_id(const KlyEditor *ed);
 /* Frames received from the child (pixels shown in the viewport). */
 uint64_t kly_editor_play_frames(const KlyEditor *ed);
 /* Of those, frames that came through shared textures (Vulkan external
@@ -119,6 +125,35 @@ bool kly_editor_play_snapshot(KlyEditor *ed, KlyStrBuf *out);
 /* Sets reflected fields in the child from KDL text of the component's
  * fields ("pos 1.0 2.0 3.0"); fields not mentioned are untouched. */
 void kly_editor_play_write_fields(KlyEditor *ed, uint64_t guid, const char *component, const char *kdl_fields);
+/* ---- the live view ----
+ * While the game runs, the editor reads the selected entity's components
+ * from the game every 250 ms ("@components", guid: the names of the
+ * game's components on that entity, one a line, then each of them), and
+ * the Inspector shows those values instead of the scene's: read-only while
+ * running, editable while paused. An edit made while paused is a debug
+ * edit (kly_runtime_debug_edit): the game applies it before the next tick
+ * and a recording keeps it, so a replay makes it too. The scene is left
+ * as it was. refresh_live asks again at the next update. */
+void kly_editor_play_refresh_live(KlyEditor *ed);
+/* Whether the Inspector shows the game's values (the default while the
+ * game runs) or the scene's, which edit the scene and reach the game as
+ * before (its Game / Scene switch). */
+bool kly_editor_inspector_shows_game(const KlyEditor *ed);
+void kly_editor_inspector_show_game(KlyEditor *ed, bool game);
+/* Sets fields of a component in the paused game (kdl_node: "c { speed 2.0 }"
+ * or "c speed=2.0"); false unless the game is paused. */
+bool kly_editor_play_debug_edit(KlyEditor *ed, uint64_t guid, const char *component, const char *kdl_node);
+/* The Play panel's Watch list: fields pinned by entity GUID, component and
+ * field path ("speed", "pos", "a.b"), read with the live view. watch:
+ * the entity's name when pinned and the value as text ("2.5", "1.0 2.0
+ * 3.0"; "(waiting)" before the first answer). The list lasts the editor
+ * session, Stop included. */
+bool kly_editor_play_watch_add(KlyEditor *ed, uint64_t guid, const char *component, const char *field);
+bool kly_editor_play_watch_remove(KlyEditor *ed, uint32_t i);
+uint32_t kly_editor_play_watch_count(const KlyEditor *ed);
+bool kly_editor_play_watch(const KlyEditor *ed, uint32_t i, const char **label, char *value, size_t cap);
+bool kly_editor_play_watch_info(const KlyEditor *ed, uint32_t i, uint64_t *guid, const char **component,
+                                const char **field);
 /* Waits (pumping the session) until pred holds or timeout_ms passes; for
  * tests and automation. */
 bool kly_editor_play_wait(KlyEditor *ed, bool (*pred)(const KlyEditor *ed), uint32_t timeout_ms);
