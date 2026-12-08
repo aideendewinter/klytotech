@@ -29,7 +29,9 @@ is cleared when it isn't in the new active zone.
 
 An empty cell can be active too. The breadcrumb then says *Empty cell*,
 and the first thing you put there (an entity, a stroke of terrain, a tile)
-creates the zone (*Created zone on first edit*).
+creates the zone (*Created zone on first edit*). Creating the zone is an
+undo step of its own, before the edit that made it: undo the edit, then
+undo once more and the cell is empty again.
 
 ### What is loaded
 
@@ -76,8 +78,11 @@ bottom left with **Zone Settings**.
 An *edge marker* is the short line across the border between two zones
 next to each other: a solid line for Full, a line with a dot for LOD, a
 broken line for None. Edges you changed are drawn thicker in the override
-colour (pink). Hover one to see its level. The map draws only one
-direction of an edge, and only between zones on the same layer.
+colour (pink). When the two directions differ (after a Shift+click), the
+marker splits into two lines, one on each side of the border: the line
+inside a zone's cell is what that zone loads of the other. Hover a marker
+to see its level, or each direction's level when they differ. Markers are
+drawn only between zones on the same layer.
 
 Links you added are pink arrows; portal links are green arrows. A link to
 another world or layer is a short arrow labelled with the far zone's full
@@ -129,8 +134,8 @@ zone**. For a zone:
 | **Full ID** | The ID with the world, such as `w:Main/x+0000.y+0000.z+0000`, as scripts and links use it. Copy button. |
 | **Zone key** | The number a zone field in a script holds. Copy button. |
 | **Cells** | How many cells the zone has. |
-| **Overlap -X** ... **Overlap +Z** | How far, in metres, the zone's contents may reach past each of its six faces, 0 to 64 (no more than half the cell size). Shows the world's overlap until you change it. |
-| **Notes** | Free notes for you and your team, kept in the world file. |
+| **Overlap -X** ... **Overlap +Z** | How far, in metres, the zone's contents may reach past each of its six faces, 0 to 64 (no more than half the cell size). Shows the world's overlap until you change it. A face you changed has a reset button beside it that goes back to the world's overlap. |
+| **Notes** | Free notes for you and your team, kept in the world file. Applied as you type; one undo step when you leave the field. |
 | Merge list, **Merge into this zone** | Merges the chosen neighbouring zone into this one. |
 | **Split off N cells** | With **Split** on, splits the marked cells off as a new zone. |
 | Generator | The zone's generator, if any (see [Generators](editor/generators)). |
@@ -140,17 +145,10 @@ zone**. For a zone:
 
 ### Undo
 
-Renaming, overlaps, links, edge levels and cell changes can be undone.
-Some things can't, and are worth knowing:
-
-- Creating a zone, with **Create zone** or by the first edit, isn't an
-  undo step of its own: undoing that edit leaves the empty zone.
-- Dragging an overlap makes an undo step for every change along the
-  drag, and there is no way to go back to the world's overlap once you
-  set one.
-- **Notes** aren't undone, and are saved with the world.
-
-See [Known issues](reference/known-issues).
+Everything in Zone Settings and on the Zone Map can be undone, one step
+each: creating a zone (with **Create zone** or by the first edit),
+renaming, an overlap (a whole drag is one step, and so is its reset
+button), an edit of **Notes**, links, edge levels and cell changes.
 
 ### Play mode
 

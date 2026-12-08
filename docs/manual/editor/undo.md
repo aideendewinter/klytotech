@@ -23,7 +23,7 @@ Undo covers:
 | Area | Steps |
 | --- | --- |
 | Entities | Create, delete (with children), move, rotate, scale, rename, add, remove and reset components, every Inspector field, resize handles, picked positions, dropped models. |
-| Zones | Renames, overlaps, links and edge levels, adding, removing, merging and splitting cells. |
+| Zones | Creating a zone, renames, overlaps (and their reset), notes, links and edge levels, adding, removing, merging and splitting cells. |
 | Terrain and plants | Strokes, heightmap imports, layers, plant types, scatters, planting and erasing. |
 | Tiles | Build tool uses, solves, tileset edits, a world's tileset. |
 | Worlds and the project | World and project settings, the environment, wind and ocean, generator settings and generated zones, portal links. |
@@ -40,9 +40,6 @@ undoes typing.
 - File operations: **Import Assets**, **Rename / Move**, **Reimport**,
   **Add Starter Content**, new effects, new tilesets.
 - Saving.
-- A zone's **Notes**.
-- Creating a zone: undoing the first edit in an empty cell leaves the
-  zone.
 
 ## History
 

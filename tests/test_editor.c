@@ -4,6 +4,7 @@
 #include "kly/camera.h"
 
 #include "kly/ecs.h"
+#include "kly/editor_undo.h"
 #include "kly/fs.h"
 #include "kly/physics.h"
 #include "kly/rhi.h"
@@ -657,6 +658,227 @@ KLY_TEST(editor_zone_map_drag_links) {
     KLY_EXPECT(has_link(&t, home, far, &lvl) && lvl == KLY_EDGE_LOD);
     KLY_EXPECT(kly_editor_undo(t.ed));
     KLY_EXPECT(has_link(&t, home, far, &lvl) && lvl == KLY_EDGE_FULL);
+    edt_fini(&t);
+}
+
+static uint32_t undo_depth(EdT *t) { return kly_undo_depth(kly_editor_undo_stack(t->ed)); }
+
+/* Zone Settings overlaps: a whole drag is one undo step, and an override
+ * goes back to the world's overlap with its reset button (one step). */
+KLY_TEST(editor_zone_settings_overlap_drag_and_reset) {
+    EdT t;
+    edt_init(&t, "zoneoverlap", 1280, 800, false);
+    KlyEntity box;
+    two_zones(&t, &box);
+    KlyWorld *w = kly_editor_world(t.ed);
+    KlyZoneKey home = kly_editor_active_zone(t.ed);
+    float world_ov = kly_world_overlap(w);
+    KLY_EXPECT(!kly_world_zone_overlap_overridden(w, home, KLY_FACE_POS_X));
+    kly_editor_show_panel(t.ed, "Zone Settings", true);
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_scroll_to(&t, "Overlap +X"));
+    KlyEditorRect r;
+    KLY_REQUIRE(kly_editor_ui_find(t.ed, "Overlap +X", &r));
+    KLY_EXPECT(!kly_editor_ui_find(t.ed, "Overlap +X.reset", NULL)); /* not overridden: no reset */
+    uint32_t depth = undo_depth(&t);
+    /* a drag over several frames changes the value on each */
+    edt_drag_xy(&t, r.x + r.w * 0.5f, r.y + r.h * 0.5f, r.x + r.w * 0.5f + 40.0f, r.y + r.h * 0.5f);
+    edt_frames(&t, 2);
+    KLY_EXPECT(kly_world_zone_overlap_overridden(w, home, KLY_FACE_POS_X));
+    float dragged = kly_world_zone_overlap(w, home, KLY_FACE_POS_X);
+    KLY_EXPECT(dragged > world_ov);
+    KLY_EXPECT_EQ_INT(undo_depth(&t), depth + 1);
+    /* one undo takes the whole drag back, to no override at all */
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT(!kly_world_zone_overlap_overridden(w, home, KLY_FACE_POS_X));
+    KLY_EXPECT_NEAR(kly_world_zone_overlap(w, home, KLY_FACE_POS_X), world_ov, 1e-6);
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    KLY_EXPECT_NEAR(kly_world_zone_overlap(w, home, KLY_FACE_POS_X), dragged, 1e-6);
+    /* reset to the world's overlap: one step, undone back to the override */
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "Overlap +X.reset", false));
+    edt_frames(&t, 2);
+    KLY_EXPECT(!kly_world_zone_overlap_overridden(w, home, KLY_FACE_POS_X));
+    KLY_EXPECT_NEAR(kly_world_zone_overlap(w, home, KLY_FACE_POS_X), world_ov, 1e-6);
+    KLY_EXPECT_EQ_INT(undo_depth(&t), depth + 2);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT(kly_world_zone_overlap_overridden(w, home, KLY_FACE_POS_X));
+    KLY_EXPECT_NEAR(kly_world_zone_overlap(w, home, KLY_FACE_POS_X), dragged, 1e-6);
+    edt_fini(&t);
+}
+
+static const char *zone_notes(KlyWorld *w, const char *id) {
+    KlyKdlDoc *x = kly_world_extras(w);
+    kly_kdl_foreach_child(&x->root, n) {
+        if (strcmp(n->name, "zone-notes") == 0 && strcmp(kly_kdl_as_str(kly_kdl_get_arg(n, 0), ""), id) == 0)
+            return kly_kdl_as_str(kly_kdl_get_arg(n, 1), "");
+    }
+    return "";
+}
+
+/* Zone Settings notes: one undo step per edit, made when the field is left. */
+KLY_TEST(editor_zone_settings_notes_undoable) {
+    EdT t;
+    edt_init(&t, "zonenotes", 1280, 800, false);
+    KlyEntity box;
+    two_zones(&t, &box);
+    KlyWorld *w = kly_editor_world(t.ed);
+    kly_editor_show_panel(t.ed, "Zone Settings", true);
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_scroll_to(&t, "Notes"));
+    uint32_t depth = undo_depth(&t);
+    KLY_REQUIRE(edt_click(&t, "Notes", false));
+    edt_frames(&t, 2);
+    KlyEvent e = { .type = KLY_EVENT_TEXT_INPUT };
+    snprintf(e.text.text, sizeof e.text.text, "%s", "Damp");
+    kly_editor_feed(t.ed, &e);
+    edt_frames(&t, 2);
+    snprintf(e.text.text, sizeof e.text.text, "%s", " cellar");
+    kly_editor_feed(t.ed, &e);
+    edt_frames(&t, 2);
+    KLY_EXPECT_STR(zone_notes(w, "x+0000.y+0000.z+0000"), "Damp cellar"); /* applied as you type */
+    KLY_EXPECT_EQ_INT(undo_depth(&t), depth);                               /* recorded when left */
+    KLY_REQUIRE(edt_click(&t, "Overlap +Z", false)); /* leaves the field (a click changes no overlap) */
+    edt_frames(&t, 3);
+    KLY_EXPECT_EQ_INT(undo_depth(&t), depth + 1);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_STR(zone_notes(w, "x+0000.y+0000.z+0000"), "");
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    KLY_EXPECT_STR(zone_notes(w, "x+0000.y+0000.z+0000"), "Damp cellar");
+    edt_frames(&t, 3);
+    edt_fini(&t);
+}
+
+/* Creating a zone by the first edit in an empty cell is an undo step of
+ * its own: undo removes the zone (the cell is empty again), redo brings it
+ * back. */
+KLY_TEST(editor_zone_creation_undoable) {
+    EdT t;
+    edt_init(&t, "zonecreate", 1280, 800, false);
+    KlyEntity box;
+    two_zones(&t, &box);
+    KlyWorld *w = kly_editor_world(t.ed);
+    uint32_t zones = kly_world_zone_count(w);
+    KLY_REQUIRE(kly_editor_set_active_zone(t.ed, "Main", kly_iv3(0, 0, 2)));
+    KLY_REQUIRE(kly_editor_active_is_implicit(t.ed));
+    uint32_t depth = undo_depth(&t);
+    KLY_REQUIRE(kly_editor_create_entity(t.ed, "First", kly_v3(1, 1, 1)) != 0);
+    KLY_EXPECT(!kly_editor_active_is_implicit(t.ed));
+    KlyZoneKey made = kly_editor_active_zone(t.ed);
+    KLY_EXPECT_EQ_INT(kly_world_zone_count(w), zones + 1);
+    KLY_EXPECT_EQ_INT(undo_depth(&t), depth + 2); /* the zone, then the entity */
+    KLY_EXPECT(kly_editor_undo(t.ed));            /* the entity */
+    KLY_EXPECT_EQ_U64(kly_world_zone_at_cell(w, kly_iv3(0, 0, 2)), made);
+    KLY_EXPECT(kly_editor_undo(t.ed)); /* the zone */
+    KLY_EXPECT_EQ_INT(kly_world_zone_count(w), zones);
+    KLY_EXPECT_EQ_U64(kly_world_zone_at_cell(w, kly_iv3(0, 0, 2)), 0);
+    KLY_EXPECT(kly_editor_active_is_implicit(t.ed));
+    KlyIVec3 a = kly_editor_active_anchor(t.ed);
+    KLY_EXPECT(a.x == 0 && a.y == 0 && a.z == 2);
+    edt_frames(&t, 2);
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    KLY_EXPECT_EQ_U64(kly_world_zone_at_cell(w, kly_iv3(0, 0, 2)), made);
+    KLY_EXPECT(!kly_editor_active_is_implicit(t.ed));
+    KLY_EXPECT_EQ_U64(kly_editor_active_zone(t.ed), made);
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    KLY_EXPECT(find_named(kly_editor_ecs(t.ed), "First") != 0);
+    edt_frames(&t, 2);
+    /* saved, undone and saved again: the zone's file goes with it */
+    KLY_EXPECT(kly_editor_save(t.ed));
+    KLY_EXPECT(zone_file(&t, kly_iv3(0, 0, 2)));
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT(kly_editor_save(t.ed));
+    KLY_EXPECT(!zone_file(&t, kly_iv3(0, 0, 2)));
+    edt_fini(&t);
+}
+
+/* An edge whose two directions differ shows both on the Zone Map: the
+ * marker's tooltip gives each direction's level. */
+KLY_TEST(editor_zone_map_asymmetric_edge_shows_both_directions) {
+    EdT t;
+    edt_init(&t, "zoneasym", 1280, 800, true);
+    KlyEntity box;
+    KlyZoneKey nb = two_zones(&t, &box);
+    KlyZoneKey home = kly_editor_active_zone(t.ed);
+    KlyProject *p = kly_editor_project(t.ed);
+    kly_editor_show_panel(t.ed, "Zone Map", true);
+    edt_frames(&t, 3);
+    char edge[96];
+    snprintf(edge, sizeof edge, "zonemap.edge.%llx.%llx", (unsigned long long)home, (unsigned long long)nb);
+    KlyEditorRect r;
+    KLY_REQUIRE(kly_editor_ui_find(t.ed, edge, &r));
+    KlyEvent mv = { .type = KLY_EVENT_MOUSE_MOTION };
+    mv.motion.x = r.x + r.w * 0.5f;
+    mv.motion.y = r.y + r.h * 0.5f;
+    kly_editor_feed(t.ed, &mv);
+    edt_frames(&t, 3);
+    /* symmetric: one level */
+    KLY_EXPECT(strstr(kly_editor_ui_tooltip(t.ed), "Edge Full:") != NULL);
+    /* cut one way only: both directions are shown */
+    KLY_REQUIRE(kly_project_edge_set(p, home, nb, KLY_EDGE_NONE));
+    edt_frames(&t, 3);
+    const char *tip = kly_editor_ui_tooltip(t.ed);
+    KLY_EXPECT(strstr(tip, "East Hall") != NULL);
+    KLY_EXPECT(strstr(tip, ": None (override)") != NULL);
+    KLY_EXPECT(strstr(tip, ": Full") != NULL);
+    if (t.px) {
+        /* two lines: the override on the home side, Full on the East Hall's */
+        KLY_EXPECT(edt_count(&t, r.x - 10, r.y - 20, 9, r.h + 40, OVERRIDE, 40) > 0);
+        KLY_EXPECT(edt_count(&t, r.x + r.w + 1, r.y - 20, 9, r.h + 40, OVERRIDE, 40) == 0);
+        edt_shot(&t, "zone_map_asymmetric_edge");
+    }
+    edt_fini(&t);
+}
+
+static void right_click_anchor(EdT *t, const char *label) {
+    KlyEditorRect r;
+    if (!kly_editor_ui_find(t->ed, label, &r)) {
+        fprintf(stderr, "    (no UI anchor '%s')\n", label);
+        return;
+    }
+    float x = r.x + r.w * 0.5f, y = r.y + r.h * 0.5f;
+    KlyEvent e = { .type = KLY_EVENT_MOUSE_MOTION };
+    e.motion.x = x;
+    e.motion.y = y;
+    kly_editor_feed(t->ed, &e);
+    KlyEvent d = { .type = KLY_EVENT_MOUSE_BUTTON_DOWN };
+    d.button.button = KLY_MOUSE_RIGHT;
+    d.button.x = x;
+    d.button.y = y;
+    d.button.clicks = 1;
+    kly_editor_feed(t->ed, &d);
+    d.type = KLY_EVENT_MOUSE_BUTTON_UP;
+    kly_editor_feed(t->ed, &d);
+}
+
+/* Outliner: Create child is one undo step (the entity with its parent link). */
+KLY_TEST(editor_outliner_create_child_one_step) {
+    EdT t;
+    edt_init(&t, "outlinerchild", 1280, 800, false);
+    KlyEntity box;
+    two_zones(&t, &box);
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyEntity parent = find_named(ecs, "Home Crate");
+    KLY_REQUIRE(parent);
+    kly_editor_show_panel(t.ed, "Outliner", true);
+    edt_frames(&t, 3);
+    uint32_t depth = undo_depth(&t);
+    right_click_anchor(&t, "Home Crate");
+    edt_frames(&t, 4);
+    KLY_REQUIRE(edt_click(&t, "outliner.create_child", false));
+    edt_frames(&t, 3);
+    KlyEntity child = find_named(ecs, "Child");
+    KLY_REQUIRE(child);
+    KLY_EXPECT_EQ_U64(kly_target(ecs, child, KLY_ID(ChildOf), 0), parent);
+    KLY_EXPECT_EQ_INT(undo_depth(&t), depth + 1);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT(find_named(ecs, "Child") == 0);
+    KLY_EXPECT_EQ_INT(undo_depth(&t), depth);
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    child = find_named(ecs, "Child");
+    KLY_REQUIRE(child);
+    KLY_EXPECT_EQ_U64(kly_target(ecs, child, KLY_ID(ChildOf), 0), parent);
     edt_fini(&t);
 }
 

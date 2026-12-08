@@ -86,15 +86,15 @@ static void draw_node(KlyEditor *ed, const Tree *t, KlyEntity e, bool locked, in
     }
     if (!locked && igBeginPopupContextItem(NULL, ImGuiPopupFlags_MouseButtonRight)) {
         if (igMenuItem_Bool(KUI_ICON_PLUS "  Create child", NULL, false, true)) {
+            /* the entity and its parent link: one undo step */
             KlyZoneKey z = ed->zones.active;
+            kly_undo_begin(ed->undo, "Create child");
             KlyEntity c = kly_editor_create_entity(ed, "Child", kly_v3(0, 1, 0));
-            if (c) {
-                kly_undo_begin(ed->undo, "Create child");
-                kly_undo_add_component(ed->undo, c, kly_pair(KLY_ID(ChildOf), e), NULL);
-                kly_undo_end(ed->undo);
-                ed_zones_mark_dirty(ed, z);
-            }
+            if (c) kly_undo_add_component(ed->undo, c, kly_pair(KLY_ID(ChildOf), e), NULL);
+            kly_undo_end(ed->undo);
+            if (c) ed_zones_mark_dirty(ed, z);
         }
+        ed_kui_anchor("outliner.create_child");
         if (igMenuItem_Bool(KUI_ICON_TRASH "  Delete", NULL, false, true)) {
             ed->selected = e;
             kly_editor_run_command(ed, "edit.delete");

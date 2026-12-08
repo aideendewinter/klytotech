@@ -337,6 +337,8 @@ KlyEntity kly_world_zone_entity(const KlyWorld *w, KlyZoneKey zone);
 float kly_world_zone_overlap(const KlyWorld *w, KlyZoneKey zone, KlyFace face);
 /* Negative clears the override. Validated like the world default. */
 bool kly_world_zone_set_overlap(KlyWorld *w, KlyZoneKey zone, KlyFace face, float overlap_m);
+/* Whether the face has an override (else it uses the world default). */
+bool kly_world_zone_overlap_overridden(const KlyWorld *w, KlyZoneKey zone, KlyFace face);
 
 /* Generated zones store only their generator seed and version. */
 typedef struct KlyZoneGenerator {
