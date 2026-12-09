@@ -578,7 +578,10 @@ KLY_TEST(editor_sibling_order) {
     /* saved and opened again: the zone file keeps the order */
     uint64_t row_guid = kly_entity_guid(kly_editor_ecs(t.ed), row);
     KLY_REQUIRE_OR_GOTO(kly_editor_save_all(t.ed), done);
-    KLY_REQUIRE_OR_GOTO(kly_editor_open_project(t.ed, t.dir), done);
+    char proj[600];
+    snprintf(proj, sizeof proj, "%s", kly_editor_project_root(t.ed));
+    kly_editor_close_project(t.ed);
+    KLY_REQUIRE_OR_GOTO(kly_editor_open_project(t.ed, proj), done);
     edt_frames(&t, 3);
     KlyEntity again = kly_entity_by_guid(kly_editor_ecs(t.ed), row_guid);
     KLY_REQUIRE_OR_GOTO(again != 0, done);
