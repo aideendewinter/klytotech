@@ -931,11 +931,11 @@ KLY_TEST(editor_assets_delete_gltf_takes_its_files) {
     KLY_EXPECT(!kly_fs_exists(p));
     snprintf(p, sizeof p, "%s/box_paint.png", dir);
     KLY_EXPECT(!kly_fs_exists(p));
-    snprintf(p, sizeof p, "%s/.klyto/trash/box.bin", t.dir);
+    snprintf(p, sizeof p, "%s/.klyto/trash/box.bin", kly_editor_project_root(t.ed));
     KLY_EXPECT(kly_fs_exists(p));
-    snprintf(p, sizeof p, "%s/.klyto/trash/box_paint.png", t.dir);
+    snprintf(p, sizeof p, "%s/.klyto/trash/box_paint.png", kly_editor_project_root(t.ed));
     KLY_EXPECT(kly_fs_exists(p));
-    snprintf(p, sizeof p, "%s/.klyto/trash/box_paint.png.kmeta", t.dir);
+    snprintf(p, sizeof p, "%s/.klyto/trash/box_paint.png.kmeta", kly_editor_project_root(t.ed));
     KLY_EXPECT(kly_fs_exists(p));
     KLY_EXPECT_EQ_U64(kly_assets_find(db, "box_paint.png"), 0);
     /* the others keep theirs */

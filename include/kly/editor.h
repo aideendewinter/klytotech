@@ -856,7 +856,8 @@ void kly_editor_ui_click(KlyEditor *ed, float x, float y, bool double_click);
 void kly_editor_ui_type(KlyEditor *ed, const char *utf8);
 /* Last tooltip text shown (placement blocked messages, ...); "" if none. */
 const char *kly_editor_ui_tooltip(const KlyEditor *ed);
-/* Pending modal or toast message ("Make this zone active", crash report). */
+/* Pending modal or toast message ("Make this zone active", crash report):
+ * the prompt when one is up, else the toast while it shows; "" if none. */
 const char *kly_editor_ui_message(const KlyEditor *ed);
 
 /* ---- GPU helpers ----------------------------------------------------------------

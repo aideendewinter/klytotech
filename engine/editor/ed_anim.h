@@ -247,6 +247,8 @@ typedef enum EdTlDrag { ED_TL_NONE, ED_TL_MOVE, ED_TL_TRIM_START, ED_TL_TRIM_END
 typedef struct EdTimelineState {
     KlyVec(EdTimelineDoc) docs;
     uint64_t open;         /* the timeline being edited (guid), 0 = none */
+    KlyEntity followed;    /* the selected director whose timeline was last opened by itself */
+    uint64_t followed_tl;  /* and that timeline (another opened since stays open) */
     EdTimeView tv;
     int32_t sel_track, sel_clip, sel_signal;
     /* drags restore the snapshot and re-apply their total delta */

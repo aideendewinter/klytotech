@@ -286,14 +286,21 @@ bool kly_editor_timeline_track_label(KlyEditor *ed, uint32_t track, char *out, s
 }
 
 static void pick_timeline(EdAnim *a) {
-    /* the selected director's timeline opens by itself */
+    /* the selected director's timeline opens by itself, once per selection
+     * (a timeline opened since, from the list or New Timeline, stays open) */
     KlyEcs *ecs = a->ed->ecs;
     KlyEntity e = a->ed->selected;
     const KlyDirector *d = e && kly_entity_alive(ecs, e) ? kly_get(ecs, e, KlyDirector) : NULL;
-    if (d && d->timeline && d->timeline != a->tl.open && ed_anim_timeline_doc(a, d->timeline)) {
-        a->tl.open = d->timeline;
+    uint64_t want = d ? d->timeline : 0;
+    bool fresh = e != a->tl.followed || want != a->tl.followed_tl;
+    if (fresh && want && want != a->tl.open && ed_anim_timeline_doc(a, want)) {
+        a->tl.open = want;
         a->tl.fit_pending = true;
         a->tl.sel_track = a->tl.sel_clip = a->tl.sel_signal = a->tl.sel_channel = -1;
+    }
+    if (fresh && (!want || a->tl.open == want)) {
+        a->tl.followed = e;
+        a->tl.followed_tl = want;
     }
     KlyTimeline *t = open_tl(a);
     igSetNextItemWidth(180);

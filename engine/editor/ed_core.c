@@ -313,6 +313,7 @@ KlyEditor *kly_editor_create(const KlyEditorDesc *desc) {
     ed_find_panel(ed, "Tileset")->open = false; /* the Build panel's pen, View > Tileset */
     ed_find_panel(ed, "Code")->open = false; /* opens with the first script */
     ed->open_source = ed_code_open_source;   /* kly_editor_set_source_opener replaces it */
+    ed->history_graph_target = UINT32_MAX; /* no graph step pending (History) */
     ed_find_panel(ed, "Build Game")->open = false; /* File > Build Game... */
     ed_find_panel(ed, "Preferences")->open = false; /* Tools > Preferences... */
     ed_builtin_commands(ed);
@@ -431,7 +432,9 @@ void kly_editor_ui_type(KlyEditor *ed, const char *utf8) {
 }
 
 const char *kly_editor_ui_tooltip(const KlyEditor *ed) { return ed->tooltip; }
-const char *kly_editor_ui_message(const KlyEditor *ed) { return ed->message; }
+const char *kly_editor_ui_message(const KlyEditor *ed) {
+    return ed->message[0] ? ed->message : ed->toast_time > 0.0f ? ed->toast : ""; /* the prompt, else the toast shown */
+}
 
 /* ---- shell ---- */
 

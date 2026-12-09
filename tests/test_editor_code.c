@@ -1034,11 +1034,11 @@ KLY_TEST(code_panel_regex_wrap_column_and_passthrough) {
     kly_free(got);
     kly_editor_code_set_external(t.ed, NULL);
 #endif
-    /* the built-in editor puts its cursor at the column */
-    KLY_REQUIRE(kly_editor_open_source_at(t.ed, "scripts/Mover.c", 3, 5));
+    /* the built-in editor puts its cursor at the column (line 4: line 3 is empty) */
+    KLY_REQUIRE(kly_editor_open_source_at(t.ed, "scripts/Mover.c", 4, 5));
     uint32_t line, col;
     kly_editor_code_cursor(t.ed, &line, &col);
-    KLY_EXPECT_EQ_INT(line, 3);
+    KLY_EXPECT_EQ_INT(line, 4);
     KLY_EXPECT_EQ_INT(col, 5);
     char cfg[600];
     snprintf(cfg, sizeof cfg, "%s/config", t.dir);

@@ -1104,6 +1104,7 @@ static uint64_t new_clip_for_entity(EdAnim *a, const char *name) {
         a->clip = id;
         a->clip_explicit = true;
         kly_vec_clear(&a->sel.keys);
+        ed_anim_overrides_clear(a); /* unkeyed changes belong to the clip they were made on */
         a->entity = e;
     }
     ed_anim_end(a);
@@ -1135,6 +1136,7 @@ static uint64_t make_editable(EdAnim *a) {
         a->clip = id;
         a->clip_explicit = true;
         kly_vec_clear(&a->sel.keys);
+        ed_anim_overrides_clear(a);
     }
     ed_anim_end(a);
     return id;
