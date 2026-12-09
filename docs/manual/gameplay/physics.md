@@ -147,7 +147,7 @@ KlyHitFilter f = { .mask = KLY_LAYER_BIT(KLY_LAYER_STATIC) | (enemies > 0 ? KLY_
 | Filter field | What it does |
 | --- | --- |
 | `.mask` | The layers the query sees, as `KLY_LAYER_BIT(layer)`s. 0 (or no filter, `NULL`) sees every layer but **Sensor**; add `KLY_LAYER_BIT(KLY_LAYER_SENSOR)` to find triggers. |
-| `.characters` | Also hit character controllers, such as the player. They aren't bodies, so queries pass through them otherwise. They are on the **Character** layer, so a mask must include it. |
+| `.characters` | Also hit character controllers, such as the player. They aren't bodies, so queries pass through them otherwise. They are on the **Character** layer, so a mask must include it. The runtime's player also has a kinematic body on that layer, which queries hit unless the mask leaves the layer out. |
 
 A cast writes up to `max` hits and returns how many there are. Hits come
 nearest first, each entity once, at its nearest point. Hits at the same
