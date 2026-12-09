@@ -947,6 +947,15 @@ typedef struct KlyGameApi {
     bool (*event_send)(KlyRuntime *rt, const KlyScript *s, KlyEntity target, bool broadcast, const char *name,
                        const KlyScriptEvent *payload);
     KlyEntity (*spawn_prefab)(KlyRuntime *rt, uint64_t prefab, KlyEntity near, KlyVec3 pos);
+    /* ---- the hierarchy (kly/script.h's kly_children, kly_prefab_root) ----
+     * children: e's children (ChildOf) in their stored order, GUID order
+     * (the same in every run, replay and load); writes up to cap,
+     * returns how many there are. prefab_root: the root of the prefab
+     * instance e is part of (e itself or the nearest entity above it whose
+     * KlyPrefabLink is a root; a nested prefab's instance is its own),
+     * 0 when e isn't part of one. */
+    uint32_t (*children)(const KlyRuntime *rt, KlyEntity e, KlyEntity *out, uint32_t cap);
+    KlyEntity (*prefab_root)(const KlyRuntime *rt, KlyEntity e);
 } KlyGameApi;
 
 const KlyGameApi *kly_runtime_game_api(const KlyRuntime *rt);

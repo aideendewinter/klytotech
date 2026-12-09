@@ -405,11 +405,11 @@ void kui_prop_label(const char *label, const char *tooltip) {
         igPushStyleVar_Vec2(ImGuiStyleVar_FramePadding, ed_v2(2, 1));
         char id[200];
         snprintf(id, sizeof id, KUI_ICON_UNDO "##%s", ed_kui_revert.anchor);
-        ed_kui_revert.clicked = igSmallButton(id) && !ed_kui_revert.inert;
+        ed_kui_revert.clicked = igSmallButton(id);
         igPopStyleVar(1);
         igPopStyleColor(2);
         ed_kui_anchor(ed_kui_revert.anchor);
-        if (igIsItemHovered(0)) kui_tooltip(ed_kui_revert.tip[0] ? ed_kui_revert.tip : "Overrides the prefab: click to revert");
+        if (igIsItemHovered(0)) kui_tooltip("Overrides the prefab: click to revert");
     }
     if (ed_kui_key.armed) {
         /* the inspector's "key this field": a key icon at the end of the label column */

@@ -1274,8 +1274,11 @@ static inline bool kly_event_is(const KlyScriptEvent *ev, const char *name) {
 /* ---- prefabs ----
  * A .kprefab asset's entities (its root and the root's children, kly/
  * prefab.h) made in self's zone with the root at a zone-local position,
- * each with a GUID from the game's sequence (deterministic, in the
- * prefab's order). They start from the values saved in the prefab file,
+ * and the prefabs nested in it, each under its parent there so it moves
+ * with it; each entity gets a GUID from the game's sequence
+ * (deterministic: the prefab's own entities in file order, then its
+ * nested prefabs', depth first). They start from the values saved in the
+ * prefab file,
  * never from another instance's current state; their scripts' on_awake
  * and on_start run from the next group of callbacks on. Returns the
  * root's handle (valid until the end of the phase, like kly_spawn's), 0
@@ -1286,6 +1289,98 @@ static inline KlyEntity kly_spawn_prefab(KlyScript *s, uint64_t prefab, KlyVec3 
 /* The same by path under assets/ ("prefabs/crate.kprefab"). */
 static inline KlyEntity kly_spawn_prefab_path(KlyScript *s, const char *path, KlyVec3 pos) {
     return kly_spawn_prefab(s, kly_asset_of(s, path), pos);
+}
+
+/* ---- the hierarchy ----
+ * Parents and children are ChildOf pairs; a child's transform is in its
+ * parent's space. Child order is the stored order (GUID order, the same
+ * in every run, replay and load), so every lookup below is
+ * deterministic; the searches go depth first, an entity before its
+ * children.
+ *
+ * kly_parent(s, e)                 e's parent, 0 at the top
+ * kly_children(s, e, out, cap)     e's children: writes up to cap, returns how many there are
+ * kly_child(s, e, name)            e's first child named `name`, 0 none
+ * kly_find_child(s, e, path)       a descendant by a path of names, "Arm/Hand" (transform.Find), 0 none
+ * kly_get_in_children(s, e, T)     const T * on e or its first descendant with one (GetComponentInChildren),
+ *                                  *found (optional, kly_get_in_children_id) gets the entity
+ * kly_find_all_in_children(s, e, T, out, cap)
+ *                                  e and its descendants with T, in that order (GetComponentsInChildren):
+ *                                  writes up to cap entities, returns how many there are
+ * kly_get_in_parent(s, e, T)       const T * on e or the nearest entity above it with one (GetComponentInParent)
+ * kly_prefab_root(s, e)            the root of the prefab instance e is part of (a nested prefab's
+ *                                  instance is its own), 0 none */
+#define KLY_SCRIPT_MAX_CHILDREN 256u
+#define KLY_SCRIPT_MAX_DEPTH 32u
+static inline KlyEntity kly_parent(KlyScript *s, KlyEntity e) {
+    return e ? s->ctx->api->target(s->ecs, e, KLY_ID(ChildOf), 0) : KLY_ENTITY_NULL;
+}
+static inline uint32_t kly_children(KlyScript *s, KlyEntity e, KlyEntity *out, uint32_t cap) {
+    return e ? s->game->children(s->game->rt, e, out, cap) : 0;
+}
+static inline KlyEntity kly_child(KlyScript *s, KlyEntity e, const char *name) {
+    KlyEntity kids[KLY_SCRIPT_MAX_CHILDREN];
+    uint32_t n = kly_children(s, e, kids, KLY_SCRIPT_MAX_CHILDREN);
+    for (uint32_t i = 0; name && i < n && i < KLY_SCRIPT_MAX_CHILDREN; i++) {
+        const char *nm = kly_name(s, kids[i]);
+        if (nm && strcmp(nm, name) == 0) return kids[i];
+    }
+    return KLY_ENTITY_NULL;
+}
+static inline KlyEntity kly_find_child(KlyScript *s, KlyEntity e, const char *path) {
+    char part[128];
+    while (e && path && *path) {
+        size_t n = 0;
+        while (path[n] && path[n] != '/') n++;
+        if (n >= sizeof part) return KLY_ENTITY_NULL;
+        memcpy(part, path, n);
+        part[n] = 0;
+        if (n) e = kly_child(s, e, part);
+        path += n + (path[n] == '/');
+    }
+    return path ? e : KLY_ENTITY_NULL;
+}
+/* Depth first from e: every entity with `id`, up to cap into out (and
+ * stops at the first with stop_first); returns how many were found. */
+static inline uint32_t kly_script_walk_(KlyScript *s, KlyEntity e, KlyId id, KlyEntity *out, uint32_t cap, uint32_t n,
+                                        bool stop_first, uint32_t depth) {
+    if (!e || depth > KLY_SCRIPT_MAX_DEPTH) return n;
+    if (kly_script_has_id_(s, e, id)) {
+        if (n < cap) out[n] = e;
+        n++;
+        if (stop_first) return n;
+    }
+    KlyEntity kids[KLY_SCRIPT_MAX_CHILDREN];
+    uint32_t k = kly_children(s, e, kids, KLY_SCRIPT_MAX_CHILDREN);
+    for (uint32_t i = 0; i < k && i < KLY_SCRIPT_MAX_CHILDREN; i++) {
+        n = kly_script_walk_(s, kids[i], id, out, cap, n, stop_first, depth + 1);
+        if (stop_first && n) return n;
+    }
+    return n;
+}
+static inline const void *kly_get_in_children_id(KlyScript *s, KlyEntity e, KlyId id, KlyEntity *found) {
+    KlyEntity at = KLY_ENTITY_NULL;
+    if (id) kly_script_walk_(s, e, id, &at, 1, 0, true, 0);
+    if (found) *found = at;
+    return at ? kly_script_get_id_(s, at, id) : NULL;
+}
+#define kly_get_in_children(s, e, T) ((const T *)kly_get_in_children_id((s), (e), KLY_ID(T), NULL))
+static inline uint32_t kly_find_all_in_children_id(KlyScript *s, KlyEntity e, KlyId id, KlyEntity *out, uint32_t cap) {
+    return id ? kly_script_walk_(s, e, id, out, cap, 0, false, 0) : 0;
+}
+#define kly_find_all_in_children(s, e, T, out, cap) kly_find_all_in_children_id((s), (e), KLY_ID(T), (out), (cap))
+static inline const void *kly_get_in_parent_id(KlyScript *s, KlyEntity e, KlyId id, KlyEntity *found) {
+    for (uint32_t d = 0; id && e && d <= KLY_SCRIPT_MAX_DEPTH; d++, e = kly_parent(s, e))
+        if (kly_script_has_id_(s, e, id)) {
+            if (found) *found = e;
+            return kly_script_get_id_(s, e, id);
+        }
+    if (found) *found = KLY_ENTITY_NULL;
+    return NULL;
+}
+#define kly_get_in_parent(s, e, T) ((const T *)kly_get_in_parent_id((s), (e), KLY_ID(T), NULL))
+static inline KlyEntity kly_prefab_root(KlyScript *s, KlyEntity e) {
+    return e ? s->game->prefab_root(s->game->rt, e) : KLY_ENTITY_NULL;
 }
 
 KLY_EXTERN_C_END
