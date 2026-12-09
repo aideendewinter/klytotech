@@ -200,12 +200,20 @@ what makes [replays](gameplay/replays) exact.
 | Find entities with a component | `kly_find_with(s, Pickup)`, `kly_find_all_with(s, Pickup, list, 16)` |
 | Read or change a component | `kly_get(s, e, T)`, `kly_get_mut(s, e, T)`, `kly_has(s, e, T)` |
 | Add, set or remove one | `kly_add(s, e, T)`, `kly_set(s, e, T, { .speed = 2 })`, `kly_remove(s, e, T)` |
+| Walk the hierarchy | `kly_parent(s, e)`, `kly_children(s, e, list, 16)`, `kly_child(s, e, "Arm")`, `kly_find_child(s, e, "Arm/Hand")` |
+| Find a component below or above | `kly_get_in_children(s, e, T)`, `kly_find_all_in_children(s, e, T, list, 16)`, `kly_get_in_parent(s, e, T)` |
+| Find the prefab instance an entity is part of | `kly_prefab_root(s, e)` (a nested prefab's instance is its own) |
 | Copy an entity (Instantiate) | `kly_spawn(s, original, position)` |
 | Remove an entity | `kly_destroy(s, e)` |
 | Measure | `kly_distance(s, a, b)`, even across zones |
 | Roll random numbers | `kly_random(s)` (0 to 1), `kly_random_range(s, lo, hi)`, `kly_random_int(s, lo, hi)`, `kly_random_chance(s, p)`: the same in every run ([replays](gameplay/replays#random)) |
 | Read input | `kly_action(s, "move_x")`, `kly_action_pressed(s, "jump")` (actions from **View > Input Map**) |
 | Log | `kly_print`, `kly_warn`, `kly_error` (to the Console, prefixed with the script's name) |
+
+The hierarchy lookups are deterministic: children come in their stored
+order (by GUID, the same in every run, replay and load), and searches go
+depth first, an entity before its children (`kly_get_in_children` looks at
+`e` itself first, then down; `kly_get_in_parent` at `e`, then up).
 
 A script with no fields works as a **tag**:
 `KLY_SCRIPT(Enemy, KLY_NO_FIELDS)` on every enemy, then

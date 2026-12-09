@@ -27,16 +27,22 @@
  * isn't registered is skipped with a warning when the prefab is made.
  *
  * A prefab can hold instances of other prefabs, each as a reference
- * after its entities: the prefab's GUID, the entity it goes under and its
- * place there (nothing of the other prefab's contents):
+ * after its entities: the prefab's GUID, the entity it goes under, its
+ * place there, and the holder's own overrides of the nested prefab's
+ * entities (by their index in it: the lines, then the values they name).
+ * Nothing else of the other prefab's contents is copied:
  *
  *   nested prefab=3134751390720324262 parent=1 {
  *       KlyTransform { pos 0.0 1.6 0.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0 }
+ *       node 1 overrides="KlyLight.range\n" {
+ *           KlyLight color=... intensity=4.0 range=7.0
+ *       }
  *   }
  *
- * Every entity belongs to one prefab, the one whose file defines it, so a
- * nested prefab's changes reach every instance of it, inside other
- * prefabs' instances too, and the holder can't change its contents.
+ * Every entity belongs to one prefab, the one whose file defines it. A
+ * nested instance is made from its prefab's current file, then takes the
+ * holder's overrides, so the nested prefab's changes reach it everywhere
+ * except in the fields the holder overrides.
  *
  * Instances carry a KlyPrefabLink (the prefab, which of its entities this
  * one is, and the fields the instance overrides) and are saved in their
@@ -63,13 +69,17 @@ KLY_EXTERN_C_BEGIN
  * instance rather than taken from the prefab, one per line
  * ("Component.field"; "+Component" / "-Component" for one added or
  * removed; on the root "-#n" for a child n removed, "-~n" for nested
- * instance n removed). `nest`, on the root of a nested instance: 1 + which
- * of its holder prefab's nested references it is (0: placed on its own). */
+ * instance n removed, "~n" for nested instance n moved). `nest`, on the
+ * root of a nested instance: 1 + which of its holder prefab's nested
+ * references it is (0: placed on its own). `held`, on a nested instance's
+ * entities: the lines of `overrides` its holder prefab sets (the rest are
+ * the instance's own). */
 #define KLY_PREFAB_LINK_FIELDS(F)                                       \
     F(uint64_t, prefab, KLY_ASSET_REF_OF("kprefab") KLY_READ_ONLY)      \
     F(uint32_t, node, KLY_READ_ONLY)                                    \
     F(KlyString, overrides, KLY_HIDDEN)                                 \
-    F(uint32_t, nest, KLY_HIDDEN)
+    F(uint32_t, nest, KLY_HIDDEN)                                       \
+    F(KlyString, held, KLY_HIDDEN)
 KLY_COMPONENT(KlyPrefabLink, KLY_PREFAB_LINK_FIELDS)
 
 /* Registers KlyPrefabLink (idempotent). */
@@ -113,6 +123,16 @@ bool kly_prefab_nested_at(const KlyPrefab *p, uint32_t i, KlyPrefabNested *out);
 /* The prefab GUIDs p nests, sorted, each once; returns how many (up to
  * cap into out). */
 uint32_t kly_prefab_nested(const KlyPrefab *p, uint64_t *out, uint32_t cap);
+/* The lines p's nested reference k overrides on its prefab's entity
+ * `node` ("" none). */
+const char *kly_prefab_nested_overrides(const KlyPrefab *p, uint32_t k, uint32_t node);
+/* Puts holder's overrides from nested reference k (a reference to q) on
+ * e, an entity of q's instance (its `node`), now (not deferred): values,
+ * components added and removed, but the lines in `keep` (the instance's
+ * own). q_by_node: the instance's entities by q's index, for entity
+ * fields. Returns whether e changed. */
+bool kly_prefab_apply_nested(const KlyPrefab *holder, uint32_t k, const KlyPrefab *q, KlyEcs *ecs, uint32_t node, KlyEntity e,
+                             const KlyEntity *q_by_node, const char *keep);
 
 /* ---- making instances ---- */
 
@@ -136,7 +156,8 @@ typedef struct KlyPrefabSpawnDesc {
     KlyPrefabSourceFn source;
     void *source_user;
     const KlyTransform *root_local; /* optional: the root's rotation and scale too (pos still from `pos`) */
-    uint32_t nest;           /* the root link's `nest` (internal: nested instances) */
+    uint32_t nest;           /* nested instances: the root link's `nest` (1 + the holder's reference) */
+    const KlyPrefab *holder; /* ... and the holder, whose overrides for it are applied */
 } KlyPrefabSpawnDesc;
 /* Makes the prefab's entities in file order, each with a new GUID, then
  * its nested instances, and returns the root (0: none made). Works
@@ -154,8 +175,8 @@ KlyEntity kly_prefab_spawn(KlyEcs *ecs, const KlyPrefab *p, const KlyPrefabSpawn
 bool kly_prefab_write(KlyEcs *ecs, KlyEntity root, KlyStrBuf *out);
 /* kly_prefab_write for prefab `self` (0: a new one): a descendant that is
  * the root of another prefab's instance (its link's node 0, a prefab
- * other than self) is written as a nested reference, with nothing below
- * it. */
+ * other than self) is written as a nested reference: its place and, as
+ * the holder's overrides, the overrides its entities' links list. */
 bool kly_prefab_write_as(KlyEcs *ecs, KlyEntity root, uint64_t self, KlyStrBuf *out);
 /* The entities kly_prefab_write would write, in its order (up to cap;
  * returns how many there are). */

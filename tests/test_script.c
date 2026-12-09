@@ -482,8 +482,8 @@ KLY_TEST(script_events_arrive_in_their_tick) {
 
 /* The script project with prefabs/pod.kprefab (a root and a child that
  * point at each other, and under the root a reference to prefabs/glow
- * .kprefab, a nested prefab, with its place) and an entity that spawns
- * it. */
+ * .kprefab, a nested prefab, with its place and the pod's override of
+ * glow's root value) and an entity that spawns it. */
 static void prefab_project(const char *root) {
     script_project(root);
     rf_write(root, "assets/prefabs/glow.kprefab",
@@ -502,7 +502,8 @@ static void prefab_project(const char *root) {
              "    KlyTransform { pos 0.0 2.0 0.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }\n"
              "    PrefabPart value=3 buddy=1\n    SaveProfile kind=\"ZoneLocal\"\n    pair \"ChildOf\" 1\n}\n"
              "nested prefab=777001 parent=1 {\n"
-             "    KlyTransform { pos 0.0 3.0 0.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }\n}\n");
+             "    KlyTransform { pos 0.0 3.0 0.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }\n"
+             "    node 0 overrides=\"PrefabPart.value\\n\" {\n        PrefabPart value=51 buddy=2\n    }\n}\n");
     const char *rel = "worlds/Main/zones/x+0000.y+0000.z+0000.kzone";
     KlyStrBuf z = { 0 };
     KLY_REQUIRE(zone_with_saved_copy(root, rel, &z));
@@ -546,9 +547,9 @@ static void expect_pod(KlyRuntime *rt, uint64_t root_guid, KlyVec3 pos) {
     KLY_EXPECT_EQ_U64(cp->buddy, r);
     KLY_EXPECT_NEAR(kly_get(ecs, c, KlyTransform)->pos.y, 2.0, 0.0);
     KLY_EXPECT(kly_entity_guid(ecs, c) != root_guid);
-    /* the nested glow: glow's own entities as glow's file has them (the
-     * pod holds only the reference), at the reference's place, linked to
-     * glow; the pod's are linked to the pod */
+    /* the nested glow: glow's own entities from glow's file (the pod holds
+     * only the reference), with the pod's override of the root's value, at
+     * the reference's place, linked to glow; the pod's linked to the pod */
     KlyEntity m[8];
     uint32_t n = kly_prefab_members(ecs, r, m, 8);
     KLY_EXPECT_EQ_INT((int)n, 5);
@@ -563,7 +564,7 @@ static void expect_pod(KlyRuntime *rt, uint64_t root_guid, KlyVec3 pos) {
     const PrefabPart *gp = kly_get(ecs, glow, PrefabPart), *gc = kly_get(ecs, glow_child, PrefabPart),
                      *ge = kly_get(ecs, glow_extra, PrefabPart);
     KLY_REQUIRE(gp && gc && ge);
-    KLY_EXPECT_EQ_INT(gp->value - (int32_t)gp->ticks, 50);
+    KLY_EXPECT_EQ_INT(gp->value - (int32_t)gp->ticks, 51);
     KLY_EXPECT_EQ_INT(gc->value - (int32_t)gc->ticks, 60);
     KLY_EXPECT_EQ_INT(ge->value - (int32_t)ge->ticks, 70);
     KLY_EXPECT_EQ_U64(gp->buddy, glow_child);
@@ -579,6 +580,7 @@ static void expect_pod(KlyRuntime *rt, uint64_t root_guid, KlyVec3 pos) {
     KLY_EXPECT_EQ_U64(gl->prefab, GLOW_GUID);
     KLY_EXPECT_EQ_INT((int)gl->node, 0);
     KLY_EXPECT_EQ_INT((int)gl->nest, 1);
+    KLY_EXPECT(gl->held && strcmp(gl->held, "PrefabPart.value\n") == 0);
     KLY_EXPECT_EQ_U64(el->prefab, GLOW_GUID);
 }
 

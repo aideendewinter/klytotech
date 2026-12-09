@@ -90,31 +90,39 @@ same.
 A prefab can hold instances of other prefabs: a crate stack made of
 crates, a street lamp whose bulb is a prefab of its own. Place the inner
 prefab, put it under the entity that becomes the outer prefab's root, and
-use **Create Prefab...** (or Apply) as usual. The outer prefab keeps the
-inner one as a nested prefab, not a copy:
+use **Create Prefab...** (or Apply) as usual. The outer prefab keeps a
+**reference** to the inner one, never a copy of it:
 
+- **The entities stay separate.** The inner prefab's entities belong to
+  the inner prefab and the outer prefab's to the outer one. A component
+  added to the stack's root never reaches the crates, and one added to
+  the crate prefab never reaches the stack's own entities.
+- **What the outer prefab keeps of a nested one:** which prefab it is,
+  the entity it sits under, its position, rotation and scale there, and
+  the outer prefab's own overrides of it (a field the stack sets on one
+  of its crates, a component it adds or removes there).
 - **Change the inner prefab** (open it and Save Prefab, Apply, or edit
-  the file outside the editor) and every prefab holding it takes the
-  change, then passes it on to its own instances. The editor rewrites
-  their files; the Console says which.
-- **What the outer prefab changed is kept.** A field the crate stack sets
-  on one of its crates stays the stack's, whatever the crate prefab does
-  later, and an instance's own overrides on top of both stay too.
-- **Apply to a level.** On an entity of a nested prefab, the arrow beside
-  **Apply** lists every prefab it is part of, outermost first ("Apply to
-  Crate stack", "Apply to Crate"). Apply on its own writes the outermost.
-  Applying to the inner prefab updates it, then every prefab holding it.
-- **Whose override.** The prefab bar lists the prefabs an entity comes
-  from. A revert arrow belongs to the level that made the change: the
-  instance's own arrows revert, and an arrow the outer prefab set says so
-  when you point at it (open the outer prefab to change it).
-- **A prefab can't hold itself**, through any number of levels: the
-  editor refuses to update a loop and says so in the Console.
-- **In a game**, a prefab whose nested prefab changed outside the editor
-  since it was saved still works: the cook warns, naming both prefabs,
-  and the game brings the nested part up to date when it loads the
-  prefab, keeping what the outer one changed. Open and save the outer
-  prefab in the editor to update its file.
+  the file outside the editor) and every instance of it takes the change,
+  the ones inside other prefabs' instances too, except in the fields the
+  outer prefab overrides. The outer prefab's file doesn't change.
+- **Edit the outer prefab** (open it, change a crate in it, Save Prefab)
+  and the change is recorded as the stack's override, in the stack's
+  file. The crate prefab stays as it was.
+- **Apply** on an entity of a nested instance writes the outermost
+  prefab: what you changed there becomes its override. To write the
+  inner prefab itself, use the arrow beside **Apply**, which lists every
+  prefab the entity is part of, outermost first ("Apply to Crate stack",
+  "Apply to Crate").
+- **In a zone**, changes to a nested entity stay on that instance until
+  you apply them.
+- **Moving a nested instance** in a zone is that instance's own change;
+  Apply on the outer prefab makes it the prefab's place for it.
+- **A prefab can't hold itself**, through any number of nested prefabs:
+  Apply refuses and says so.
+- **In a game**, a nested part is always made from the inner prefab's
+  current file, with the outer prefab's overrides on top. Cooking the
+  outer prefab checks that the inner one is in the project (the Console
+  says when it isn't; that part is then left out).
 
 ## Spawn a prefab from a script
 
@@ -135,6 +143,12 @@ Put this script on the shot prefab's root, so each shot removes itself
 `kly_spawn_prefab_path(s, "prefabs/shot.kprefab", pos)` does the same by
 path, when there is no field to pick it in.
 
+A prefab that holds other prefabs comes with them: one call makes its own
+entities, then each nested instance under its parent (and theirs in turn),
+with the outer prefab's overrides on them. They move with their parents.
+`kly_prefab_root(s, e)` gives the instance an entity is part of, and
+`kly_find_child(s, root, "Lamp/Bulb")` reaches into it.
+
 ## What to know
 
 - **Instances start from the file.** A spawned instance has the values
@@ -142,7 +156,8 @@ path, when there is no field to pick it in.
   game, and its scripts' `on_awake` and `on_start` run from the next
   group of callbacks on, like `kly_spawn`'s copies. It has no timers.
 - **The same in every run.** Spawned entities get GUIDs from the game's
-  own counter, in the prefab's order, so a [replay](gameplay/replays)
+  own counter, in the prefab's order (its own entities, then its nested
+  prefabs', depth first), so a [replay](gameplay/replays)
   makes the same entities with the same GUIDs, with any number of worker
   threads.
 - **Saves.** Placed instances are saved into their zone whole (with a

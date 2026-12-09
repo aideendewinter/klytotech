@@ -21,9 +21,13 @@
  * defines it. An instance of Q under an instance of P is Q's (its link
  * says Q, `nest` which of P's references it is), so Q's changes reach it
  * like any instance of Q, and its overrides are its own. P's file holds
- * only the reference (Q, the parent, the place); P's instances add,
- * remove and move their nested instances to match, unless the root's
- * overrides say the instance removed ("-~k") or moved ("~k") one. */
+ * the reference (Q, the parent, the place) and P's own overrides of Q's
+ * entities; P's instances add, remove and move their nested instances to
+ * match, unless the root's overrides say the instance removed ("-~k") or
+ * moved ("~k") one, and put P's overrides on them. A nested entity's link
+ * lists its overrides against Q's file and, in `held`, the ones that are
+ * P's; the rest are the instance's own. Apply writes the outermost prefab
+ * (P, Q's overrides included as P's); Apply to Q writes Q. */
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "kly/assets.h"
@@ -333,6 +337,56 @@ static void set_overrides(KlyEditor *ed, KlyEntity e, const char *list) {
     l->overrides = list[0] ? kly_strdup(list) : NULL;
 }
 
+static void set_held(KlyEditor *ed, KlyEntity e, const char *list) {
+    KlyPrefabLink *l = kly_get_mut_id(ed->ecs, e, link_id(ed));
+    if (!l || strcmp(l->held ? l->held : "", list ? list : "") == 0) return;
+    kly_free(l->held);
+    l->held = list && list[0] ? kly_strdup(list) : NULL;
+}
+
+/* list without the lines of `minus` */
+static void lines_minus(const char *list, const char *minus, KlyStrBuf *out) {
+    for (const char *q = list ? list : ""; *q;) {
+        const char *nl = strchr(q, '\n');
+        size_t len = nl ? (size_t)(nl - q) : strlen(q);
+        char line[256];
+        snprintf(line, sizeof line, "%.*s", (int)len, q);
+        if (len && !has_line(minus, line)) kly_sb_appendf(out, "%s\n", line);
+        q += len + (nl ? 1 : 0);
+    }
+}
+
+/* After its holder was written from this instance: what its nested
+ * instances override is the holder's now. */
+static void hold_all(KlyEditor *ed, KlyEntity root, uint64_t self) {
+    uint32_t nn = kly_prefab_nested_roots(ed->ecs, root, self, NULL, 0);
+    KlyEntity *nested = kly_calloc(nn ? nn : 1, sizeof(KlyEntity));
+    kly_prefab_nested_roots(ed->ecs, root, self, nested, nn);
+    for (uint32_t k = 0; k < nn; k++) {
+        const KlyPrefabLink *nl = link_of(ed, nested[k]);
+        if (!nl) continue;
+        uint64_t q = nl->prefab;
+        uint32_t n = kly_prefab_owned(ed->ecs, nested[k], q, NULL, 0);
+        KlyEntity *m = kly_calloc(n ? n : 1, sizeof(KlyEntity));
+        kly_prefab_owned(ed->ecs, nested[k], q, m, n);
+        for (uint32_t i = 0; i < n; i++) {
+            const KlyPrefabLink *l = link_of(ed, m[i]);
+            if (!l || l->prefab != q) continue;
+            KlyStrBuf keep = { 0 };
+            for (const char *c = l->overrides ? l->overrides : ""; *c;) { /* not its own nested prefabs' lines */
+                const char *e = strchr(c, '\n');
+                size_t len = e ? (size_t)(e - c) : strlen(c);
+                if (len && c[0] != '~' && !(c[0] == '-' && len > 1 && c[1] == '~')) kly_sb_appendf(&keep, "%.*s\n", (int)len, c);
+                c += len + (e ? 1 : 0);
+            }
+            set_held(ed, m[i], kly_sb_cstr(&keep));
+            kly_sb_free(&keep);
+        }
+        kly_free(m);
+    }
+    kly_free(nested);
+}
+
 /* Works out every member's overrides against p and stores them. */
 static void refresh_instance(KlyEditor *ed, KlyEntity root, uint64_t guid, const KlyPrefab *p) {
     uint32_t n = kly_prefab_count(p);
@@ -422,6 +476,40 @@ static bool sync_entity(KlyEditor *ed, const KlyPrefab *p, uint32_t node, KlyEnt
     return changed;
 }
 
+static bool sync_entity(KlyEditor *ed, const KlyPrefab *p, uint32_t node, KlyEntity e, const NodeMap *map);
+
+/* A nested instance (q's, root nroot) inside an instance of p, its
+ * reference k: p's overrides put on it, but where the instance has its
+ * own; fields p no longer overrides go back to q's. */
+static bool sync_held(KlyEditor *ed, const KlyPrefab *p, uint32_t k, KlyEntity nroot, uint64_t qguid, const KlyPrefab *q) {
+    uint32_t qn = kly_prefab_count(q);
+    KlyEntity *qb = kly_calloc(qn ? qn : 1, sizeof(KlyEntity));
+    members_by_node(ed, nroot, qguid, qn, qb, NULL);
+    NodeMap map = { qb, qn };
+    bool changed = false;
+    for (uint32_t i = 0; i < qn; i++) {
+        if (!qb[i]) continue;
+        const KlyPrefabLink *l = link_of(ed, qb[i]);
+        if (!l) continue;
+        const char *plist = kly_prefab_nested_overrides(p, k, i);
+        KlyStrBuf own = { 0 };
+        lines_minus(l->overrides, l->held, &own);
+        if (strcmp(l->held ? l->held : "", plist) != 0) {
+            /* what p stopped overriding comes from q again */
+            KlyStrBuf keep = { 0 };
+            kly_sb_appendf(&keep, "%s%s", kly_sb_cstr(&own), plist);
+            set_overrides(ed, qb[i], kly_sb_cstr(&keep));
+            changed |= sync_entity(ed, q, i, qb[i], &map);
+            kly_sb_free(&keep);
+        }
+        changed |= kly_prefab_apply_nested(p, k, q, ed->ecs, i, qb[i], qb, kly_sb_cstr(&own));
+        set_held(ed, qb[i], plist);
+        kly_sb_free(&own);
+    }
+    kly_free(qb);
+    return changed;
+}
+
 /* Brings an instance up to date with p: its missing entities made (unless
  * the root removed them), ones the prefab lost deleted, and every member
  * synced. Returns whether anything changed. */
@@ -476,13 +564,16 @@ static bool sync_instance(KlyEditor *ed, KlyEntity root, uint64_t guid, const Kl
                 kly_set_id(ed->ecs, e, KLY_ID(KlyTransform), &r.local);
                 changed = true;
             }
+            const KlyPrefab *q = prefab_get(ed, r.prefab);
+            if (q) changed |= sync_held(ed, p, k, e, r.prefab, q);
             continue;
         }
         const KlyPrefab *q = has_line(root_ov, gone) || !by_node[r.parent] ? NULL : prefab_get(ed, r.prefab);
         if (!q || r.prefab == guid || holds(ed, r.prefab, guid, 0)) continue;
         kly_prefab_spawn(ed->ecs, q, &(KlyPrefabSpawnDesc){ .zone = zone, .pos = r.local.pos, .parent = by_node[r.parent],
                                                           .authoring = true, .link = r.prefab, .source = spawn_source,
-                                                          .source_user = ed, .root_local = &r.local, .nest = k + 1 });
+                                                          .source_user = ed, .root_local = &r.local, .nest = k + 1,
+                                                          .holder = p });
         changed = true;
     }
     kly_vec_free(&nr);
@@ -688,6 +779,7 @@ bool kly_editor_create_prefab(KlyEditor *ed, KlyEntity root, const char *path, u
         kly_undo_end(ed->undo);
         kly_free(m);
         kly_free(nested);
+        hold_all(ed, root, guid);
         ed_zones_mark_dirty(ed, ed_entity_zone(ed, root));
         s->undo_rev = kly_undo_revision(ed->undo);
         ed_toast(ed, "Saved assets/%s", rel);
@@ -761,12 +853,45 @@ static void relink_saved(KlyEditor *ed, KlyEntity root, uint64_t guid, int32_t *
         l->node = i;
         kly_free(l->overrides);
         l->overrides = NULL;
+        kly_free(l->held); /* the prefab's own now, not a holder's */
+        l->held = NULL;
     }
     kly_free(m);
 }
 
-bool kly_editor_prefab_apply(KlyEditor *ed, KlyEntity instance) {
-    KlyEntity root = kly_editor_prefab_root(ed, instance);
+/* The roots of the instances e is part of, outermost first: its own
+ * prefab's, then (a nested instance) its holder's, and so on. */
+static uint32_t level_roots(KlyEditor *ed, KlyEntity e, KlyEntity *out, uint32_t cap) {
+    KlyEntity chain[16];
+    uint32_t n = 0;
+    for (KlyEntity r = kly_editor_prefab_root(ed, e); r && n < 16;) {
+        chain[n++] = r;
+        const KlyPrefabLink *l = link_of(ed, r);
+        KlyEntity up = l && l->nest ? kly_target(ed->ecs, r, KLY_ID(ChildOf), 0) : 0;
+        r = up ? kly_editor_prefab_root(ed, up) : 0;
+    }
+    for (uint32_t i = 0; i < n && i < cap; i++) out[i] = chain[n - 1 - i];
+    return n;
+}
+
+uint32_t kly_editor_prefab_levels(KlyEditor *ed, KlyEntity e) { return level_roots(ed, e, NULL, 0); }
+
+KlyEntity kly_editor_prefab_level_root(KlyEditor *ed, KlyEntity e, uint32_t level) {
+    KlyEntity r[16];
+    uint32_t n = level_roots(ed, e, r, 16);
+    return level < n && level < 16 ? r[level] : 0;
+}
+
+static bool apply_root(KlyEditor *ed, KlyEntity root);
+
+bool kly_editor_prefab_apply(KlyEditor *ed, KlyEntity instance) { return kly_editor_prefab_apply_level(ed, instance, 0); }
+
+bool kly_editor_prefab_apply_level(KlyEditor *ed, KlyEntity instance, uint32_t level) {
+    KlyEntity root = kly_editor_prefab_level_root(ed, instance, level);
+    return root && apply_root(ed, root);
+}
+
+static bool apply_root(KlyEditor *ed, KlyEntity root) {
     const KlyPrefabLink *l = link_of(ed, root);
     if (!root || !l) return false;
     uint64_t guid = l->prefab;
@@ -795,6 +920,7 @@ bool kly_editor_prefab_apply(KlyEditor *ed, KlyEntity instance) {
         int32_t *remap = kly_calloc(old_n ? old_n : 1, sizeof(int32_t));
         int32_t *nest_remap = kly_calloc(old_nest ? old_nest : 1, sizeof(int32_t));
         relink_saved(ed, root, guid, remap, old_n, nest_remap, old_nest);
+        hold_all(ed, root, guid); /* its nested instances' overrides are this prefab's now */
         prefab_changed(ed, guid, fresh, kly_hash_bytes(text.data, text.len, 0), remap, old_n, nest_remap, old_nest, root);
         kly_free(remap);
         kly_free(nest_remap);
@@ -1081,9 +1207,32 @@ void ed_prefab_inspector(KlyEditor *ed, KlyEntity e, bool locked) {
     ed_kui_anchor("inspector.prefab.open");
     if (root) {
         igSameLine(0, -1);
-        if (kui_button(KUI_ICON_SAVE " Apply")) kly_editor_prefab_apply(ed, root);
+        KlyEntity levels[16];
+        uint32_t depth = level_roots(ed, e, levels, 16);
+        if (kui_button(KUI_ICON_SAVE " Apply")) kly_editor_prefab_apply(ed, e);
         ed_kui_anchor("inspector.prefab.apply");
-        if (igIsItemHovered(0)) igSetTooltip("Save this instance as the prefab (every instance takes it)");
+        if (igIsItemHovered(0))
+            igSetTooltip(depth > 1 ? "Save to the outermost prefab (its overrides of the prefabs it holds included)"
+                                   : "Save this instance as the prefab (every instance takes it)");
+        if (depth > 1) {
+            /* nested: which prefab to apply to */
+            igSameLine(0, 2);
+            if (igArrowButton("##apply_level", ImGuiDir_Down)) igOpenPopup_Str("##prefab_apply_level", 0);
+            ed_kui_anchor("inspector.prefab.apply_menu");
+            if (igIsItemHovered(0)) igSetTooltip("Apply to one of the prefabs this entity is part of");
+            if (igBeginPopup("##prefab_apply_level", 0)) {
+                for (uint32_t k = 0; k < depth && k < 16; k++) {
+                    const KlyPrefabLink *ll = link_of(ed, levels[k]);
+                    const KlyPrefab *lp = ll ? prefab_get(ed, ll->prefab) : NULL;
+                    char item[160], an[64];
+                    snprintf(item, sizeof item, "Apply to %s##lvl%u", lp ? kly_prefab_name(lp) : "?", k);
+                    if (igSelectable_Bool(item, false, 0, ed_v2(0, 0))) kly_editor_prefab_apply_level(ed, e, k);
+                    snprintf(an, sizeof an, "inspector.prefab.apply.%u", k);
+                    ed_kui_anchor(an);
+                }
+                igEndPopup();
+            }
+        }
         igSameLine(0, -1);
         if (kui_button(KUI_ICON_UNDO " Revert All")) kly_editor_prefab_revert(ed, root == e ? root : e, NULL, NULL);
         ed_kui_anchor("inspector.prefab.revert_all");
