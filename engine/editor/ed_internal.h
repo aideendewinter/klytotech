@@ -1234,8 +1234,6 @@ struct KlyEditor {
     char palette_query[128];
     int32_t palette_sel;
     bool history_graph;             /* the History panel lists the Graph panel's steps (it was focused last) */
-    uint32_t history_graph_target;  /* a graph step clicked in History, reached over the next frames (UINT32_MAX: none) */
-    uint32_t history_graph_tries;   /* frames left to reach it (a gesture open on the graph defers undo and redo) */
     struct EdPrompt *prompt;
     bool dirty;                     /* unsaved changes (title marker), refreshed every few frames */
     uint64_t dirty_frame;

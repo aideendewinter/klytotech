@@ -313,7 +313,6 @@ KlyEditor *kly_editor_create(const KlyEditorDesc *desc) {
     ed_find_panel(ed, "Tileset")->open = false; /* the Build panel's pen, View > Tileset */
     ed_find_panel(ed, "Code")->open = false; /* opens with the first script */
     ed->open_source = ed_code_open_source;   /* kly_editor_set_source_opener replaces it */
-    ed->history_graph_target = UINT32_MAX; /* no graph step pending (History) */
     ed_find_panel(ed, "Build Game")->open = false; /* File > Build Game... */
     ed_find_panel(ed, "Preferences")->open = false; /* Tools > Preferences... */
     ed_builtin_commands(ed);
@@ -684,6 +683,7 @@ static void build_default_layout(KlyEditor *ed, ImGuiID dock, float w, float h) 
     igDockBuilderDockWindow("Shader Graph", right);
     igDockBuilderDockWindow("Rig Setup", right);
     igDockBuilderDockWindow("Preferences", right);
+    igDockBuilderDockWindow("History", right); /* docked: floating, it fits the list it first shows and clips longer ones */
     igDockBuilderDockWindow("Project Settings", right);
     igDockBuilderDockWindow("Build Game", right);
     igDockBuilderDockWindow("World Settings", right);

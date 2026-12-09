@@ -310,21 +310,6 @@ void ed_outliner_panel(KlyEditor *ed, void *user) {
         kly_vec_free(&m.nodes);
     } else {
         draw_tree(ed, &t, false);
-        /* while a row is dragged: the top level as a drop target */
-        const ImGuiPayload *pl = igGetDragDropPayload();
-        if (pl && ImGuiPayload_IsDataType((ImGuiPayload *)pl, "KLY_OUTLINER_ENTITY")) {
-            igButton(KUI_ICON_LAYERS "  Drop here for the top level", ed_v2(-FLT_MIN, 0));
-            ed_kui_anchor("outliner.top_level");
-            if (igBeginDragDropTarget()) {
-                const ImGuiPayload *dp = igAcceptDragDropPayload("KLY_OUTLINER_ENTITY", 0);
-                if (dp && dp->DataSize == sizeof(KlyEntity)) {
-                    KlyEntity dragged;
-                    memcpy(&dragged, dp->Data, sizeof dragged);
-                    kly_editor_reparent(ed, dragged, 0);
-                }
-                igEndDragDropTarget();
-            }
-        }
     }
     kly_vec_free(&t.nodes);
     /* Other loaded zones: visible, locked. */
@@ -347,5 +332,22 @@ void ed_outliner_panel(KlyEditor *ed, void *user) {
             if (hopen) draw_tree(ed, &o, true);
         }
         kly_vec_free(&o.nodes);
+    }
+    /* while a row is dragged: the top level as a drop target, below every
+     * row (above them, it would push the other zones' rows down as the
+     * drag starts, from under the pointer) */
+    const ImGuiPayload *pl = igGetDragDropPayload();
+    if (!g_out.search[0] && pl && ImGuiPayload_IsDataType((ImGuiPayload *)pl, "KLY_OUTLINER_ENTITY")) {
+        igButton(KUI_ICON_LAYERS "  Drop here for the top level", ed_v2(-FLT_MIN, 0));
+        ed_kui_anchor("outliner.top_level");
+        if (igBeginDragDropTarget()) {
+            const ImGuiPayload *dp = igAcceptDragDropPayload("KLY_OUTLINER_ENTITY", 0);
+            if (dp && dp->DataSize == sizeof(KlyEntity)) {
+                KlyEntity dragged;
+                memcpy(&dragged, dp->Data, sizeof dragged);
+                kly_editor_reparent(ed, dragged, 0);
+            }
+            igEndDragDropTarget();
+        }
     }
 }
