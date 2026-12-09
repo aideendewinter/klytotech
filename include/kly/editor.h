@@ -354,6 +354,11 @@ bool kly_editor_rename_entity(KlyEditor *ed, KlyEntity e, const char *name);
  * step. Both must be in the active zone; false for an entity under itself
  * or one of its own children. */
 bool kly_editor_reparent(KlyEditor *ed, KlyEntity e, KlyEntity parent);
+/* Outliner: dropping a row on another's top or bottom edge puts e just
+ * before (after: after) `sibling` among its parent's children (moving it
+ * under that parent first if needed), one undo step; the order is the
+ * children's KlySibling (kly/ecs.h), kept in the zone file. */
+bool kly_editor_reorder(KlyEditor *ed, KlyEntity e, KlyEntity sibling, bool after);
 /* Scripted gizmo scale of the selection along an axis (0..2) to `ratio`
  * times its size when the drag began, through the same path as a mouse
  * drag (scale snapping), one undo step when `end`. */

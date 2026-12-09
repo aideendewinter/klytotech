@@ -372,6 +372,10 @@ entity 5352135737868780034 {
   place, so opening a project without its scripts built never loses
   data.
 - `pair "ChildOf" GUID`: a relationship, here the entity's parent.
+- `KlySibling order=N`: a child's place among its parent's children
+  (lower first), as the Outliner shows them and scripts find them. A
+  child without one (a file from before it) takes its place in file
+  order when the zone loads, and the next save writes it.
 - `generator seed= version=`: the zone was made by a zone generator.
 
 ### Enum fields {#enums}
@@ -867,7 +871,8 @@ entity 2 {
 - `kprefab version= name=`: the format version (1) and the prefab's name.
 - The first entity is the **root**, written at the origin; every other
   entity needs a `pair "ChildOf"` to an id in the file. Children are
-  written depth first, each entity's children in GUID order.
+  written depth first, each entity's children in their sibling order
+  (`KlySibling`), which is the order an instance's children get.
 - Components and fields are written as in a [.kzone](#kzone). Entity
   references (`KLY_ENTITY_REF` fields, pairs) hold the prefab's ids and
   point at the new entities of each instance; references to entities

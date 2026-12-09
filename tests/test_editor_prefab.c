@@ -462,19 +462,34 @@ KLY_TEST(editor_prefab_nested) {
     kly_free(text);
     text = NULL;
 
-    /* Apply to Lamp writes the lamp */
+    /* Revert on a lamp entity in a post goes back to the post's value, not the lamp's */
+    float five = 5.0f, nine = 9.0f;
+    KLY_REQUIRE_OR_GOTO(kly_undo_set_field(u, bulb, KLY_ID(KlyLight), "intensity", &five), done);
+    edt_frames(&t, 2);
+    KLY_EXPECT(kly_editor_prefab_revert(t.ed, bulb, "KlyLight", "intensity"));
+    edt_frames(&t, 2);
+    KLY_EXPECT_NEAR(intensity(&t, bulb), 1.0, 1e-6);
+
+    /* Apply to Lamp writes the lamp; the post stops overriding what was applied */
+    KLY_REQUIRE_OR_GOTO(kly_undo_set_field(u, bulb2, KLY_ID(KlyLight), "range", &nine), done);
     KLY_REQUIRE_OR_GOTO(kly_undo_set_field(u, bulb2, KLY_ID(KlyLight), "color", &(KlyVec3){ 1, 0.5f, 0.25f }), done);
     edt_frames(&t, 2);
     KLY_EXPECT(kly_editor_prefab_apply_level(t.ed, bulb2, 1));
     edt_frames(&t, 3);
     text = read_asset(&t, "props/lamp.kprefab");
     KLY_REQUIRE_OR_GOTO(text != NULL, done);
-    KLY_EXPECT(strstr(text, "0.25") != NULL);
+    KLY_EXPECT(strstr(text, "0.25") != NULL && strstr(text, "range=9.0") != NULL);
+    kly_free(text);
+    text = read_asset(&t, "props/post.kprefab");
+    KLY_REQUIRE_OR_GOTO(text != NULL, done);
+    KLY_EXPECT(strstr(text, "KlyLight.range") == NULL && strstr(text, "KlyLight.intensity") == NULL);
     kly_free(text);
     text = NULL;
+    KLY_EXPECT_NEAR(range(&t, bulb), 9.0, 1e-6); /* the first post shows the lamp's value now */
     const KlyLight *bl1 = kly_get(ecs, bulb, KlyLight);
     KLY_EXPECT(bl1 && bl1->color.z == 0.25f);   /* the first post's lamp took it */
-    KLY_EXPECT_NEAR(intensity(&t, bulb), 1.0, 1e-6); /* still the post's */
+    KLY_EXPECT_NEAR(intensity(&t, bulb), 1.0, 1e-6); /* the lamp's now (the second post's, applied) */
+
 
     /* Apply on the post writes the post: the nested lamp's new place reaches the first post */
     KLY_REQUIRE_OR_GOTO(kly_undo_set_field(u, lamp2, KLY_ID(KlyTransform), "pos", &(KlyVec3){ 0, 2.5f, 0 }), done);
@@ -487,17 +502,88 @@ KLY_TEST(editor_prefab_nested) {
     KLY_EXPECT_EQ_U64(link_of(&t, lamp)->prefab, lamp_guid); /* still the lamp's */
     KLY_EXPECT(!overrides_have(&t, post2, "~0"));
 
-    /* the lamp edited on disk: the posts' lamps follow, but in the post's fields */
+    /* the lamp edited on disk: the posts' lamps follow (the post overrides nothing of it now) */
     KLY_REQUIRE_OR_GOTO(set_number(&t, "props/lamp.kprefab", "intensity=", "3.0"), done);
     kly_assets_scan(kly_editor_assets(t.ed));
     kly_editor_assets_wait(t.ed);
     edt_frames(&t, 5);
     kly_editor_assets_wait(t.ed);
     edt_frames(&t, 3);
-    KLY_EXPECT_NEAR(intensity(&t, bulb), 1.0, 1e-6);
-    KLY_EXPECT_NEAR(range(&t, bulb), 7.0, 1e-6);
+    KLY_EXPECT_NEAR(intensity(&t, bulb), 3.0, 1e-6);
+    KLY_EXPECT_NEAR(range(&t, bulb), 9.0, 1e-6);
     KLY_EXPECT(kly_has(ecs, lamp, KlyCamera));
 done:
     kly_free(text);
+    edt_fini(&t);
+}
+
+/* Names of e's children in sibling order, "a,b,c". */
+static void child_names(EdT *t, KlyEntity e, char *buf, size_t cap) {
+    KlyEcs *ecs = kly_editor_ecs(t->ed);
+    KlyEntity kids[8];
+    uint32_t n = kly_children_of(ecs, e, kids, 8);
+    buf[0] = 0;
+    for (uint32_t i = 0; i < n && i < 8; i++) {
+        const char *nm = kly_entity_name(ecs, kids[i]);
+        size_t len = strlen(buf);
+        snprintf(buf + len, cap - len, "%s%s", i ? "," : "", nm ? nm : "?");
+    }
+}
+
+/* Sibling order: children in the order they were put under their parent,
+ * reordered from the Outliner (one undo step), kept by a prefab and its
+ * instances. */
+KLY_TEST(editor_sibling_order) {
+    EdT t;
+    edt_init(&t, "sibling_order", 1280, 800, false);
+    char names[128];
+    KLY_REQUIRE_OR_GOTO(kly_editor_new_project(t.ed, "Siblings", t.dir, KLY_EDITOR_TEMPLATE_EMPTY), done);
+    KlyUndoStack *u = kly_editor_undo_stack(t.ed);
+    KlyEntity row = kly_editor_create_entity(t.ed, "row", kly_v3(60, 0, 60));
+    /* made in an order their GUIDs (random) don't follow */
+    KlyEntity c = kly_editor_create_entity(t.ed, "c", kly_v3(61, 0, 60));
+    KlyEntity a = kly_editor_create_entity(t.ed, "a", kly_v3(62, 0, 60));
+    KlyEntity b = kly_editor_create_entity(t.ed, "b", kly_v3(63, 0, 60));
+    KLY_REQUIRE_OR_GOTO(row && a && b && c, done);
+    KLY_REQUIRE_OR_GOTO(kly_editor_reparent(t.ed, a, row) && kly_editor_reparent(t.ed, b, row) && kly_editor_reparent(t.ed, c, row), done);
+    child_names(&t, row, names, sizeof names);
+    KLY_EXPECT_STR(names, "a,b,c");
+    /* c dropped on a's top edge: before it */
+    KLY_EXPECT(kly_editor_reorder(t.ed, c, a, false));
+    child_names(&t, row, names, sizeof names);
+    KLY_EXPECT_STR(names, "c,a,b");
+    KLY_EXPECT(kly_undo_undo(u));
+    child_names(&t, row, names, sizeof names);
+    KLY_EXPECT_STR(names, "a,b,c");
+    KLY_EXPECT(kly_undo_redo(u));
+    child_names(&t, row, names, sizeof names);
+    KLY_EXPECT_STR(names, "c,a,b");
+    /* a after b */
+    KLY_EXPECT(kly_editor_reorder(t.ed, a, b, true));
+    child_names(&t, row, names, sizeof names);
+    KLY_EXPECT_STR(names, "c,b,a");
+    /* a prefab keeps it, and so do its instances */
+    uint64_t guid = 0;
+    KLY_REQUIRE_OR_GOTO(kly_editor_create_prefab(t.ed, row, "props/row", &guid), done);
+    kly_editor_assets_wait(t.ed);
+    KlyEntity row2 = kly_editor_place_prefab(t.ed, guid, kly_v3(70, 0, 60));
+    KLY_REQUIRE_OR_GOTO(row2 != 0, done);
+    child_names(&t, row2, names, sizeof names);
+    KLY_EXPECT_STR(names, "c,b,a");
+    /* reparenting puts it last */
+    KlyEntity d = kly_editor_create_entity(t.ed, "d", kly_v3(64, 0, 60));
+    KLY_REQUIRE_OR_GOTO(d && kly_editor_reparent(t.ed, d, row), done);
+    child_names(&t, row, names, sizeof names);
+    KLY_EXPECT_STR(names, "c,b,a,d");
+    /* saved and opened again: the zone file keeps the order */
+    uint64_t row_guid = kly_entity_guid(kly_editor_ecs(t.ed), row);
+    KLY_REQUIRE_OR_GOTO(kly_editor_save_all(t.ed), done);
+    KLY_REQUIRE_OR_GOTO(kly_editor_open_project(t.ed, t.dir), done);
+    edt_frames(&t, 3);
+    KlyEntity again = kly_entity_by_guid(kly_editor_ecs(t.ed), row_guid);
+    KLY_REQUIRE_OR_GOTO(again != 0, done);
+    child_names(&t, again, names, sizeof names);
+    KLY_EXPECT_STR(names, "c,b,a,d");
+done:
     edt_fini(&t);
 }

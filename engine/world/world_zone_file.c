@@ -492,6 +492,10 @@ bool kly_zone_read(KlyWorld *w, KlyZoneKey key, KlyStr text, const char *file, K
     }
     if (lc.ok) {
         z->generator = gen;
+        /* children without a sibling order (files from before it): file order */
+        kly_vec_foreach(KlyEntity, e, &created)
+            if (kly_entity_alive(ecs, *e) && !kly_has_id(ecs, *e, KLY_ID(KlySibling)) && kly_target(ecs, *e, KLY_ID(ChildOf), 0))
+                kly_sibling_append(ecs, *e);
         kly_vec_foreach(SectionText, st, &unknown) keep_unknown_section(z, st->name, st->text);
     } else {
         /* leave nothing half-loaded */

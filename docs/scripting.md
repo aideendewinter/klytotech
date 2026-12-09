@@ -128,7 +128,11 @@ the same; Klytotech has no variable-rate `Update`.
 | Read another component | `kly_get(s, e, Door)` (read only), `kly_get_mut(s, e, Door)` (to change it), `kly_has(s, e, Door)` |
 | Add or remove one | `kly_add(s, e, Door)`, `kly_ensure`, `kly_set(s, e, Door, { .radius = 5 })`, `kly_remove(s, e, Door)` |
 | Find entities | `kly_find(s, "name")`, `kly_find_with(s, Door)`, `kly_find_all_with(s, Door, out, max)` (lowest GUID first), `kly_player(s)`, `kly_name(s, e)`, `kly_alive(s, e)` |
+| Walk the hierarchy | `kly_parent(s, e)`, `kly_children(s, e, out, max)`, `kly_child(s, e, "Arm")`, `kly_find_child(s, e, "Arm/Hand")` (by a path of names) |
+| Find a component below or above | `kly_get_in_children(s, e, Door)` (e first, then its descendants), `kly_find_all_in_children(s, e, Door, out, max)`, `kly_get_in_parent(s, e, Door)` (e first, then up); the `_id` forms also give the entity found |
+| Find the prefab instance an entity is part of | `kly_prefab_root(s, e)` (a nested prefab's instance is its own) |
 | Remember an entity across ticks | `kly_guid(s, e)` (store it in a `uint64_t` field), `kly_by_guid(s, guid)` (0 once it is gone) |
+| Hierarchy order | children come in their sibling order: the order in the zone or prefab file and the Outliner's (spawned or reparented children go after the others), the same in every run, replay and load; searches go depth first, an entity before its children |
 | Spawn and destroy | `kly_spawn(s, original, pos)` (a copy of an entity, like Instantiate, placed in this entity's zone; `original` 0 makes an empty one), `kly_spawn_prefab(s, prefab, pos)`, `kly_spawn_prefab_path(s, "prefabs/crate.kprefab", pos)` (a prefab's entities, root at pos), `kly_destroy(s, e)` |
 | Wait | `kly_timer_start(s, seconds, "name")`, `kly_timer_repeat`, `kly_timer_cancel_named`, `kly_timer_left_named`, `kly_timer_running`, `kly_timer_fired`; `_ticks` versions count ticks |
 | Tell other scripts | `kly_send(s, e, "name", &(KlyScriptEvent){ .value = 1 })`, `kly_broadcast(s, "name", NULL)`; `kly_event_is(ev, "name")` in `on_event` |
@@ -464,6 +468,10 @@ work with these engine components as well as your scripts (the list is
 | `AddComponent<Door>()` / `Destroy(component)` | `kly_add(s, e, Door)` / `kly_remove(s, e, Door)` |
 | `GameObject.Find("name")` | `kly_find(s, "name")` |
 | `FindObjectsOfType<Door>()` | `kly_find_all_with(s, Door, out, max)` |
+| `transform.parent`, `transform.GetChild(i)` | `kly_parent(s, e)`, `kly_children(s, e, out, max)` then `out[i]` |
+| `transform.Find("Arm/Hand")` | `kly_find_child(s, e, "Arm/Hand")` |
+| `GetComponentInChildren<Door>()`, `GetComponentsInChildren<Door>()` | `kly_get_in_children(s, e, Door)`, `kly_find_all_in_children(s, e, Door, out, max)` |
+| `GetComponentInParent<Door>()` | `kly_get_in_parent(s, e, Door)` |
 | `Instantiate(original, pos, rot)` | `kly_spawn(s, original, pos)` |
 | `Instantiate(prefab, pos, rot)` | `kly_spawn_prefab(s, prefab, pos)` |
 | `Invoke("Fire", 2)`, `InvokeRepeating` | `kly_timer_start(s, 2, "fire")`, `kly_timer_repeat`, then `on_timer` |

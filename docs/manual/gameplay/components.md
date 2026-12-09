@@ -210,8 +210,9 @@ what makes [replays](gameplay/replays) exact.
 | Read input | `kly_action(s, "move_x")`, `kly_action_pressed(s, "jump")` (actions from **View > Input Map**) |
 | Log | `kly_print`, `kly_warn`, `kly_error` (to the Console, prefixed with the script's name) |
 
-The hierarchy lookups are deterministic: children come in their stored
-order (by GUID, the same in every run, replay and load), and searches go
+The hierarchy lookups are deterministic: children come in their sibling
+order (the Outliner's order, kept in the zone and prefab files; spawned or
+reparented children go after the others), and searches go
 depth first, an entity before its children (`kly_get_in_children` looks at
 `e` itself first, then down; `kly_get_in_parent` at `e`, then up).
 

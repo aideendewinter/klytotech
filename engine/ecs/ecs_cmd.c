@@ -166,6 +166,7 @@ static void drop_staged(KlyEcs *ecs, Cmd *c) {
 static void apply_buffer(KlyEcs *ecs, CmdBuf *b) {
     if (!b->cmds.len) return;
     KlyEntity *resolved = b->provisional_count ? kly_calloc(b->provisional_count, sizeof(KlyEntity)) : NULL;
+    KlyVec(KlyEntity) parented = { 0 }; /* put under a parent: a sibling order after the commands */
     for (uint32_t k = 0; k < b->cmds.len; ++k) {
         Cmd *c = &b->cmds.data[k];
         if (c->kind == CMD_NEW) {
@@ -186,7 +187,10 @@ static void apply_buffer(KlyEcs *ecs, CmdBuf *b) {
                 kly_log_error("deferred kly_entity_new_at(%u): index taken before the command applied", kly_entity_index(e));
             break;
         case CMD_DELETE: ecs_delete_now(ecs, e); break;
-        case CMD_ADD: ecs_add_now(ecs, e, id); break;
+        case CMD_ADD:
+            ecs_add_now(ecs, e, id);
+            if (kly_id_is_pair(id) && kly_pair_rel(id) == KLY_ID(ChildOf)) kly_vec_push(&parented, e);
+            break;
         case CMD_REMOVE: ecs_remove_now(ecs, e, id); break;
         case CMD_SET:
             if (b->provisional_count && c->data) resolve_value_refs(ecs, b, resolved, ecs_id_type(ecs, c->id), c->data, 0);
@@ -196,6 +200,8 @@ static void apply_buffer(KlyEcs *ecs, CmdBuf *b) {
         }
     }
     kly_free(resolved);
+    if (parented.len) ecs_sibling_fill(ecs, parented.data, parented.len);
+    kly_vec_free(&parented);
 }
 
 static void apply_buffers(KlyEcs *ecs, CmdBuf **bufs, uint32_t count) {
