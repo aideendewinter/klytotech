@@ -625,13 +625,9 @@ static bool draw_struct_fields(DrawCtx *c, const KlyTypeDesc *t, void *base) {
             else snprintf(row, sizeof row, "%s", disp);
             ed_kui_next_display(row, f->name);
             /* a prefab instance's overridden field: a revert arrow by its label */
-            int lvl = k == 0 && c->entity && !c->graph && !c->prefix[0]
-                          ? ed_prefab_field_overridden(c->ed, c->entity, c->comp_name, f->name, ed_kui_revert.tip,
-                                                       sizeof ed_kui_revert.tip)
-                          : -1;
-            bool rev = lvl >= 0;
+            bool rev = k == 0 && c->entity && !c->graph && !c->prefix[0] &&
+                       ed_prefab_field_overridden(c->ed, c->entity, c->comp_name, f->name);
             if (rev) {
-                ed_kui_revert.inert = lvl > 0; /* a nested prefab's override: shown, reverted where it was made */
                 ed_kui_revert.armed = true;
                 ed_kui_revert.clicked = false;
                 snprintf(ed_kui_revert.anchor, sizeof ed_kui_revert.anchor, "inspector.revert.%s.%s", c->comp_name, f->name);
@@ -639,7 +635,7 @@ static bool draw_struct_fields(DrawCtx *c, const KlyTypeDesc *t, void *base) {
             if (ro) igBeginDisabled(true);
             changed |= draw_value(c, label, f, ft, (uint8_t *)fp + (size_t)stride * k);
             if (ro) igEndDisabled();
-            if (rev && lvl == 0 && ed_kui_revert.clicked) ask_revert(c->entity, c->comp_name, f->name);
+            if (rev && ed_kui_revert.clicked) ask_revert(c->entity, c->comp_name, f->name);
             ed_kui_revert.armed = false;
             ed_kui_next_display(NULL, NULL);
             c->prefix[plen] = 0;
@@ -1121,7 +1117,7 @@ static void draw_component(KlyEditor *ed, KlyEntity e, KlyId id, bool locked) {
         ed_kui_anchor(an);
         if (igIsItemHovered(0)) igSetTooltip("Open scripts/%s.c in the code editor", t->name);
     }
-    if (!locked && ed_prefab_field_overridden(ed, e, t->name, NULL, NULL, 0) == 0) {
+    if (!locked && ed_prefab_field_overridden(ed, e, t->name, NULL)) {
         /* overridden on a prefab instance: Revert (added: removes it) */
         ImVec2 hmin = head_min, hmax = head_max;
         const char *label = KUI_ICON_UNDO " Revert";

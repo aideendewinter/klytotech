@@ -151,7 +151,7 @@ and name are never overrides.
 | **Select Root** | On a child: selects the instance's root. |
 | **Open** | Opens the prefab to edit (as double-clicking it in Assets). |
 | **Apply** | Writes this instance to the prefab file. Every other instance takes the change and keeps its own overrides. |
-| **▾** beside Apply | On an entity of a [nested prefab](gameplay/prefabs#prefabs-inside-prefabs): Apply to one of the prefabs it is part of, outermost first. |
+| **▾** beside Apply | On an entity of a [nested prefab](gameplay/prefabs#prefabs-inside-prefabs): Apply to one of the prefabs it is part of, outermost first. Apply alone writes the outermost; the inner prefab is written only from here. |
 | **Revert All** | Every override of this entity; on the root, of the whole instance, bringing back children you deleted. |
 | **Unpack** | Removes the link: the entities stay as they are. |
 

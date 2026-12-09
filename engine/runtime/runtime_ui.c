@@ -900,12 +900,19 @@ void rt_ui_api_init(KlyGameApi *api) {
  * before the result. */
 static void creator_stand(RtUi *ui) {
     if (!ui->pecs) {
+        /* Registering sets the component's global type id to this ECS's;
+         * ids are per ECS, so the simulation's stay the global ones (the
+         * creator looks its own up). */
+        KlyTypeId ch = KlyCharacter__kly_type, asset = KlyCharacterAsset__kly_type;
         ui->pecs = kly_ecs_create(&(KlyEcsDesc){ 0 });
         kly_char_register(ui->pecs);
+        KlyCharacter__kly_type = ch;
+        KlyCharacterAsset__kly_type = asset;
     }
     if (!ui->pchar || !kly_entity_alive(ui->pecs, ui->pchar)) ui->pchar = kly_entity_new(ui->pecs);
     if (!ui->pcam || !kly_entity_alive(ui->pecs, ui->pcam)) ui->pcam = kly_entity_new(ui->pecs);
-    kly_remove(ui->pecs, ui->pchar, KlyCharacter);
+    KlyId pchar_id = kly_component_lookup(ui->pecs, "KlyCharacter");
+    if (pchar_id) kly_remove_id(ui->pecs, ui->pchar, pchar_id);
     kly_set(ui->pecs, ui->pchar, KlyTransform, { { 0, 0, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } });
     kly_set(ui->pecs, ui->pcam, KlyTransform, { { 0, 0, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } });
 }

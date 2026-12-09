@@ -900,29 +900,32 @@ entity 5352135737868780291 {
   removed. When the editor loads the zone and the prefab has changed, the
   instance takes the new values of everything else.
 
-An instance of a prefab that holds other prefabs has more than one
-level: `levels` lists them inward, after the link's own fields, each
-with the same `prefab`, `node` and `overrides` (what the level above
-changed of it) and the `hash` the level's prefab had when the outer file
-was written:
+A prefab that holds another prefab's instance stores it as a `nested`
+reference after its entities: the prefab's GUID, the entity it goes under
+(`parent`, its id in this file), its place there, and the holder's own
+overrides of the nested prefab's entities, each a `node` (its index in
+the nested prefab) with its lines and the values of the components they
+name. Nothing else of the nested prefab is copied; it is made from its
+own file and the overrides go on top:
 
 ```kdl
-KlyPrefabLink prefab=4120 node=3 hash=0 {
-    levels {
-        - prefab=11290315826310485013 node=1 overrides="KlyTransform.scale\n" hash=9131826157026512387
+nested prefab=11290315826310485013 parent=1 {
+    KlyTransform { pos 0.0 1.6 0.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0 }
+    node 1 overrides="KlyLight.range\n" {
+        KlyLight color=1.0 1.0 1.0 intensity=4.0 range=7.0
     }
 }
 ```
 
-A `.kprefab` file keeps the links of the instances it holds the same way,
-without its own level: an entity of a nested prefab has a
-`KlyPrefabLink` whose first level is that prefab. When the recorded
-`hash` no longer matches the nested prefab, the editor brings the file up
-to date, and a game does when it loads it (the cook warns). Files with a
-single level read as before.
+In a zone, the root of a nested instance has `nest` in its link (1 + which
+of its holder's references it is), and each of its entities lists in
+`held` the lines of its `overrides` the holder sets; the rest are the
+instance's own. The holder's root lists `-~n` for a nested instance it
+removed and `~n` for one it moved.
 
-Instances a game spawns with `kly_spawn_prefab` have no link: in a save
-they are entities like any other.
+Instances a game spawns with `kly_spawn_prefab` are linked the same way
+(nothing keeps them up to date): in a save they are entities like any
+other.
 
 ## .kfx {#kfx}
 

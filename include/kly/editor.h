@@ -577,12 +577,14 @@ uint32_t kly_editor_prefab_overrides(KlyEditor *ed, KlyEntity e, KlyStrBuf *out)
  * children. True when anything changed. */
 bool kly_editor_prefab_revert(KlyEditor *ed, KlyEntity e, const char *component, const char *field);
 /* Inspector > Apply: writes the instance as the prefab; every other
- * instance takes the change (keeping its own overrides). */
+ * instance takes the change (keeping its own overrides). An entity of a
+ * nested instance applies to the outermost prefab holding it: what it
+ * overrides of the nested prefab becomes that prefab's override. */
 bool kly_editor_prefab_apply(KlyEditor *ed, KlyEntity instance);
-/* Nested prefabs: how many prefab levels e is part of (1: an instance of a
- * prefab that holds no other; 2: also part of a prefab that one holds...),
- * the root of its level's instance (0: the outermost), and Apply to that
- * level's prefab: the prefabs holding it take the change in turn. */
+/* Nested prefabs: how many prefab instances e is part of (1: one placed
+ * on its own; 2: a nested instance in another prefab's...), the root of
+ * each (level 0: the outermost), and Apply to that level's prefab (the
+ * dropdown beside Apply): the nested prefab itself is written only so. */
 uint32_t kly_editor_prefab_levels(KlyEditor *ed, KlyEntity e);
 KlyEntity kly_editor_prefab_level_root(KlyEditor *ed, KlyEntity e, uint32_t level);
 bool kly_editor_prefab_apply_level(KlyEditor *ed, KlyEntity instance, uint32_t level);

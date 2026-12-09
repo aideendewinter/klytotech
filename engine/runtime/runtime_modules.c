@@ -31,7 +31,7 @@ static bool api_action_pressed(const KlyRuntime *rt, const char *name) {
 
 static KlyEntity api_entity_by_guid(const KlyRuntime *rt, uint64_t guid) { return kly_entity_by_guid(rt->ecs, guid); }
 static uint64_t api_entity_guid(const KlyRuntime *rt, KlyEntity e) {
-    return kly_entity_alive(rt->ecs, e) ? kly_entity_guid(rt->ecs, e) : 0;
+    return kly_entity_alive(rt->ecs, e) || (e & KLY_ENTITY_PROVISIONAL) ? kly_entity_guid(rt->ecs, e) : 0;
 }
 
 static bool api_entity_world_pos(const KlyRuntime *rt, KlyEntity e, KlyWorld **world, KlyDVec3 *out) {

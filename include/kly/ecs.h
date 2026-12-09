@@ -195,7 +195,9 @@ extern KlyTypeId KlyGuid__kly_type;
 typedef struct KlyGuid { uint64_t value; } KlyGuid;
 
 void kly_entity_set_guid(KlyEcs *ecs, KlyEntity e, uint64_t guid);
-uint64_t kly_entity_guid(const KlyEcs *ecs, KlyEntity e);      /* 0 if none */
+/* 0 if none; for a provisional handle (made in a deferred scope), the
+ * GUID set on it in that scope. */
+uint64_t kly_entity_guid(const KlyEcs *ecs, KlyEntity e);
 KlyEntity kly_entity_by_guid(const KlyEcs *ecs, uint64_t guid); /* NULL entity if none */
 /* Deterministic GUID for entities spawned by simulation code: derived from
  * the ECS's GUID seed and a counter (both part of saved state). */
