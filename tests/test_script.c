@@ -509,6 +509,14 @@ static void prefab_project(const char *root) {
     KLY_REQUIRE(zone_with_saved_copy(root, rel, &z));
     kly_sb_appendf(&z, "entity %u {\n    KlyName name=\"spawner\"\n    KlyTransform\n    PrefabSpawner\n    SaveProfile kind=\"ZoneLocal\"\n}\n",
                    PREFAB_SPAWNER_GUID);
+    /* a shelf whose children's sibling order isn't their GUID order (two named "item") */
+    kly_sb_append_c(&z, "entity 5900 {\n    KlyName name=\"shelf\"\n    KlyTransform\n    SaveProfile kind=\"ZoneLocal\"\n}\n"
+                        "entity 5901 {\n    KlyName name=\"item\"\n    KlyTransform\n    PrefabPart value=1\n    KlySibling order=2\n"
+                        "    SaveProfile kind=\"ZoneLocal\"\n    pair \"ChildOf\" 5900\n}\n"
+                        "entity 5902 {\n    KlyName name=\"item\"\n    KlyTransform\n    KlySibling order=1\n"
+                        "    SaveProfile kind=\"ZoneLocal\"\n    pair \"ChildOf\" 5900\n}\n"
+                        "entity 5903 {\n    KlyName name=\"tool\"\n    KlyTransform\n    PrefabPart value=2\n    KlySibling order=0\n"
+                        "    SaveProfile kind=\"ZoneLocal\"\n    pair \"ChildOf\" 5900\n}\n");
     rf_write(root, rel, kly_sb_cstr(&z));
     kly_sb_free(&z);
 }
@@ -618,7 +626,7 @@ KLY_TEST(script_hierarchy_lookups) {
     prefab_project(rf_dir("script-hierarchy", root, sizeof root));
     KlyRuntime *rt = prefab_runtime(root, 2);
     KLY_REQUIRE(rt != NULL);
-    kly_runtime_run_ticks(rt, 8);
+    kly_runtime_run_ticks(rt, 10);
     KlyEcs *ecs = kly_runtime_ecs(rt);
     PrefabSpawner *sp = GET(rt, PREFAB_SPAWNER_GUID, PrefabSpawner);
     KLY_REQUIRE_OR_GOTO(sp != NULL && sp->first != 0, done);
@@ -649,11 +657,19 @@ KLY_TEST(script_hierarchy_lookups) {
     KLY_EXPECT_EQ_U64(sp->parent_of_glow, sp->first);
     KLY_EXPECT_EQ_U64(sp->root_of_light, sp->first);
     KLY_EXPECT_EQ_U64(sp->root_of_extra, glow); /* the nested glow is its own instance */
+    /* sibling order, not GUID order: the first child, the first "item", the first part */
+    KLY_EXPECT_EQ_U64(sp->shelf_first, 5903);
+    KLY_EXPECT_EQ_U64(sp->shelf_item, 5902);
+    KLY_EXPECT_EQ_U64(sp->shelf_part, 5903);
+    /* copies spawned under the shelf at run time: after the others, in spawn order */
+    KLY_EXPECT(sp->late_a != 0 && sp->late_b != 0);
+    KLY_EXPECT(sp->late_last);
 done:
     kly_runtime_destroy(rt);
 }
 
-/* The same spawns with 1 and 4 workers make the same GUIDs; a recording
+/* The same spawns with 1 and 3 workers make the same GUIDs (and run-time
+ * children the same sibling order); a recording
  * replays exactly; a save after them loads with the instances linked. */
 KLY_TEST(script_prefabs_replay_and_save) {
     char root[512], path[600];
@@ -671,8 +687,9 @@ KLY_TEST(script_prefabs_replay_and_save) {
     KLY_EXPECT(kly_runtime_record_stop(rt));
     const PrefabSpawner *sp = GET(rt, PREFAB_SPAWNER_GUID, PrefabSpawner);
     KLY_REQUIRE_OR_GOTO(sp != NULL, done);
-    uint64_t first = sp->first, second = sp->second;
+    uint64_t first = sp->first, second = sp->second, late_a = sp->late_a, late_b = sp->late_b;
     KLY_REQUIRE_OR_GOTO(first != 0 && second != 0, done);
+    KLY_EXPECT(sp->late_last); /* run-time children ordered at the flush */
     kly_runtime_save_mem(rt, &save);
     for (int i = 0; i < MORE; i++) {
         kly_runtime_tick(rt);
@@ -680,7 +697,7 @@ KLY_TEST(script_prefabs_replay_and_save) {
     }
     kly_runtime_destroy(rt);
 
-    rt = prefab_runtime(root, 4);
+    rt = prefab_runtime(root, 3);
     KLY_REQUIRE_OR_GOTO(rt != NULL, done);
     KLY_REQUIRE_OR_GOTO(kly_runtime_replay_start(rt, path, true), done);
     while (!kly_runtime_replay_finished(rt)) kly_runtime_tick(rt);
@@ -692,6 +709,9 @@ KLY_TEST(script_prefabs_replay_and_save) {
     KLY_REQUIRE_OR_GOTO(sp != NULL, done);
     KLY_EXPECT_EQ_U64(sp->first, first);
     KLY_EXPECT_EQ_U64(sp->second, second);
+    KLY_EXPECT_EQ_U64(sp->late_a, late_a); /* 3 workers: the same copies, in the same order */
+    KLY_EXPECT_EQ_U64(sp->late_b, late_b);
+    KLY_EXPECT(sp->late_last);
     kly_runtime_destroy(rt);
 
     rt = prefab_runtime(root, 4);

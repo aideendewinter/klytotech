@@ -575,6 +575,15 @@ KLY_TEST(editor_sibling_order) {
     KLY_REQUIRE_OR_GOTO(d && kly_editor_reparent(t.ed, d, row), done);
     child_names(&t, row, names, sizeof names);
     KLY_EXPECT_STR(names, "c,b,a,d");
+    /* saved and opened again: the zone file keeps the order */
+    uint64_t row_guid = kly_entity_guid(kly_editor_ecs(t.ed), row);
+    KLY_REQUIRE_OR_GOTO(kly_editor_save_all(t.ed), done);
+    KLY_REQUIRE_OR_GOTO(kly_editor_open_project(t.ed, t.dir), done);
+    edt_frames(&t, 3);
+    KlyEntity again = kly_entity_by_guid(kly_editor_ecs(t.ed), row_guid);
+    KLY_REQUIRE_OR_GOTO(again != 0, done);
+    child_names(&t, again, names, sizeof names);
+    KLY_EXPECT_STR(names, "c,b,a,d");
 done:
     edt_fini(&t);
 }

@@ -876,7 +876,8 @@ static KlyEntity api_spawn(KlyRuntime *rt, KlyEntity original, KlyEntity near, K
         kly_entity_each_id(ecs, original, collect_id, &ids);
         kly_vec_foreach(KlyId, idp, &ids) {
             KlyId id = *idp;
-            if (id == KLY_ID(KlyGuid) || id == KLY_ID(KlyTransform)) continue;
+            /* a copy under the same parent goes after its siblings (the flush gives it its order) */
+            if (id == KLY_ID(KlyGuid) || id == KLY_ID(KlyTransform) || id == KLY_ID(KlySibling)) continue;
             if (kly_id_is_pair(id)) {
                 KlyId rel = kly_pair_rel(id);
                 if (zone_src != original && (rel == KLY_ID(InZone) || rel == KLY_ID(InWorld))) continue;

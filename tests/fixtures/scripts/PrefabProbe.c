@@ -40,7 +40,13 @@ static void PrefabPart_on_update(KlyScript *s, PrefabPart *self, float dt) {
     F(uint64_t, in_parent, KLY_NONE)              \
     F(uint64_t, parent_of_glow, KLY_NONE)         \
     F(uint64_t, root_of_light, KLY_NONE)          \
-    F(uint64_t, root_of_extra, KLY_NONE)
+    F(uint64_t, root_of_extra, KLY_NONE)          \
+    F(uint64_t, shelf_first, KLY_NONE)            \
+    F(uint64_t, shelf_item, KLY_NONE)             \
+    F(uint64_t, shelf_part, KLY_NONE)             \
+    F(uint64_t, late_a, KLY_NONE)                 \
+    F(uint64_t, late_b, KLY_NONE)                 \
+    F(bool, late_last, KLY_NONE)
 KLY_SCRIPT(PrefabSpawner, PREFAB_SPAWNER_FIELDS, on_update)
 
 static void PrefabSpawner_on_update(KlyScript *s, PrefabSpawner *self, float dt) {
@@ -78,5 +84,23 @@ static void PrefabSpawner_on_update(KlyScript *s, PrefabSpawner *self, float dt)
         self->parent_of_glow = kly_guid(s, kly_parent(s, glow));
         self->root_of_light = kly_guid(s, kly_prefab_root(s, kly_child(s, root, "pod_light")));
         self->root_of_extra = kly_guid(s, kly_prefab_root(s, extra));
+        /* the shelf: children in sibling order, not GUID order, two named "item" */
+        KlyEntity shelf = kly_find(s, "shelf");
+        KlyEntity kids2[8];
+        self->shelf_first = kly_children(s, shelf, kids2, 8) ? kly_guid(s, kids2[0]) : 0;
+        self->shelf_item = kly_guid(s, kly_child(s, shelf, "item"));
+        kly_get_in_children_id(s, shelf, KLY_ID(PrefabPart), &at);
+        self->shelf_part = kly_guid(s, at);
+    }
+    if (s->tick == 7) { /* copies of a child: under the same parent, after the others, in spawn order */
+        KlyEntity shelf = kly_find(s, "shelf");
+        KlyEntity tool = kly_child(s, shelf, "tool");
+        self->late_a = kly_guid(s, kly_spawn(s, tool, kly_v3(1, 0, 0)));
+        self->late_b = kly_guid(s, kly_spawn(s, tool, kly_v3(2, 0, 0)));
+    }
+    if (s->tick == 8) {
+        KlyEntity kids3[8];
+        uint32_t n = kly_children(s, kly_find(s, "shelf"), kids3, 8);
+        self->late_last = n == 5 && kly_guid(s, kids3[3]) == self->late_a && kly_guid(s, kids3[4]) == self->late_b;
     }
 }

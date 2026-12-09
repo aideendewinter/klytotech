@@ -1358,6 +1358,30 @@ uint32_t kly_children_of(KlyEcs *ecs, KlyEntity parent, KlyEntity *out, uint32_t
     return n;
 }
 
+void ecs_sibling_fill(KlyEcs *ecs, const KlyEntity *children, uint32_t count) {
+    typedef struct { KlyEntity parent; uint32_t next; } Next;
+    KlyVec(Next) nexts = { 0 };
+    for (uint32_t i = 0; i < count; i++) {
+        KlyEntity e = children[i];
+        if (!kly_entity_alive(ecs, e) || kly_has_id(ecs, e, KLY_ID(KlySibling))) continue;
+        KlyEntity parent = kly_target(ecs, e, KLY_ID(ChildOf), 0);
+        if (!parent) continue;
+        Next *at = NULL;
+        kly_vec_foreach(Next, x, &nexts) if (x->parent == parent) at = x;
+        if (!at) {
+            SibEnt *kids;
+            uint32_t n = sorted_children(ecs, parent, &kids), next = 0;
+            for (uint32_t k = 0; k < n; k++)
+                if (kids[k].order != UINT64_MAX && (uint32_t)kids[k].order + 1 > next) next = (uint32_t)kids[k].order + 1;
+            kly_free(kids);
+            kly_vec_push(&nexts, ((Next){ parent, next }));
+            at = &nexts.data[nexts.len - 1];
+        }
+        kly_set_id(ecs, e, KLY_ID(KlySibling), &(KlySibling){ at->next++ });
+    }
+    kly_vec_free(&nexts);
+}
+
 void kly_sibling_append(KlyEcs *ecs, KlyEntity child) {
     KlyEntity parent = kly_target(ecs, child, KLY_ID(ChildOf), 0);
     SibEnt *kids;
