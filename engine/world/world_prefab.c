@@ -538,6 +538,61 @@ bool kly_prefab_apply_nested(const KlyPrefab *holder, uint32_t k, const KlyPrefa
     return changed;
 }
 
+bool kly_prefab_nested_value(const KlyPrefab *holder, uint32_t k, uint32_t node, KlyEcs *ecs, KlyId id, void *value,
+                             const KlyPrefab *q, const KlyEntity *q_by_node) {
+    const KlyKdlNode *ref = holder && k < holder->nested_nodes.len ? holder->nested_nodes.data[k] : NULL;
+    const char *list = "";
+    const KlyKdlNode *entry = nested_entry(ref, node, &list);
+    const KlyTypeDesc *t = id && ecs ? kly_component_type(ecs, id) : NULL;
+    if (!entry || !t || !t->size || !q) return false;
+    RemapCtx rc = { q, NULL, NULL, q_by_node };
+    KlySerialCtx ctx = kly_serial_ctx(kly_ecs_types(ecs));
+    ctx.remap_entity = remap_read;
+    ctx.remap_user = &rc;
+    return overlay_fields(&ctx, t, entry, list, value);
+}
+
+bool kly_prefab_drop_nested_overrides(const KlyPrefab *p, uint32_t k, uint32_t node, const char *lines, KlyStrBuf *out) {
+    if (!p || k >= p->nested_nodes.len) return false;
+    const KlyKdlNode *ref = p->nested_nodes.data[k];
+    const char *list = "";
+    const KlyKdlNode *entry = nested_entry(ref, node, &list);
+    KlyStrBuf keep = { 0 };
+    bool dropped = false;
+    for (const char *c = list; *c;) {
+        const char *nl = strchr(c, '\n');
+        size_t len = nl ? (size_t)(nl - c) : strlen(c);
+        if (len && line_in(lines, c, len)) dropped = true;
+        else if (len) kly_sb_appendf(&keep, "%.*s\n", (int)len, c);
+        c += len + (nl ? 1 : 0);
+    }
+    if (dropped) {
+        KlyKdlDoc d;
+        kly_kdl_init(&d);
+        kly_kdl_foreach_child(&p->doc.root, top) {
+            if (top != ref) {
+                kly_kdl_copy_node(&d, NULL, top);
+                continue;
+            }
+            KlyKdlNode *nn = kly_kdl_add(&d, NULL, "nested");
+            kly_kdl_prop(&d, nn, "prefab", kly_kdl_uint(kly_kdl_as_uint(kly_kdl_get_prop(top, "prefab"), 0)));
+            kly_kdl_prop(&d, nn, "parent", kly_kdl_uint(kly_kdl_as_uint(kly_kdl_get_prop(top, "parent"), 0)));
+            kly_kdl_foreach_child(top, c) {
+                if (c != entry) {
+                    kly_kdl_copy_node(&d, nn, c);
+                } else if (keep.len) {
+                    KlyKdlNode *cc = kly_kdl_copy_node(&d, nn, c);
+                    kly_kdl_prop(&d, cc, "overrides", kly_kdl_str(&d, kly_sb_cstr(&keep)));
+                }
+            }
+        }
+        kly_kdl_write(&d.root, out);
+        kly_kdl_free(&d);
+    }
+    kly_sb_free(&keep);
+    return dropped;
+}
+
 /* ---- writing ---- */
 
 typedef KlyVec(KlyEntity) EntVec;

@@ -358,7 +358,7 @@ static void lines_minus(const char *list, const char *minus, KlyStrBuf *out) {
 
 /* After its holder was written from this instance: what its nested
  * instances override is the holder's now. */
-static void hold_all(KlyEditor *ed, KlyEntity root, uint64_t self) {
+static void hold_all(KlyEditor *ed, KlyEntity root, uint64_t self, KlyUndoStack *u) {
     uint32_t nn = kly_prefab_nested_roots(ed->ecs, root, self, NULL, 0);
     KlyEntity *nested = kly_calloc(nn ? nn : 1, sizeof(KlyEntity));
     kly_prefab_nested_roots(ed->ecs, root, self, nested, nn);
@@ -379,7 +379,15 @@ static void hold_all(KlyEditor *ed, KlyEntity root, uint64_t self) {
                 if (len && c[0] != '~' && !(c[0] == '-' && len > 1 && c[1] == '~')) kly_sb_appendf(&keep, "%.*s\n", (int)len, c);
                 c += len + (e ? 1 : 0);
             }
-            set_held(ed, m[i], kly_sb_cstr(&keep));
+            if (u) { /* an undo step's part (Create Prefab) */
+                const char *was = l->held ? l->held : "";
+                if (strcmp(was, kly_sb_cstr(&keep)) != 0) {
+                    char *v = keep.len ? (char *)kly_sb_cstr(&keep) : NULL;
+                    kly_undo_set_field(u, m[i], link_id(ed), "held", &v);
+                }
+            } else {
+                set_held(ed, m[i], kly_sb_cstr(&keep));
+            }
             kly_sb_free(&keep);
         }
         kly_free(m);
@@ -776,10 +784,10 @@ bool kly_editor_create_prefab(KlyEditor *ed, KlyEntity root, const char *path, u
             uint32_t nest = k + 1;
             kly_undo_set_field(ed->undo, nested[k], lid, "nest", &nest);
         }
+        hold_all(ed, root, guid, ed->undo); /* what they override is the new prefab's (undone with it) */
         kly_undo_end(ed->undo);
         kly_free(m);
         kly_free(nested);
-        hold_all(ed, root, guid);
         ed_zones_mark_dirty(ed, ed_entity_zone(ed, root));
         s->undo_rev = kly_undo_revision(ed->undo);
         ed_toast(ed, "Saved assets/%s", rel);
@@ -886,9 +894,69 @@ static bool apply_root(KlyEditor *ed, KlyEntity root);
 
 bool kly_editor_prefab_apply(KlyEditor *ed, KlyEntity instance) { return kly_editor_prefab_apply_level(ed, instance, 0); }
 
+typedef struct HeldLines {
+    uint32_t node;
+    char *lines;
+} HeldLines;
+
+/* After Apply to a nested prefab: its holder (the instance one level out,
+ * `holder`) no longer overrides what was applied, so every instance of the
+ * holder shows the nested prefab's value now. */
+static void drop_held(KlyEditor *ed, KlyEntity holder, uint32_t k, const HeldLines *held, uint32_t n) {
+    const KlyPrefabLink *hl = link_of(ed, holder);
+    KlyStrBuf abs = { 0 };
+    if (!hl || !source_path(ed, hl->prefab, &abs, NULL, 0)) {
+        kly_sb_free(&abs);
+        return;
+    }
+    uint64_t guid = hl->prefab;
+    size_t len = 0;
+    char *src = kly_fs_read(kly_sb_cstr(&abs), &len);
+    KlyStrBuf text = { 0 };
+    if (src) kly_sb_append(&text, (KlyStr){ src, len });
+    kly_free(src);
+    bool changed = false;
+    for (uint32_t i = 0; i < n && text.len; i++) {
+        KlyPrefab *p = kly_prefab_parse((KlyStr){ text.data, text.len }, NULL);
+        KlyStrBuf out = { 0 };
+        if (p && kly_prefab_drop_nested_overrides(p, k, held[i].node, held[i].lines, &out)) {
+            kly_sb_clear(&text);
+            kly_sb_append(&text, (KlyStr){ out.data, out.len });
+            changed = true;
+        }
+        kly_sb_free(&out);
+        kly_prefab_free(p);
+    }
+    KlyPrefab *fresh = changed && write_text(ed, kly_sb_cstr(&abs), &text) ? kly_prefab_parse((KlyStr){ text.data, text.len }, NULL) : NULL;
+    if (fresh) prefab_changed(ed, guid, fresh, kly_hash_bytes(text.data, text.len, 0), NULL, 0, NULL, 0, 0);
+    kly_sb_free(&text);
+    kly_sb_free(&abs);
+}
+
 bool kly_editor_prefab_apply_level(KlyEditor *ed, KlyEntity instance, uint32_t level) {
     KlyEntity root = kly_editor_prefab_level_root(ed, instance, level);
-    return root && apply_root(ed, root);
+    KlyEntity holder = level ? kly_editor_prefab_level_root(ed, instance, level - 1) : 0;
+    const KlyPrefabLink *rl = link_of(ed, root);
+    if (!root || !rl) return false;
+    /* what the holder overrides on the entities being applied */
+    KlyVec(HeldLines) held = { 0 };
+    uint32_t k = rl->nest ? rl->nest - 1 : 0;
+    if (holder && rl->nest) {
+        uint32_t n = kly_prefab_owned(ed->ecs, root, rl->prefab, NULL, 0);
+        KlyEntity *m = kly_calloc(n ? n : 1, sizeof(KlyEntity));
+        kly_prefab_owned(ed->ecs, root, rl->prefab, m, n);
+        for (uint32_t i = 0; i < n; i++) {
+            const KlyPrefabLink *l = link_of(ed, m[i]);
+            if (l && l->prefab == rl->prefab && l->held && l->held[0])
+                kly_vec_push(&held, ((HeldLines){ l->node, kly_strdup(l->held) }));
+        }
+        kly_free(m);
+    }
+    bool ok = apply_root(ed, root);
+    if (ok && held.len) drop_held(ed, holder, k, held.data, held.len);
+    kly_vec_foreach(HeldLines, h, &held) kly_free(h->lines);
+    kly_vec_free(&held);
+    return ok;
 }
 
 static bool apply_root(KlyEditor *ed, KlyEntity root) {
@@ -920,7 +988,7 @@ static bool apply_root(KlyEditor *ed, KlyEntity root) {
         int32_t *remap = kly_calloc(old_n ? old_n : 1, sizeof(int32_t));
         int32_t *nest_remap = kly_calloc(old_nest ? old_nest : 1, sizeof(int32_t));
         relink_saved(ed, root, guid, remap, old_n, nest_remap, old_nest);
-        hold_all(ed, root, guid); /* its nested instances' overrides are this prefab's now */
+        hold_all(ed, root, guid, NULL); /* its nested instances' overrides are this prefab's now */
         prefab_changed(ed, guid, fresh, kly_hash_bytes(text.data, text.len, 0), remap, old_n, nest_remap, old_nest, root);
         kly_free(remap);
         kly_free(nest_remap);
@@ -1020,6 +1088,12 @@ bool kly_editor_prefab_revert(KlyEditor *ed, KlyEntity e, const char *component,
     members_by_node(ed, root, guid, n, by_node, NULL);
     NodeMap map = { by_node, n };
     refresh_instance(ed, root, guid, p);
+    /* a nested instance: what its holder overrides reverts to the holder's value */
+    KlyEntity up = rl->nest ? kly_target(ed->ecs, root, KLY_ID(ChildOf), 0) : 0;
+    KlyEntity hroot = up ? kly_editor_prefab_root(ed, up) : 0;
+    const KlyPrefabLink *hl = link_of(ed, hroot);
+    const KlyPrefab *holder = hl ? prefab_get(ed, hl->prefab) : NULL;
+    uint32_t hk = rl->nest ? rl->nest - 1 : 0;
     KlyTypeRegistry *reg = kly_ecs_types(ed->ecs);
     bool did = false;
     kly_undo_begin(ed->undo, component ? "Revert to prefab" : "Revert all to prefab");
@@ -1038,6 +1112,7 @@ bool kly_editor_prefab_revert(KlyEditor *ed, KlyEntity e, const char *component,
         uint32_t node = xl->node;
         bool is_root = node == 0;
         char *ov = xl->overrides ? kly_strdup(xl->overrides) : NULL;
+        char *hv = xl->held ? kly_strdup(xl->held) : NULL; /* the link moves as components change */
         for (const char *q = ov ? ov : ""; *q;) {
             const char *nl = strchr(q, '\n');
             size_t len = nl ? (size_t)(nl - q) : strlen(q);
@@ -1052,6 +1127,8 @@ bool kly_editor_prefab_revert(KlyEditor *ed, KlyEntity e, const char *component,
             if (dot) *dot = 0;
             if (component && strcmp(cname, component) != 0) continue;
             if (field && (!dot || strcmp(dot + 1, field) != 0)) continue;
+            bool held = holder && has_line(hv, line);
+            if (held && !dot) continue; /* a component the holder added or removed: that is its state */
             KlyId id = kly_component_lookup(ed->ecs, cname);
             const KlyTypeDesc *t = id ? kly_component_type(ed->ecs, id) : NULL;
             if (!t) continue;
@@ -1063,6 +1140,7 @@ bool kly_editor_prefab_revert(KlyEditor *ed, KlyEntity e, const char *component,
             void *pv = kly_alloc_aligned(KLY_MAX(t->size, 1u), t->align ? t->align : 1);
             if (t->size) kly_value_init(reg, t->id, pv, 1);
             if (t->size) kly_prefab_read_component(p, ed->ecs, node, id, pv, node_entity, &map);
+            if (t->size && held) kly_prefab_nested_value(holder, hk, node, ed->ecs, id, pv, p, by_node);
             if (line[0] == '-') {
                 kly_undo_add_component(ed->undo, x, id, t->size ? pv : NULL);
                 did = true;
@@ -1077,6 +1155,7 @@ bool kly_editor_prefab_revert(KlyEditor *ed, KlyEntity e, const char *component,
             kly_free_aligned(pv);
         }
         kly_free(ov);
+        kly_free(hv);
     }
     kly_vec_free(&todo);
     kly_undo_end(ed->undo);

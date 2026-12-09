@@ -112,9 +112,12 @@ use **Create Prefab...** (or Apply) as usual. The outer prefab keeps a
   prefab: what you changed there becomes its override. To write the
   inner prefab itself, use the arrow beside **Apply**, which lists every
   prefab the entity is part of, outermost first ("Apply to Crate stack",
-  "Apply to Crate").
+  "Apply to Crate"). Applying to the inner prefab also removes the outer
+  prefab's overrides of what you applied, so the outer prefab shows the
+  inner one's values from then on.
 - **In a zone**, changes to a nested entity stay on that instance until
-  you apply them.
+  you apply them. Revert takes a field back to the value the outer prefab
+  gives it, or to the inner prefab's when the outer one doesn't set it.
 - **Moving a nested instance** in a zone is that instance's own change;
   Apply on the outer prefab makes it the prefab's place for it.
 - **A prefab can't hold itself**, through any number of nested prefabs:

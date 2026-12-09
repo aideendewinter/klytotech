@@ -462,19 +462,34 @@ KLY_TEST(editor_prefab_nested) {
     kly_free(text);
     text = NULL;
 
-    /* Apply to Lamp writes the lamp */
+    /* Revert on a lamp entity in a post goes back to the post's value, not the lamp's */
+    float five = 5.0f, nine = 9.0f;
+    KLY_REQUIRE_OR_GOTO(kly_undo_set_field(u, bulb, KLY_ID(KlyLight), "intensity", &five), done);
+    edt_frames(&t, 2);
+    KLY_EXPECT(kly_editor_prefab_revert(t.ed, bulb, "KlyLight", "intensity"));
+    edt_frames(&t, 2);
+    KLY_EXPECT_NEAR(intensity(&t, bulb), 1.0, 1e-6);
+
+    /* Apply to Lamp writes the lamp; the post stops overriding what was applied */
+    KLY_REQUIRE_OR_GOTO(kly_undo_set_field(u, bulb2, KLY_ID(KlyLight), "range", &nine), done);
     KLY_REQUIRE_OR_GOTO(kly_undo_set_field(u, bulb2, KLY_ID(KlyLight), "color", &(KlyVec3){ 1, 0.5f, 0.25f }), done);
     edt_frames(&t, 2);
     KLY_EXPECT(kly_editor_prefab_apply_level(t.ed, bulb2, 1));
     edt_frames(&t, 3);
     text = read_asset(&t, "props/lamp.kprefab");
     KLY_REQUIRE_OR_GOTO(text != NULL, done);
-    KLY_EXPECT(strstr(text, "0.25") != NULL);
+    KLY_EXPECT(strstr(text, "0.25") != NULL && strstr(text, "range=9.0") != NULL);
+    kly_free(text);
+    text = read_asset(&t, "props/post.kprefab");
+    KLY_REQUIRE_OR_GOTO(text != NULL, done);
+    KLY_EXPECT(strstr(text, "KlyLight.range") == NULL && strstr(text, "KlyLight.intensity") == NULL);
     kly_free(text);
     text = NULL;
+    KLY_EXPECT_NEAR(range(&t, bulb), 9.0, 1e-6); /* the first post shows the lamp's value now */
     const KlyLight *bl1 = kly_get(ecs, bulb, KlyLight);
     KLY_EXPECT(bl1 && bl1->color.z == 0.25f);   /* the first post's lamp took it */
-    KLY_EXPECT_NEAR(intensity(&t, bulb), 1.0, 1e-6); /* still the post's */
+    KLY_EXPECT_NEAR(intensity(&t, bulb), 1.0, 1e-6); /* the lamp's now (the second post's, applied) */
+
 
     /* Apply on the post writes the post: the nested lamp's new place reaches the first post */
     KLY_REQUIRE_OR_GOTO(kly_undo_set_field(u, lamp2, KLY_ID(KlyTransform), "pos", &(KlyVec3){ 0, 2.5f, 0 }), done);
@@ -487,15 +502,15 @@ KLY_TEST(editor_prefab_nested) {
     KLY_EXPECT_EQ_U64(link_of(&t, lamp)->prefab, lamp_guid); /* still the lamp's */
     KLY_EXPECT(!overrides_have(&t, post2, "~0"));
 
-    /* the lamp edited on disk: the posts' lamps follow, but in the post's fields */
+    /* the lamp edited on disk: the posts' lamps follow (the post overrides nothing of it now) */
     KLY_REQUIRE_OR_GOTO(set_number(&t, "props/lamp.kprefab", "intensity=", "3.0"), done);
     kly_assets_scan(kly_editor_assets(t.ed));
     kly_editor_assets_wait(t.ed);
     edt_frames(&t, 5);
     kly_editor_assets_wait(t.ed);
     edt_frames(&t, 3);
-    KLY_EXPECT_NEAR(intensity(&t, bulb), 1.0, 1e-6);
-    KLY_EXPECT_NEAR(range(&t, bulb), 7.0, 1e-6);
+    KLY_EXPECT_NEAR(intensity(&t, bulb), 3.0, 1e-6);
+    KLY_EXPECT_NEAR(range(&t, bulb), 9.0, 1e-6);
     KLY_EXPECT(kly_has(ecs, lamp, KlyCamera));
 done:
     kly_free(text);

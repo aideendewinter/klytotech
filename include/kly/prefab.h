@@ -131,6 +131,14 @@ const char *kly_prefab_nested_overrides(const KlyPrefab *p, uint32_t k, uint32_t
  * components added and removed, but the lines in `keep` (the instance's
  * own). q_by_node: the instance's entities by q's index, for entity
  * fields. Returns whether e changed. */
+/* Puts holder's overrides from nested reference k on `value`, component
+ * `id` of q's entity `node` (the fields they name); false if none. */
+bool kly_prefab_nested_value(const KlyPrefab *holder, uint32_t k, uint32_t node, KlyEcs *ecs, KlyId id, void *value,
+                             const KlyPrefab *q, const KlyEntity *q_by_node);
+/* p's text without the override lines `lines` (one per line) on nested
+ * reference k's entity `node`; false (out untouched) if it had none of
+ * them. */
+bool kly_prefab_drop_nested_overrides(const KlyPrefab *p, uint32_t k, uint32_t node, const char *lines, KlyStrBuf *out);
 bool kly_prefab_apply_nested(const KlyPrefab *holder, uint32_t k, const KlyPrefab *q, KlyEcs *ecs, uint32_t node, KlyEntity e,
                              const KlyEntity *q_by_node, const char *keep);
 
