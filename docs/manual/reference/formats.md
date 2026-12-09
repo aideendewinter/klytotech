@@ -374,8 +374,11 @@ entity 5352135737868780034 {
 - `pair "ChildOf" GUID`: a relationship, here the entity's parent.
 - `KlySibling order=N`: a child's place among its parent's children
   (lower first), as the Outliner shows them and scripts find them. A
-  child without one (a file from before it) takes its place in file
-  order when the zone loads, and the next save writes it.
+  child without one takes its place in file order when the zone loads.
+  The writer leaves it out where that's the order already (every child
+  of the parent in this file, in file order), so files from before
+  sibling orders save unchanged and a zone read and written again stays
+  byte-identical; once the children are reordered, each writes its own.
 - `generator seed= version=`: the zone was made by a zone generator.
 
 ### Enum fields {#enums}
