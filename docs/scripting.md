@@ -225,8 +225,10 @@ Two things work differently from Unity:
 along a ray from `origin` (relative to this entity's zone) in direction
 `dir` (normalised for you), up to `max_distance` metres, ignoring this
 entity. On a hit it fills a `KlyHit`: `entity` (0 for terrain and tiles),
-`point`, `normal` and `distance`. The player's character controller isn't
-a body, so `kly_raycast` passes through it.
+`point`, `normal` and `distance`. A character controller isn't a body, so
+rays pass through it; the runtime's player also has a kinematic body on the
+**Character** layer, which rays do hit unless a filter's mask leaves that
+layer out.
 
 Every hit, and shapes: `kly_raycast_all(s, origin, dir, max, &filter,
 hits, cap)`, `kly_sphere_cast(s, centre, radius, dir, max, &filter, hits,

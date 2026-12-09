@@ -574,7 +574,8 @@ static inline bool kly_action_pressed(KlyScript *s, const char *action) {
 typedef KlyGameHit KlyHit;
 /* Closest hit along origin + t * dir (dir normalised here), t <= max_dist,
  * ignoring self. Rays pass character controllers (kly_raycast_all's
- * .characters hits them). */
+ * .characters hits them), but not bodies on the Character layer, such as
+ * the runtime player's kinematic body. */
 static inline bool kly_raycast(KlyScript *s, KlyVec3 origin, KlyVec3 dir, float max_dist, KlyHit *hit) {
     return s->game->raycast(s->game->rt, s->entity, origin, dir, max_dist, hit);
 }

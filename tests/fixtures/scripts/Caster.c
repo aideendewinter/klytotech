@@ -29,6 +29,7 @@
     F(uint64_t, char0, KLY_ENTITY_GUID)           \
     F(uint32_t, nochar_n, KLY_NONE)               \
     F(uint64_t, nochar0, KLY_ENTITY_GUID)         \
+    F(uint64_t, default0, KLY_ENTITY_GUID)        \
     F(uint32_t, over_n, KLY_NONE)                 \
     F(uint64_t, over0, KLY_ENTITY_GUID)           \
     F(uint64_t, over1, KLY_ENTITY_GUID)           \
@@ -83,8 +84,13 @@ static void Caster_on_fixed_update(KlyScript *s, Caster *self, float dt) {
         KlyHitFilter chars = { .characters = true };
         self->char_n = kly_raycast_all(s, from, x, 8, &chars, h, 8);
         self->char0 = guid_at(s, h, self->char_n, 0);
-        self->nochar_n = kly_raycast_all(s, from, x, 8, NULL, h, 8);
+        /* the runtime's player also has a kinematic body on the Character
+         * layer: the default filter sees it; leaving the layer out doesn't */
+        KlyHitFilter no_chars = { .mask = 0xffffu & ~(KLY_LAYER_BIT(KLY_LAYER_CHARACTER) | KLY_LAYER_BIT(KLY_LAYER_SENSOR)) };
+        self->nochar_n = kly_raycast_all(s, from, x, 8, &no_chars, h, 8);
         self->nochar0 = guid_at(s, h, self->nochar_n, 0);
+        uint32_t nd = kly_raycast_all(s, from, x, 8, NULL, h, 8);
+        self->default0 = guid_at(s, h, nd, 0);
         KlyEntity ov[8];
         KlyHitFilter only_chars = { .mask = KLY_LAYER_BIT(KLY_LAYER_CHARACTER), .characters = true };
         self->over_char_n = kly_overlap(s, kly_cast_sphere(1.0f), pt->pos, &only_chars, ov, 8);

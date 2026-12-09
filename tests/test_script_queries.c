@@ -116,10 +116,12 @@ KLY_TEST(script_queries_casts_masks_and_characters) {
     KLY_EXPECT_EQ_INT(c.missing_layer, -1);
     KLY_EXPECT_EQ_INT(c.masked_n, 1);
     KLY_EXPECT_EQ_INT(c.masked0, ENEMY_GUID);
-    /* the player: rays pass it unless asked */
+    /* the player: its controller with .characters; its kinematic body on the
+     * Character layer with the default mask, not when the mask leaves it out */
     KLY_EXPECT(c.char_n >= 1);
     KLY_EXPECT(c.char0 == KLY_RUNTIME_PLAYER_GUID);
     KLY_EXPECT(c.nochar0 != KLY_RUNTIME_PLAYER_GUID);
+    KLY_EXPECT(c.default0 == KLY_RUNTIME_PLAYER_GUID);
     KLY_EXPECT_EQ_INT(c.over_char_n, 1);
     /* overlap around the row: the near box and the enemy, by GUID (the
      * caster itself left out; the pair is outside the box) */

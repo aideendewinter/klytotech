@@ -230,13 +230,15 @@ KLY_TEST(input_rebind_replay_after_a_load_with_debug_edits_and_rebinds) {
      * request from outside the game (kly_runtime_save_request) isn't part
      * of a recording. */
     KLY_REQUIRE(kly_runtime_debug_edit(rt, KLY_DEBUG_EDIT_SET, REBINDER_GUID, "Rebinder", "c save_at=3 load_at=6"));
-    uint64_t before = 0;
+    /* loads counts in the tick after the load, which already ran from the
+     * loaded tick: compare with the highest tick seen */
+    uint64_t peak = 0;
     for (int i = 0; i < 40 && !rebinder(rt)->loads; i++) {
-        before = kly_runtime_tick_index(rt);
         kly_runtime_tick(rt);
+        if (kly_runtime_tick_index(rt) > peak) peak = kly_runtime_tick_index(rt);
     }
     KLY_REQUIRE(rebinder(rt)->loads == 1);
-    KLY_EXPECT(kly_runtime_tick_index(rt) <= before); /* loaded: the game's tick went back */
+    KLY_EXPECT(kly_runtime_tick_index(rt) < peak); /* loaded: the game's tick went back */
     /* paused: a debug edit and a rebind from outside, between two ticks */
     KLY_EXPECT(kly_runtime_debug_edit(rt, KLY_DEBUG_EDIT_SET, REBINDER_GUID, "Rebinder", "c jumps=7"));
     KLY_EXPECT(!kly_runtime_debug_edit(rt, KLY_DEBUG_EDIT_SET, 999999u, "Rebinder", "c jumps=7")); /* no such entity */
