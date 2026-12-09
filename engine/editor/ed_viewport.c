@@ -873,6 +873,7 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
     /* Snapping toolbar, top-left of the viewport. */
     igSetCursorScreenPos(ed_v2(pos.x + 8, pos.y + 8));
     igPushStyleVar_Vec2(ImGuiStyleVar_FramePadding, ed_v2(6, 3));
+    igBeginGroup(); /* its rect: a click there is the toolbar's (Input, below) */
     if (kui_icon_button(KUI_ICON_GRID, "Grid snapping", vp->snap.grid)) vp->snap.grid = !vp->snap.grid;
     igSameLine(0, 4);
     igSetNextItemWidth(70);
@@ -906,6 +907,8 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
     ed_kui_anchor("viewport.sky");
     igPopStyleVar(1);
     ed_ext_viewport_tools(ed);
+    igEndGroup();
+    bool over_tools = igIsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
     if (vp->speed_shown > 0.0f) { /* the fly speed, a moment after the wheel changed it */
         char sp[48];
         snprintf(sp, sizeof sp, "Fly speed %.0f m/s", vp->cam.speed);
@@ -920,13 +923,13 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
     if ((!vp->hovered && !vp->dragging && !posing) || vp->drag_scripted) return;
     ImGuiIO *io = igGetIO_Nil();
     camera_input(ed, io->DeltaTime);
-    /* a click on the snapping toolbar (a control over the image) is the
-     * control's: no pick, no deselect, no tool stroke. This frame's hover
-     * only (igIsAnyItemHovered also counts the last frame's: the control a
-     * click just left, in another panel, would swallow the click here). Not
-     * "any item active": a press on the image makes the window's move id
-     * active, and a handle drag must go on through it. */
-    if (!vp->dragging && !posing && igGetHoveredID() != 0) return;
+    /* a click on the snapping toolbar (controls over the image) is the
+     * toolbar's: no pick, no deselect, no tool stroke. Its own rect, this
+     * frame: the hovered id can still be a control in another panel that
+     * the click just left (ImGui settles hover a frame late), which would
+     * swallow the click here. Not "any item active": a press on the image
+     * makes the window's move id active, and a handle drag goes on. */
+    if (!vp->dragging && !posing && over_tools) return;
     ImVec2 mouse = igGetMousePos();
     KlyVec3 ro, rd;
     ed_viewport_ray(ed, mouse.x, mouse.y, &ro, &rd);

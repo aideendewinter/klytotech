@@ -23,18 +23,6 @@ bool kly_editor_undo_to(KlyEditor *ed, uint32_t depth) {
     return true;
 }
 
-/* Undoes or redoes the graph towards the step clicked; an edit gesture
- * still open on it (a drag in the canvas, a parameter being edited) makes
- * undo and redo wait, so this retries for a few frames. */
-static void graph_seek(KlyEditor *ed, KlyGraph *g) {
-    if (ed->history_graph_target == UINT32_MAX) return;
-    uint32_t target = ed->history_graph_target;
-    while (kly_graph_history_depth(g) > target && kly_graph_undo(g)) {}
-    while (kly_graph_history_depth(g) < target && kly_graph_redo(g)) {}
-    if (kly_graph_history_depth(g) == target || target > kly_graph_history_count(g) || !ed->history_graph_tries--)
-        ed->history_graph_target = UINT32_MAX;
-}
-
 /* The Graph panel's own undo stack, listed the same way. */
 static void graph_history(KlyEditor *ed, KlyGraph *g) {
     uint32_t n = kly_graph_history_count(g), depth = kly_graph_history_depth(g);
@@ -54,9 +42,8 @@ static void graph_history(KlyEditor *ed, KlyGraph *g) {
     }
     if (!n) kui_text_dim("No graph edits yet.");
     if (target == UINT32_MAX) return;
-    ed->history_graph_target = target;
-    ed->history_graph_tries = 30;
-    graph_seek(ed, g);
+    while (kly_graph_history_depth(g) > target && kly_graph_undo(g)) {}
+    while (kly_graph_history_depth(g) < target && kly_graph_redo(g)) {}
 }
 
 void ed_history_panel(KlyEditor *ed, void *user) {
@@ -74,8 +61,6 @@ void ed_history_panel(KlyEditor *ed, void *user) {
         ed_kui_anchor("history.graph");
         kui_tooltip("The Graph panel keeps its own undo steps (Ctrl+Z there undoes them)");
     }
-    if (g) graph_seek(ed, g);
-    else ed->history_graph_target = UINT32_MAX;
     if (g && ed->history_graph) {
         kui_text_dim("Click a step to undo or redo the graph up to it.");
         graph_history(ed, g);

@@ -1496,11 +1496,13 @@ KLY_TEST(editor_history_lists_the_graph_steps) {
     edt_frames(&t, 3);
     char an[32];
     snprintf(an, sizeof an, "history.%u", base + 1);
+    KLY_REQUIRE_OR_GOTO(edt_scroll_to(&t, an), done);
     KLY_REQUIRE_OR_GOTO(edt_click(&t, an, false), done);
     edt_frames(&t, 3);
     KLY_EXPECT_EQ_INT(kly_graph_history_depth(g), base + 1);
     KLY_EXPECT_EQ_INT(kly_graph_history_count(g), base + 2); /* still listed, to redo */
     snprintf(an, sizeof an, "history.%u", base + 2);
+    KLY_REQUIRE_OR_GOTO(edt_scroll_to(&t, an), done);
     KLY_REQUIRE_OR_GOTO(edt_click(&t, an, false), done);
     edt_frames(&t, 3);
     KLY_EXPECT_EQ_INT(kly_graph_history_depth(g), base + 2);
