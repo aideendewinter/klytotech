@@ -1196,8 +1196,9 @@ static void update_preview(KlyCharCreator *cc) {
     KlyEntity e = cc->desc.preview_entity;
     if (!ecs || !e || !kly_entity_alive(ecs, e)) return;
     if (cc->preview_dirty) {
-        KlyCharacter *pc = kly_get_mut(ecs, e, KlyCharacter);
-        if (!pc) pc = kly_ensure(ecs, e, KlyCharacter);
+        /* type ids are per ECS: the preview's may not be the global one's */
+        KlyId cid = kly_component_lookup(ecs, "KlyCharacter");
+        KlyCharacter *pc = cid ? kly_ensure_id(ecs, e, cid) : NULL;
         if (pc) {
             /* live shape morphs: a shape slider only moves weights */
             KlyCharacter tmp;

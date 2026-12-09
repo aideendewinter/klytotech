@@ -585,11 +585,11 @@ static void prefab_changed(KlyEditor *ed, uint64_t guid, KlyPrefab *fresh, uint6
 
 static bool write_text(KlyEditor *ed, const char *abs, const KlyStrBuf *text);
 
+/* The nested prefab a holder is re-synced from: the one whose change is
+ * being passed on (it is on the chain then; loops are caught in
+ * propagate, by the holders, not here). */
 static const KlyPrefab *nested_source(void *user, uint64_t guid, uint64_t *hash) {
     KlyEditor *ed = user;
-    EdPrefabs *s = state(ed);
-    for (uint32_t i = 0; i < s->chain_n; i++)
-        if (s->chain[i] == guid) return NULL; /* a loop */
     const KlyPrefab *p = prefab_get(ed, guid);
     if (hash) *hash = hash_of(ed, guid);
     return p;

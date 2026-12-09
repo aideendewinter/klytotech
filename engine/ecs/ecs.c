@@ -1102,6 +1102,15 @@ void kly_entity_set_guid(KlyEcs *ecs, KlyEntity e, uint64_t guid) {
 }
 
 uint64_t kly_entity_guid(const KlyEcs *ecs, KlyEntity e) {
+    if (e & KLY_ENTITY_PROVISIONAL) {
+        /* made in this deferred scope: the GUID it was given here, if any */
+        CmdBuf *b = ecs_current_buffer((KlyEcs *)ecs);
+        for (uint32_t i = b ? b->cmds.len : 0; i-- > 0;) {
+            const Cmd *c = &b->cmds.data[i];
+            if (c->e == e && c->kind == CMD_SET && c->id == KLY_ID(KlyGuid) && c->data) return ((const KlyGuid *)c->data)->value;
+        }
+        return 0;
+    }
     const KlyGuid *g = kly_get_id(ecs, e, KLY_ID(KlyGuid));
     return g ? g->value : 0;
 }

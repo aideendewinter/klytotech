@@ -720,6 +720,7 @@ bool kly_prefab_resync(const KlyPrefab *p, KlyEcs *ecs, const KlyPrefabResyncDes
         fini_link(ecs, &l);
     }
     if (!r.nested.len) {
+        for (uint32_t i = 0; i < np; i++) kly_free(ovs[i]);
         kly_free(r.nest_of), kly_free(r.q_node), kly_free(ovs);
         return false;
     }

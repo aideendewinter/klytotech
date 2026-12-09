@@ -264,15 +264,27 @@ KLY_TEST(script_spawn_copies_an_entity_with_a_guid_of_its_own) {
 
 /* The script project plus two TimerProbes (5500 before 5600 by GUID) and
  * two EventProbes (5700 sends to 5701). */
+/* The script project's zone text into z, probe_a with a save profile:
+ * its copy (spawned at its third update) is then saved too. An entity
+ * made at run time without a profile never is (kly/save.h), so a save
+ * would lose it and the run after a load would differ. */
+static bool zone_with_saved_copy(const char *root, const char *rel, KlyStrBuf *z) {
+    size_t n;
+    char *text = rf_read_rel(root, rel, &n);
+    const char *spawner = "    Probe spawn_at=3\n";
+    const char *at = text ? strstr(text, spawner) : NULL;
+    if (at)
+        kly_sb_appendf(z, "%.*s%s    SaveProfile kind=\"ZoneLocal\"\n%s", (int)(at - text), text, spawner,
+                       at + strlen(spawner));
+    kly_free(text);
+    return at != NULL;
+}
+
 static void timer_project(const char *root) {
     script_project(root);
     const char *rel = "worlds/Main/zones/x+0000.y+0000.z+0000.kzone";
-    size_t n;
-    char *text = rf_read_rel(root, rel, &n);
-    KLY_REQUIRE(text != NULL);
     KlyStrBuf z = { 0 };
-    kly_sb_append_c(&z, text);
-    kly_free(text);
+    KLY_REQUIRE(zone_with_saved_copy(root, rel, &z));
     kly_sb_appendf(&z,
                    "entity %u {\n    KlyName name=\"timer_b\"\n    KlyTransform\n    TimerProbe\n}\n"
                    "entity %u {\n    KlyName name=\"timer_a\"\n    KlyTransform\n    TimerProbe\n}\n"
@@ -374,11 +386,11 @@ KLY_TEST(script_timers_survive_a_save_and_continue_identically) {
     uint64_t history = GET(a, TIMER_A_GUID, TimerProbe)->history;
     kly_runtime_destroy(a);
 
-    KlyRuntime *b = script_runtime(root, 4);
-    KLY_REQUIRE(b != NULL);
-    KLY_REQUIRE(kly_runtime_load_mem(b, save.bytes.data, save.bytes.len, NULL));
-    KLY_EXPECT(timer_entries(b, TIMER_A_GUID) > 0);
     KlyStateDigest got = { 0 };
+    KlyRuntime *b = script_runtime(root, 4);
+    KLY_REQUIRE_OR_GOTO(b != NULL, done);
+    KLY_REQUIRE_OR_GOTO(kly_runtime_load_mem(b, save.bytes.data, save.bytes.len, NULL), done);
+    KLY_EXPECT(timer_entries(b, TIMER_A_GUID) > 0);
     int mismatches = 0;
     for (int i = 0; i < MORE; i++) {
         kly_runtime_tick(b);
@@ -392,14 +404,15 @@ KLY_TEST(script_timers_survive_a_save_and_continue_identically) {
     }
     KLY_EXPECT_EQ_INT(mismatches, 0);
     TimerProbe *t = GET(b, TIMER_A_GUID, TimerProbe);
-    KLY_REQUIRE(t != NULL);
+    KLY_REQUIRE_OR_GOTO(t != NULL, done);
     KLY_EXPECT_EQ_U64(t->history, history);
     KLY_EXPECT_EQ_INT(t->beats, 3);
     KLY_EXPECT_EQ_INT((int)t->half_tick, 30);
+done:
     for (int i = 0; i < MORE; i++) kly_digest_free(&expect[i]);
     kly_digest_free(&got);
     kly_bin_free(&save);
-    kly_runtime_destroy(b);
+    if (b) kly_runtime_destroy(b);
 }
 
 /* Recorded with one worker, replayed with four and verified tick by tick. */
@@ -496,12 +509,8 @@ static void prefab_project(const char *root) {
              "entity 4 {\n    KlyName name=\"glow_child\"\n    KlyPrefabLink prefab=777001 node=1 hash=1\n    KlyTransform\n"
              "    PrefabPart value=0 buddy=3\n    pair \"ChildOf\" 3\n}\n");
     const char *rel = "worlds/Main/zones/x+0000.y+0000.z+0000.kzone";
-    size_t n;
-    char *text = rf_read_rel(root, rel, &n);
-    KLY_REQUIRE(text != NULL);
     KlyStrBuf z = { 0 };
-    kly_sb_append_c(&z, text);
-    kly_free(text);
+    KLY_REQUIRE(zone_with_saved_copy(root, rel, &z));
     kly_sb_appendf(&z, "entity %u {\n    KlyName name=\"spawner\"\n    KlyTransform\n    PrefabSpawner\n    SaveProfile kind=\"ZoneLocal\"\n}\n",
                    PREFAB_SPAWNER_GUID);
     rf_write(root, rel, kly_sb_cstr(&z));
@@ -581,15 +590,17 @@ KLY_TEST(script_prefabs_spawn_from_the_file) {
     int stale = 0;
     int sink = kly_log_add_sink(count_stale, &stale);
     KlyRuntime *rt = prefab_runtime(root, 2);
+    if (!rt) kly_log_remove_sink(sink);
     KLY_REQUIRE(rt != NULL);
     kly_runtime_run_ticks(rt, 10);
     kly_log_remove_sink(sink);
     KLY_EXPECT(stale >= 1); /* the cook guard: the pod's glow is out of date */
     PrefabSpawner *sp = GET(rt, PREFAB_SPAWNER_GUID, PrefabSpawner);
-    KLY_REQUIRE(sp != NULL);
+    KLY_REQUIRE_OR_GOTO(sp != NULL, done);
     KLY_EXPECT(sp->missing_is_zero);
     KLY_EXPECT(sp->prefab != 0);
-    KLY_REQUIRE(sp->first != 0 && sp->second != 0);
+    /* the GUIDs read in the spawning tick (provisional handles) */
+    KLY_REQUIRE_OR_GOTO(sp->first != 0 && sp->second != 0, done);
     KLY_EXPECT(sp->first != sp->second);
     uint64_t first = sp->first, second = sp->second;
     expect_pod(rt, first, kly_v3(4, 1, 4));
@@ -597,8 +608,9 @@ KLY_TEST(script_prefabs_spawn_from_the_file) {
     /* the first instance ran a tick longer, the second started from the file */
     KlyEcs *ecs = kly_runtime_ecs(rt);
     const PrefabPart *a = kly_get(ecs, rf_by_guid(rt, first), PrefabPart), *b = kly_get(ecs, rf_by_guid(rt, second), PrefabPart);
-    KLY_REQUIRE(a && b);
+    KLY_REQUIRE_OR_GOTO(a && b, done);
     KLY_EXPECT_EQ_INT((int)(a->ticks - b->ticks), 1);
+done:
     kly_runtime_destroy(rt);
 }
 
@@ -608,18 +620,21 @@ KLY_TEST(script_prefabs_replay_and_save) {
     char root[512], path[600];
     prefab_project(rf_dir("script-prefabs-replay", root, sizeof root));
     snprintf(path, sizeof path, "%s/session.krec", root);
-    KlyRuntime *rt = prefab_runtime(root, 1);
-    KLY_REQUIRE(rt != NULL);
-    KLY_REQUIRE(kly_runtime_record_start(rt, path, KLY_DIGEST_ALL));
-    kly_runtime_run_ticks(rt, 12);
-    KLY_EXPECT(kly_runtime_record_stop(rt));
-    uint64_t first = GET(rt, PREFAB_SPAWNER_GUID, PrefabSpawner)->first;
-    uint64_t second = GET(rt, PREFAB_SPAWNER_GUID, PrefabSpawner)->second;
-    KlyBinWriter save = { 0 };
-    kly_runtime_save_mem(rt, &save);
     enum { MORE = 20 };
     static KlyStateDigest expect[MORE];
     memset(expect, 0, sizeof expect);
+    KlyBinWriter save = { 0 };
+    KlyStateDigest got = { 0 };
+    KlyRuntime *rt = prefab_runtime(root, 1);
+    KLY_REQUIRE(rt != NULL);
+    KLY_REQUIRE_OR_GOTO(kly_runtime_record_start(rt, path, KLY_DIGEST_ALL), done);
+    kly_runtime_run_ticks(rt, 12);
+    KLY_EXPECT(kly_runtime_record_stop(rt));
+    const PrefabSpawner *sp = GET(rt, PREFAB_SPAWNER_GUID, PrefabSpawner);
+    KLY_REQUIRE_OR_GOTO(sp != NULL, done);
+    uint64_t first = sp->first, second = sp->second;
+    KLY_REQUIRE_OR_GOTO(first != 0 && second != 0, done);
+    kly_runtime_save_mem(rt, &save);
     for (int i = 0; i < MORE; i++) {
         kly_runtime_tick(rt);
         kly_runtime_digest(rt, KLY_DIGEST_ENTITIES | KLY_DIGEST_RUNTIME, &expect[i]);
@@ -627,23 +642,24 @@ KLY_TEST(script_prefabs_replay_and_save) {
     kly_runtime_destroy(rt);
 
     rt = prefab_runtime(root, 4);
-    KLY_REQUIRE(rt != NULL);
-    KLY_REQUIRE(kly_runtime_replay_start(rt, path, true));
+    KLY_REQUIRE_OR_GOTO(rt != NULL, done);
+    KLY_REQUIRE_OR_GOTO(kly_runtime_replay_start(rt, path, true), done);
     while (!kly_runtime_replay_finished(rt)) kly_runtime_tick(rt);
     KlyReplayResult res = { 0 };
     kly_runtime_replay_result(rt, &res);
     KLY_EXPECT(!res.diverged);
     KLY_EXPECT_EQ_U64(res.ticks, 12);
-    KLY_EXPECT_EQ_U64(GET(rt, PREFAB_SPAWNER_GUID, PrefabSpawner)->first, first);
-    KLY_EXPECT_EQ_U64(GET(rt, PREFAB_SPAWNER_GUID, PrefabSpawner)->second, second);
+    sp = GET(rt, PREFAB_SPAWNER_GUID, PrefabSpawner);
+    KLY_REQUIRE_OR_GOTO(sp != NULL, done);
+    KLY_EXPECT_EQ_U64(sp->first, first);
+    KLY_EXPECT_EQ_U64(sp->second, second);
     kly_runtime_destroy(rt);
 
     rt = prefab_runtime(root, 4);
-    KLY_REQUIRE(rt != NULL);
-    KLY_REQUIRE(kly_runtime_load_mem(rt, save.bytes.data, save.bytes.len, NULL));
+    KLY_REQUIRE_OR_GOTO(rt != NULL, done);
+    KLY_REQUIRE_OR_GOTO(kly_runtime_load_mem(rt, save.bytes.data, save.bytes.len, NULL), done);
     expect_pod(rt, first, kly_v3(4, 1, 4));
     expect_pod(rt, second, kly_v3(8, 1, 4));
-    KlyStateDigest got = { 0 };
     int mismatches = 0;
     for (int i = 0; i < MORE; i++) {
         kly_runtime_tick(rt);
@@ -656,10 +672,11 @@ KLY_TEST(script_prefabs_replay_and_save) {
         }
     }
     KLY_EXPECT_EQ_INT(mismatches, 0);
+done:
     for (int i = 0; i < MORE; i++) kly_digest_free(&expect[i]);
     kly_digest_free(&got);
     kly_bin_free(&save);
-    kly_runtime_destroy(rt);
+    if (rt) kly_runtime_destroy(rt);
 }
 
 /* ---- contacts and the player ---- */
