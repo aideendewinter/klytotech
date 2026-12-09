@@ -9,6 +9,7 @@ KlyTypeId ChildOf__kly_type;
 KlyTypeId InWorld__kly_type;
 KlyTypeId InZone__kly_type;
 KlyTypeId KlyName__kly_type;
+KlyTypeId KlySibling__kly_type;
 KlyTypeId KlyGuid__kly_type;
 KlyTypeId KlyTransform__kly_type;
 
@@ -1319,6 +1320,55 @@ void kly_ecs_refresh_types(KlyEcs *ecs) {
     }
 }
 
+/* ---- sibling order ---- */
+
+typedef struct SibEnt {
+    uint64_t order, guid;
+    KlyEntity e;
+} SibEnt;
+
+static int sib_cmp(const void *a, const void *b) {
+    const SibEnt *x = a, *y = b;
+    if (x->order != y->order) return x->order < y->order ? -1 : 1;
+    if (x->guid != y->guid) return x->guid < y->guid ? -1 : 1;
+    return x->e < y->e ? -1 : x->e > y->e;
+}
+
+static uint32_t sorted_children(KlyEcs *ecs, KlyEntity parent, SibEnt **out) {
+    *out = NULL;
+    if (!parent || !kly_entity_alive(ecs, parent)) return 0;
+    KlyQuery *q = kly_query_new(ecs, &(KlyQueryDesc){ .terms = { { kly_pair(KLY_ID(ChildOf), parent), KLY_ACCESS_NONE, KLY_OPER_AND } } });
+    KlyVec(SibEnt) kids = { 0 };
+    for (KlyIter it = kly_query_iter(ecs, q); kly_query_next(&it);)
+        for (uint32_t i = 0; i < it.count; i++) {
+            const KlySibling *s = kly_get_id(ecs, it.entities[i], KLY_ID(KlySibling));
+            kly_vec_push(&kids, ((SibEnt){ s ? s->order : UINT64_MAX, kly_entity_guid(ecs, it.entities[i]), it.entities[i] }));
+        }
+    kly_query_free(ecs, q);
+    if (kids.len > 1) qsort(kids.data, kids.len, sizeof(SibEnt), sib_cmp);
+    *out = kids.data;
+    return kids.len;
+}
+
+uint32_t kly_children_of(KlyEcs *ecs, KlyEntity parent, KlyEntity *out, uint32_t cap) {
+    SibEnt *kids;
+    uint32_t n = sorted_children(ecs, parent, &kids);
+    for (uint32_t i = 0; i < n && i < cap; i++) out[i] = kids[i].e;
+    kly_free(kids);
+    return n;
+}
+
+void kly_sibling_append(KlyEcs *ecs, KlyEntity child) {
+    KlyEntity parent = kly_target(ecs, child, KLY_ID(ChildOf), 0);
+    SibEnt *kids;
+    uint32_t n = sorted_children(ecs, parent, &kids);
+    uint32_t next = 0;
+    for (uint32_t i = 0; i < n; i++)
+        if (kids[i].e != child && kids[i].order != UINT64_MAX && (uint32_t)kids[i].order + 1 > next) next = (uint32_t)kids[i].order + 1;
+    kly_free(kids);
+    kly_set_id(ecs, child, KLY_ID(KlySibling), &(KlySibling){ next });
+}
+
 /* ---- lifecycle ---- */
 
 static const KlyTypeDesc *tag_desc(const char *name) {
@@ -1350,6 +1400,10 @@ KlyEcs *kly_ecs_create(const KlyEcsDesc *desc) {
     static const KlyTypeDesc name_desc = { .name = "KlyName", .kind = KLY_KIND_STRUCT, .size = sizeof(KlyName),
                                            .align = _Alignof(KlyName), .fields = name_fields, .field_count = 1 };
     KlyName__kly_type = (KlyTypeId)kly_component_register(ecs, &(KlyComponentDesc){ .type = &name_desc });
+    static const KlyFieldDesc sib_fields[] = { { .name = "order", .type = KLY_TYPE_U32, .offset = 0, .hidden = true } };
+    static const KlyTypeDesc sib_desc = { .name = "KlySibling", .kind = KLY_KIND_STRUCT, .size = sizeof(KlySibling),
+                                          .align = _Alignof(KlySibling), .fields = sib_fields, .field_count = 1 };
+    KlySibling__kly_type = (KlyTypeId)kly_component_register(ecs, &(KlyComponentDesc){ .type = &sib_desc });
     static const KlyFieldDesc guid_fields[] = { { .name = "value", .type = KLY_TYPE_U64, .offset = 0, .read_only = true } };
     static const KlyTypeDesc guid_desc = { .name = "KlyGuid", .kind = KLY_KIND_STRUCT, .size = sizeof(KlyGuid),
                                            .align = _Alignof(KlyGuid), .fields = guid_fields, .field_count = 1 };

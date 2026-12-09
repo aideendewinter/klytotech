@@ -959,32 +959,9 @@ KlyEntity kly_runtime_spawn_prefab(KlyRuntime *rt, uint64_t prefab, KlyEntity ne
 
 /* ---- the hierarchy (kly_children, kly_prefab_root) ---- */
 
-typedef struct GuidChild {
-    uint64_t guid;
-    KlyEntity e;
-} GuidChild;
-
-static int guid_child_cmp(const void *a, const void *b) {
-    const GuidChild *x = a, *y = b;
-    if (x->guid != y->guid) return x->guid < y->guid ? -1 : 1;
-    return x->e < y->e ? -1 : x->e > y->e;
-}
-
-/* e's children in their stored order (GUID order: the same in every run,
- * replay and load). */
+/* e's children in sibling order (kly/ecs.h's KlySibling). */
 static uint32_t api_children(const KlyRuntime *crt, KlyEntity e, KlyEntity *out, uint32_t cap) {
-    KlyEcs *ecs = crt->ecs;
-    if (!e || !kly_entity_alive(ecs, e)) return 0;
-    KlyQuery *q = kly_query_new(ecs, &(KlyQueryDesc){ .terms = { { kly_pair(KLY_ID(ChildOf), e), KLY_ACCESS_NONE, KLY_OPER_AND } } });
-    KlyVec(GuidChild) kids = { 0 };
-    for (KlyIter it = kly_query_iter(ecs, q); kly_query_next(&it);)
-        for (uint32_t i = 0; i < it.count; i++) kly_vec_push(&kids, ((GuidChild){ kly_entity_guid(ecs, it.entities[i]), it.entities[i] }));
-    kly_query_free(ecs, q);
-    if (kids.len > 1) qsort(kids.data, kids.len, sizeof(GuidChild), guid_child_cmp);
-    for (uint32_t i = 0; i < kids.len && i < cap; i++) out[i] = kids.data[i].e;
-    uint32_t n = kids.len;
-    kly_vec_free(&kids);
-    return n;
+    return kly_children_of(crt->ecs, e, out, cap);
 }
 
 /* The root of the prefab instance e is part of: e or the nearest entity

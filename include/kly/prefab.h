@@ -166,6 +166,7 @@ typedef struct KlyPrefabSpawnDesc {
     const KlyTransform *root_local; /* optional: the root's rotation and scale too (pos still from `pos`) */
     uint32_t nest;           /* nested instances: the root link's `nest` (1 + the holder's reference) */
     const KlyPrefab *holder; /* ... and the holder, whose overrides for it are applied */
+    uint32_t sibling;        /* ... and its root's sibling order there */
 } KlyPrefabSpawnDesc;
 /* Makes the prefab's entities in file order, each with a new GUID, then
  * its nested instances, and returns the root (0: none made). Works
@@ -177,7 +178,7 @@ KlyEntity kly_prefab_spawn(KlyEcs *ecs, const KlyPrefab *p, const KlyPrefabSpawn
 
 /* ---- writing ---- */
 
-/* Writes root and its ChildOf descendants (children in GUID order, depth
+/* Writes root and its ChildOf descendants (children in sibling order, depth
  * first) as a .kprefab: GUIDs, zone and world pairs, KlyPrefabLink and
  * kept data are left out, the root at the origin. False if root is dead. */
 bool kly_prefab_write(KlyEcs *ecs, KlyEntity root, KlyStrBuf *out);

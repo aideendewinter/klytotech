@@ -47,8 +47,13 @@ too.
 
 ## Change an entity's parent
 
-Drag a row onto another row: the dragged entity becomes that one's child,
-with its children coming along. While you drag, **Drop here for the top
+Drag a row onto the middle of another row: the dragged entity becomes
+that one's child, with its children coming along, after the children it
+already has. Drop it on a row's top or bottom edge instead to put it just
+before or after that row, among that row's siblings: this is how you
+order children. The order is kept in the zone file and in prefabs, and it
+is the order scripts find children in (`kly_children`, `kly_find_child`,
+`kly_get_in_children`). Either way it is one undo step. While you drag, **Drop here for the top
 level** appears under the tree: drop on it to take the entity out of its
 parent (or use **Move to Top Level** in the right-click menu). The entity
 stays where it is in the world: its position, rotation and scale are

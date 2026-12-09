@@ -442,7 +442,13 @@ static KlyEntity spawn(KlyEcs *ecs, const KlyPrefab *p, const KlyPrefabSpawnDesc
             t.pos = desc.pos;
             kly_set_id(ecs, e, KLY_ID(KlyTransform), &t);
         }
-        if (i == 0 && desc.parent) kly_add_id(ecs, e, kly_pair(KLY_ID(ChildOf), desc.parent));
+        if (i == 0 && desc.parent) {
+            kly_add_id(ecs, e, kly_pair(KLY_ID(ChildOf), desc.parent));
+            /* a nested instance after its holder's own children; else after the parent's others */
+            if (desc.nest) kly_set_id(ecs, e, KLY_ID(KlySibling), &(KlySibling){ desc.sibling });
+            else if (!kly_ecs_is_deferred(ecs)) kly_sibling_append(ecs, e);
+        }
+        if (i > 0) kly_set_id(ecs, e, KLY_ID(KlySibling), &(KlySibling){ i }); /* file order */
         if (desc.zone) kly_add_id(ecs, e, kly_pair(KLY_ID(InZone), desc.zone));
         if (desc.world) kly_add_id(ecs, e, kly_pair(KLY_ID(InWorld), desc.world));
         if (link_id) {
@@ -470,7 +476,8 @@ static KlyEntity spawn(KlyEcs *ecs, const KlyPrefab *p, const KlyPrefabSpawnDesc
         }
         KlyPrefabSpawnDesc nd = { .zone = desc.zone, .world = desc.world, .pos = r->local.pos, .parent = made[r->parent],
                                   .authoring = desc.authoring, .link = desc.link ? r->prefab : 0, .source = desc.source,
-                                  .source_user = desc.source_user, .root_local = &r->local, .nest = k + 1, .holder = p };
+                                  .source_user = desc.source_user, .root_local = &r->local, .nest = k + 1, .holder = p,
+                                  .sibling = n + k };
         chain->guid[chain->n++] = r->prefab;
         spawn(ecs, q, &nd, chain);
         chain->n--;
@@ -597,17 +604,6 @@ bool kly_prefab_drop_nested_overrides(const KlyPrefab *p, uint32_t k, uint32_t n
 
 typedef KlyVec(KlyEntity) EntVec;
 
-typedef struct GuidEnt {
-    uint64_t guid;
-    KlyEntity e;
-} GuidEnt;
-
-static int guid_ent_cmp(const void *a, const void *b) {
-    const GuidEnt *x = a, *y = b;
-    if (x->guid != y->guid) return x->guid < y->guid ? -1 : 1;
-    return x->e < y->e ? -1 : x->e > y->e;
-}
-
 /* Another prefab's instance root under a prefab being written as `self`. */
 static bool nested_root(KlyEcs *ecs, KlyEntity e, uint64_t self) {
     KlyId lid = kly_component_lookup(ecs, "KlyPrefabLink");
@@ -615,7 +611,7 @@ static bool nested_root(KlyEcs *ecs, KlyEntity e, uint64_t self) {
     return l && l->prefab && l->node == 0 && l->prefab != self;
 }
 
-/* e and its descendants, children in GUID order, depth first; with
+/* e and its descendants, children in sibling order, depth first; with
  * `nested`, instance roots of other prefabs go there instead, without
  * what is under them. */
 static void collect_split(KlyEcs *ecs, KlyEntity e, EntVec *out, EntVec *nested, uint64_t self, uint32_t depth) {
@@ -625,14 +621,12 @@ static void collect_split(KlyEcs *ecs, KlyEntity e, EntVec *out, EntVec *nested,
     }
     kly_vec_push(out, e);
     if (depth > 64) return;
-    KlyQuery *q = kly_query_new(ecs, &(KlyQueryDesc){ .terms = { { kly_pair(KLY_ID(ChildOf), e), KLY_ACCESS_NONE, KLY_OPER_AND } } });
-    KlyVec(GuidEnt) kids = { 0 };
-    for (KlyIter it = kly_query_iter(ecs, q); kly_query_next(&it);)
-        for (uint32_t i = 0; i < it.count; i++) kly_vec_push(&kids, (GuidEnt){ kly_entity_guid(ecs, it.entities[i]), it.entities[i] });
-    kly_query_free(ecs, q);
-    if (kids.len > 1) world_sort(kids.data, kids.len, sizeof(GuidEnt), guid_ent_cmp);
-    kly_vec_foreach(GuidEnt, k, &kids) collect_split(ecs, k->e, out, nested, self, depth + 1);
-    kly_vec_free(&kids);
+    /* children in sibling order */
+    uint32_t n = kly_children_of(ecs, e, NULL, 0);
+    KlyEntity *kids = kly_calloc(n ? n : 1, sizeof(KlyEntity));
+    kly_children_of(ecs, e, kids, n);
+    for (uint32_t i = 0; i < n; i++) collect_split(ecs, kids[i], out, nested, self, depth + 1);
+    kly_free(kids);
 }
 
 static void collect_members(KlyEcs *ecs, KlyEntity e, EntVec *out, uint32_t depth) {

@@ -3,9 +3,12 @@
  *
  * Search filters the active zone's entities by name (a flat list of the
  * matches). Double-click a row (or Rename in its context menu) to rename
- * it in place; drag a row onto another to make it that one's child, or
- * onto "Drop here for the top level" to unparent it. Reparenting keeps
- * where the entity is in the world, and is one undo step. */
+ * it in place; drag a row onto the middle of another to make it that
+ * one's child (after its other children), onto a row's top or bottom
+ * edge to put it before or after that row among its siblings, or onto
+ * "Drop here for the top level" to unparent it. Reparenting keeps where
+ * the entity is in the world; each is one undo step. Children are listed
+ * in their sibling order (KlySibling), the top level by GUID. */
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "kly/anim_mesh.h"
@@ -28,7 +31,13 @@ static struct {
 typedef struct Node {
     KlyEntity e;
     uint32_t parent_index; /* entity index of parent, 0 = root */
+    uint64_t order, guid;  /* sibling order (none: last), then GUID */
 } Node;
+
+static bool node_before(const Node *a, const Node *b) {
+    if (a->order != b->order) return a->order < b->order;
+    return a->guid < b->guid;
+}
 
 typedef struct Tree {
     KlyVec(Node) nodes;
@@ -40,13 +49,14 @@ static void collect(KlyEditor *ed, KlyEntity zent, Tree *t) {
         for (uint32_t i = 0; i < it.count; i++) {
             KlyEntity e = it.entities[i];
             KlyEntity p = kly_target(ed->ecs, e, KLY_ID(ChildOf), 0);
-            kly_vec_push(&t->nodes, (Node){ e, p ? kly_entity_index(p) : 0 });
+            const KlySibling *sb = kly_get(ed->ecs, e, KlySibling);
+            kly_vec_push(&t->nodes, ((Node){ e, p ? kly_entity_index(p) : 0, sb ? sb->order : UINT64_MAX, kly_entity_guid(ed->ecs, e) }));
         }
     }
     kly_query_free(ed->ecs, q);
-    /* Stable order: by entity index. */
+    /* Siblings in their order (the same every run); the top level by GUID */
     for (uint32_t i = 1; i < t->nodes.len; i++)
-        for (uint32_t k = i; k > 0 && kly_entity_index(t->nodes.data[k].e) < kly_entity_index(t->nodes.data[k - 1].e); k--) {
+        for (uint32_t k = i; k > 0 && node_before(&t->nodes.data[k], &t->nodes.data[k - 1]); k--) {
             Node x = t->nodes.data[k];
             t->nodes.data[k] = t->nodes.data[k - 1];
             t->nodes.data[k - 1] = x;
@@ -91,6 +101,13 @@ static KlyMat4 zone_matrix(KlyEcs *ecs, KlyEntity e) {
     return m;
 }
 
+/* e's sibling order, as part of the open undo step */
+static void set_order(KlyEditor *ed, KlyEntity e, uint32_t order) {
+    const KlySibling *sb = kly_get(ed->ecs, e, KlySibling);
+    if (!sb) kly_undo_add_component(ed->undo, e, KLY_ID(KlySibling), &(KlySibling){ order });
+    else if (sb->order != order) kly_undo_set_field(ed->undo, e, KLY_ID(KlySibling), "order", &order);
+}
+
 bool kly_editor_reparent(KlyEditor *ed, KlyEntity e, KlyEntity parent) {
     KlyEcs *ecs = ed->ecs;
     if (!ed->undo || !e || !kly_entity_alive(ecs, e) || (parent && !kly_entity_alive(ecs, parent))) return false;
@@ -111,7 +128,52 @@ bool kly_editor_reparent(KlyEditor *ed, KlyEntity e, KlyEntity parent) {
         kly_undo_set_field(ed->undo, e, KLY_ID(KlyTransform), "scale", &local.scale);
     }
     if (old) kly_undo_remove_component(ed->undo, e, kly_pair(KLY_ID(ChildOf), old));
-    if (parent) kly_undo_add_component(ed->undo, e, kly_pair(KLY_ID(ChildOf), parent), NULL);
+    if (parent) {
+        kly_undo_add_component(ed->undo, e, kly_pair(KLY_ID(ChildOf), parent), NULL);
+        /* after the new parent's other children */
+        uint32_t n = kly_children_of(ecs, parent, NULL, 0), next = 0;
+        KlyEntity *kids = kly_calloc(n ? n : 1, sizeof(KlyEntity));
+        kly_children_of(ecs, parent, kids, n);
+        for (uint32_t i = 0; i < n; i++) {
+            const KlySibling *sb = kids[i] != e ? kly_get(ecs, kids[i], KlySibling) : NULL;
+            if (sb && sb->order + 1 > next) next = sb->order + 1;
+        }
+        kly_free(kids);
+        set_order(ed, e, next);
+    } else if (kly_has(ecs, e, KlySibling)) {
+        kly_undo_remove_component(ed->undo, e, KLY_ID(KlySibling));
+    }
+    kly_undo_end(ed->undo);
+    ed_zones_mark_dirty(ed, z);
+    return true;
+}
+
+bool kly_editor_reorder(KlyEditor *ed, KlyEntity e, KlyEntity sibling, bool after) {
+    KlyEcs *ecs = ed->ecs;
+    if (!ed->undo || !e || !sibling || e == sibling || !kly_entity_alive(ecs, e) || !kly_entity_alive(ecs, sibling)) return false;
+    KlyEntity parent = kly_target(ecs, sibling, KLY_ID(ChildOf), 0);
+    KlyZoneKey z = ed_entity_zone(ed, e);
+    if (z != ed->zones.active || ed_entity_zone(ed, sibling) != z) return false;
+    for (KlyEntity p = parent; p; p = kly_target(ecs, p, KLY_ID(ChildOf), 0))
+        if (p == e) return false;
+    kly_undo_begin(ed->undo, "Reorder");
+    if (kly_target(ecs, e, KLY_ID(ChildOf), 0) != parent && !kly_editor_reparent(ed, e, parent)) {
+        kly_undo_end(ed->undo);
+        return false;
+    }
+    if (parent) {
+        /* the siblings renumbered 0, 1, ... with e beside `sibling` */
+        uint32_t n = kly_children_of(ecs, parent, NULL, 0), at = 0;
+        KlyEntity *kids = kly_calloc(n ? n : 1, sizeof(KlyEntity));
+        kly_children_of(ecs, parent, kids, n);
+        for (uint32_t i = 0; i < n; i++) {
+            if (kids[i] == e) continue;
+            if (kids[i] == sibling && !after) set_order(ed, e, at++);
+            set_order(ed, kids[i], at++);
+            if (kids[i] == sibling && after) set_order(ed, e, at++);
+        }
+        kly_free(kids);
+    }
     kly_undo_end(ed->undo);
     ed_zones_mark_dirty(ed, z);
     return true;
@@ -130,7 +192,13 @@ static void drag_drop(KlyEditor *ed, KlyEntity e) {
         if (pl && pl->DataSize == sizeof(KlyEntity)) {
             KlyEntity dragged;
             memcpy(&dragged, pl->Data, sizeof dragged);
-            if (!kly_editor_reparent(ed, dragged, e)) ed_toast(ed, "An entity can't go under itself or its own children");
+            /* the row's top or bottom edge: beside it (reorder); its middle: under it */
+            ImVec2 a = igGetItemRectMin(), b = igGetItemRectMax(), m = igGetMousePos();
+            float edge = (b.y - a.y) * 0.25f;
+            bool ok = m.y < a.y + edge   ? kly_editor_reorder(ed, dragged, e, false)
+                      : m.y > b.y - edge ? kly_editor_reorder(ed, dragged, e, true)
+                                         : kly_editor_reparent(ed, dragged, e);
+            if (!ok) ed_toast(ed, "An entity can't go under itself or its own children");
         }
         igEndDragDropTarget();
     }

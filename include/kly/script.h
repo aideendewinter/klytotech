@@ -1294,8 +1294,9 @@ static inline KlyEntity kly_spawn_prefab_path(KlyScript *s, const char *path, Kl
 
 /* ---- the hierarchy ----
  * Parents and children are ChildOf pairs; a child's transform is in its
- * parent's space. Child order is the stored order (GUID order, the same
- * in every run, replay and load), so every lookup below is
+ * parent's space. Child order is the sibling order (the authored order:
+ * file order, the Outliner's; spawned children after the others), the
+ * same in every run, replay and load, so every lookup below is
  * deterministic; the searches go depth first, an entity before its
  * children.
  *

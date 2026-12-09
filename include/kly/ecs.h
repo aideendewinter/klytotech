@@ -97,6 +97,18 @@ extern KlyTypeId InWorld__kly_type;  /* exclusive */
 extern KlyTypeId InZone__kly_type;   /* exclusive */
 extern KlyTypeId KlyName__kly_type;  /* char *name */
 typedef struct KlyName { char *name; } KlyName;
+/* A child's place among its parent's children (ChildOf): lower first,
+ * ties (and children without one) by GUID. Given when a child is made
+ * under its parent (zone and prefab files: file order; spawned or
+ * reparented: after the others) and when the Outliner reorders. */
+extern KlyTypeId KlySibling__kly_type;
+typedef struct KlySibling { uint32_t order; } KlySibling;
+/* parent's children in sibling order: writes up to cap, returns how many
+ * there are. */
+uint32_t kly_children_of(KlyEcs *ecs, KlyEntity parent, KlyEntity *out, uint32_t cap);
+/* Puts child after its parent's other children (its KlySibling; works
+ * deferred). */
+void kly_sibling_append(KlyEcs *ecs, KlyEntity child);
 /* Zone-local transform (KlyTransform from math.h: pos, rot, scale), relative
  * to the origin of the entity's zone. New values start at identity. */
 extern KlyTypeId KlyTransform__kly_type;

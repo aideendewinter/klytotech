@@ -1041,7 +1041,7 @@ static void add_component_menu(KlyEditor *ed, KlyEntity e) {
             KlyId id = kly_component_lookup(ed->ecs, t->name);
             if (!id || kly_has_id(ed->ecs, e, id)) continue;
             if (is_script_name(ed, t->name)) continue;
-            if (id == KLY_ID(KlyGuid) || id == KLY_ID(KlyName)) continue;
+            if (id == KLY_ID(KlyGuid) || id == KLY_ID(KlyName) || id == KLY_ID(KlySibling)) continue;
             if (id == kly_zone_raw_component(ed->ecs, false)) continue; /* kept zone data, not authored */
             char label[300], shown[128];
             ed_component_display_name(t->name, shown, sizeof shown);
@@ -1483,7 +1483,7 @@ void ed_inspector_panel(KlyEditor *ed, void *user) {
     kly_entity_each_id(ed->ecs, e, push_id, &ids);
     g_key_req.pending = false;
     kly_vec_foreach(KlyId, id, &ids.ids) {
-        if (kly_id_is_pair(*id) || *id == KLY_ID(KlyGuid) || *id == KLY_ID(KlyName)) continue;
+        if (kly_id_is_pair(*id) || *id == KLY_ID(KlyGuid) || *id == KLY_ID(KlyName) || *id == KLY_ID(KlySibling)) continue;
         if (*id == kly_component_lookup(ed->ecs, "KlyPrefabLink")) continue; /* the prefab bar shows it */
         if (!kly_entity_alive(ed->ecs, e)) break;
         if (kly_has_id(ed->ecs, e, *id)) draw_component(ed, e, *id, locked);
