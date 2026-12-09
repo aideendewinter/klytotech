@@ -929,7 +929,9 @@ static void creator_id(const RtUi *ui, char *id, size_t cap) { snprintf(id, cap,
 
 /* What the creator shows, to the entity at the next tick when it changed. */
 static void creator_preview(RtUi *ui) {
-    const KlyCharacter *pc = ui->pecs ? kly_get(ui->pecs, ui->pchar, KlyCharacter) : NULL;
+    /* the preview ECS's own KlyCharacter id (the global one is the simulation's) */
+    KlyId pid = ui->pecs ? kly_component_lookup(ui->pecs, "KlyCharacter") : 0;
+    const KlyCharacter *pc = pid ? kly_get_id(ui->pecs, ui->pchar, pid) : NULL;
     if (!pc) return;
     uint32_t pose = (uint32_t)kly_char_creator_pose(ui->creator), expr = (uint32_t)kly_char_creator_expression(ui->creator);
     uint64_t h = kly_hash_combine(kly_char_hash(pc), ((uint64_t)expr << 8 | pose) + 1) | 1u;

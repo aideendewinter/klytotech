@@ -1141,7 +1141,10 @@ static void apply_pose(KlyCharCreator *cc) {
     KlyEntity e = cc->desc.preview_entity;
     cc->pose_dirty = false;
     if (!ecs || !e || !cc->desc.anim) return;
-    KlyAnimPlayer *p = kly_ensure(ecs, e, KlyAnimPlayer);
+    /* type ids are per ECS: the preview's own (it may not be the global one's) */
+    KlyId pid = kly_component_lookup(ecs, "KlyAnimPlayer");
+    KlyAnimPlayer *p = pid ? kly_ensure_id(ecs, e, pid) : NULL;
+    if (!p) return;
     p->clip = kly_char_pose_clip_id(cc->pose);
     p->time = 0;
     p->speed = 1;
@@ -1428,7 +1431,8 @@ void kly_char_creator_close(KlyCharCreator *cc) {
         if (cc->sheets[i]) kly_gui_unload_style(cc->gui, cc->sheets[i]);
     if (cc->desc.anim) {
         KlyEcs *ecs = cc->desc.preview_ecs;
-        KlyAnimPlayer *p = ecs && cc->desc.preview_entity ? kly_get_mut(ecs, cc->desc.preview_entity, KlyAnimPlayer) : NULL;
+        KlyId pid = ecs ? kly_component_lookup(ecs, "KlyAnimPlayer") : 0;
+        KlyAnimPlayer *p = pid && cc->desc.preview_entity ? kly_get_mut_id(ecs, cc->desc.preview_entity, pid) : NULL;
         if (p) p->clip = 0;
         for (size_t i = 0; i < KLY_ARRAY_COUNT(g_expr_morphs); ++i)
             kly_anim_set_morph(cc->desc.anim, cc->desc.preview_entity, g_expr_morphs[i], NAN);
