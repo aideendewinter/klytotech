@@ -897,7 +897,8 @@ static void draw_path(KlyEditor *ed) {
     if (!igBeginPopupModal(id, NULL, ImGuiWindowFlags_AlwaysAutoResize)) return;
     ed_kui_anchor("prompt.path");
     static const char *what[] = { "", "Project folder to open", "Folder to create the project in", "File to import", "Heightmap to import",
-                                  "Folder to build the game in", "Font to add" };
+                                  "Folder to build the game in", "Font to add", "Folder to export the part guide to" };
+    _Static_assert(sizeof what / sizeof what[0] == ED_DIALOG_COUNT, "a label per path dialog");
     kui_text_accent(KUI_ICON_FOLDER_OPEN "  %s", what[p->path_purpose]);
     kui_text_dim("No system file dialog is available here: type or paste the path.");
     igSetNextItemWidth(520);

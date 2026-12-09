@@ -463,6 +463,7 @@ typedef enum EdDialogPurpose {
     ED_DIALOG_BUILD_OUTPUT,    /* the Build Game panel's output folder */
     ED_DIALOG_UI_FONT,         /* the UI Layout panel's Add font (into ui/fonts/) */
     ED_DIALOG_PART_GUIDE,      /* Export Part Guide: where the guide goes */
+    ED_DIALOG_COUNT
 } EdDialogPurpose;
 void ed_dialog_request(KlyEditor *ed, EdDialogPurpose purpose);
 
