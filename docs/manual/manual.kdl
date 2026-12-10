@@ -79,6 +79,7 @@ section "editor" myth="The Workbench" plain="Editor reference" {
     page "welcome" "Welcome screen and projects"
     page "viewport" "Viewport"
     page "outliner" "Outliner"
+    page "shapes" "Shapes"
     page "inspector" "Inspector"
     page "assets" "Assets"
     page "zones" "Zone Map and Zone Settings"

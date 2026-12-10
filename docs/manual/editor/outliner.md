@@ -21,6 +21,7 @@ caption: The **Outliner** on the Entrance Hall.
 | Control | What it does |
 | --- | --- |
 | **Entity** | **Edit > Create Entity** (Ctrl+N): a new entity named *Entity*, 10 m in front of the viewport camera, in the active zone. |
+| **Shape** | A list of the built-in shapes (**Cube**, **Sphere**, **Cylinder**, **Capsule**, **Plane**, **Ramp**): **Edit > Shape**, a grey-box entity with its mesh, collider and static body, 10 m in front of the viewport camera. See [Shapes](editor/shapes). |
 | The zone's ID | Which zone the tree shows (the active zone). |
 | **Search entities** | Lists only the active zone's entities whose name contains the text (upper and lower case alike), as a flat list without parents. Clear the field to see the tree again. |
 | An entity's row | Click to select it. The arrow opens and closes its children. Double-click to rename it. |

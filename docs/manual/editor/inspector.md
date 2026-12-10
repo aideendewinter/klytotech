@@ -117,6 +117,10 @@ materials show thumbnails. Next to it:
 You can also drag an asset from the **Assets** panel onto an asset field
 (*That asset doesn't fit ...* when it is the wrong kind).
 
+Model fields (`KlyStaticMesh` **asset**, `KlyCollider` **asset**) also
+list the built-in shapes after the project's models, as *Built-in: Cube*,
+*Built-in: Sphere* and so on (see [Shapes](editor/shapes)).
+
 ### Positions and sizes
 
 A position field that a script marks as a place in the world has **Pick

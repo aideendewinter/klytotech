@@ -17,6 +17,10 @@ or anything that should start from the same values every time. Use a
 template for a quick copy of something already in the zone, current
 values and all.
 
+For a plain block, ball or ramp there is a third way: `kly_spawn_shape`
+makes an entity of a built-in shape with its collider and a body (see
+[Shapes](editor/shapes#from-scripts)).
+
 In this guide you make a spawner that copies a crate every two seconds
 near itself, and a script that removes an entity after a while.
 

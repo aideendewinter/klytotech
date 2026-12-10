@@ -53,6 +53,7 @@ Project...** and **Quit** are enabled.
 | **Command Palette...** | Ctrl+Shift+P | Opens the [command palette](#command-palette). |
 | **Delete** | Del | Deletes what the focused panel has selected: keys in the **Dope Sheet** or **Graph Editor**; the selected clip, track or signal in the **Timeline**; the selected widget (or style rule) in **UI Layout** or **UI Preview**; the selected point of a spline (also **X**, in the viewport or the **Splines** panel); or else the selected entity. Entities of other zones are locked and aren't deleted. |
 | **Create Entity** | Ctrl+N | Adds an empty entity named *Entity* 10 m in front of the viewport camera, inside the active zone, and selects it. |
+| **Shape** | | A submenu of the built-in shapes: **Cube**, **Sphere**, **Cylinder**, **Capsule**, **Plane** and **Ramp**. Each adds an entity of that shape (named after it) with its mesh, the collider that fits it and a static body, 10 m in front of the viewport camera, inside the active zone, and selects it; one undo step. See [Shapes](editor/shapes). |
 | **Focus Selection** | F | Moves the viewport camera to 8 m from the selected entity, keeping the camera's direction. |
 | **Add Portal...** | | Opens the Add Portal dialog (see [Portals and Links](editor/portals)). |
 | **Link Portal To...** | | Starts the link tool: pick the portal at the other end, and the two are linked both ways. |
