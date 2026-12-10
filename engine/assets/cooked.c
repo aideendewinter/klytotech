@@ -404,6 +404,10 @@ bool kly_cooked_map(const char *path, KlyMappedFile *out) {
 
 void kly_cooked_unmap(KlyMappedFile *f) {
     if (!f->data) return;
+    if (!f->handle_) { /* a built-in asset's bytes (kly_assets_map): nothing mapped */
+        memset(f, 0, sizeof *f);
+        return;
+    }
 #if defined(_WIN32)
     UnmapViewOfFile(f->data);
     CloseHandle((HANDLE)f->handle_);

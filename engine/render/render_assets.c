@@ -328,11 +328,33 @@ static uint32_t map_new_models(KlySceneAssets *a, bool models) {
     return changed;
 }
 
+/* The built-in shapes and their grid image (kly/assets.h): in every set,
+ * with or without a database (their bytes are generated, never files). */
+static void set_add_builtins(SceneSet *s) {
+    for (uint32_t k = KLY_BUILTIN_CUBE; k < KLY_BUILTIN_SHAPE_COUNT; k++) {
+        SceneModel m = { .guid = kly_builtin_model((KlyBuiltinShape)k), .file = map_file(NULL, kly_builtin_model((KlyBuiltinShape)k)) };
+        if (!m.file) continue;
+        if (!kly_cooked_model_view(m.file->file.data, m.file->file.size, &m.view)) {
+            file_release(m.file);
+            continue;
+        }
+        kly_vec_push(&s->models, m);
+        kly_map_set(&s->index, m.guid, s->models.len);
+    }
+    KlyAssetInfo info;
+    SceneFile *f = kly_assets_info(NULL, KLY_BUILTIN_IMAGE_GRID, &info) ? map_file(NULL, KLY_BUILTIN_IMAGE_GRID) : NULL;
+    if (f) {
+        kly_vec_push(&s->images, ((SceneImage){ KLY_BUILTIN_IMAGE_GRID, info.cook_key, f }));
+        kly_map_set(&s->image_index, KLY_BUILTIN_IMAGE_GRID, s->images.len);
+    }
+}
+
 KlySceneAssets *kly_scene_assets_create(KlyAssetDb *db) {
     KlySceneAssets *a = KLY_NEW(KlySceneAssets);
     a->db = db;
     kly_mutex_init(&a->set_lock);
     a->set = set_new(NULL);
+    set_add_builtins(a->set);
     map_new_models(a, true);
     return a;
 }
@@ -449,7 +471,12 @@ uint32_t kly_scene_assets_apply_shader(KlySceneAssets *a, KlyRenderer *r, uint64
     return kly_renderer_material_shader_set(r, graph,
                                             &(KlyMaterialShaderDesc){ s->data.spirv, s->data.spirv_size, tag, name, s->data.flags });
 }
-uint32_t kly_scene_assets_model_count(const KlySceneAssets *a) { return a && a->set ? a->set->models.len : 0; }
+uint32_t kly_scene_assets_model_count(const KlySceneAssets *a) {
+    if (!a || !a->set) return 0;
+    uint32_t n = 0; /* the project's: the built-in shapes are always there */
+    kly_vec_foreach(const SceneModel, m, &a->set->models) n += !kly_builtin_guid(m->guid);
+    return n;
+}
 
 bool kly_scene_assets_mesh_bounds(const KlySceneAssets *a, uint64_t guid, uint32_t mesh, KlyAabb *out) {
     const SceneModel *m = a ? model(a, guid) : NULL;
@@ -645,12 +672,51 @@ typedef struct MeshSet {
     MatTable mt;
 } MeshSet;
 
+/* A built-in shape's scale in an instance (its transform's axis lengths,
+ * to 1/1024): false when it is 1 (or the model isn't built in). Its UVs
+ * then follow the scale (kly_builtin_model_uv), so a scaled grey-box
+ * shape keeps its 1 m grid; each scale is a mesh of its own. */
+static bool builtin_scale(const KlySceneInstance *in, KlyVec3 *scale, uint64_t *key) {
+    if (!kly_builtin_model_shape(in->model)) return false;
+    const float *m = in->transform.m;
+    float s[3];
+    int32_t q[3];
+    bool unit = true;
+    for (int c = 0; c < 3; c++) {
+        float l = sqrtf(m[c * 4] * m[c * 4] + m[c * 4 + 1] * m[c * 4 + 1] + m[c * 4 + 2] * m[c * 4 + 2]);
+        q[c] = (int32_t)floorf(l * 1024.0f + 0.5f);
+        s[c] = (float)q[c] / 1024.0f;
+        unit &= q[c] == 1024;
+    }
+    if (unit || !q[0] || !q[1] || !q[2]) return false;
+    *scale = kly_v3(s[0], s[1], s[2]);
+    *key = kly_hash_bytes(q, sizeof q, 0x7363616c65ull); /* "scale" */
+    return true;
+}
+
+/* The arrays' UVs (mesh_arrays' vertex order) for a built-in shape at `scale`. */
+static void builtin_uvs(const SceneModel *m, uint32_t mesh, KlyVec3 scale, MeshArrays *a) {
+    const KlyModelView *v = &m->view;
+    const KlyCookedMesh *cm = &v->meshes[mesh];
+    uint32_t o = 0;
+    for (uint32_t s = cm->first_submesh; s < cm->first_submesh + cm->submesh_count && s < v->submesh_count; ++s) {
+        const KlyCookedSubmesh *sm = &v->submeshes[s];
+        if (sm->flags & KLY_SUBMESH_PORTAL) continue;
+        for (uint32_t i = 0; i < sm->vertex_count && sm->base_vertex + i < v->vertex_count && o < a->uv.len; ++i, ++o)
+            a->uv.data[o] = kly_builtin_model_uv(m->guid, &v->vertices[sm->base_vertex + i], scale);
+    }
+}
+
 static void mesh_set_build(const SceneSet *set, const KlySceneInstance *inst, uint32_t count, MeshSet *ms) {
     memset(ms, 0, sizeof *ms);
     for (uint32_t i = 0; i < count; ++i) {
         uint64_t key = kly_hash_combine(inst[i].model, inst[i].mesh);
         bool over = set_mat(set, inst[i].material) != NULL;
         if (over) key = kly_hash_combine(key, inst[i].material);
+        KlyVec3 scale;
+        uint64_t scale_key;
+        bool scaled = builtin_scale(&inst[i], &scale, &scale_key);
+        if (scaled) key = kly_hash_combine(key, scale_key);
         uint32_t found = UINT32_MAX;
         for (uint32_t k = 0; k < ms->keys.len && found == UINT32_MAX; ++k)
             if (ms->keys.data[k] == key) found = k;
@@ -659,6 +725,7 @@ static void mesh_set_build(const SceneSet *set, const KlySceneInstance *inst, ui
             const SceneModel *m = set_model(set, inst[i].model);
             uint32_t om = over ? override_material(&ms->mt, set, inst[i].material) : UINT32_MAX;
             if (m && mesh_arrays(set, m, inst[i].mesh, &ms->mt, &ar, om)) {
+                if (scaled) builtin_uvs(m, inst[i].mesh, scale, &ar);
                 kly_vec_push(&ms->arrays, ar);
                 kly_vec_push(&ms->keys, key);
                 found = ms->arrays.len - 1;
@@ -1098,12 +1165,13 @@ static uint32_t texture_ref(KlySceneAssets *a, KlyRenderer *r, const SceneAtlas 
     /* Keyed by the cook too: a recooked image is a new texture, while zones
      * cooked before keep (and eventually release) the old one. */
     KlyAssetInfo info;
-    uint64_t cook = a->db && kly_assets_info(a->db, guid, &info) ? info.cook_key : 0;
+    bool builtin = kly_builtin_guid(guid); /* no database needed */
+    uint64_t cook = (a->db || builtin) && kly_assets_info(a->db, guid, &info) ? info.cook_key : 0;
     uint64_t key = kly_hash_combine(kly_hash_combine(guid, cook), linear ? 0x6c696e656172ull : 0x73726762ull);
     uint32_t idx = KLY_BINDLESS_NONE;
     if (kly_renderer_texture_find(r, key) != KLY_BINDLESS_NONE) {
         idx = kly_renderer_texture_acquire(r, key, NULL);
-    } else if (a->db) {
+    } else if (a->db || builtin) {
         /* The mapping stays open as the texture's source: a streaming
          * renderer reads further mips from it later (the OS pages them in). */
         ImageSource *src = KLY_NEW(ImageSource);

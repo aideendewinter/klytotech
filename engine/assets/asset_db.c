@@ -388,7 +388,25 @@ KlyAssetRef kly_assets_find(const KlyAssetDb *db, const char *path) {
 }
 
 KlyAssetRef kly_assets_by_guid(const KlyAssetDb *db, uint64_t guid) {
+    if (builtin_cook_key(guid)) return guid;
     return find_guid(db, guid) ? guid : 0;
+}
+
+/* A built-in asset's info (builtin.c): no file, always cooked. */
+static bool builtin_info(uint64_t guid, KlyAssetInfo *out) {
+    static const char *const paths[KLY_BUILTIN_SHAPE_COUNT] = { "", "Built-in: Cube", "Built-in: Sphere", "Built-in: Cylinder",
+                                                                "Built-in: Capsule", "Built-in: Plane", "Built-in: Ramp" };
+    uint64_t key = builtin_cook_key(guid);
+    if (!key) return false;
+    KlyBuiltinShape shape = kly_builtin_model_shape(guid);
+    memset(out, 0, sizeof *out);
+    out->ref = guid;
+    out->type = shape ? KLY_ASSET_MODEL : KLY_ASSET_IMAGE;
+    out->path = shape ? paths[shape] : "Built-in: Grid";
+    out->content_hash = key;
+    out->cook_state = KLY_COOK_READY;
+    out->cook_key = key;
+    return true;
 }
 
 static void fill_info(const Asset *a, KlyAssetInfo *out) {
@@ -403,6 +421,7 @@ static void fill_info(const Asset *a, KlyAssetInfo *out) {
 }
 
 bool kly_assets_info(const KlyAssetDb *db, KlyAssetRef ref, KlyAssetInfo *out) {
+    if (builtin_info(ref, out)) return true;
     const Asset *a = find_guid(db, ref);
     if (!a) return false;
     fill_info(a, out);
@@ -504,7 +523,7 @@ static void install(KlyAssetDb *db, Asset *a) {
 static uint64_t fresh_guid(const KlyAssetDb *db) {
     uint64_t g;
     do g = kly_guid_random();
-    while (find_guid(db, g));
+    while (find_guid(db, g) || kly_builtin_guid(g)); /* the built-ins' range is reserved */
     return g;
 }
 
@@ -1010,6 +1029,16 @@ bool kly_assets_reimport(KlyAssetDb *db, KlyAssetRef ref) {
 }
 
 bool kly_assets_map(const KlyAssetDb *db, KlyAssetRef ref, KlyMappedFile *out) {
+    const void *data;
+    size_t size;
+    if (kly_builtin_asset_data(ref, &data, &size)) {
+        *out = (KlyMappedFile){ data, size, NULL }; /* no handle: unmapping only clears it */
+        return true;
+    }
+    if (!db) {
+        memset(out, 0, sizeof *out);
+        return false;
+    }
     KlyStrBuf sb = { 0 };
     bool ok = kly_assets_cooked_path(db, ref, &sb) && kly_cooked_map(kly_sb_cstr(&sb), out);
     kly_sb_free(&sb);
