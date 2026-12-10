@@ -520,9 +520,19 @@ static void occl_gather(KlyEditor *ed, EdAnim *a, OcclShapeVec *out) {
                                                                      : KLY_LAYER_DYNAMIC;
             KlyMat4 m = world_of(ed, a, it.entities[i]);
             const KlyTransform *t = kly_get(ed->ecs, it.entities[i], KlyTransform);
+            /* sized as physics sizes them: the entity's scale (absolute, at
+             * least a tiny size) per axis for a box, the largest axis for a
+             * sphere's radius, X/Z for a capsule's radius and Y for its height */
+            KlyVec3 sc = t ? kly_v3(KLY_MAX(fabsf(t->scale.x), 1e-4f), KLY_MAX(fabsf(t->scale.y), 1e-4f),
+                                    KLY_MAX(fabsf(t->scale.z), 1e-4f))
+                           : kly_v3(1, 1, 1);
+            float radial = KLY_MAX(sc.x, sc.z);
+            float rs = col[i].type == KLY_SHAPE_SPHERE ? KLY_MAX(radial, sc.y) : radial;
             OcclShape s = { .e = it.entities[i], .type = col[i].type, .layer = layer, .pos = kly_v3(m.m[12], m.m[13], m.m[14]),
-                            .rot = t ? t->rot : kly_quat_identity(), .half = col[i].half_extents,
-                            .radius = col[i].radius, .half_height = col[i].half_height, .mesh = mesh };
+                            .rot = t ? t->rot : kly_quat_identity(),
+                            .half = kly_v3(col[i].half_extents.x * sc.x, col[i].half_extents.y * sc.y,
+                                           col[i].half_extents.z * sc.z),
+                            .radius = col[i].radius * rs, .half_height = col[i].half_height * sc.y, .mesh = mesh };
             kly_vec_push(out, s);
         }
     }
@@ -551,7 +561,7 @@ static float occl_clear(KlyEditor *ed, const OcclShapeVec *shapes, KlyEntity ign
         if (s->e == ignore || !(mask & KLY_LAYER_BIT(s->layer)) || (tag && kly_has_id(ed->ecs, s->e, tag))) continue;
         float t = -1.0f;
         KlyVec3 up = kly_quat_rotate(s->rot, kly_v3(0, s->half_height, 0));
-        if (s->mesh) { /* the cast in the body's frame (bodies take position and rotation, not scale) */
+        if (s->mesh) { /* the cast in the body's frame (unscaled: an approximation for scaled asset colliders) */
             KlyQuat iq = kly_quat_conj(s->rot);
             t = sweep_mesh(s->mesh, kly_quat_rotate(iq, kly_v3_sub(o, s->pos)), kly_quat_rotate(iq, dir), seg, r);
         } else {

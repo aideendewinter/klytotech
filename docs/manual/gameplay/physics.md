@@ -193,6 +193,32 @@ new layer.
 Layers and masks are part of the scene and of saves, and they decide
 collisions and queries the same way in every run.
 
+## Collider sizes and scale
+
+A Collider's sizes are in its entity's own units: they scale with the
+entity's **Transform** scale. A crate model 1 m across with half extents
+0.5 0.5 0.5 still fits when you scale the entity to 0.4, and a cube
+scaled to 4 x 1 x 4 collides as a 4 x 1 x 4 box. Size a collider to the
+unscaled model and scale the entity, not the collider.
+
+| Collider | How scale applies |
+| --- | --- |
+| Box | Each half extent by the scale on its axis. |
+| Sphere | The radius by the largest of the three scales. |
+| Capsule, Cylinder | The radius by the larger of the X and Z scales, the half height by Y. |
+| Convex Hull, Mesh, Heightfield, Compound | The shape made from the model, scaled on each axis. |
+
+Spheres and capsules stay round: scaled unevenly, they become the round
+shape that holds the scaled one. A compound whose parts are rotated takes
+the nearest scale it can. A negative scale counts as its size (colliders
+are never mirrored), and a zero one as a very thin collider. Changing an
+entity's scale while the game runs makes its body again, keeping its
+velocity, like changing its Collider.
+
+The scale is the entity's own `KlyTransform.scale`. A character
+controller (`KlyCharacterBody`, the player's walking capsule) has its own
+radius and height and ignores the scale.
+
 ## Troubleshooting
 
 | You see | What to do |
@@ -201,6 +227,7 @@ collisions and queries the same way in every run.
 | The trigger never fires | It needs a **Rigid Body** with **Sensor** and a **Collider**, and the box has to overlap where you walk. |
 | A crate doesn't move when pushed | Its **Motion** must be *Dynamic* and its **Mass** above 0. |
 | A cast with a mask misses a body | Check the layer's name in **Project Settings > Physics layers**: `kly_layer` returns -1 for a name it doesn't know. A body on *Auto* is on Static, Dynamic or Kinematic by its Motion, not on a game layer. |
+| A scaled entity's collider is too big or too small | Collider sizes scale with the entity. Size the collider to the unscaled model (a 1 m cube has half extents 0.5) and let the scale do the rest. |
 | A cast never finds the player | Set `.characters = true`, and include `KLY_LAYER_BIT(KLY_LAYER_CHARACTER)` when you give a mask. |
 
 ## Next

@@ -42,7 +42,8 @@ struct EdFields {
     uint32_t drag_field;       /* field index in the component's type */
     uint32_t drag_face;
     float drag_s0;             /* axis parameter at the press */
-    float drag_h0;             /* the half extent at the press */
+    float drag_h0;             /* the half extent at the press (scaled) */
+    float drag_scale;          /* the entity's scale along the dragged axis */
 };
 
 static EdFields *state(KlyEditor *ed) {
@@ -186,6 +187,7 @@ typedef struct BoxField {
     KlyId comp;
     uint32_t field;
     KlyVec3 he;
+    KlyVec3 scale;             /* a collider follows its entity's scale; 1 for others */
     KlyVec3 center;            /* viewport space */
     KlyQuat rot;
     bool collider;             /* KlyCollider: only its box shape uses half_extents */
@@ -220,7 +222,12 @@ static uint32_t box_fields(KlyEditor *ed, BoxField *out, uint32_t cap) {
             KlyVec3 he;
             memcpy(&he, base + f->offset, sizeof he);
             if (!(he.x > 0 && he.y > 0 && he.z > 0)) continue;
-            out[n++] = (BoxField){ e, ids[c], i, he, t->pos, t->rot, ids[c] == KLY_ID(KlyCollider) };
+            bool collider = ids[c] == KLY_ID(KlyCollider);
+            /* as physics scales it: absolute, at least a tiny size */
+            KlyVec3 sc = collider ? kly_v3(KLY_MAX(fabsf(t->scale.x), 1e-4f), KLY_MAX(fabsf(t->scale.y), 1e-4f),
+                                           KLY_MAX(fabsf(t->scale.z), 1e-4f))
+                                  : kly_v3(1, 1, 1);
+            out[n++] = (BoxField){ e, ids[c], i, he, sc, t->pos, t->rot, collider };
         }
     }
     return n;
@@ -232,8 +239,10 @@ static KlyVec3 face_axis(const BoxField *b, uint32_t face) {
     return kly_quat_rotate(b->rot, a);
 }
 static float he_axis(KlyVec3 he, uint32_t face) { return face / 2 == 0 ? he.x : face / 2 == 1 ? he.y : he.z; }
+/* The half extent along a face's axis as it shows (scaled). */
+static float shown_axis(const BoxField *b, uint32_t face) { return he_axis(b->he, face) * he_axis(b->scale, face); }
 static KlyVec3 face_center(const BoxField *b, uint32_t face) {
-    return kly_v3_add(b->center, kly_v3_scale(face_axis(b, face), he_axis(b->he, face)));
+    return kly_v3_add(b->center, kly_v3_scale(face_axis(b, face), shown_axis(b, face)));
 }
 
 void ed_fields_overlay(KlyEditor *ed, void *draw_list) {
@@ -253,8 +262,9 @@ void ed_fields_overlay(KlyEditor *ed, void *draw_list) {
         BoxField *b = &bf[i];
         b->center = kly_v3_add(b->center, off);
         ImU32 col = b->collider ? tc(ed, ED_COL_SUCCESS) : tc(ed, ED_COL_WARNING);
-        KlyVec3 ax = kly_quat_rotate(b->rot, kly_v3(b->he.x, 0, 0)), ay = kly_quat_rotate(b->rot, kly_v3(0, b->he.y, 0)),
-                az = kly_quat_rotate(b->rot, kly_v3(0, 0, b->he.z));
+        KlyVec3 ax = kly_quat_rotate(b->rot, kly_v3(b->he.x * b->scale.x, 0, 0)),
+                ay = kly_quat_rotate(b->rot, kly_v3(0, b->he.y * b->scale.y, 0)),
+                az = kly_quat_rotate(b->rot, kly_v3(0, 0, b->he.z * b->scale.z));
         KlyVec3 cn[8];
         for (int k = 0; k < 8; k++)
             cn[k] = kly_v3_add(b->center, kly_v3_add(kly_v3_scale(ax, k & 1 ? 1.f : -1.f),
@@ -290,7 +300,7 @@ static void set_extent(KlyEditor *ed, EdFields *s, float h) {
     const KlyTypeDesc *td = kly_component_type(ed->ecs, s->drag_comp);
     if (!base || !td) return;
     float *v = (float *)(base + td->fields[s->drag_field].offset);
-    v[s->drag_face / 2] = KLY_MAX(h, 0.01f);
+    v[s->drag_face / 2] = KLY_MAX(h / s->drag_scale, 0.01f);
 }
 
 static bool drag_begin(KlyEditor *ed, const BoxField *b, uint32_t face, KlyVec3 ro, KlyVec3 rd) {
@@ -301,7 +311,8 @@ static bool drag_begin(KlyEditor *ed, const BoxField *b, uint32_t face, KlyVec3 
     s->drag_comp = b->comp;
     s->drag_field = b->field;
     s->drag_face = face;
-    s->drag_h0 = he_axis(b->he, face);
+    s->drag_h0 = shown_axis(b, face);
+    s->drag_scale = he_axis(b->scale, face);
     s->drag_s0 = axis_param(b->center, face_axis(b, face), ro, rd);
     return true;
 }

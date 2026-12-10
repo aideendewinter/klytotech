@@ -221,6 +221,12 @@ KlyShape *kly_physics_shape_convex_hull(KlyPhysics *phys, const KlyVec3 *points,
 KlyShape *kly_physics_shape_mesh(KlyPhysics *phys, const KlyMeshShapeDesc *desc);
 KlyShape *kly_physics_shape_heightfield(KlyPhysics *phys, const KlyHeightfieldDesc *desc);
 KlyShape *kly_physics_shape_compound(KlyPhysics *phys, const KlyCompoundChild *children, uint32_t count);
+/* A shape scaled per axis (cached, a new reference; NULL for a NULL shape).
+ * A scale of 1 returns shape itself, retained. Every component must be > 0
+ * (no mirroring). A scale the shape can't take (non-uniform on a sphere or
+ * capsule, or on a compound with rotated children) becomes the closest one it
+ * can. kly_physics_shape_type reports the type of the shape inside. */
+KlyShape *kly_physics_shape_scaled(KlyPhysics *phys, const KlyShape *shape, KlyVec3 scale);
 
 KlyShape *kly_physics_shape_retain(KlyShape *shape);
 void kly_physics_shape_release(KlyShape *shape);
@@ -612,7 +618,8 @@ KLY_COMPONENT(KlyRigidBody, KLY_RIGID_BODY_FIELDS)
  * fields; CONVEX_HULL / MESH / HEIGHTFIELD / COMPOUND come from `asset`
  * through KlyPhysicsEcsDesc.resolve_shape (the runtime builds each from the
  * cooked model's meshes: hull, triangles, top-surface heightfield, one hull
- * per mesh node). */
+ * per mesh node). Sizes are in the entity's local units: the transform's
+ * scale applies (see physics_ecs.c; a scale change makes the body again). */
 #define KLY_COLLIDER_FIELDS(F)                                      \
     F(uint32_t, type, KLY_ENUM("Sphere Box Capsule Cylinder ConvexHull Mesh Heightfield Compound")) \
     F(KlyVec3, half_extents, KLY_UNITS("m") KLY_HALF_EXTENTS)       \
@@ -650,13 +657,15 @@ typedef struct KlyPhysicsEcsDesc {
     /* Only entities with (InWorld, world_entity); NULL entity = all entities. */
     KlyEntity world_entity;
     /* Transform component: any reflected struct with a KlyVec3 "pos" and a
-     * KlyQuat "rot" field (zone-local). */
+     * KlyQuat "rot" field (zone-local), and optionally a KlyVec3 "scale"
+     * colliders follow. */
     KlyId transform;
     /* Shapes for asset-backed colliders (borrowed reference). */
     KlyShape *(*resolve_shape)(void *user, uint64_t asset);
     /* Preferred over resolve_shape when set: sees the whole collider (its
      * type picks a hull or a triangle mesh) and the body's KlyMotionType
-     * (moving bodies need convex shapes). Borrowed reference. */
+     * (moving bodies need convex shapes). Borrowed reference, unscaled:
+     * the binding scales it. */
     KlyShape *(*resolve_collider)(void *user, const KlyCollider *collider, uint32_t motion);
     void *user;
     uint32_t module;          /* system owner tag, see kly_systems_remove_module */

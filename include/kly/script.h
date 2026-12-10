@@ -1292,6 +1292,30 @@ static inline KlyEntity kly_spawn_prefab_path(KlyScript *s, const char *path, Kl
     return kly_spawn_prefab(s, kly_asset_of(s, path), pos);
 }
 
+/* ---- built-in shapes ----
+ * A grey-box shape (kly/assets.h, "built-in models": KLY_BUILTIN_CUBE,
+ * _SPHERE, _CYLINDER, _CAPSULE, _PLANE, _RAMP) as a new entity in self's
+ * zone at a zone-local position, like the editor's Add Shape: its
+ * KlyStaticMesh is the built-in model (KLY_BUILTIN_MODEL_CUBE, ...), with
+ * the collider that fits it (kly_builtin_shape_collider) and a rigid body
+ * of `motion` (kly_rigid_body_default). It is also KlyDynamic: shapes
+ * made while the game runs are drawn on their own (static meshes are only
+ * batched as a zone loads). 0 for KLY_BUILTIN_NONE. The handle is valid
+ * until the end of the phase, like kly_spawn's. */
+static inline KlyEntity kly_spawn_shape(KlyScript *s, KlyBuiltinShape shape, KlyVec3 pos, KlyMotionType motion) {
+    uint64_t model = kly_builtin_model(shape);
+    KlyEntity e = model ? kly_spawn(s, KLY_ENTITY_NULL, pos) : KLY_ENTITY_NULL;
+    if (!e) return KLY_ENTITY_NULL;
+    KlyStaticMesh sm = { model, 0, 0 };
+    KlyCollider col = kly_builtin_shape_collider(shape);
+    KlyRigidBody rb = kly_rigid_body_default(motion);
+    kly_script_set_id_(s, e, KLY_ID(KlyStaticMesh), &sm);
+    kly_script_set_id_(s, e, KLY_ID(KlyCollider), &col);
+    kly_script_set_id_(s, e, KLY_ID(KlyRigidBody), &rb);
+    if (KLY_ID(KlyDynamic)) s->ctx->api->add_id(s->ecs, e, KLY_ID(KlyDynamic));
+    return e;
+}
+
 /* ---- the hierarchy ----
  * Parents and children are ChildOf pairs; a child's transform is in its
  * parent's space. Child order is the sibling order (the authored order:

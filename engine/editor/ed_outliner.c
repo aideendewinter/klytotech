@@ -347,6 +347,21 @@ void ed_outliner_panel(KlyEditor *ed, void *user) {
     if (!ed->project || !ed->zones.world) return;
     if (kui_button(KUI_ICON_PLUS " Entity")) kly_editor_run_command(ed, "edit.create_entity");
     igSameLine(0, -1);
+    /* Add Shape: the Edit > Shape commands */
+    if (kui_button(KUI_ICON_PLUS " Shape")) igOpenPopup_Str("outliner_shapes", 0);
+    ed_kui_anchor("outliner.add_shape");
+    if (igBeginPopup("outliner_shapes", 0)) {
+        static const char *const cmds[] = { "shape.cube", "shape.sphere", "shape.cylinder", "shape.capsule", "shape.plane", "shape.ramp" };
+        static const char *const labels[] = { "Cube", "Sphere", "Cylinder", "Capsule", "Plane", "Ramp" };
+        for (uint32_t i = 0; i < KLY_ARRAY_COUNT(cmds); i++) {
+            if (igMenuItem_Bool(labels[i], NULL, false, true)) kly_editor_run_command(ed, cmds[i]);
+            char an[64];
+            snprintf(an, sizeof an, "outliner.shape.%s", labels[i]);
+            ed_kui_anchor(an);
+        }
+        igEndPopup();
+    }
+    igSameLine(0, -1);
     char id[KLY_ZONE_ID_MAX];
     kly_zone_id_format(ed->zones.anchor, id, sizeof id);
     kui_text_accent(KUI_ICON_CUBE " %s", id);

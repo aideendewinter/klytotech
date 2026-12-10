@@ -5,6 +5,7 @@
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "kly/editor_links.h"
+#include "kly/assets.h"
 #include "kly/ecs.h"
 #include "kly/editor_code.h"
 #include "kly/editor_modules.h"
@@ -77,6 +78,14 @@ static bool cmd_create(KlyEditor *ed, void *u) {
     KlyEntity e = kly_editor_create_entity(ed, "Entity", p);
     if (e) ed_place_entity(ed, e, p, NULL);
     return e != 0;
+}
+static bool cmd_add_shape(KlyEditor *ed, void *u) {
+    if (!ed->project) return false;
+    /* where Create Entity puts one: in front of the camera, in the active zone */
+    KlyVec3 fwd = kly_v3(-sinf(ed->vp.cam.yaw) * cosf(ed->vp.cam.pitch), sinf(ed->vp.cam.pitch),
+                         -cosf(ed->vp.cam.yaw) * cosf(ed->vp.cam.pitch));
+    KlyVec3 p = kly_v3_add(ed->vp.cam.pos, kly_v3_scale(fwd, 10.0f));
+    return kly_editor_add_shape(ed, (uint32_t)(uintptr_t)u, p) != 0;
 }
 static bool cmd_blender(KlyEditor *ed, void *u) {
     (void)u;
@@ -330,6 +339,12 @@ void ed_builtin_commands(KlyEditor *ed) {
         ImGuiMod_Ctrl | ImGuiMod_Shift);
     reg(ed, "edit.delete", KUI_ICON_TRASH "  Delete", "Edit", "Del", cmd_delete, NULL, KLY_KEY_DELETE, 0);
     reg(ed, "edit.create_entity", KUI_ICON_PLUS "  Create Entity", "Edit", "Ctrl+N", cmd_create, NULL, KLY_KEY_N, ImGuiMod_Ctrl);
+    /* Edit > Shape (a submenu of the shape.* commands, ed_core.c) */
+    static const char *const shapes[][2] = { { "shape.cube", KUI_ICON_CUBE "  Cube" },        { "shape.sphere", KUI_ICON_CUBE "  Sphere" },
+                                             { "shape.cylinder", KUI_ICON_CUBE "  Cylinder" }, { "shape.capsule", KUI_ICON_CUBE "  Capsule" },
+                                             { "shape.plane", KUI_ICON_CUBE "  Plane" },       { "shape.ramp", KUI_ICON_CUBE "  Ramp" } };
+    for (uint32_t i = 0; i < KLY_ARRAY_COUNT(shapes); i++)
+        reg(ed, shapes[i][0], shapes[i][1], "Edit", NULL, cmd_add_shape, (void *)(uintptr_t)(KLY_BUILTIN_CUBE + i), 0, 0);
     reg(ed, "edit.focus", "Focus Selection", "Edit", "F", cmd_focus, NULL, KLY_KEY_F, 0);
     reg(ed, "portal.add", KUI_ICON_PLUS "  Add Portal...", "Edit", NULL, cmd_add_portal, NULL, 0, 0);
     reg(ed, "portal.link", KUI_ICON_LINK "  Link Portal To...", "Edit", NULL, cmd_link_portal, NULL, 0, 0);

@@ -441,6 +441,20 @@ static void asset_source(KlyEditor *ed, const char *kinds, const char *comp, con
         }
         if (fits) rs_push(out, g, path);
     }
+    /* the built-in shapes fit every model field (they are no files) */
+    bool models = false;
+    for (const char *k = kinds; k && *k && !models;) {
+        const char *e = strchr(k, ' ');
+        size_t n = e ? (size_t)(e - k) : strlen(k);
+        models = n == 5 && !strncmp(k, "model", 5);
+        if (!e) break;
+        k = e + 1;
+    }
+    for (uint32_t sh = KLY_BUILTIN_CUBE; models && sh < KLY_BUILTIN_SHAPE_COUNT; sh++) {
+        char label[48];
+        snprintf(label, sizeof label, "Built-in: %s", kly_builtin_shape_name((KlyBuiltinShape)sh));
+        rs_push(out, kly_builtin_model((KlyBuiltinShape)sh), label);
+    }
 }
 
 static bool ref_field(DrawCtx *c, const char *label, const KlyFieldDesc *f, uint64_t *p, int kind) {

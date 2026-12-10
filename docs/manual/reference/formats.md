@@ -381,6 +381,26 @@ entity 5352135737868780034 {
   byte-identical; once the children are reordered, each writes its own.
 - `generator seed= version=`: the zone was made by a zone generator.
 
+### Built-in models {#builtin-models}
+
+The [shapes](editor/shapes) are models with fixed GUIDs that no file
+has. A zone refers to them like any model; the engine makes their meshes
+in memory, and a game build ships nothing for them. A new asset's sidecar
+never gets a GUID from 0x6b6c796275696c01 to 0x6b6c796275696cff, the
+range they are kept in.
+
+| Shape | GUID (hex) | As zone files write it |
+| --- | --- | --- |
+| Cube | 0x6b6c796275696c01 | 7740695323326639105 |
+| Sphere | 0x6b6c796275696c02 | 7740695323326639106 |
+| Cylinder | 0x6b6c796275696c03 | 7740695323326639107 |
+| Capsule | 0x6b6c796275696c04 | 7740695323326639108 |
+| Plane | 0x6b6c796275696c05 | 7740695323326639109 |
+| Ramp | 0x6b6c796275696c06 | 7740695323326639110 |
+
+The shapes' grid image is 0x6b6c796275696c80. In C they are
+`KLY_BUILTIN_MODEL_CUBE` and so on (`kly/assets.h`).
+
 ### Enum fields {#enums}
 
 Two kinds of fields show names in the Inspector:

@@ -107,6 +107,13 @@ uint64_t assets_path_guid(const char *assets_dir, const char *abs_path);
 /* Reads the GUID from <assets_dir>/<rel>.kmeta, 0 if missing. */
 uint64_t assets_sidecar_guid(const char *assets_dir, const char *rel_path);
 
+/* The cook key of a built-in asset (builtin.c), 0 for any other GUID. */
+uint64_t builtin_cook_key(uint64_t guid);
+/* A built-in asset's cooked bytes made afresh (malloc'd, the caller
+ * frees them with free()); NULL for any other GUID. The process keeps
+ * the first ones it makes (kly_builtin_asset_data). */
+void *builtin_generate(uint64_t guid, size_t *size);
+
 /* ---- cooked file writer ---- */
 
 typedef struct CookWriter {

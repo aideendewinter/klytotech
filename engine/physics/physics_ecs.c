@@ -16,7 +16,15 @@
  * after a load starts from the saved world).
  *
  * ECS transforms are zone-local floats; physics space is local + the zone's
- * offset (set by the caller from zone anchors), computed in double. */
+ * offset (set by the caller from zone anchors), computed in double.
+ *
+ * Scale: collider sizes are in the entity's local units. The transform's
+ * scale (when it has one; transforms aren't parented, so it's the world
+ * scale) is applied when the shape is made, as its absolute value with a
+ * tiny minimum (no mirroring): a box per axis, a sphere's radius by the
+ * largest axis, a capsule's or cylinder's radius by the larger of X and Z and
+ * its half height by Y; asset shapes are wrapped in a scaled shape. A scale
+ * change makes the body again. */
 #include "physics_internal.h"
 
 #include "kly/ecs.h"
@@ -53,7 +61,8 @@ struct KlyPhysicsEcs {
     KlyPhysicsWorld *world;
     KlyEntity world_entity;
     KlyId transform;
-    uint32_t transform_size, pos_offset, rot_offset;
+    uint32_t transform_size, pos_offset, rot_offset, scale_offset;
+    bool has_scale; /* the transform has a KlyVec3 scale */
     KlyShape *(*resolve_shape)(void *user, uint64_t asset);
     KlyShape *(*resolve_collider)(void *user, const KlyCollider *collider, uint32_t motion);
     void *user;
@@ -135,17 +144,41 @@ static float unsynced(void) {
 
 /* ---- shapes ---- */
 
-static KlyShape *collider_shape(KlyPhysicsEcs *b, const KlyCollider *c, uint32_t motion) {
+/* The scale a collider follows: absolute, at least a tiny size; a scale
+ * that isn't a number counts as 1. */
+static float scale_axis(float v) {
+    if (v != v) return 1.0f;
+    v = fabsf(v);
+    return v < 1e-4f ? 1e-4f : v;
+}
+
+static KlyVec3 entity_scale(const KlyPhysicsEcs *b, const char *tr, uint32_t i) {
+    if (!b->has_scale) return kly_v3(1, 1, 1);
+    KlyVec3 s;
+    memcpy(&s, tr + (size_t)i * b->transform_size + b->scale_offset, sizeof s);
+    return kly_v3(scale_axis(s.x), scale_axis(s.y), scale_axis(s.z));
+}
+
+static bool unit_scale(KlyVec3 s) { return s.x == 1.0f && s.y == 1.0f && s.z == 1.0f; }
+
+static KlyShape *collider_shape(KlyPhysicsEcs *b, const KlyCollider *c, uint32_t motion, KlyVec3 scale) {
     KlyPhysics *phys = kly_physics_world_context(b->world);
+    float radial = KLY_MAX(scale.x, scale.z);
     switch ((KlyShapeType)c->type) {
-    case KLY_SHAPE_SPHERE: return kly_physics_shape_sphere(phys, c->radius);
-    case KLY_SHAPE_BOX: return kly_physics_shape_box(phys, c->half_extents);
-    case KLY_SHAPE_CAPSULE: return kly_physics_shape_capsule(phys, c->half_height, c->radius);
-    case KLY_SHAPE_CYLINDER: return kly_physics_shape_cylinder(phys, c->half_height, c->radius);
-    default:
-        if (b->resolve_collider) return kly_physics_shape_retain(b->resolve_collider(b->user, c, motion));
-        if (!b->resolve_shape) return NULL;
-        return kly_physics_shape_retain(b->resolve_shape(b->user, c->asset));
+    case KLY_SHAPE_SPHERE: return kly_physics_shape_sphere(phys, c->radius * KLY_MAX(radial, scale.y));
+    case KLY_SHAPE_BOX:
+        return kly_physics_shape_box(phys, kly_v3(c->half_extents.x * scale.x, c->half_extents.y * scale.y,
+                                                  c->half_extents.z * scale.z));
+    case KLY_SHAPE_CAPSULE: return kly_physics_shape_capsule(phys, c->half_height * scale.y, c->radius * radial);
+    case KLY_SHAPE_CYLINDER: return kly_physics_shape_cylinder(phys, c->half_height * scale.y, c->radius * radial);
+    default: {
+        KlyShape *shape = NULL; /* borrowed */
+        if (b->resolve_collider) shape = b->resolve_collider(b->user, c, motion);
+        else if (b->resolve_shape) shape = b->resolve_shape(b->user, c->asset);
+        if (!shape) return NULL;
+        if (unit_scale(scale)) return kly_physics_shape_retain(shape);
+        return kly_physics_shape_scaled(phys, shape, scale);
+    }
     }
 }
 
@@ -156,7 +189,7 @@ enum { PUSH_TRANSFORM, PUSH_BODY, PUSH_COLLIDER, PUSH_HANDLE, PUSH_ZONE, PUSH_WO
 /* What a body is made from, apart from its motion state (pulled back each
  * tick) and its pose (teleported): the rigid body's settings and the
  * collider, field by field. */
-static uint64_t made_from(const KlyRigidBody *rb, const KlyCollider *c) {
+static uint64_t made_from(const KlyRigidBody *rb, const KlyCollider *c, KlyVec3 scale) {
     const float f[] = { rb->mass, rb->friction, rb->restitution, rb->linear_damping, rb->angular_damping,
                         rb->gravity_factor, c->half_extents.x, c->half_extents.y, c->half_extents.z, c->radius,
                         c->half_height };
@@ -164,6 +197,7 @@ static uint64_t made_from(const KlyRigidBody *rb, const KlyCollider *c) {
     h = kly_hash_combine(h, (uint64_t)rb->sensor | (uint64_t)rb->allow_sleeping << 1 | (uint64_t)rb->continuous << 2);
     h = kly_hash_combine(h, c->asset);
     if (rb->mask) h = kly_hash_combine(h, rb->mask); /* (0 keeps the hash it always had) */
+    if (!unit_scale(scale)) h = kly_hash_bytes(&scale, sizeof scale, h); /* (and so does a scale of 1) */
     return kly_hash_bytes(f, sizeof f, h);
 }
 
@@ -172,8 +206,8 @@ static uint64_t body_key(uint64_t guid) { return guid ? kly_hash_combine(0x6b6c7
 
 /* Gathers a body to create for entity e (none while its collider is unusable). */
 static void gather_body(KlyPhysicsEcs *b, KlyEcs *ecs, KlyEntity e, const KlyRigidBody *rb, const KlyCollider *c,
-                        KlyVec3 pos, KlyQuat rot, KlyDVec3 off) {
-    KlyShape *shape = collider_shape(b, c, rb->motion);
+                        KlyVec3 pos, KlyQuat rot, KlyVec3 scale, KlyDVec3 off) {
+    KlyShape *shape = collider_shape(b, c, rb->motion, scale);
     if (!shape) {
         /* Retried every tick (an asset may still be cooking); say so once. */
         if (kly_map_set(&b->warned, e, 1))
@@ -202,7 +236,7 @@ static void gather_body(KlyPhysicsEcs *b, KlyEcs *ecs, KlyEntity e, const KlyRig
     /* GUID order first; entities without one after, by id. */
     d.sort_key = guid ? guid >> 1 : (1ull << 63) | e;
     d.key = body_key(guid);
-    kly_vec_push(&b->pending, (Pending){ e, d, pos, rot, made_from(rb, c) });
+    kly_vec_push(&b->pending, (Pending){ e, d, pos, rot, made_from(rb, c, scale) });
 }
 
 /* Creates the gathered bodies (in GUID order, one batch) and links their
@@ -240,19 +274,20 @@ static void push_system(KlyIter *it) {
     for (uint32_t i = 0; i < it->count; ++i) {
         const KlyVec3 *pos = (const KlyVec3 *)(tr + (size_t)i * b->transform_size + b->pos_offset);
         const KlyQuat *rot = (const KlyQuat *)(tr + (size_t)i * b->transform_size + b->rot_offset);
+        KlyVec3 scale = entity_scale(b, tr, i);
         KlyPhysicsHandle *h = handles ? &handles[i] : NULL;
         if (!h || (!h->world && !h->body)) { /* none, or left by an unbound world */
-            gather_body(b, it->ecs, it->entities[i], &rbs[i], &cols[i], *pos, *rot, off);
+            gather_body(b, it->ecs, it->entities[i], &rbs[i], &cols[i], *pos, *rot, scale, off);
             continue;
         }
         if (h->world != world_tag || !h->body) continue;
-        if (h->made_from != made_from(&rbs[i], &cols[i])) {
+        if (h->made_from != made_from(&rbs[i], &cols[i], scale)) {
             /* Changed since the body was made: made again, like a loaded
              * save makes it (its handle is replaced at creation). */
             kly_physics_body_destroy(b->world, h->body);
             h->body = 0;
             kly_remove(it->ecs, it->entities[i], KlyPhysicsHandle); /* deferred, before the new one */
-            gather_body(b, it->ecs, it->entities[i], &rbs[i], &cols[i], *pos, *rot, off);
+            gather_body(b, it->ecs, it->entities[i], &rbs[i], &cols[i], *pos, *rot, scale, off);
             continue;
         }
         if (h->pull_next) continue;  /* the body is authoritative this tick */
@@ -369,6 +404,7 @@ KlyPhysicsEcs *kly_physics_ecs_bind(KlyEcs *ecs, const KlyPhysicsEcsDesc *desc) 
     b->transform_size = t->size;
     b->pos_offset = pos_off;
     b->rot_offset = rot_off;
+    b->has_scale = find_field(t, "scale", KLY_TYPE_VEC3, &b->scale_offset);
     b->resolve_shape = desc->resolve_shape;
     b->resolve_collider = desc->resolve_collider;
     b->user = desc->user;
@@ -461,7 +497,7 @@ uint32_t kly_physics_ecs_restore_bodies(KlyPhysicsEcs *b) {
             if (!kly_physics_world_restore_expects(b->world, body_key(kly_entity_guid(b->ecs, e)))) continue;
             const KlyVec3 *pos = (const KlyVec3 *)(tr + (size_t)i * b->transform_size + b->pos_offset);
             const KlyQuat *rot = (const KlyQuat *)(tr + (size_t)i * b->transform_size + b->rot_offset);
-            gather_body(b, b->ecs, e, &rbs[i], &cols[i], *pos, *rot, off);
+            gather_body(b, b->ecs, e, &rbs[i], &cols[i], *pos, *rot, entity_scale(b, tr, i), off);
         }
     }
     kly_query_free(b->ecs, q);
