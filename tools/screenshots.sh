@@ -18,7 +18,7 @@ done
 kly_zig_cache "$kly_cache_home/klytotech-zig" # shared by every checkout; wiped when due (tools/caches.sh)
 # Never a window: an inherited DISPLAY or WAYLAND_DISPLAY plays no part.
 env -u DISPLAY -u WAYLAND_DISPLAY "$ZIG" build screenshots \
-    --cache-dir "$kly_cache_home/klytotech-zig" "$@"
+    --cache-dir "$kly_cache_home/klytotech-zig" ${TMPDIR:+"-Dshots-tmp=$TMPDIR"} "$@"
 # Images over 400 KB (the README's budget) are reduced to 256 colours,
 # dithered, when Python's Pillow is installed (with libimagequant, as
 # pngquant does; else median cut); then optipng recompresses them all when
