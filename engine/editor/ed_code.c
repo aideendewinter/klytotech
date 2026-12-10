@@ -1677,9 +1677,19 @@ static void text_area(KlyEditor *ed, CodeTab *t, float height) {
         igSetFocusID(id, igGetCurrentWindow());
         c->focus_text = false;
     }
+    /* a click anywhere else lets go of the keyboard, as a text field does:
+     * while the text is the active item, ImGui blocks every other item's
+     * hover (the menu bar, the other panels' buttons) */
+    if (igGetActiveID() == id && !hovered &&
+        (igIsMouseClicked_Bool(ImGuiMouseButton_Left, false) || igIsMouseClicked_Bool(ImGuiMouseButton_Right, false) ||
+         igIsMouseClicked_Bool(ImGuiMouseButton_Middle, false)))
+        igClearActiveID();
     handle_mouse(ed, t, &v, id, hovered);
     c->active = igGetActiveID() == id && !ed_prompt_open(ed);
     if (c->active) {
+        /* the rest of the editor stays hoverable (and so clickable at the
+         * first click: the menu bar is drawn before this panel) */
+        igGetCurrentContext()->ActiveIdAllowOverlap = true;
         igSetActiveIdUsingAllKeyboardKeys();
         igGetCurrentContext()->WantTextInputNextFrame = 1;
         ed->code_keys = true;

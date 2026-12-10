@@ -162,6 +162,7 @@ Steps that act on the editor's UI:
 | `rclick ANCHOR` | Clicks the right button (context menus). |
 | `hover ANCHOR` | Moves the mouse over it and waits half a second (tooltips, submenus). |
 | `type "TEXT"` | Types the text into the field that has the keyboard. |
+| `paste FILE` | Puts the file's text on the clipboard and presses Ctrl+V, as a person pasting it would: for whole scripts in the Code panel, where typing would add the panel's own indentation to every line. FILE is relative to the step file. Click the field (or the code) first. |
 | `key KEY [KEY...]` | Presses each key or combination: `key CTRL+S`, `key DOWN DOWN ENTER`. |
 | `drag FROM TO` | Drags with the left button from the middle of one control to the middle of another (assets onto the viewport, nodes, gizmo handles). |
 | `drag-xy X0 Y0 X1 Y1` | Drags between two points of the window, in pixels from its top left. |

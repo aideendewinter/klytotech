@@ -1048,3 +1048,27 @@ KLY_TEST(code_panel_regex_wrap_column_and_passthrough) {
     KLY_EXPECT(kly_editor_code_wrap(ed));
     kly_editor_destroy(ed);
 }
+
+/* With the text focused, one click on the menu bar opens the menu (the
+ * text keeps ImGui's active item while typing; it must not block the rest
+ * of the editor). */
+KLY_TEST(code_panel_lets_the_menu_bar_open_at_the_first_click) {
+    char root[512];
+    rf_line_project(rf_dir("edcode-menu", root, sizeof root));
+    rf_write(root, "scripts/Mover.c", MOVER_SRC);
+    EdT t;
+    edt_init(&t, "edcode_menu", 1280, 800, true);
+    KLY_REQUIRE(kly_editor_open_project(t.ed, root));
+    edt_frames(&t, 2);
+    KLY_REQUIRE(kly_editor_open_source(t.ed, "scripts/Mover.c", 1));
+    focus_text(&t);
+    KLY_EXPECT(kly_editor_wants_text_input(t.ed));
+    KLY_EXPECT(edt_click(&t, "File", false));
+    bool open = false;
+    for (int i = 0; i < 6 && !open; i++) {
+        edt_frames(&t, 1);
+        open = kly_editor_ui_find(t.ed, "file.save_all", NULL) || kly_editor_ui_find(t.ed, "Save All", NULL);
+    }
+    KLY_EXPECT(open);
+    edt_fini(&t);
+}

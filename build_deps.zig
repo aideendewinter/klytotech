@@ -79,8 +79,11 @@ const editor_shader_set = ShaderSet{
 const imgui_sources = [_][]const u8{ "imgui.cpp", "imgui_demo.cpp", "imgui_draw.cpp", "imgui_tables.cpp", "imgui_widgets.cpp" };
 /// Shared by the ImGui library and every file including cimgui.h. No Win32
 /// clipboard/IME or shell calls (the editor provides its own), so the
-/// library needs nothing beyond libc++.
-pub const imgui_defines = [_][]const u8{ "IMGUI_DISABLE_WIN32_FUNCTIONS", "IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS" };
+/// library needs nothing beyond libc++. No obsolete API either: cimgui.h
+/// is generated without it, and with it ImGuiIO has fields the C structs
+/// lack, which moves every ImGuiContext field after it (C code reading
+/// igGetCurrentContext()->... would read and write the wrong memory).
+pub const imgui_defines = [_][]const u8{ "IMGUI_DISABLE_WIN32_FUNCTIONS", "IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS", "IMGUI_DISABLE_OBSOLETE_FUNCTIONS" };
 
 /// Fonts embedded into the editor: symbol, dependency, path in the package.
 /// Inter Regular is the engine's (ui_font); the editor links it from there.
