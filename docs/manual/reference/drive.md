@@ -169,6 +169,8 @@ Steps that act on the editor's UI:
 | `scroll-to ANCHOR` | Turns the mouse wheel over the control's panel until the control is in view. |
 | `scroll ANCHOR NOTCHES` | Turns the wheel over a control: positive away from you (up, or zooming in the viewport). |
 | `menu "Menu/Item"` | Opens a menu of the menu bar and clicks an item, through submenus (`"File/Open Recent/Axiom"`). Items are matched by their text without the icon, case and a trailing `...`, or by command name. |
+| `hold KEY TICKS` / `hold KEY SECONDSs` | Holds a key down while the game in Play runs that many ticks, or for that long in real time, then lets go: walking (`hold W 60`). A game runs at its own pace, slower on a slow machine, so count ticks to repeat a playtest closely (input reaches the game a tick or two late). |
+| `look DX DY` | Moves the mouse by DX, DY pixels over the running game, in ten small motions: turning and looking up and down (`look 100 0` turns right). |
 
 Steps that start, wait and check:
 
@@ -179,6 +181,7 @@ Steps that start, wait and check:
 | `wait N` / `wait Ns` | Runs N frames, or N seconds (`wait 2.5s`). |
 | `wait-until ANCHOR [LIMIT]` | Runs frames until the anchor is on screen. `LIMIT` is frames (default 600) or seconds (`30s`). |
 | `wait-gone ANCHOR [LIMIT]` | Runs frames until the anchor is gone (a prompt closed). |
+| `wait-ticks TICKS` | Runs frames until the game in Play has run that many more ticks (waiting for a game still starting): a pause in a playtest that lasts as long in game time on every machine. |
 | `wait-build [SECONDSs]` | Runs frames until script and module builds, zone generators and a game build have finished, then waits for asset cooking (default `600s`). It reads the state the Problems and Build Game panels show. |
 | `shot NAME` | Writes the editor's current frame to `OUT/NAME.png`. |
 | `expect-anchor ANCHOR` | Fails unless the anchor is on screen (waiting up to 30 frames). |

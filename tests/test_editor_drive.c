@@ -147,8 +147,18 @@ KLY_TEST(drive_parse_errors_have_line_numbers) {
     expect_error("include nowhere.steps\n", "test.steps:1: cannot read");
     expect_error("shot ../escape\n", "a shot's name is a file name inside the output folder");
 
+    expect_error("hold W soon\n", "'soon' is not a tick count or a time in seconds");
+    expect_error("wait-ticks 1.5s\n", "'1.5s' is not a tick count");
+    expect_error("hold NOPE 5\n", "unknown key 'NOPE'");
+
     DriveScript s;
     KLY_EXPECT(parse(&s, "wait 2.5s\nwait-until x 30s\nwait-build 120s\nwait 10\nscroll viewport.image -1.5\n"));
+    drive_script_free(&s);
+    /* playtest steps: holds in ticks or seconds, looks, waits in game ticks */
+    KLY_REQUIRE(parse(&s, "hold W 60\nhold F 0.5s\nlook -85 20\nwait-ticks 30\n"));
+    KLY_REQUIRE(s.steps.len == 4);
+    KLY_EXPECT(s.steps.data[0].verb == DRIVE_HOLD && s.steps.data[1].verb == DRIVE_HOLD);
+    KLY_EXPECT(s.steps.data[2].verb == DRIVE_LOOK && s.steps.data[3].verb == DRIVE_WAIT_TICKS);
     drive_script_free(&s);
 }
 

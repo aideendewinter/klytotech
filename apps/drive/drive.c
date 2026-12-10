@@ -3,6 +3,7 @@
 
 #include "kly/editor.h"
 #include "kly/editor_modules.h"
+#include "kly/editor_play.h"
 #include "kly/fs.h"
 #include "kly/platform.h"
 #include "kly/thread.h"
@@ -39,6 +40,9 @@ static const VerbInfo verbs[DRIVE_VERB_COUNT] = {
     [DRIVE_TYPE] = { "type", 1, 1, "type \"TEXT\"" },
     [DRIVE_PASTE] = { "paste", 1, 1, "paste FILE  (the file's text on the clipboard, then Ctrl+V)" },
     [DRIVE_KEY] = { "key", 1, DRIVE_MAX_ARGS, "key KEY [KEY...]  (CTRL+S, ENTER, ESC, TAB, DELETE, ...)" },
+    [DRIVE_HOLD] = { "hold", 2, 2, "hold KEY TICKS | hold KEY SECONDSs  (down for that many game ticks, or that long: walking in a game)" },
+    [DRIVE_WAIT_TICKS] = { "wait-ticks", 1, 1, "wait-ticks TICKS  (until the running game has done that many more ticks)" },
+    [DRIVE_LOOK] = { "look", 2, 2, "look DX DY  (the mouse moved by that many pixels where it is: turning in a game)" },
     [DRIVE_DRAG] = { "drag", 2, 2, "drag FROM_ANCHOR TO_ANCHOR" },
     [DRIVE_DRAG_XY] = { "drag-xy", 4, 4, "drag-xy X0 Y0 X1 Y1" },
     [DRIVE_SCROLL_TO] = { "scroll-to", 1, 1, "scroll-to ANCHOR" },
@@ -326,6 +330,28 @@ static bool check_step(ParseCtx *c, const DriveStep *st) {
         for (uint32_t i = 0; i < st->argc; i++) {
             KeyCombo k;
             if (!parse_combo(st->argv[i], &k, why, sizeof why)) return perr(c, st->file, st->line, "%s", why);
+        }
+        break;
+    case DRIVE_HOLD: {
+        KeyCombo k;
+        uint32_t fr;
+        double sec;
+        if (!parse_combo(st->argv[0], &k, why, sizeof why)) return perr(c, st->file, st->line, "%s", why);
+        if (!parse_duration(st->argv[1], &fr, &sec))
+            return perr(c, st->file, st->line, "'%s' is not a tick count or a time in seconds like 1.5s (%s)", st->argv[1], verbs[st->verb].usage);
+        break;
+    }
+    case DRIVE_WAIT_TICKS: {
+        uint32_t fr;
+        double sec;
+        if (!parse_duration(st->argv[0], &fr, &sec) || !fr)
+            return perr(c, st->file, st->line, "'%s' is not a tick count (%s)", st->argv[0], verbs[st->verb].usage);
+        break;
+    }
+    case DRIVE_LOOK:
+        for (uint32_t i = 0; i < 2; i++) {
+            float f;
+            if (!parse_float(st->argv[i], &f)) return perr(c, st->file, st->line, "'%s' is not a number (%s)", st->argv[i], verbs[st->verb].usage);
         }
         break;
     case DRIVE_DRAG_XY:
@@ -913,6 +939,9 @@ static bool scroll_to(Run *r, const char *name) {
         float margin = KLY_MIN(a.h, clip.h * 0.25f);
         if (cy - a.h * 0.5f >= top - 0.5f && cy + a.h * 0.5f <= bottom + 0.5f) return true;
         if (cy >= top + margin && cy <= bottom - margin) return true; /* taller than its panel */
+        /* as far as the wheel goes, its middle in view: the last row of a
+         * list can reach into the panel's bottom padding (clicks land) */
+        if (a.y == last_y && stuck >= 2 && cy >= top && cy <= bottom) return true;
         if (a.y == last_y && ++stuck > 8)
             return fail(r, "scroll-to %s: the wheel does not move it (at y %.0f; its panel shows y %.0f to %.0f)", name, cy, top, bottom);
         if (a.y != last_y) stuck = 0;
@@ -987,6 +1016,30 @@ static bool expect_text(Run *r, const char *anchor, const char *want) {
     return fail(r, "anchor '%s' shows no text to compare (only fields record values; text anchors are named by their text)", anchor);
 }
 
+/* Runs editor frames until the game in Play has done n more ticks (a
+ * game runs at its own pace: on a slow machine a second holds fewer). */
+static bool game_ticks(Run *r, uint32_t n) {
+    if (!r->ed) return fail(r, "the editor isn't running");
+    uint64_t start = kly_time_ns(); // determinism: a timeout in real time (tooling)
+    /* a game still starting is waited for */
+    while (!r->quit && kly_editor_play_state(r->ed) != KLY_PLAY_RUNNING) {
+        KlyPlayState ps = kly_editor_play_state(r->ed);
+        if (ps == KLY_PLAY_STOPPED || ps == KLY_PLAY_CRASHED || ps == KLY_PLAY_FAILED) return fail(r, "no game is running (start one with F5 first)");
+        frames(r, 1);
+        kly_thread_sleep_ms(5);
+        if ((double)(kly_time_ns() - start) / 1e9 > 300.0) return fail(r, "the game did not start in five minutes"); // determinism: as above
+    }
+    uint64_t t0 = kly_editor_play_ticks(r->ed);
+    start = kly_time_ns(); // determinism: as above
+    while (!r->quit && kly_editor_play_ticks(r->ed) < t0 + n) {
+        frames(r, 1);
+        kly_thread_sleep_ms(2);
+        if ((double)(kly_time_ns() - start) / 1e9 > 120.0) // determinism: as above
+            return fail(r, "the game did %llu of %u ticks in two minutes", (unsigned long long)(kly_editor_play_ticks(r->ed) - t0), n);
+    }
+    return true;
+}
+
 static bool step_run(Run *r, const DriveStep *st, const char *project_override) {
     KlyEditorRect a, b;
     float x, y, x1, y1;
@@ -1026,6 +1079,61 @@ static bool step_run(Run *r, const DriveStep *st, const char *project_override) 
         kly_editor_ui_type(r->ed, st->argv[0]);
         settle(r);
         return true;
+    case DRIVE_HOLD: {
+        if (!need_editor(r)) return false;
+        KeyCombo k;
+        char why[256];
+        uint32_t fr;
+        double sec;
+        parse_combo(st->argv[0], &k, why, sizeof why);
+        parse_duration(st->argv[1], &fr, &sec);
+        KlyEvent e = { .type = KLY_EVENT_KEY_DOWN };
+        e.key.key = k.key;
+        e.key.mods = k.mods;
+        feed(r, e);
+        if (fr) {
+            if (!game_ticks(r, fr)) return false;
+        } else {
+            uint64_t t0 = kly_time_ns(); // determinism: a hold in seconds is real time (tooling)
+            while (!r->quit && (double)(kly_time_ns() - t0) / 1e9 < sec) { // determinism: as above
+                frames(r, 1);
+                kly_thread_sleep_ms(5);
+            }
+        }
+        e.type = KLY_EVENT_KEY_UP;
+        e.key.mods = 0;
+        feed(r, e);
+        settle(r);
+        return true;
+    }
+    case DRIVE_WAIT_TICKS: {
+        if (!need_editor(r)) return false;
+        uint32_t fr;
+        double sec;
+        parse_duration(st->argv[0], &fr, &sec);
+        if (!game_ticks(r, fr)) return false;
+        settle(r);
+        return true;
+    }
+    case DRIVE_LOOK: {
+        if (!need_editor(r)) return false;
+        float d[2];
+        parse_float(st->argv[0], &d[0]);
+        parse_float(st->argv[1], &d[1]);
+        /* in ten steps, the pointer left where it is (a game reads the motion) */
+        for (int i = 0; i < 10 && !r->quit; i++) {
+            KlyEvent e = { .type = KLY_EVENT_MOUSE_MOTION };
+            e.motion.x = r->mx;
+            e.motion.y = r->my;
+            e.motion.dx = d[0] / 10.0f;
+            e.motion.dy = d[1] / 10.0f;
+            feed(r, e);
+            frames(r, 1);
+            kly_thread_sleep_ms(16);
+        }
+        settle(r);
+        return true;
+    }
     case DRIVE_PASTE: {
         if (!need_editor(r)) return false;
         if (!kly_editor_wants_text_input(r->ed))

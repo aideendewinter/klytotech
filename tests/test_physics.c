@@ -776,6 +776,36 @@ KLY_TEST(physics_character_falls_lands_and_walks) {
     kly_physics_destroy(p);
 }
 
+/* Walking over a small loose ball: the ball spins under the foot, and its
+ * surface speed must not carry the character off (it used to fling the
+ * player metres up). Something as heavy as the character still would. */
+KLY_TEST(physics_character_is_not_flung_by_a_light_ball_underfoot) {
+    KlyPhysics *p = kly_physics_create(NULL);
+    KlyPhysicsWorld *w = kly_physics_world_create(p, NULL);
+    add_ground(w, p);
+    KlyShape *ball = kly_physics_shape_sphere(p, 0.15f);
+    KlyBodyDesc d = kly_physics_body_desc(ball, KLY_MOTION_DYNAMIC);
+    d.position = kly_v3(1.5f, 0.15f, 0.1f); /* met off centre: it rolls aside */
+    d.mass = 0.3f;
+    d.friction = 0.6f;
+    kly_physics_body_create(w, &d);
+    KlyCharacter *ch = make_character(p, w, kly_v3(0, 0.8f, 0), false);
+    for (int i = 0; i < 10; ++i) kly_physics_world_step(w);
+    float top = 0;
+    kly_physics_character_move(ch, kly_v3(4, 0, 0));
+    for (int i = 0; i < 120; ++i) {
+        kly_physics_world_step(w);
+        top = KLY_MAX(top, kly_physics_character_position(ch).y);
+    }
+    /* at most up on the ball (0.3 m), never thrown (it reached 2.7 m) */
+    KLY_EXPECT(top < 1.3f);
+    KLY_EXPECT(kly_physics_character_position(ch).x > 7.0f);
+    kly_physics_character_destroy(ch);
+    kly_physics_shape_release(ball);
+    kly_physics_world_destroy(w);
+    kly_physics_destroy(p);
+}
+
 KLY_TEST(physics_character_steps_up_and_respects_slope_limit) {
     KlyPhysics *p = kly_physics_create(NULL);
     KlyPhysicsWorld *w = kly_physics_world_create(p, NULL);
@@ -1209,3 +1239,4 @@ KLY_TEST(physics_perf_1000_bodies) {
     perf_run(0);
     perf_run(3);
 }
+

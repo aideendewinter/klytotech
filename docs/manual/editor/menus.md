@@ -68,7 +68,8 @@ Each camera is made in front of the viewport camera, in the active zone, as one 
 ## View
 
 **View** lists every panel, with a tick by the ones that are open. Choose
-a panel to open it, or to close it if it is open. Panels added by editor
+a panel to open it and bring it to the front, even when it is a tab
+behind another; close a panel with the x on its tab. Panels added by editor
 extensions are listed too, after the built-in ones. The built-in panels,
 in menu order:
 

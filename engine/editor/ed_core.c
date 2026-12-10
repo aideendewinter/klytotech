@@ -458,7 +458,9 @@ static void menu_bar(KlyEditor *ed) {
                 kly_vec_foreach(EdPanel, p, &ed->panels) {
                     char label[96];
                     snprintf(label, sizeof label, "%s  %s", p->icon, p->name);
-                    if (igMenuItem_Bool(label, NULL, p->open, true)) p->open = !p->open;
+                    /* shows it, in front (also a tab behind another);
+                     * its tab's x closes it */
+                    if (igMenuItem_Bool(label, NULL, p->open, true)) kly_editor_show_panel(ed, p->name, true);
                     char an[96];
                     snprintf(an, sizeof an, "view.panel.%s", p->name);
                     ed_kui_anchor(an); /* the panel's toggle */

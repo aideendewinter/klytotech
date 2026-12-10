@@ -66,7 +66,8 @@ Godot:
 Panels move only by their tab or title bar, so dragging inside a panel
 never moves it by accident.
 
-**View** opens and closes any panel. **Tools > Reset Layout** puts every
+**View** opens any panel and brings it to the front; the x on a panel's
+tab closes it. **Tools > Reset Layout** puts every
 panel back where the default layout has it, and opens every panel except
 **Graph** and **Code**; close the ones you don't want.
 

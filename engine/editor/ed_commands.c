@@ -139,7 +139,8 @@ static bool cmd_show_panel(KlyEditor *ed, void *u) {
 static bool cmd_panel(KlyEditor *ed, void *u) {
     EdPanel *p = ed_find_panel(ed, (const char *)u);
     if (!p) return false;
-    p->open = !p->open;
+    /* shown in front, like View's items (its tab's x closes it) */
+    kly_editor_show_panel(ed, p->name, true);
     return true;
 }
 /* Edit > Undo History...: shows the History panel (opens it, never closes it). */

@@ -171,6 +171,20 @@ void kly_jolt::characters_update(KlyPhysicsWorld *w, float dt) {
         JPH::Vec3 horizontal(desired.GetX(), 0.0f, desired.GetZ());
         cv.UpdateGroundVelocity();
         JPH::Vec3 ground_v = cv.GetGroundVelocity();
+        // What carries the character: a kinematic platform, or a dynamic
+        // body at least as heavy as the character (a raft, a deck). Not a
+        // pebble or a crate underfoot: a small ball spinning under the
+        // foot moves fast at its surface and would fling the character.
+        if (cv.GetGroundState() != JPH::CharacterBase::EGroundState::InAir && !cv.GetGroundBodyID().IsInvalid()) {
+            JPH::BodyLockRead lock(w->system.GetBodyLockInterface(), cv.GetGroundBodyID());
+            if (lock.Succeeded()) {
+                const JPH::Body &gb = lock.GetBody();
+                if (gb.IsDynamic()) {
+                    float inv = gb.GetMotionProperties()->GetInverseMass();
+                    if (inv > 0.0f && 1.0f / inv < cv.GetMass()) ground_v = JPH::Vec3::sZero();
+                }
+            }
+        }
         JPH::Vec3 current_vertical = up * up.Dot(cv.GetLinearVelocity());
         bool moving_towards_ground = (current_vertical.GetY() - ground_v.GetY()) < 0.1f;
         JPH::Vec3 v;

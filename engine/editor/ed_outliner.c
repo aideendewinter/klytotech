@@ -347,6 +347,7 @@ void ed_outliner_panel(KlyEditor *ed, void *user) {
     (void)user;
     if (!ed->project || !ed->zones.world) return;
     if (kui_button(KUI_ICON_PLUS " Entity")) kly_editor_run_command(ed, "edit.create_entity");
+    ed_kui_anchor("outliner.add_entity");
     igSameLine(0, -1);
     /* Add Shape: the Edit > Shape commands */
     if (kui_button(KUI_ICON_PLUS " Shape")) igOpenPopup_Str("outliner_shapes", 0);
@@ -379,6 +380,8 @@ void ed_outliner_panel(KlyEditor *ed, void *user) {
     if (ed->selected && !g_out.renaming && igIsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !igIsAnyItemActive() &&
         igIsKeyPressed_Bool(ImGuiKey_F2, false) && ed_entity_zone(ed, ed->selected) == ed->zones.active)
         start_rename(ed, ed->selected);
+    /* the rows scroll; the buttons and the search above stay in view */
+    igBeginChild_Str("outliner_rows", ed_v2(0, 0), 0, 0);
     Tree t = { 0 };
     collect(ed, kly_world_zone_entity(ed->zones.world, ed->zones.active), &t);
     if (!t.nodes.len) kui_text_dim("No entities in this zone yet.");
@@ -434,4 +437,5 @@ void ed_outliner_panel(KlyEditor *ed, void *user) {
             igEndDragDropTarget();
         }
     }
+    igEndChild();
 }
