@@ -325,6 +325,7 @@ static void draw_node(KlyEditor *ed, const Tree *t, KlyEntity e, bool locked, in
             ed->selected = e;
             kly_editor_run_command(ed, "edit.delete");
         }
+        ed_kui_anchor("outliner.delete_item");
         igEndPopup();
     }
     if (open) {
