@@ -62,6 +62,10 @@ static const char k_default_map[] =
     "action \"look_x\" kind=\"axis\" clamp=#false {\n"
     "    mouse-axis \"x\" scale=0.1\n"
     "    gamepad-axis \"right_x\" deadzone=0.2\n"
+    "}\n"
+    "action \"look_y\" kind=\"axis\" clamp=#false {\n"
+    "    mouse-axis \"y\" scale=-0.1\n"
+    "    gamepad-axis \"right_y\" scale=-1.0 deadzone=0.2\n"
     "}\n";
 
 const char *ed_input_default_text(void) { return k_default_map; }
@@ -538,7 +542,7 @@ void ed_input_panel(KlyEditor *ed, void *user) {
             snprintf(anchor, sizeof anchor, "input.%s.reset", name);
             ed_kui_anchor(anchor);
             if (igIsItemHovered(0))
-                igSetTooltip("The default map's bindings for move_x, move_z, move_y, jump and look_x; none for other actions");
+                igSetTooltip("The default map's bindings for move_x, move_z, move_y, jump, look_x and look_y; none for other actions");
             igEndPopup();
         }
         if (remove) {

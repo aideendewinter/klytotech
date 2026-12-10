@@ -777,7 +777,7 @@ bool kly_editor_input_remove_binding(KlyEditor *ed, uint32_t action, uint32_t i)
 bool kly_editor_input_capture(KlyEditor *ed, uint32_t action, uint32_t i);
 bool kly_editor_input_capturing(const KlyEditor *ed);
 /* An action back to the default map's bindings, kind and clamp (move_x,
- * move_z, move_y, jump, look_x), or to no bindings (any other action);
+ * move_z, move_y, jump, look_x, look_y), or to no bindings (any other action);
  * one undo step. */
 bool kly_editor_input_reset_action(KlyEditor *ed, uint32_t action);
 

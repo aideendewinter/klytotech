@@ -3426,7 +3426,8 @@ static const char input_text[] =
     "    key \"S\"\n    key \"W\" scale=-1.0\n    gamepad-axis \"left_y\" deadzone=0.2\n}\n"
     "action \"move_y\" kind=\"axis\" {\n    key \"E\"\n    key \"Q\" scale=-1.0\n}\n"
     "action \"jump\" kind=\"button\" {\n    key \"Space\"\n    gamepad-button \"south\"\n}\n"
-    "action \"look_x\" kind=\"axis\" clamp=#false {\n    mouse-axis \"x\" scale=0.1\n    gamepad-axis \"right_x\" deadzone=0.2\n}\n";
+    "action \"look_x\" kind=\"axis\" clamp=#false {\n    mouse-axis \"x\" scale=0.1\n    gamepad-axis \"right_x\" deadzone=0.2\n}\n"
+    "action \"look_y\" kind=\"axis\" clamp=#false {\n    mouse-axis \"y\" scale=-0.1\n    gamepad-axis \"right_y\" scale=-1.0 deadzone=0.2\n}\n";
 
 /* The shipped shader cache (shaders/compiled, see kly/shader_graph.h): the
  * SPIR-V of every shader graph under assets/materials, compiled from

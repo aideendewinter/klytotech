@@ -982,6 +982,12 @@ static void make_player_camera(KlyRuntime *rt, KlyEntity player, const KlyCamera
         tp->collide = false;
         tp->damping = kly_v3(0, 0, 0);
         tp->distance_now = 0;
+        /* and up and down (look_y: the mouse forward looks up) */
+        kly_free(tp->input_y);
+        tp->input_y = kly_strdup("look_y");
+        tp->speed_y = 120.0f;
+        tp->min_pitch = -85.0f;
+        tp->max_pitch = 85.0f;
     } else {
         tp->distance = rig->distance > 0 ? rig->distance : 4.0f;
         tp->pitch = 10.0f;

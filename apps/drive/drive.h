@@ -29,6 +29,7 @@ typedef enum DriveVerb {
     DRIVE_RCLICK,
     DRIVE_HOVER,
     DRIVE_TYPE,
+    DRIVE_PASTE,
     DRIVE_KEY,
     DRIVE_DRAG,
     DRIVE_DRAG_XY,

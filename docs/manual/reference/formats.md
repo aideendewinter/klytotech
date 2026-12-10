@@ -138,6 +138,10 @@ action "look_x" kind="axis" clamp=#false {
     mouse-axis "x" scale=0.1
     gamepad-axis "right_x" deadzone=0.2
 }
+action "look_y" kind="axis" clamp=#false {
+    mouse-axis "y" scale=-0.1
+    gamepad-axis "right_y" scale=-1.0 deadzone=0.2
+}
 ```
 
 - `action NAME kind="button"|"axis" clamp=#true`: an action; axis values

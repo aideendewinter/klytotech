@@ -37,6 +37,7 @@ static const VerbInfo verbs[DRIVE_VERB_COUNT] = {
     [DRIVE_RCLICK] = { "rclick", 1, 1, "rclick ANCHOR" },
     [DRIVE_HOVER] = { "hover", 1, 1, "hover ANCHOR" },
     [DRIVE_TYPE] = { "type", 1, 1, "type \"TEXT\"" },
+    [DRIVE_PASTE] = { "paste", 1, 1, "paste FILE  (the file's text on the clipboard, then Ctrl+V)" },
     [DRIVE_KEY] = { "key", 1, DRIVE_MAX_ARGS, "key KEY [KEY...]  (CTRL+S, ENTER, ESC, TAB, DELETE, ...)" },
     [DRIVE_DRAG] = { "drag", 2, 2, "drag FROM_ANCHOR TO_ANCHOR" },
     [DRIVE_DRAG_XY] = { "drag-xy", 4, 4, "drag-xy X0 Y0 X1 Y1" },
@@ -463,7 +464,7 @@ static bool parse_line(ParseCtx *c, const char *file, const char *base_dir, uint
                 st.argv[i - 1] = words[i];
                 words[i] = NULL;
             }
-            if (st.verb == DRIVE_START) { /* relative to the step file */
+            if (st.verb == DRIVE_START || st.verb == DRIVE_PASTE) { /* relative to the step file */
                 char *abs = path_resolve(base_dir, st.argv[0]);
                 kly_free(st.argv[0]);
                 st.argv[0] = abs;
@@ -554,7 +555,25 @@ typedef struct Run {
     float mx, my;          /* where the mouse is */
     char cfg[1024], projects[1024];
     char why[4096];        /* the failing step's reason */
+    KlyStrBuf clipboard;   /* the editor's clipboard (the driver is its host) */
 } Run;
+
+/* The clipboard, held by the driver: paste puts text on it, as a person
+ * copying it from elsewhere would. */
+static void host_set_clipboard(void *user, const char *utf8) {
+    Run *r = user;
+    kly_sb_clear(&r->clipboard);
+    kly_sb_append_c(&r->clipboard, utf8);
+}
+
+static char *host_get_clipboard(void *user) {
+    Run *r = user;
+    if (!r->clipboard.len) return NULL;
+    size_t n = r->clipboard.len;
+    char *t = kly_alloc(n + 1);
+    memcpy(t, kly_sb_cstr(&r->clipboard), n + 1);
+    return t;
+}
 
 static bool fail(Run *r, const char *fmt, ...) KLY_PRINTF(2, 3);
 static bool fail(Run *r, const char *fmt, ...) {
@@ -747,6 +766,8 @@ static bool start(Run *r, const char *project) {
     editor_end(r);
     r->quit = false;
     KlyEditorDesc d = { .config_dir = r->cfg, .rhi = r->rhi, .projects_dir = r->projects, .no_game_modules = !r->o->game_modules };
+    KlyEditorHost host = { .user = r, .set_clipboard = host_set_clipboard, .get_clipboard = host_get_clipboard };
+    d.host = &host;
     char exe[1024], ext[1100];
     const char *dirs[1];
     if (kly_editor_self_exe(exe, sizeof exe)) {
@@ -1005,6 +1026,23 @@ static bool step_run(Run *r, const DriveStep *st, const char *project_override) 
         kly_editor_ui_type(r->ed, st->argv[0]);
         settle(r);
         return true;
+    case DRIVE_PASTE: {
+        if (!need_editor(r)) return false;
+        if (!kly_editor_wants_text_input(r->ed))
+            return fail(r, "no text field has the keyboard: click the field (or the code) first");
+        size_t size = 0;
+        char *text = kly_fs_read(st->argv[0], &size);
+        if (!text) return fail(r, "cannot read %s", st->argv[0]);
+        kly_sb_clear(&r->clipboard);
+        kly_sb_append(&r->clipboard, (KlyStr){ text, size });
+        kly_free(text);
+        KeyCombo k;
+        char why[256];
+        parse_combo("CTRL+V", &k, why, sizeof why);
+        press(r, k);
+        settle(r);
+        return true;
+    }
     case DRIVE_KEY:
         if (!need_editor(r)) return false;
         for (uint32_t i = 0; i < st->argc; i++) {
@@ -1158,6 +1196,7 @@ static bool run_init(Run *r, const DriveOptions *o) {
 
 static void run_fini(Run *r) {
     editor_end(r);
+    kly_sb_free(&r->clipboard);
     if (r->rhi) kly_editor_rhi_destroy(r->rhi);
     r->rhi = NULL;
 }

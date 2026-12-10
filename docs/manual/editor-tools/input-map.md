@@ -32,6 +32,7 @@ input.kdl: the game uses the runtime's built-in map.* and offers
 | `move_y` | axis | **E**; **Q** (scale -1) |
 | `jump` | button | **Space**; gamepad south button |
 | `look_x` | axis, unclamped | mouse X (scale 0.1); gamepad right stick X (deadzone 0.2) |
+| `look_y` | axis, unclamped | mouse Y (scale -0.1: forward looks up); gamepad right stick Y (scale -1, deadzone 0.2) |
 
 New projects get this map. The built-in player controller reads
 `move_x`, `move_y`, `move_z` and `jump`.
@@ -56,7 +57,7 @@ Right-click an action's header for its menu:
 | Item | What it does |
 | --- | --- |
 | **Remove action** | Removes the action and its bindings. |
-| **Reset to defaults** | Gives the action the default map's bindings, kind and clamp (above) if it is one of `move_x`, `move_z`, `move_y`, `jump` and `look_x`; any other action is left with no bindings. |
+| **Reset to defaults** | Gives the action the default map's bindings, kind and clamp (above) if it is one of `move_x`, `move_z`, `move_y`, `jump`, `look_x` and `look_y`; any other action is left with no bindings. |
 
 Each is one undo step.
 

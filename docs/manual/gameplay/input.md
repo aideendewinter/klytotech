@@ -39,9 +39,10 @@ that drives it:
 
 A new project starts with `move_x`, `move_z` and `move_y` (axes: **D** and
 **A**, **S** and **W**, **E** and **Q**, and the left stick), `jump`
-(**Space** and the gamepad's south button) and `look_x` (the mouse and the
-right stick). The built-in player controller uses the three move axes and
-`jump`. Every field is listed in [Input Map](editor-tools/input-map).
+(**Space** and the gamepad's south button), `look_x` and `look_y` (the
+mouse and the right stick, across and up and down). The built-in player
+controller uses the three move axes and `jump`; the player's camera turns
+with `look_x`, and a first-person camera looks up and down with `look_y`. Every field is listed in [Input Map](editor-tools/input-map).
 
 ## Add the actions
 

@@ -176,7 +176,8 @@ KLY_COMPONENT(KlyPlayer, KLY_PLAYER_FIELDS)
 KLY_COMPONENT(KlyPlayerStart, KLY_PLAYER_START_FIELDS)
 
 /* The player's camera, placed in the editor (kly_runtime_new_game makes
- * it real): mode FirstPerson looks from the player's eyes, ThirdPerson
+ * it real): mode FirstPerson looks from the player's eyes (turned by
+ * look_x, tilted up and down by look_y), ThirdPerson
  * follows `distance` metres behind and above the player (turned by the
  * look_x action, pulled in by walls), Orbit circles the player at
  * `distance` (look_x turns it). `fov` is the vertical field of view;
