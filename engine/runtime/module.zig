@@ -25,6 +25,6 @@ pub const files = [_][]const u8{
     "engine/runtime/runtime_slots.c",
     "engine/runtime/runtime_rebind.c",
 };
-pub const tests = [_][]const u8{ "runtime", "script", "runtime_world", "runtime_portal", "runtime_physics", "runtime_ui", "runtime_example", "runtime_char", "story", "script_io", "script_queries", "input_rebind" };
+pub const tests = [_][]const u8{ "runtime", "script", "runtime_world", "runtime_portal", "runtime_physics", "runtime_ui", "runtime_example", "runtime_char", "story", "script_io", "script_queries", "input_rebind", "runtime_shapes" };
 // The UI suite shapes real text with an OFL font fetched at build time.
 pub const test_uses = [_][]const u8{"test_fonts"};

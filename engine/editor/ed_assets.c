@@ -690,6 +690,7 @@ static void trash_redo(void *d) {
 bool kly_editor_asset_delete(KlyEditor *ed, uint64_t guid) {
     EdAssets *a = ed->assets;
     KlyAssetInfo info;
+    if (kly_builtin_guid(guid)) return false; /* no file to delete */
     if (!a || !a->db || !ed->root[0] || !kly_assets_info(a->db, guid, &info)) return false;
     TrashCmd *c = KLY_NEW(TrashCmd);
     c->ed = ed;
@@ -727,6 +728,7 @@ bool kly_editor_asset_delete(KlyEditor *ed, uint64_t guid) {
 bool kly_editor_asset_move(KlyEditor *ed, uint64_t guid, const char *new_path) {
     EdAssets *a = ed->assets;
     KlyAssetInfo info;
+    if (kly_builtin_guid(guid)) return false; /* no file to move */
     if (!a || !a->db || !kly_assets_info(a->db, guid, &info)) return false;
     if (!valid_rel_path(new_path)) {
         snprintf(a->status, sizeof a->status, "Invalid path \"%s\"", new_path ? new_path : "");
@@ -876,9 +878,63 @@ static int32_t skinned_mesh(EdAssets *a, uint64_t model, uint32_t *anims) {
 
 uint64_t ed_anim_default_graph(KlyEditor *ed, const char *model_path);
 
+/* Whether an entity of the editor is named `name`. */
+static bool entity_name_used(KlyEcs *ecs, const char *name) {
+    bool used = false;
+    KlyQuery *q = kly_query_new(ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(KlyName), KLY_ACCESS_READ } } });
+    for (KlyIter it = kly_query_iter(ecs, q); kly_query_next(&it) && !used;) {
+        const KlyName *n = kly_field(&it, KlyName, 0);
+        for (uint32_t i = 0; i < it.count; i++)
+            if (n[i].name && strcmp(n[i].name, name) == 0) used = true;
+    }
+    kly_query_free(ecs, q);
+    return used;
+}
+
+KlyEntity kly_editor_add_shape(KlyEditor *ed, uint32_t shape, KlyVec3 local_pos) {
+    uint64_t model = kly_builtin_model((KlyBuiltinShape)shape);
+    if (!ed->project || !model) return 0;
+    KlyZoneKey z = ed_zones_materialize_active(ed);
+    if (!z) return 0;
+    const char *base = kly_builtin_shape_name((KlyBuiltinShape)shape);
+    char name[64];
+    snprintf(name, sizeof name, "%s", base);
+    for (int i = 2; i < 10000 && entity_name_used(ed->ecs, name); i++) snprintf(name, sizeof name, "%s_%d", base, i);
+    KlyEcs *ecs = ed->ecs;
+    KlyEntity e = kly_entity_new(ecs);
+    kly_entity_set_guid(ecs, e, kly_guid_random()); // determinism: editor authoring GUID
+    kly_entity_set_name(ecs, e, name);
+    KlyTransform *t = kly_ensure(ecs, e, KlyTransform);
+    t->pos = local_pos;
+    t->rot = kly_quat_identity();
+    t->scale = kly_v3(1, 1, 1);
+    KlyStaticMesh *sm = kly_ensure(ecs, e, KlyStaticMesh);
+    sm->asset = model;
+    sm->mesh = 0;
+    sm->material = 0;
+    *kly_ensure(ecs, e, KlyCollider) = kly_builtin_shape_collider((KlyBuiltinShape)shape);
+    *kly_ensure(ecs, e, KlyRigidBody) = kly_rigid_body_default(KLY_MOTION_STATIC);
+    kly_add_id(ecs, e, kly_pair(KLY_ID(InZone), kly_world_zone_entity(ed->zones.world, z)));
+    bool blocked = false;
+    ed_place_entity(ed, e, local_pos, &blocked);
+    ed->vp.blocked_faces = 0;
+    kly_undo_record_created(ed->undo, e);
+    ed_zones_mark_dirty(ed, z);
+    ed->selected = e;
+    if (blocked) ed_toast(ed, "Placed %s at the edge of the placement limit", name);
+    return e;
+}
+
 KlyEntity kly_editor_place_asset(KlyEditor *ed, uint64_t guid, KlyVec3 local_pos) {
     EdAssets *a = ed->assets;
     KlyAssetInfo info;
+    KlyBuiltinShape shape = kly_builtin_model_shape(guid);
+    if (shape) { /* a built-in shape: Add Shape, standing on the point */
+        KlyAabb mb;
+        KlyVec3 pos = local_pos;
+        if (ed_mesh_bounds(ed, guid, 0, &mb)) pos.y -= mb.min.y;
+        return kly_editor_add_shape(ed, (uint32_t)shape, pos);
+    }
     if (!ed->project || !a || !a->db || !kly_assets_info(a->db, guid, &info) || info.type != KLY_ASSET_MODEL) return 0;
     KlyZoneKey z = ed_zones_materialize_active(ed);
     if (!z) return 0;

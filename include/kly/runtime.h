@@ -232,6 +232,28 @@ KLY_COMPONENT(KlyCharacterBody, KLY_CHARACTER_BODY_FIELDS)
     F(uint64_t, material, KLY_ASSET_REF_OF("kmat"))
 KLY_COMPONENT(KlyStaticMesh, KLY_STATIC_MESH_FIELDS)
 
+/* The collider that fits a built-in shape (kly/assets.h, "built-in
+ * models") at scale 1: a box for the cube, a sphere, cylinder or capsule
+ * for those, a box 1 cm thick for the plane (its top 5 mm above the
+ * plane), a convex hull of the model for the ramp; all zeros for
+ * KLY_BUILTIN_NONE. The editor's Add Shape and kly_spawn_shape
+ * (kly/script.h) use it. Colliders don't follow KlyTransform.scale: a
+ * scaled shape needs these sizes scaled to match. */
+static inline KlyCollider kly_builtin_shape_collider(KlyBuiltinShape shape) {
+    KlyCollider c;
+    memset(&c, 0, sizeof c);
+    switch (shape) {
+    case KLY_BUILTIN_CUBE: c.type = KLY_SHAPE_BOX, c.half_extents = kly_v3(0.5f, 0.5f, 0.5f); break;
+    case KLY_BUILTIN_SPHERE: c.type = KLY_SHAPE_SPHERE, c.radius = 0.5f; break;
+    case KLY_BUILTIN_CYLINDER: c.type = KLY_SHAPE_CYLINDER, c.radius = 0.5f, c.half_height = 0.5f; break;
+    case KLY_BUILTIN_CAPSULE: c.type = KLY_SHAPE_CAPSULE, c.radius = 0.5f, c.half_height = 0.5f; break;
+    case KLY_BUILTIN_PLANE: c.type = KLY_SHAPE_BOX, c.half_extents = kly_v3(0.5f, 0.005f, 0.5f); break;
+    case KLY_BUILTIN_RAMP: c.type = KLY_SHAPE_CONVEX_HULL, c.asset = KLY_BUILTIN_MODEL_RAMP; break;
+    default: break;
+    }
+    return c;
+}
+
 /* A camera; a view can follow one by name. Looks down its local -Z. */
 #define KLY_CAMERA_FIELDS(F)                                   \
     F(float, fov_deg, KLY_RANGE(1.0, 179.0) KLY_UNITS("deg"))  \

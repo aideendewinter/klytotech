@@ -458,9 +458,34 @@ static void menu_bar(KlyEditor *ed) {
                 }
                 igSeparator();
             }
-            for (uint32_t i = 0; i < ed->commands.len; i++) {
+            bool shapes_done = false, ran = false;
+            for (uint32_t i = 0; i < ed->commands.len && !ran; i++) {
                 EdCommand *c = &ed->commands.data[i];
                 if (strcmp(c->menu, menus[m]) != 0) continue;
+                if (!strncmp(c->name, "shape.", 6)) {
+                    /* the shape.* commands: one submenu, where the first of them is */
+                    if (shapes_done) continue;
+                    shapes_done = true;
+                    bool open = igBeginMenu(KUI_ICON_CUBE "  Shape", ed->project != NULL);
+                    ed_kui_anchor("Shape");
+                    ed_kui_anchor("edit.shape");
+                    if (!open) continue;
+                    for (uint32_t k = i; k < ed->commands.len; k++) {
+                        EdCommand *sc = &ed->commands.data[k];
+                        if (strcmp(sc->menu, menus[m]) != 0 || strncmp(sc->name, "shape.", 6) != 0) continue;
+                        if (igMenuItem_Bool(sc->label, NULL, false, true)) {
+                            char name[64];
+                            snprintf(name, sizeof name, "%s", sc->name);
+                            kly_editor_run_command(ed, name);
+                            ran = true; /* the command list may have changed */
+                            break;
+                        }
+                        ed_kui_anchor(sc->label);
+                        ed_kui_anchor(sc->name);
+                    }
+                    igEndMenu();
+                    continue;
+                }
                 bool enabled = ed->project || strncmp(c->name, "file.", 5) != 0 || !strcmp(c->name, "file.new_project") ||
                                !strcmp(c->name, "file.open_project") || !strcmp(c->name, "file.quit");
                 if (igMenuItem_Bool(c->label, c->shortcut[0] ? c->shortcut : NULL, false, enabled)) {

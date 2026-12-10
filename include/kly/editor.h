@@ -553,6 +553,19 @@ void kly_editor_assets_wait(KlyEditor *ed);
  * zone (created on first edit), clamped to its placement limit, one undo
  * step. Returns the entity (selected) or 0. */
 KlyEntity kly_editor_place_asset(KlyEditor *ed, uint64_t guid, KlyVec3 local_pos);
+/* Add Shape (Edit > Shape, the Outliner's Shape button; commands
+ * "shape.cube", "shape.sphere", "shape.cylinder", "shape.capsule",
+ * "shape.plane", "shape.ramp", which place it 10 m in front of the
+ * viewport camera): a grey-box entity of a built-in shape (`shape` is a
+ * KlyBuiltinShape, kly/assets.h) centred on a zone-local point of the
+ * active zone (created on first edit), clamped to its placement limit. It
+ * is named after the shape ("Cube", then "Cube_2", ... while the name is
+ * taken) and has KlyTransform, KlyStaticMesh (the built-in model), the
+ * collider that fits it (kly_builtin_shape_collider, kly/runtime.h) and a
+ * static KlyRigidBody (kly_rigid_body_default). One undo step. Returns the
+ * entity (selected) or 0. Placing a built-in model GUID with
+ * kly_editor_place_asset does the same, standing it on the point. */
+KlyEntity kly_editor_add_shape(KlyEditor *ed, uint32_t shape, KlyVec3 local_pos);
 
 /* ---- Prefabs (kly/prefab.h) ----
  * An instance placed in the editor is flattened into its zone, each of its
