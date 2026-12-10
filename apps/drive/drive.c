@@ -366,7 +366,10 @@ static bool check_step(ParseCtx *c, const DriveStep *st) {
 static bool parse_line(ParseCtx *c, const char *file, const char *base_dir, uint32_t line, const char *raw) {
     char *words[DRIVE_MAX_ARGS + 2];
     uint32_t n = 0;
-    if (!tokenize(c, file, line, raw, words, DRIVE_MAX_ARGS + 2, &n)) return false;
+    if (!tokenize(c, file, line, raw, words, DRIVE_MAX_ARGS + 2, &n)) {
+        for (uint32_t i = 0; i < n; i++) kly_free(words[i]); /* the words before the error */
+        return false;
+    }
     if (!n) return true;
     bool ok = true;
     for (uint32_t i = 0; i < n && ok; i++) {
