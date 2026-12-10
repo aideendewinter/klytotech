@@ -15,14 +15,14 @@
 #include "kly/module.h"
 #include "kly/platform.h"
 #include "kly/thread.h"
-
-#include <ctype.h>
 #include "kly/world.h"
 
+#include <ctype.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* Module ids in the editor's host: a range no other system tag uses. */
 #define ED_MODULE_BASE 0x45440000u
@@ -270,6 +270,20 @@ static void finish_job(EdModules *m) {
         kly_module_parse_diagnostics(kly_sb_cstr(&b->output), &x->diags);
         if (!b->ok) {
             x->failed = true;
+            /* A failure the compiler reported no error lines for (it didn't
+             * start, it crashed, the link failed): one error that says so,
+             * with the output's first line, so Problems and the error
+             * counts never claim every module built. */
+            bool has_error = false;
+            kly_vec_foreach(KlyModuleDiagnostic, d, &x->diags) has_error |= d->severity == KLY_DIAG_ERROR;
+            if (!has_error) {
+                const char *out = kly_sb_cstr(&b->output);
+                size_t len = strcspn(out, "\n");
+                char msg[512];
+                if (len) snprintf(msg, sizeof msg, "the build failed: %.*s (the Console has the whole output)", (int)(len < 400 ? len : 400), out);
+                else snprintf(msg, sizeof msg, "the build failed without any output");
+                kly_vec_push(&x->diags, ((KlyModuleDiagnostic){ .severity = KLY_DIAG_ERROR, .file = kly_strdup(""), .message = kly_strdup(msg) }));
+            }
             if (x->id) kly_module_host_report_build_failure(m->host, x->id, kly_sb_cstr(&b->output), b->ns);
             console(ed, KLY_LOG_ERROR, "[modules] %s did not build%s:", x->name,
                     x->id ? " (the loaded version stays)" : "; its components are kept as written");
