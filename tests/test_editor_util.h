@@ -213,17 +213,22 @@ static inline bool edt_click(EdT *t, const char *label, bool dbl) {
 /* Scrolls the panel under an anchor with the wheel until the anchor is in
  * the window. */
 static inline bool edt_scroll_to(EdT *t, const char *anchor) {
-    KlyEditorRect r;
-    for (int i = 0; i < 80; i++) {
+    /* the anchor's panel: its visible region, recorded with anchor names */
+    kly_editor_ui_record_names(t->ed, true);
+    edt_frames(t, 1);
+    KlyEditorRect r, c;
+    for (int i = 0; i < 200; i++) {
         if (!kly_editor_ui_find(t->ed, anchor, &r)) return false;
-        if (r.y > 40 && r.y + r.h < (float)t->h - 40) return true;
+        bool clip = kly_editor_ui_clip(t->ed, anchor, &c) && c.h > 0;
+        float top = clip ? c.y : 40.0f, bottom = clip ? c.y + c.h : (float)t->h - 40;
+        if (r.y >= top && r.y + r.h <= bottom) return true;
+        /* the wheel over that panel, not over whatever lies at the window's edge */
         KlyEvent ev = { .type = KLY_EVENT_MOUSE_MOTION };
-        ev.motion.x = r.x + r.w * 0.5f;
-        /* over the panel: the anchor's column, at the window's edge nearest it */
-        ev.motion.y = r.y > (float)t->h - 60 ? (float)t->h - 60 : (r.y < 60 ? 60.0f : r.y);
+        ev.motion.x = clip ? c.x + c.w * 0.5f : r.x + r.w * 0.5f;
+        ev.motion.y = clip ? c.y + c.h * 0.5f : (r.y > (float)t->h - 60 ? (float)t->h - 60 : (r.y < 60 ? 60.0f : r.y));
         kly_editor_feed(t->ed, &ev);
         KlyEvent w = { .type = KLY_EVENT_MOUSE_WHEEL };
-        w.wheel.y = r.y > 40 ? -5.0f : 5.0f;
+        w.wheel.y = r.y >= top ? -5.0f : 5.0f;
         kly_editor_feed(t->ed, &w);
         edt_frames(t, 1);
     }
