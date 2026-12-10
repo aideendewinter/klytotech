@@ -739,6 +739,7 @@ static void build_default_layout(KlyEditor *ed, ImGuiID dock, float w, float h) 
 }
 
 static void draw_panels(KlyEditor *ed) {
+    bool clicked_focus = false; /* a right/middle click this frame named the panel */
     for (uint32_t i = 0; i < ed->panels.len; i++) {
         EdPanel *p = &ed->panels.data[i];
         if (!p->open) continue;
@@ -751,7 +752,13 @@ static void draw_panels(KlyEditor *ed) {
         }
         bool vis = igBegin(title, &p->open, ImGuiWindowFlags_NoCollapse);
         if (p->no_padding) igPopStyleVar(1);
-        if (igIsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) snprintf(ed->focused_panel, sizeof ed->focused_panel, "%s", p->name);
+        /* focused, or right/middle-clicked (ImGui focuses a window on a left
+         * click only; a context menu's edit belongs to the panel too) */
+        bool clicked_in = igIsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows) &&
+                          (igIsMouseClicked_Bool(ImGuiMouseButton_Right, false) || igIsMouseClicked_Bool(ImGuiMouseButton_Middle, false));
+        if (clicked_in || (!clicked_focus && igIsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)))
+            snprintf(ed->focused_panel, sizeof ed->focused_panel, "%s", p->name);
+        clicked_focus |= clicked_in;
         ImVec2 pos = igGetWindowPos(), sz = igGetWindowSize();
         char an[96];
         snprintf(an, sizeof an, "panel.%s", p->name);

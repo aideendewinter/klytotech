@@ -469,6 +469,12 @@ static void begin_project(KlyEditor *ed, const char *root) {
     ed_input_open(ed); /* before the ledger: input.kdl is one of the editor's files */
     ed_player_settings_open(ed); /* settings.default, likewise */
     ed_files_open(ed); /* the baseline zones are loaded against (ed_files.c) */
+    /* The viewport has focus to begin with, not whichever panel the layout
+     * made last: Save (Ctrl+S) saves what the focused panel edits, and the
+     * scene is what a freshly opened project is about. */
+    ed->focused_panel[0] = 0;
+    EdPanel *vp = ed_find_panel(ed, "Viewport");
+    if (vp && vp->open) vp->focus = 2;
     KlyZoneKey start = kly_project_start_zone(ed->project);
     KlyWorld *w = NULL;
     if (start && kly_project_zone_resolve(ed->project, start, &w) && w) {
