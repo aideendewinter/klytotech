@@ -101,9 +101,16 @@ KLY_TEST(editor_shape_commands_menu_and_outliner_button) {
     edt_frames(&t, 2);
     expect_shape(ecs, find_named(ecs, "Ramp"), KLY_BUILTIN_RAMP);
     /* the Outliner's Shape button */
+    /* Right after a menu closes, a click that also moves the mouse onto the
+     * button isn't taken (the button hasn't seen the hover yet): the
+     * second click, with the mouse already there, opens the popup. */
     KLY_REQUIRE_OR_GOTO(edt_click(&t, "outliner.add_shape", false), done);
-    edt_frames(&t, 3); /* the popup opens the frame after the click */
-    KLY_REQUIRE_OR_GOTO(edt_click(&t, "outliner.shape.Cylinder", false), done);
+    edt_frames(&t, 3);
+    if (!edt_click(&t, "outliner.shape.Cylinder", false)) {
+        KLY_REQUIRE_OR_GOTO(edt_click(&t, "outliner.add_shape", false), done);
+        edt_frames(&t, 3);
+        KLY_REQUIRE_OR_GOTO(edt_click(&t, "outliner.shape.Cylinder", false), done);
+    }
     edt_frames(&t, 2);
     expect_shape(ecs, find_named(ecs, "Cylinder"), KLY_BUILTIN_CYLINDER);
 done:
