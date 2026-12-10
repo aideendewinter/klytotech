@@ -4,7 +4,9 @@
  * Screenshots (KLY_EDITOR_SCREENSHOTS) of the panel. */
 #include "test_editor_util.h"
 #include "char_base.h"
+#include "char_parts_stub.h"
 #include "editor/ed_internal.h"
+#include "character/build/mh_build.h"
 #include "kly/anim.h"
 #include "kly/assets.h"
 #include "kly/char_anim.h"
@@ -33,13 +35,12 @@ static void shared_base(void) {
 /* The shared base as the project's cooked base files (what a shipped game reads). */
 static void install_base(const char *root) {
     shared_base();
-    static const char *const names[2] = { "humanoid.kcbase", "humanoid_anatomy.kcbase" };
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < 3; ++i) {
         char src[700], dst[900];
-        snprintf(src, sizeof src, "%s/%s", g_base_dir, names[i]);
+        snprintf(src, sizeof src, "%s/%s", g_base_dir, kly_char_base_file_names[i]);
         snprintf(dst, sizeof dst, "%s/.klyto/cooked/character", root);
         kly_fs_mkdirs(dst);
-        snprintf(dst, sizeof dst, "%s/.klyto/cooked/character/%s", root, names[i]);
+        snprintf(dst, sizeof dst, "%s/.klyto/cooked/character/%s", root, kly_char_base_file_names[i]);
         size_t n = 0;
         char *d = kly_fs_read(src, &n);
         KLY_CHECK(d && kly_fs_write(dst, d, n));
@@ -250,7 +251,7 @@ KLY_TEST(editor_char_viewport_draws_the_mesh) {
         KLY_EXPECT(lag > 0.002f);
     }
     /* a live shape edit: the same mesh, new weights */
-    kly_get_mut(ecs, e, KlyCharacter)->shape.fat = 0.8f;
+    kly_get_mut(ecs, e, KlyCharacter)->shape.fat_thighs = 0.8f;
     edt_frames(&t, 2);
     sk = NULL;
     kly_vec_foreach(EdSceneSkin, s, &ed->scene.skins) if (s->mat_count) sk = s;
@@ -585,5 +586,572 @@ KLY_TEST(editor_char_retarget_a_clip) {
     KLY_EXPECT(!(c->flags & KLY_CLIP_READ_ONLY));
     KLY_EXPECT(kly_editor_undo(t.ed));
     KLY_EXPECT(kly_anim_library_clip(kly_editor_anim_library(t.ed), id) == NULL);
+    edt_fini(&t);
+}
+
+/* The Parts and Wear sections list the project's cooked parts and wear:
+ * a part's checkbox adds it with its declared defaults (one undo step),
+ * its parameters show as sliders while it is on, a part that would
+ * replace another says so. */
+KLY_TEST(editor_char_panel_parts_and_wear) {
+    EdT t;
+    edt_init(&t, "char_parts", 1400, 2400, true);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Chars", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    const char *root = kly_editor_project_root(t.ed);
+    install_base(root);
+    /* the library, cooked into the project before the panel first shows */
+    char dir[900], path[1000];
+    snprintf(dir, sizeof dir, "%s/.klyto/cooked/character", root);
+    KlyStrBuf sb = { 0 };
+    KlyCharPartDesc horns = { .id = "horns", .label = "Horns", .kind = KLY_CHAR_PART_ADDON, .material = 1, .param_count = 2 };
+    horns.params[0] = (KlyCharPartParam){ "length", 0, 1, 0.4f };
+    horns.params[1] = (KlyCharPartParam){ "curl", -1, 1, 0 };
+    kly_char_part_write_head(&horns, &sb);
+    snprintf(path, sizeof path, "%s/parts", dir);
+    kly_fs_mkdirs(path);
+    snprintf(path, sizeof path, "%s/parts/horns.kpb", dir);
+    KLY_CHECK(kly_fs_write(path, sb.data, sb.len));
+    kly_sb_clear(&sb);
+    KlyCharPartDesc tail = { .id = "tail", .label = "Tail", .param_count = 1, .conflict_count = 1 };
+    tail.params[0] = (KlyCharPartParam){ "length", 0.2f, 1.5f, 1.0f };
+    snprintf(tail.conflicts[0], sizeof tail.conflicts[0], "horns");
+    kly_char_part_write_head(&tail, &sb);
+    snprintf(path, sizeof path, "%s/parts/tail.kpb", dir);
+    KLY_CHECK(kly_fs_write(path, sb.data, sb.len));
+    kly_sb_clear(&sb);
+    KlyCharWearDesc boots = { .id = "boots01", .label = "Boots" };
+    kly_char_wear_write_head(&boots, &sb);
+    snprintf(path, sizeof path, "%s/wear", dir);
+    kly_fs_mkdirs(path);
+    snprintf(path, sizeof path, "%s/wear/boots01.kwear", dir);
+    KLY_CHECK(kly_fs_write(path, sb.data, sb.len));
+    kly_sb_free(&sb);
+
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyEntity e = kly_editor_create_entity(t.ed, "Villager", kly_v3(4, 0, 4));
+    KLY_REQUIRE(e);
+    kly_editor_select(t.ed, e);
+    KLY_REQUIRE(kly_editor_show_panel(t.ed, "Character", true));
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "Add character", false));
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_scroll_to(&t, "Horns"));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "Tail", NULL));
+    KLY_EXPECT(!kly_editor_ui_find(t.ed, "Horns length", NULL));
+    uint32_t depth = kly_undo_depth(kly_editor_undo_stack(t.ed));
+    KLY_REQUIRE(edt_click(&t, "Horns", false));
+    edt_frames(&t, 3);
+    const KlyCharacter *c = kly_get(ecs, e, KlyCharacter);
+    KLY_REQUIRE(c && c->parts.len == 1);
+    KLY_EXPECT_STR(c->parts.data[0].id, "horns");
+    KLY_EXPECT(c->parts.data[0].params[0] == 0.4f);
+    KLY_EXPECT_EQ_INT(kly_undo_depth(kly_editor_undo_stack(t.ed)), depth + 1);
+    KLY_EXPECT(edt_scroll_to(&t, "Horns length"));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "Horns curl", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "Horns colour", NULL));
+    /* the wear section lists the boots */
+    KLY_EXPECT(edt_scroll_to(&t, "Boots"));
+    /* undo takes the horns off again */
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    edt_frames(&t, 2);
+    c = kly_get(ecs, e, KlyCharacter);
+    KLY_EXPECT(c && c->parts.len == 0);
+    edt_fini(&t);
+}
+
+/* The stub library (tests/char_parts_stub.h) cooked into the project: the
+ * panel lists its horn, crest and cap with their kinds. Dragging the
+ * horn's live "length" slider moves morph weights only (the same mesh, no
+ * re-bake in place), as one undo step. With the cap on, the crest is
+ * greyed and says it would take the cap off. The cap's tint, undo and
+ * redo, and a preset saved as a .kchar keep the parts and wear. */
+KLY_TEST(editor_char_parts_and_wear_end_to_end) {
+    EdT t;
+    edt_init(&t, "char_parts_e2e", 1400, 2400, true);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Chars", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    const char *root = kly_editor_project_root(t.ed);
+    install_base(root);
+    char dir[900];
+    snprintf(dir, sizeof dir, "%s/.klyto/cooked/character", root);
+    KLY_REQUIRE(test_parts_stub_write(test_char_base(), dir));
+    KlyEditor *ed = t.ed;
+    KlyEcs *ecs = kly_editor_ecs(ed);
+    KlyEntity e = kly_editor_create_entity(ed, "Villager", kly_v3(4, 0, 4));
+    KLY_REQUIRE(e);
+    kly_editor_select(ed, e);
+    KLY_REQUIRE(kly_editor_show_panel(ed, "Character", true));
+    ed->vp.cam.pos = kly_v3(4, 1.0f, 7.2f);
+    ed->vp.cam.yaw = 0;
+    ed->vp.cam.pitch = 0;
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "Add character", false));
+    edt_frames(&t, 3);
+    /* listed with their kinds, nothing greyed yet */
+    KLY_REQUIRE(edt_scroll_to(&t, "Test horn"));
+    KLY_EXPECT(kly_editor_ui_find(ed, "Test horn: Add-on", NULL));
+    KLY_EXPECT(kly_editor_ui_find(ed, "Test crest: Add-on", NULL));
+    KLY_EXPECT(kly_editor_ui_find(ed, "Test cap: Clothing", NULL));
+    /* the horn on: its defaults, its slider and colour */
+    uint32_t depth = kly_undo_depth(kly_editor_undo_stack(ed));
+    KLY_REQUIRE(edt_click(&t, "Test horn", false));
+    edt_frames(&t, 3);
+    const KlyCharacter *c = kly_get(ecs, e, KlyCharacter);
+    KLY_REQUIRE(c && c->parts.len == 1);
+    KLY_EXPECT(c->parts.data[0].params[0] == 0.3f);
+    KLY_EXPECT_EQ_INT(kly_undo_depth(kly_editor_undo_stack(ed)), depth + 1);
+    KLY_EXPECT(kly_editor_ui_find(ed, "Test horn colour", NULL));
+    /* the bake has the horn and its live morph */
+    bool pending = true;
+    for (int f = 0; f < 400 && pending; ++f) {
+        edt_frames(&t, 1);
+        KLY_REQUIRE(ed_char_view_bake(ed, e, &pending, NULL, NULL));
+    }
+    KLY_EXPECT(!pending);
+    const KlyCharBake *b = ed_char_view_bake(ed, e, NULL, NULL, NULL);
+    KLY_REQUIRE(b);
+    KLY_EXPECT(kly_char_bake_find_material(b, "part.test_horn") >= 0);
+    KLY_EXPECT(kly_char_bake_find_morph(b, "part.test_horn.length") >= 0);
+    /* a drag on the live slider: weights only, one undo step */
+    KLY_REQUIRE(edt_scroll_to(&t, "Test horn length"));
+    edt_frames(&t, 2);
+    KlyEditorRect r;
+    KLY_REQUIRE(kly_editor_ui_find(ed, "Test horn length", &r));
+    const EdSceneSkin *sk = NULL;
+    kly_vec_foreach(EdSceneSkin, s, &ed->scene.skins) if (s->mat_count) sk = s;
+    KLY_REQUIRE(sk != NULL);
+    uint64_t gen = sk->mesh_gen, mesh_hash = kly_anim_mesh_hash(sk->mesh);
+    uint32_t in_place0 = 0, in_place1 = 0;
+    ed_char_view_stats(ed, e, &in_place0);
+    depth = kly_undo_depth(kly_editor_undo_stack(ed));
+    float y = r.y + r.h * 0.5f, x0 = r.x + r.w * 0.3f, x1 = r.x + r.w * 0.9f;
+    KlyEvent mv = { .type = KLY_EVENT_MOUSE_MOTION };
+    mv.motion.x = x0, mv.motion.y = y;
+    kly_editor_feed(ed, &mv);
+    edt_frames(&t, 1);
+    KlyEvent bt = { .type = KLY_EVENT_MOUSE_BUTTON_DOWN };
+    bt.button.button = KLY_MOUSE_LEFT, bt.button.x = x0, bt.button.y = y, bt.button.clicks = 1;
+    kly_editor_feed(ed, &bt);
+    edt_frames(&t, 1);
+    for (int i = 1; i <= 6; ++i) {
+        mv.motion.x = x0 + (x1 - x0) * (float)i / 6;
+        kly_editor_feed(ed, &mv);
+        edt_frames(&t, 1);
+    }
+    /* (checked while held: a refinement may land after the release) */
+    float held = kly_get(ecs, e, KlyCharacter)->parts.data[0].params[0];
+    KLY_EXPECT(held > 0.6f);
+    sk = NULL;
+    kly_vec_foreach(EdSceneSkin, s, &ed->scene.skins) if (s->mat_count) sk = s;
+    KLY_REQUIRE(sk != NULL);
+    KLY_EXPECT(sk->mesh_gen == gen);
+    KLY_EXPECT_EQ_U64(kly_anim_mesh_hash(sk->mesh), mesh_hash);
+    ed_char_view_stats(ed, e, &in_place1);
+    KLY_EXPECT_EQ_INT(in_place1, in_place0);
+    bt.type = KLY_EVENT_MOUSE_BUTTON_UP, bt.button.x = x1;
+    kly_editor_feed(ed, &bt);
+    edt_frames(&t, 2);
+    KLY_EXPECT_EQ_INT(kly_undo_depth(kly_editor_undo_stack(ed)), depth + 1);
+    KlyCharacter horned;
+    kly_char_init(&horned);
+    kly_char_copy(&horned, kly_get(ecs, e, KlyCharacter));
+    /* the cap (one step), its tint; the crest now greyed with the reason */
+    KLY_REQUIRE(edt_scroll_to(&t, "Test cap"));
+    KLY_REQUIRE(edt_click(&t, "Test cap", false));
+    edt_frames(&t, 3);
+    c = kly_get(ecs, e, KlyCharacter);
+    KLY_REQUIRE(c->wear.len == 1 && c->parts.len == 1);
+    KLY_EXPECT(kly_editor_ui_find(ed, "Test cap tint", NULL));
+    KLY_EXPECT(kly_editor_ui_find(ed, "Test crest: Add-on. Takes off Test cap", NULL));
+    KLY_EXPECT(!kly_editor_ui_find(ed, "Test crest: Add-on", NULL));
+    kly_get_mut(ecs, e, KlyCharacter)->wear.data[0].tint = kly_v3(0.2f, 0.4f, 0.6f);
+    KlyCharacter capped;
+    kly_char_init(&capped);
+    kly_char_copy(&capped, kly_get(ecs, e, KlyCharacter));
+    /* undo and redo */
+    KLY_EXPECT(kly_editor_undo(ed));
+    edt_frames(&t, 2);
+    KLY_EXPECT(kly_char_equal(kly_get(ecs, e, KlyCharacter), &horned));
+    KLY_EXPECT(kly_editor_redo(ed));
+    edt_frames(&t, 2);
+    c = kly_get(ecs, e, KlyCharacter);
+    KLY_REQUIRE(c->wear.len == 1 && c->parts.len == 1);
+    KLY_EXPECT_STR(c->wear.data[0].id, "test_cap");
+    kly_char_copy(kly_get_mut(ecs, e, KlyCharacter), &capped);
+    edt_frames(&t, 2);
+    /* a preset: the .kchar has the horn, its length, the cap and its tint;
+     * back to the horn alone, then the preset button puts the cap on again */
+    KLY_EXPECT(kly_editor_character_save_preset(ed, "capped"));
+    char path[1000];
+    snprintf(path, sizeof path, "%s/assets/characters/capped.kchar", root);
+    KlyCharacter back;
+    kly_char_init(&back);
+    KLY_REQUIRE(kly_char_load(&back, path, &(KlyCharGates){ 0 }, NULL));
+    KLY_REQUIRE(back.wear.len == 1 && back.parts.len == 1);
+    KLY_EXPECT_STR(back.wear.data[0].id, "test_cap");
+    KLY_EXPECT(back.wear.data[0].tint.x == 0.2f && back.wear.data[0].tint.z == 0.6f);
+    KLY_EXPECT_STR(back.parts.data[0].id, "test_horn");
+    KLY_EXPECT(back.parts.data[0].params[0] == horned.parts.data[0].params[0]);
+    kly_char_fini(&back);
+    kly_editor_assets_wait(ed);
+    kly_char_copy(kly_get_mut(ecs, e, KlyCharacter), &horned);
+    edt_frames(&t, 3);
+    /* (the presets are at the panel's top: the wheel over the panel) */
+    KLY_REQUIRE(edt_scroll_to_over(&t, "capped", "Test cap"));
+    KLY_REQUIRE(edt_click(&t, "capped", false));
+    edt_frames(&t, 2);
+    KLY_EXPECT(kly_char_equal(kly_get(ecs, e, KlyCharacter), &capped));
+    kly_char_fini(&horned);
+    kly_char_fini(&capped);
+    edt_fini(&t);
+}
+
+/* ---- a project's own parts and wear, compiled on import ---- */
+
+static void copy_tree(const char *src, const char *dst) {
+    kly_fs_mkdirs(dst);
+    KlyPathList names = { 0 };
+    if (!kly_fs_list(src, &names)) return;
+    kly_vec_foreach(char *, n, &names) {
+        KlyStrBuf s = { 0 }, d = { 0 };
+        kly_path_join(&s, src, *n);
+        kly_path_join(&d, dst, *n);
+        if (kly_fs_is_dir(kly_sb_cstr(&s))) {
+            copy_tree(kly_sb_cstr(&s), kly_sb_cstr(&d));
+        } else {
+            size_t size;
+            char *data = kly_fs_read(kly_sb_cstr(&s), &size);
+            if (data) KLY_CHECK(kly_fs_write(kly_sb_cstr(&d), data, size));
+            kly_free(data);
+        }
+        kly_sb_free(&s);
+        kly_sb_free(&d);
+    }
+    kly_fs_list_free(&names);
+}
+
+static void repo_dir(const char *rel, char *out, size_t cap) {
+    KlyStr tests = kly_path_dirname(kly_str(__FILE__));
+    KlyStr repo = kly_path_dirname(tests);
+    snprintf(out, cap, "%.*s%s%s", (int)repo.len, repo.ptr, repo.len ? "/" : "", rel);
+}
+
+/* Appends a line to a file. */
+static void append_line(const char *path, const char *line) {
+    size_t n = 0;
+    char *d = kly_fs_read(path, &n);
+    KLY_REQUIRE(d);
+    KlyStrBuf sb = { 0 };
+    kly_sb_append(&sb, (KlyStr){ d, n });
+    kly_sb_appendf(&sb, "%s\n", line);
+    KLY_CHECK(kly_fs_write(path, sb.data, sb.len));
+    kly_sb_free(&sb);
+    kly_free(d);
+}
+
+/* Waits for the character source compiles out: they run on a cook
+ * worker, and an editor frame takes a finished batch (the library swaps
+ * then). */
+static void settle(EdT *t) {
+    EdCharSrc *cs = ed_asset_charsrc(t->ed);
+    for (int i = 0; i < 30000 && ed_charsrc_busy(cs); ++i) {
+        edt_frames(t, 1);
+        if (ed_charsrc_busy(cs)) kly_thread_sleep_ms(2);
+    }
+    KLY_EXPECT(!ed_charsrc_busy(cs));
+}
+
+/* Reimports the asset at rel (relative to assets/): what a changed file
+ * gets at the next poll, whatever the file system's mtime resolution;
+ * then waits for its compile. */
+static void reimport(EdT *t, const char *rel) {
+    uint64_t guid = kly_assets_find(kly_editor_assets(t->ed), rel);
+    KLY_REQUIRE(guid);
+    KLY_EXPECT(kly_editor_asset_reimport(t->ed, guid));
+    settle(t);
+}
+
+/* A part source folder (the engine's horns, with a licence line) dropped
+ * into a project's assets compiles against the project's base after the
+ * next poll, on a cook worker (the source shows as compiling and the panel
+ * keeps its library meanwhile), into .klyto/cooked/character/project; when
+ * the batch is in it shows in the Character panel's Parts (no restart)
+ * with the label its .kpart gives, and
+ * its licence lands in the project's licences and credits. Changing the
+ * source compiles it again and the panel follows; a broken source reports
+ * its error (the asset's status and the console) and keeps the last good
+ * part; a removed source takes its part away. With the MakeHuman system
+ * package (--system=), a starter clothing item copied in with a licence
+ * file shows under Wear the same way. */
+KLY_TEST(editor_char_imports_part_and_wear_sources) {
+    EdT t;
+    edt_init(&t, "char_import", 1400, 2400, true);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Chars", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KlyEditor *ed = t.ed;
+    const char *root = kly_editor_project_root(ed);
+    install_base(root);
+    char src[700], dst[900], kpart[1000], out[1000];
+    repo_dir("assets/character/parts/horns", src, sizeof src);
+    KLY_REQUIRE(kly_fs_is_dir(src));
+    snprintf(dst, sizeof dst, "%s/assets/characters/parts/horns", root);
+    copy_tree(src, dst);
+    snprintf(kpart, sizeof kpart, "%s/part.kpart", dst);
+    append_line(kpart, "licence \"CC0 1.0\" author=\"Test Author\"");
+    kly_editor_assets_poll(ed);
+    EdCharSrc *cs = ed_asset_charsrc(ed);
+    KLY_REQUIRE(cs);
+    EdCharSrcStatus st;
+    /* compiling on a worker: the source says so, the panel keeps its
+     * library (no horns yet) until the batch is taken */
+    KLY_REQUIRE(ed_charsrc_status(cs, "characters/parts/horns/part.kpart", &st));
+    KLY_EXPECT(st.compiling && ed_charsrc_busy(cs));
+    KLY_EXPECT(kly_char_library_find_part(ed_char_library(ed), "horns") == NULL);
+    settle(&t);
+    KLY_REQUIRE(ed_charsrc_status(cs, "characters/parts/horns/part.kpart", &st));
+    KLY_EXPECT(!st.compiling);
+    if (st.error) kly_log_info("horns: %s", st.error);
+    KLY_EXPECT(st.compiled && !st.wear && st.error == NULL && st.note == NULL);
+    KLY_EXPECT_STR(st.id, "horns");
+    snprintf(out, sizeof out, "%s/.klyto/cooked/character/project/parts/horns.kpb", root);
+    KLY_EXPECT(kly_fs_exists(out));
+    /* the library: the project's own part, read from where it compiled to */
+    const KlyCharLibrary *lib = ed_char_library(ed);
+    const KlyCharPartDesc *d = kly_char_library_find_part(lib, "horns");
+    KLY_REQUIRE(d);
+    KLY_EXPECT(strstr(d->path, "/project/parts/horns.kpb") != NULL);
+    KLY_EXPECT(d->core_hash == kly_char_base_hash(ed_char_base(ed)));
+    /* its licence and credit line */
+    char lic[1000];
+    snprintf(lic, sizeof lic, "%s/.klyto/cooked/character/project/" KLY_CHAR_PROJECT_LICENCES_FILE, root);
+    size_t n = 0;
+    char *text = kly_fs_read(lic, &n);
+    KLY_REQUIRE(text);
+    KLY_EXPECT(strstr(text, "Horns (part): horns") && strstr(text, "Test Author") && strstr(text, "CC0 1.0"));
+    kly_free(text);
+    /* in the panel at once */
+    KlyEntity e = kly_editor_create_entity(ed, "Villager", kly_v3(4, 0, 4));
+    KLY_REQUIRE(e);
+    kly_editor_select(ed, e);
+    KLY_REQUIRE(kly_editor_show_panel(ed, "Character", true));
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "Add character", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT(edt_scroll_to(&t, "Horns"));
+    KLY_REQUIRE(edt_click(&t, "Horns", false));
+    edt_frames(&t, 3);
+    const KlyCharacter *c = kly_get(kly_editor_ecs(ed), e, KlyCharacter);
+    KLY_REQUIRE(c && c->parts.len == 1);
+    KLY_EXPECT_STR(c->parts.data[0].id, "horns");
+    uint32_t failures0 = 0;
+    uint32_t compiles0 = ed_charsrc_stats(cs, &failures0, NULL);
+    /* a nothing-changed poll compiles nothing */
+    kly_editor_assets_poll(ed);
+    KLY_EXPECT(!ed_charsrc_busy(cs));
+    KLY_EXPECT_EQ_U64(ed_charsrc_stats(cs, NULL, NULL), compiles0);
+    /* the source changed: it compiles again and the panel shows the new label */
+    size_t kn = 0;
+    char *orig = kly_fs_read(kpart, &kn);
+    KLY_REQUIRE(orig);
+    KlyStrBuf ed_text = { 0 };
+    kly_sb_append(&ed_text, (KlyStr){ orig, kn });
+    char *at = strstr(ed_text.data, "label=\"Horns\"");
+    KLY_REQUIRE(at);
+    memcpy(at, "label=\"Hornz\"", 13);
+    KLY_CHECK(kly_fs_write(kpart, ed_text.data, ed_text.len));
+    kly_sb_free(&ed_text);
+    reimport(&t, "characters/parts/horns/part.kpart");
+    KLY_EXPECT(ed_charsrc_stats(cs, NULL, NULL) == compiles0 + 1);
+    lib = ed_char_library(ed);
+    d = kly_char_library_find_part(lib, "horns");
+    KLY_REQUIRE(d);
+    KLY_EXPECT_STR(d->label, "Hornz");
+    edt_frames(&t, 3);
+    KLY_EXPECT(edt_scroll_to(&t, "Hornz"));
+    /* the character wearing it re-bakes with the new file (its view is the new library's) */
+    KLY_EXPECT(ed_char_view_bake(ed, e, NULL, NULL, NULL) != NULL);
+    /* broken: an unknown node; the error shows, the last good part stays */
+    append_line(kpart, "wings 2");
+    reimport(&t, "characters/parts/horns/part.kpart");
+    KLY_REQUIRE(ed_charsrc_status(cs, "characters/parts/horns/part.kpart", &st));
+    KLY_EXPECT(!st.compiled && st.has_output && st.error && strstr(st.error, "unknown node"));
+    uint32_t failures = 0;
+    ed_charsrc_stats(cs, &failures, NULL);
+    KLY_EXPECT_EQ_U64(failures, failures0 + 1);
+    KLY_EXPECT(kly_fs_exists(out));
+    KLY_EXPECT(kly_char_library_find_part(ed_char_library(ed), "horns") != NULL);
+    /* the asset's details say why */
+    kly_editor_show_panel(ed, "Assets", true);
+    edt_frames(&t, 2);
+    /* a replace part whose ring doesn't exist: an error naming the ring node */
+    KLY_CHECK(kly_fs_write(kpart, orig, kn));
+    append_line(kpart, "ring \"tail_tip\"");
+    reimport(&t, "characters/parts/horns/part.kpart");
+    KLY_REQUIRE(ed_charsrc_status(cs, "characters/parts/horns/part.kpart", &st));
+    KLY_EXPECT(!st.compiled && st.error && strstr(st.error, "ring"));
+    /* fixed again, then removed: its part goes */
+    KLY_CHECK(kly_fs_write(kpart, orig, kn));
+    kly_free(orig);
+    reimport(&t, "characters/parts/horns/part.kpart");
+    KLY_REQUIRE(ed_charsrc_status(cs, "characters/parts/horns/part.kpart", &st));
+    KLY_EXPECT(st.compiled && !st.error);
+    KLY_EXPECT(kly_fs_remove_tree(dst));
+    kly_editor_assets_poll(ed);
+    settle(&t);
+    KLY_EXPECT(!ed_charsrc_status(cs, "characters/parts/horns/part.kpart", &st));
+    KLY_EXPECT(!kly_fs_exists(out));
+    KLY_EXPECT(kly_char_library_find_part(ed_char_library(ed), "horns") == NULL);
+    edt_frames(&t, 3);
+    /* a starter clothing item as the project's own (needs the system package) */
+    const char *sys = getenv("KLY_TEST_MH_SYSTEM");
+    if (sys && sys[0]) {
+        char clo[700], wdst[900], file[1000];
+        snprintf(clo, sizeof clo, "%s/assets/clothes/shoes02", sys);
+        if (!kly_fs_is_dir(clo)) snprintf(clo, sizeof clo, "%s/clothes/shoes02", sys);
+        KLY_REQUIRE(kly_fs_is_dir(clo));
+        snprintf(wdst, sizeof wdst, "%s/assets/characters/wear/test_shoes", root);
+        copy_tree(clo, wdst);
+        /* the item's id is its .mhclo's name */
+        snprintf(file, sizeof file, "%s/shoes02.mhclo", wdst);
+        char to[1000];
+        snprintf(to, sizeof to, "%s/test_shoes.mhclo", wdst);
+        KLY_REQUIRE(kly_fs_rename(file, to));
+        snprintf(file, sizeof file, "%s/licence", wdst);
+        static const char licence[] = "label: Test shoes\nauthor: core-assets\nlicence: CC0\n";
+        KLY_CHECK(kly_fs_write(file, licence, sizeof licence - 1));
+        kly_editor_assets_poll(ed);
+        settle(&t);
+        KLY_REQUIRE(ed_charsrc_status(cs, "characters/wear/test_shoes/test_shoes.mhclo", &st));
+        if (st.error) kly_log_info("test_shoes: %s", st.error);
+        KLY_EXPECT(st.compiled && st.wear && !st.note);
+        const KlyCharWearDesc *w = kly_char_library_find_wear(ed_char_library(ed), "test_shoes");
+        KLY_REQUIRE(w);
+        KLY_EXPECT_STR(w->label, "Test shoes");
+        KLY_EXPECT(w->kind == KLY_CHAR_WEAR_CLOTHING && w->diffuse[0]);
+        KLY_EXPECT(strstr(w->path, "/project/wear/test_shoes.kwear") != NULL);
+        edt_frames(&t, 3);
+        KLY_EXPECT(edt_scroll_to(&t, "Test shoes"));
+    }
+    edt_fini(&t);
+}
+
+/* Character panel > Parts > Export Part Guide... (and Tools > Export Part
+ * Guide...): the project's base's guide, the same JSON klyto-charbase
+ * --emit-part-guide writes; by default to <project>/characters/
+ * part_guide.json. Without a native dialog the command asks for a typed
+ * path, offering that default. */
+KLY_TEST(editor_char_exports_the_part_guide) {
+    EdT t;
+    edt_init(&t, "char_guide", 1280, 800, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Guide", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KlyEditor *ed = t.ed;
+    install_base(kly_editor_project_root(ed));
+    char path[1000];
+    ed_char_part_guide_path(ed, path, sizeof path);
+    KLY_EXPECT(strstr(path, "/characters/part_guide.json") != NULL);
+    KLY_REQUIRE(ed_char_export_part_guide(ed, NULL));
+    size_t n = 0;
+    char *text = kly_fs_read(path, &n);
+    KLY_REQUIRE(text && n > 1000);
+    KLY_EXPECT(text[0] == '{');
+    /* the same bytes as the base's guide written directly */
+    KlyStrBuf want = { 0 };
+    part_guide_write((const CharBase *)ed_char_base(ed), &want);
+    KLY_EXPECT(want.len == n && !memcmp(want.data, text, n));
+    kly_sb_free(&want);
+    kly_free(text);
+    /* elsewhere */
+    char other[1000];
+    snprintf(other, sizeof other, "%s/out/guide.json", t.dir);
+    KLY_EXPECT(ed_char_export_part_guide(ed, other) && kly_fs_exists(other));
+    /* the command asks where */
+    KLY_EXPECT(kly_editor_run_command(ed, "character.export_part_guide"));
+    edt_frames(&t, 2);
+    KLY_EXPECT(kly_editor_prompt(ed) == KLY_EDITOR_PROMPT_PATH);
+    edt_fini(&t);
+}
+
+/* The project's Underwear on bodies option: bodies without anatomy wear
+ * briefs, and the Underwear top toggle (shown only with the option on)
+ * adds the top; a project setting that saves with the project. */
+KLY_TEST(editor_char_project_underwear) {
+    EdT t;
+    edt_init(&t, "char_underwear", 1400, 900, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Chars", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    install_base(kly_editor_project_root(t.ed));
+    KlyEditor *ed = t.ed;
+    KlyEcs *ecs = kly_editor_ecs(ed);
+    KlyEntity e = kly_editor_create_entity(ed, "Ada", kly_v3(4, 0, 4));
+    KLY_REQUIRE(e);
+    KlyCharacter c;
+    kly_char_init(&c);
+    c.cover_top = true;
+    kly_char_copy(kly_ensure(ecs, e, KlyCharacter), &c);
+    kly_editor_select(ed, e);
+    KLY_REQUIRE(kly_editor_show_panel(ed, "Character", true));
+    for (int on = 0; on < 2; ++on) {
+        KLY_EXPECT(kly_editor_set_project_underwear(ed, on != 0));
+        KLY_EXPECT(kly_project_content(kly_editor_project(ed)).underwear == (on != 0));
+        bool pending = true;
+        const KlyCharBake *b = NULL;
+        for (int f = 0; f < 400 && (pending || !b); ++f) {
+            edt_frames(&t, 1);
+            b = ed_char_view_bake(ed, e, &pending, NULL, NULL);
+        }
+        KLY_REQUIRE(b != NULL);
+        KLY_EXPECT((kly_char_bake_find_material(b, "garment.briefs") >= 0) == (on != 0));
+        KLY_EXPECT((kly_char_bake_find_material(b, "garment.top") >= 0) == (on != 0));
+        KLY_EXPECT(kly_editor_ui_find(ed, "Underwear top", NULL) == (on != 0));
+    }
+    KLY_EXPECT(kly_editor_save(ed));
+    char path[900];
+    snprintf(path, sizeof path, "%s/project.kproj", kly_editor_project_root(ed));
+    size_t n = 0;
+    char *text = kly_fs_read(path, &n);
+    KLY_REQUIRE(text);
+    KLY_EXPECT(strstr(text, "underwear=#true") != NULL);
+    kly_free(text);
+    kly_char_fini(&c);
+    edt_fini(&t);
+}
+
+/* The Character panel's expression preview: the chosen face shape at its
+ * strength on the panel's front view and the viewport's character, never
+ * in the .kchar or the undo history; unknown names refused, none clears. */
+KLY_TEST(editor_char_expression_preview) {
+    EdT t;
+    edt_init(&t, "char_expression", 1400, 900, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Chars", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    install_base(kly_editor_project_root(t.ed));
+    KlyEditor *ed = t.ed;
+    KlyEcs *ecs = kly_editor_ecs(ed);
+    KlyEntity e = kly_editor_create_entity(ed, "Ada", kly_v3(4, 0, 4));
+    KLY_REQUIRE(e);
+    KlyCharacter c;
+    kly_char_init(&c);
+    kly_char_copy(kly_ensure(ecs, e, KlyCharacter), &c);
+    kly_editor_select(ed, e);
+    KLY_REQUIRE(kly_editor_show_panel(ed, "Character", true));
+    bool pending = true;
+    for (int f = 0; f < 400 && pending; ++f) {
+        edt_frames(&t, 1);
+        if (!ed_char_view_bake(ed, e, &pending, NULL, NULL)) pending = true;
+    }
+    KLY_EXPECT(kly_editor_ui_find(ed, "Expression", NULL) && kly_editor_ui_find(ed, "Expression strength", NULL));
+    float w0 = ed_char_preview_morph_weight(ed, e, "jawOpen");
+    KLY_EXPECT(w0 == w0 && w0 < 0.01f);
+    uint32_t undo0 = kly_undo_depth(kly_editor_undo_stack(ed));
+    KLY_EXPECT(!ed_char_set_expression_preview(ed, e, "noSuchShape", 1.0f));
+    KLY_EXPECT(ed_char_set_expression_preview(ed, e, "jawOpen", 0.6f));
+    edt_frames(&t, 2);
+    KLY_EXPECT_NEAR(ed_char_preview_morph_weight(ed, e, "jawOpen"), 0.6f, 1e-5);
+    KLY_EXPECT(ed_char_preview_morph_weight(ed, e, "eyeBlinkLeft") < 0.01f);
+    KLY_EXPECT(ed_char_set_expression_preview(ed, e, "jawOpen", 4.0f)); /* clamped */
+    KLY_EXPECT_NEAR(ed_char_preview_morph_weight(ed, e, "jawOpen"), 1.0f, 1e-5);
+    /* only a preview: not on the character, not an undo step */
+    KLY_EXPECT(kly_char_equal(kly_get(ecs, e, KlyCharacter), &c));
+    KLY_EXPECT_EQ_INT(kly_undo_depth(kly_editor_undo_stack(ed)), undo0);
+    KLY_EXPECT(ed_char_set_expression_preview(ed, e, NULL, 1.0f));
+    edt_frames(&t, 2);
+    KLY_EXPECT(ed_char_preview_morph_weight(ed, e, "jawOpen") < 0.01f);
+    kly_char_fini(&c);
     edt_fini(&t);
 }

@@ -46,11 +46,35 @@ rm -rf zig-out/windows/tests # never run executables left over from an earlier, 
 "$ZIG" build test-bins -Dtarget=x86_64-windows-gnu \
     --cache-dir "$kly_cache_home/klytotech-zig" --prefix zig-out/windows ${args[@]+"${args[@]}"}
 
+# The character base the suites read (tests/char_base.h): built once on the
+# host by klyto-charbase (the files are the same on every platform), unless
+# KLY_TEST_CHAR_BASE already names one. zig build passes --char-base= on
+# Linux; here the executables run directly, so it goes through the variable.
+if [[ -z "${KLY_TEST_CHAR_BASE:-}" ]]; then
+    "$ZIG" build charbase --cache-dir "$kly_cache_home/klytotech-zig" --prefix zig-out/windows/charbase
+    export KLY_TEST_CHAR_BASE="$root/zig-out/windows/charbase/share/klytotech/character"
+fi
+# The MakeHuman packages test_charbase and test_editor_char import (the
+# fetched lazy dependencies), as tools/sanitize.sh finds them.
+mh_pkg() { # build.zig.zon dependency name
+    local h
+    h=$(grep -A3 "\.$1 = " "$root/build.zig.zon" | grep -oE '"N-V-[^"]+"' | tr -d '"' || true)
+    [[ -n "$h" && -d "$root/zig-pkg/$h" ]] && echo "$root/zig-pkg/$h"
+    return 0
+}
+for v in "KLY_TEST_MH art_makehuman" "KLY_TEST_MH_FACEUNITS art_makehuman_faceunits" "KLY_TEST_MH_SYSTEM art_makehuman_system"; do
+    read -r var dep <<<"$v"
+    if [[ -z "${!var:-}" ]]; then
+        dir="$(mh_pkg "$dep")"
+        [[ -n "$dir" ]] && export "$var=$dir"
+    fi
+done
+
 logs="$(mktemp -d)"
 mkdir -p "$logs/report"
 export KLY_TEST_REPORT="$logs/report"
 # Windows processes see only the variables WSLENV names (/p: as a Windows path).
-export WSLENV="${WSLENV:+$WSLENV:}KLY_TEST_QUICK:KLY_TEST_REPORT/p"
+export WSLENV="${WSLENV:+$WSLENV:}KLY_TEST_QUICK:KLY_TEST_REPORT/p:KLY_TEST_CHAR_BASE/p:KLY_TEST_MH/p:KLY_TEST_MH_FACEUNITS/p:KLY_TEST_MH_SYSTEM/p"
 run_one() { # exe: run, then print its output whole
     local exe="$1" name st=0
     name="$(basename "$exe" .exe)"

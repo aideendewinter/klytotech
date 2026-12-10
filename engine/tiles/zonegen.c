@@ -6,10 +6,12 @@
 typedef struct GenEntry {
     KlyZoneGenId id;
     KlyZoneGenDesc desc;      /* name and world_key owned */
+    uint32_t running;         /* calls of its functions in progress */
 } GenEntry;
 
 struct KlyZoneGenRegistry {
     KlyMutex lock;
+    KlyCond idle;             /* a call ended */
     KlyVec(GenEntry) gens;    /* registration order */
     KlyZoneGenId next_id;
 };
@@ -17,6 +19,7 @@ struct KlyZoneGenRegistry {
 KlyZoneGenRegistry *kly_zone_gen_registry_create(void) {
     KlyZoneGenRegistry *r = KLY_NEW(KlyZoneGenRegistry);
     kly_mutex_init(&r->lock);
+    kly_cond_init(&r->idle);
     r->next_id = 1;
     return r;
 }
@@ -30,6 +33,7 @@ void kly_zone_gen_registry_destroy(KlyZoneGenRegistry *r) {
     if (!r) return;
     kly_vec_foreach(GenEntry, e, &r->gens) entry_free(e);
     kly_vec_free(&r->gens);
+    kly_cond_destroy(&r->idle);
     kly_mutex_destroy(&r->lock);
     kly_free(r);
 }
@@ -43,7 +47,7 @@ KlyZoneGenId kly_zone_generator_register(KlyZoneGenRegistry *r, const KlyZoneGen
         kly_log_error("zone generator \"%s\": empty region", desc->name ? desc->name : "?");
         return 0;
     }
-    GenEntry e;
+    GenEntry e = { 0 };
     e.desc = *desc;
     e.desc.name = kly_strdup(desc->name ? desc->name : "");
     e.desc.world_key = kly_strdup(desc->world_key);
@@ -54,11 +58,18 @@ KlyZoneGenId kly_zone_generator_register(KlyZoneGenRegistry *r, const KlyZoneGen
     return e.id;
 }
 
+/* Waits for the generator's running calls to end: its code may be about
+ * to be unloaded (a module reload), so none may still be inside it. */
 bool kly_zone_generator_unregister(KlyZoneGenRegistry *r, KlyZoneGenId id) {
     bool found = false;
     kly_mutex_lock(&r->lock);
     for (uint32_t i = 0; i < r->gens.len; ++i) {
         if (r->gens.data[i].id != id) continue;
+        if (r->gens.data[i].running) {
+            kly_cond_wait(&r->idle, &r->lock);
+            i = (uint32_t)-1; /* the list may have changed: look again */
+            continue;
+        }
         entry_free(&r->gens.data[i]);
         kly_vec_remove_at(&r->gens, i);
         found = true;
@@ -110,20 +121,41 @@ const KlyZoneGenDesc *kly_zone_generator_desc(const KlyZoneGenRegistry *r, KlyZo
     return e ? &e->desc : NULL;
 }
 
+bool kly_zone_generator_info(const KlyZoneGenRegistry *r, KlyZoneGenId id, char *name, size_t name_cap, uint32_t *version) {
+    KlyZoneGenRegistry *mr = (KlyZoneGenRegistry *)r;
+    kly_mutex_lock(&mr->lock);
+    const GenEntry *e = find_entry(r, id);
+    if (e && name && name_cap) snprintf(name, name_cap, "%s", e->desc.name);
+    if (e && version) *version = e->desc.version;
+    kly_mutex_unlock(&mr->lock);
+    return e != NULL;
+}
+
+uint32_t kly_zone_generator_running(const KlyZoneGenRegistry *r) {
+    KlyZoneGenRegistry *mr = (KlyZoneGenRegistry *)r;
+    uint32_t n = 0;
+    kly_mutex_lock(&mr->lock);
+    kly_vec_foreach(GenEntry, e, &mr->gens) n += e->running;
+    kly_mutex_unlock(&mr->lock);
+    return n;
+}
+
 static bool run(const KlyZoneGenRegistry *r, const KlyZoneGenRequest *req, KlyZoneSink *out, KlyZoneGenId *used,
                 bool coarse) {
     /* Lookup and copy under one lock: a generator unregistered in between
-     * (another thread, a module reload) must not leave us a dangling entry. */
+     * (another thread, a module reload) must not leave us a dangling entry.
+     * The call is counted as running, so unregistering it (and unloading
+     * its module) waits until the function has returned. */
     KlyZoneGenRegistry *mr = (KlyZoneGenRegistry *)r;
     kly_mutex_lock(&mr->lock);
     KlyZoneGenId id = find_locked(r, req->world_key, req->cell.x, req->cell.y, req->cell.z);
-    const GenEntry *e = id ? find_entry(r, id) : NULL;
+    GenEntry *e = id ? (GenEntry *)find_entry(r, id) : NULL;
     KlyZoneGenDesc d = e ? e->desc : (KlyZoneGenDesc){ 0 }; /* copy: the function runs unlocked */
+    KlyZoneGenFn fn = coarse ? d.coarse : d.generate;
+    if (e && fn) e->running++;
     kly_mutex_unlock(&mr->lock);
     if (used) *used = id;
-    if (!id) return false;
-    KlyZoneGenFn fn = coarse ? d.coarse : d.generate;
-    if (!fn) return false;
+    if (!id || !fn) return false;
     KlyZoneGenInput in = { 0 };
     in.world_key = req->world_key;
     in.world_seed = req->world_seed;
@@ -134,7 +166,13 @@ static bool run(const KlyZoneGenRegistry *r, const KlyZoneGenRequest *req, KlyZo
     in.seams = req->seams;
     in.params = req->params;
     in.version = d.version;
-    return fn(&in, out, d.user);
+    bool ok = fn(&in, out, d.user);
+    kly_mutex_lock(&mr->lock);
+    e = (GenEntry *)find_entry(r, id); /* still there: unregistering waits for us */
+    if (e) e->running--;
+    kly_cond_broadcast(&mr->idle);
+    kly_mutex_unlock(&mr->lock);
+    return ok;
 }
 
 bool kly_zone_generate(const KlyZoneGenRegistry *r, const KlyZoneGenRequest *req, KlyZoneSink *out,

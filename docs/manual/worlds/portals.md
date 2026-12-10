@@ -62,9 +62,10 @@ caption: A linked portal: its label in the viewport, its edge on the Zone Map an
 :::
 
 The viewport draws the view through a linked portal the way the game
-does, when both ends are in the world you are editing. A portal into
-another world (like this one) shows a flat colour there; to see through
-it, press **Look through** or **Play**.
+does. For a portal into another world (like this one) the editor loads the
+zone on the other side for the view, read-only: you see its rooms and
+props, lit like the scene you are in, without that world's terrain. To
+edit it, press **Look through**.
 
 ## Add a portal pair
 
@@ -171,6 +172,8 @@ Inspector.
 | You walk through the frame and nothing happens | Walk in from the front (the arrow's side), and check the walker has a **Portal Traveller**. |
 | The view through the portal is a flat colour | Too many portals on screen for the player's settings; raise them or the portal's **Quality**. |
 | *portal face ... is not planar* when importing | Flatten the face in your modelling tool. |
+
+See the reference: [Portals and Links](editor/portals) lists every control.
 
 ## Next
 

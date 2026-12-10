@@ -3,12 +3,14 @@
  * The timeline of the selected director (or any picked from the project)
  * is drawn on the shared time cursor: one row per track (type, binding,
  * mute), clips as bars with their ease-in / ease-out ramps, signals as
- * flags, property tracks' keys as ticks. Drag a clip to move it (onto
+ * flags, property tracks' keys as diamonds. Drag a clip to move it (onto
  * another track of the same type too), drag its ends to trim it (the
- * content stays put), drag a signal to retime it; Delete removes the
- * selection. Add track / Add signal (at the cursor) / Add clip (an
- * animation track gets the bound entity's current clip at the cursor) are
- * in the toolbar. Double-clicking an animation clip opens that clip on the
+ * content stays put), drag a signal to retime it; Delete, X or Del (with
+ * the panel focused) removes the selection. Add track / Add signal (at the
+ * cursor) / Add clip (at the cursor, on every track type but signal: an
+ * animation track gets the bound entity's current clip, a camera track the
+ * selected virtual camera, an audio or nested track the sound or timeline
+ * selected in Assets) are in the toolbar. Double-clicking an animation clip opens that clip on the
  * bound entity in the Dope Sheet / Graph Editor with the cursor at the
  * matching clip time. With "Preview cameras" the viewport looks through the
  * camera track's camera at the cursor (ed_anim_camera.c).
@@ -42,6 +44,7 @@
  * (tl.track.guid, tl.clip.camera, tl.clip.asset, tl.bind.<role>). */
 #include "ed_anim.h"
 #include "ed_imgui.h"
+#include "kly/assets.h"
 #include "kly/ecs.h"
 #include "kly/editor_undo.h"
 #include "kly/fs.h"
@@ -283,14 +286,21 @@ bool kly_editor_timeline_track_label(KlyEditor *ed, uint32_t track, char *out, s
 }
 
 static void pick_timeline(EdAnim *a) {
-    /* the selected director's timeline opens by itself */
+    /* the selected director's timeline opens by itself, once per selection
+     * (a timeline opened since, from the list or New Timeline, stays open) */
     KlyEcs *ecs = a->ed->ecs;
     KlyEntity e = a->ed->selected;
     const KlyDirector *d = e && kly_entity_alive(ecs, e) ? kly_get(ecs, e, KlyDirector) : NULL;
-    if (d && d->timeline && d->timeline != a->tl.open && ed_anim_timeline_doc(a, d->timeline)) {
-        a->tl.open = d->timeline;
+    uint64_t want = d ? d->timeline : 0;
+    bool fresh = e != a->tl.followed || want != a->tl.followed_tl;
+    if (fresh && want && want != a->tl.open && ed_anim_timeline_doc(a, want)) {
+        a->tl.open = want;
         a->tl.fit_pending = true;
         a->tl.sel_track = a->tl.sel_clip = a->tl.sel_signal = a->tl.sel_channel = -1;
+    }
+    if (fresh && (!want || a->tl.open == want)) {
+        a->tl.followed = e;
+        a->tl.followed_tl = want;
     }
     KlyTimeline *t = open_tl(a);
     igSetNextItemWidth(180);
@@ -322,6 +332,16 @@ static void delete_selection(EdAnim *a) {
     s->sel_track = s->sel_clip = s->sel_signal = -1;
 }
 
+/* Edit > Delete (Del) while the Timeline has focus: its selection, never
+ * the selected entity (often the director that opened the timeline).
+ * True whenever the Timeline has focus, so Del there never falls through. */
+bool ed_anim_timeline_delete_focused(KlyEditor *ed) {
+    EdAnim *a = ed_anim(ed);
+    if (!a || strcmp(ed->focused_panel, "Timeline") != 0 || !kly_editor_panel_open(ed, "Timeline")) return false;
+    delete_selection(a);
+    return true;
+}
+
 static void new_popup(KlyEditor *ed, EdAnim *a) {
     EdTimelineState *s = &a->tl;
     if (kui_button(KUI_ICON_PLUS " New")) igOpenPopup_Str("##tlnew", 0);
@@ -344,6 +364,48 @@ static void new_popup(KlyEditor *ed, EdAnim *a) {
     }
     ed_kui_anchor("tl.new.create");
     igEndPopup();
+}
+
+uint64_t ed_assets_selected(const KlyEditor *ed);
+
+/* + Clip: a clip at the cursor on track `ti`, filled from what the editor
+ * has at hand for its type. */
+static void add_clip(KlyEditor *ed, EdAnim *a, KlyTimeline *t, uint32_t ti) {
+    EdTimelineState *s = &a->tl;
+    const KlyTimelineTrack *st = &t->tracks.data[ti];
+    KlyTimelineClip c = { .name = "clip", .start = a->t.time, .duration = 1.0f, .speed = 1.0f, .volume = 1.0f };
+    char name[96] = "";
+    if (st->type == KLY_TRACK_ANIMATION) {
+        const KlyClip *cur = ed_anim_current_clip(a);
+        if (cur) c.asset = cur->guid, snprintf(name, sizeof name, "%s", cur->name), c.duration = KLY_MAX(cur->end - cur->start, 0.1f);
+    } else if (st->type == KLY_TRACK_CAMERA && ed->selected && kly_has(ed->ecs, ed->selected, KlyVirtualCamera)) {
+        c.camera = kly_entity_guid(ed->ecs, ed->selected);
+        const char *en = kly_entity_name(ed->ecs, ed->selected);
+        snprintf(name, sizeof name, "%s", en && en[0] ? en : "camera");
+    } else if (st->type == KLY_TRACK_AUDIO || st->type == KLY_TRACK_NESTED) {
+        /* the asset selected in the Assets panel, when it is of the kind */
+        uint64_t sel = ed_assets_selected(ed);
+        KlyAssetDb *db = kly_editor_assets(ed);
+        KlyAssetInfo info;
+        if (sel && db && kly_assets_info(db, sel, &info)) {
+            KlyStr ext = kly_path_extension(kly_str(info.path));
+            KlyStr stem = kly_path_stem(kly_str(info.path));
+            if (st->type == KLY_TRACK_AUDIO && info.type == KLY_ASSET_AUDIO) {
+                c.asset = sel;
+                snprintf(name, sizeof name, "%.*s", (int)stem.len, stem.ptr);
+            } else if (st->type == KLY_TRACK_NESTED && kly_str_eq_c(ext, "ktimeline") && sel != s->open) {
+                c.asset = sel;
+                snprintf(name, sizeof name, "%.*s", (int)stem.len, stem.ptr);
+                kly_vec_foreach(EdTimelineDoc, d, &s->docs) if (d->guid == sel && d->tl.duration > 0) c.duration = d->tl.duration;
+            }
+        }
+        if (!c.asset) snprintf(name, sizeof name, "%s", st->type == KLY_TRACK_AUDIO ? "sound" : "nested");
+    }
+    c.name = name[0] ? name : "clip";
+    tl_begin(a, "Add clip");
+    uint32_t k = kly_timeline_add_clip(t, ti, &c);
+    tl_end(a);
+    if (k != UINT32_MAX) s->sel_clip = (int32_t)k, s->sel_signal = -1;
 }
 
 static void toolbar(KlyEditor *ed, EdAnim *a) {
@@ -375,30 +437,29 @@ static void toolbar(KlyEditor *ed, EdAnim *a) {
     ed_kui_anchor("tl.add_track");
     igSameLine(0, 4);
     const KlyTimelineTrack *st = s->sel_track >= 0 && (uint32_t)s->sel_track < t->tracks.len ? &t->tracks.data[s->sel_track] : NULL;
-    if (kui_button(KUI_ICON_PLUS " Clip") && st && (st->type == KLY_TRACK_ANIMATION || st->type == KLY_TRACK_ACTIVATION ||
-                                                    st->type == KLY_TRACK_CAMERA)) {
-        KlyTimelineClip c = { .name = "clip", .start = a->t.time, .duration = 1.0f, .speed = 1.0f };
-        if (st->type == KLY_TRACK_ANIMATION) {
-            const KlyClip *cur = ed_anim_current_clip(a);
-            if (cur) c.asset = cur->guid, c.name = cur->name, c.duration = KLY_MAX(cur->end - cur->start, 0.1f);
-        } else if (st->type == KLY_TRACK_CAMERA && ed->selected && kly_has(ed->ecs, ed->selected, KlyVirtualCamera)) {
-            c.camera = kly_entity_guid(ed->ecs, ed->selected);
-            c.name = kly_entity_name(ed->ecs, ed->selected) ? (char *)kly_entity_name(ed->ecs, ed->selected) : "camera";
-        }
-        tl_begin(a, "Add clip");
-        uint32_t k = kly_timeline_add_clip(t, (uint32_t)s->sel_track, &c);
-        tl_end(a);
-        if (k != UINT32_MAX) s->sel_clip = (int32_t)k, s->sel_signal = -1;
-    }
+    bool clip_ok = st && st->type != KLY_TRACK_SIGNAL;
+    if (!clip_ok) igBeginDisabled(true);
+    if (kui_button(KUI_ICON_PLUS " Clip") && clip_ok) add_clip(ed, a, t, (uint32_t)s->sel_track);
+    if (!clip_ok) igEndDisabled();
     ed_kui_anchor("tl.add_clip");
+    kui_tooltip(!st ? "Select a track first"
+                : st->type == KLY_TRACK_SIGNAL ? "A signal track holds signals: use Signal"
+                                               : "A clip at the cursor on the selected track: the clip open in the Animation "
+                                                 "panel, the selected virtual camera, or the audio clip or timeline selected "
+                                                 "in Assets (else set its Asset in the inspector)");
     igSameLine(0, 4);
-    if (kui_button("Signal") && st && st->type == KLY_TRACK_SIGNAL) {
+    bool sig_ok = st && st->type == KLY_TRACK_SIGNAL;
+    if (!sig_ok) igBeginDisabled(true);
+    bool sig = kui_button("Signal");
+    if (!sig_ok) igEndDisabled();
+    if (sig && sig_ok) {
         tl_begin(a, "Add signal");
         uint32_t k = kly_timeline_add_signal(t, (uint32_t)s->sel_track, a->t.time, "signal", NULL, 0.0f, false);
         tl_end(a);
         if (k != UINT32_MAX) s->sel_signal = (int32_t)k, s->sel_clip = -1;
     }
     ed_kui_anchor("tl.add_signal");
+    kui_tooltip(sig_ok ? "A signal at the cursor" : "Select a signal track first");
     igSameLine(0, 4);
     if (kui_button(KUI_ICON_TRASH " Delete")) delete_selection(a);
     ed_kui_anchor("tl.delete");

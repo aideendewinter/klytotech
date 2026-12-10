@@ -57,6 +57,7 @@ const modules = .{
     @import("engine/portal/module.zig"),
     @import("engine/shift/module.zig"),
     @import("engine/terrain/module.zig"),
+    @import("engine/water/module.zig"),
     @import("engine/character/module.zig"),
     @import("engine/shadergraph/module.zig"),
     @import("engine/runtime/module.zig"),
@@ -132,6 +133,11 @@ pub fn build(b: *std.Build) void {
     // third-party libraries' linked into klyto-player.
     const licenses = addLicenses(b);
     b.installDirectory(.{ .source_dir = licenses, .install_dir = .prefix, .install_subdir = "share/klytotech/licenses" });
+    // The Blender helpers a modeller uses (the editor's Help > Open Blender
+    // Scripts Folder opens <prefix>/share/klytotech/blender), as a release
+    // lays them out (addDist).
+    inline for (blender_files) |f| b.getInstallStep().dependOn(&b.addInstallFileWithDir(b.path("tools/blender/" ++ f), .prefix, "share/klytotech/blender/" ++ f).step);
+    b.installDirectory(.{ .source_dir = b.path("tools/blender/klytotech_kanim"), .install_dir = .prefix, .install_subdir = "share/klytotech/blender/klytotech_kanim", .exclude_extensions = &.{".pyc"} });
     // Public headers, for game modules built outside this build (the runtime
     // and the editor's play mode look in <prefix>/include).
     b.installDirectory(.{ .source_dir = b.path("include/kly"), .install_dir = .header, .install_subdir = "kly" });
@@ -168,6 +174,8 @@ pub fn build(b: *std.Build) void {
             "apps/screenshots/docs_walkthrough.c", "apps/screenshots/docs_worlds.c",
             "apps/screenshots/docs_gameplay.c",    "apps/screenshots/docs_look.c",
             "apps/screenshots/docs_ship.c",        "apps/screenshots/docs_hero.c",
+            "apps/screenshots/docs_editor.c",
+            "apps/screenshots/docs_tools.c",
         }, .flags = cflags });
         mod.linkLibrary(editor);
         mod.linkLibrary(engine);
@@ -182,6 +190,11 @@ pub fn build(b: *std.Build) void {
         run.addArgs(&.{ "--set", set });
         // shots with game modules (runtime_with .build_modules) build them with this zig (and include/: main.c)
         run.setEnvironmentVariable("ZIG", b.graph.zig_exe);
+        // the private copy of the example goes under TMPDIR: parallel checkouts each set their own.
+        // An option, not only the environment: zig reuses a cached configuration when just the
+        // environment changes, which would keep an earlier TMPDIR (tools/screenshots.sh passes it).
+        const shots_tmp = b.option([]const u8, "shots-tmp", "Where `zig build screenshots` copies the example (default: $TMPDIR)") orelse b.graph.environ_map.get("TMPDIR");
+        if (shots_tmp) |t| run.setEnvironmentVariable("TMPDIR", t);
         if (b.option([]const u8, "shot", "Only these screenshots: names separated by commas, NAME* by prefix (`zig build screenshots`)")) |only| run.addArgs(&.{ "--only", only });
         if (b.option([]const u8, "shot-look", "Render one view instead: \"WORLD CELL_X EX EY EZ AX AY AZ\" (`zig build screenshots`)")) |v| run.addArgs(&.{ "--look", v });
         if (deps.slangc(b)) |sc| run.addPrefixedFileArg("--slangc=", sc);
@@ -280,18 +293,29 @@ pub fn build(b: *std.Build) void {
 
     // ---- generated character base: files written at build time, never committed ----
     const charbase_step = b.step("charbase", "Generate the character base files into <prefix>/share/klytotech/character");
+    // klyto-charbase and its MakeHuman importer are build tools: always
+    // optimised (the engine they link is this build's).
+    const charbuild = addCharBuild(b, target, cflags);
     const charbase_dir = blk: {
-        const mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
+        const mod = b.createModule(.{ .target = target, .optimize = .ReleaseFast, .link_libc = true });
         mod.addIncludePath(b.path("include"));
+        mod.addIncludePath(b.path("engine"));
         mod.addCSourceFiles(.{ .files = &.{"apps/charbase/main.c"}, .flags = cflags });
+        mod.linkLibrary(charbuild);
         mod.linkLibrary(engine);
         media.use(mod);
         const exe = b.addExecutable(.{ .name = "klyto-charbase", .root_module = mod });
+        // the engine it links may be a checked build
+        exe.bundle_ubsan_rt = true;
         b.installArtifact(exe);
         const run = b.addRunArtifact(exe);
         const dir = run.addOutputDirectoryArg("character");
+        addMakeHumanArgs(b, run);
+        const lic = addCharbaseLicences(run);
         const inst = b.addInstallDirectory(.{ .source_dir = dir, .install_dir = .prefix, .install_subdir = "share/klytotech/character" });
         charbase_step.dependOn(&inst.step);
+        const inst_lic = b.addInstallDirectory(.{ .source_dir = lic, .install_dir = .prefix, .install_subdir = "share/klytotech/licenses" });
+        charbase_step.dependOn(&inst_lic.step);
         break :blk dir;
     };
 
@@ -319,6 +343,9 @@ pub fn build(b: *std.Build) void {
                 .flags = cflags,
             });
             if (is_editor) mod.linkLibrary(editor);
+            // test_charbase drives the MakeHuman importer itself;
+            // test_gamebuild builds with the character sources step.
+            if (std.mem.eql(u8, suite, "charbase") or std.mem.eql(u8, suite, "gamebuild")) mod.linkLibrary(charbuild);
             if (@hasDecl(m, "test_uses")) for (m.test_uses) |dep| third_party.useTest(mod, dep);
             mod.linkLibrary(engine);
             media.use(mod);
@@ -358,6 +385,11 @@ pub fn build(b: *std.Build) void {
                 // step's output, made once per build instead of in each suite
                 // (tests/char_base.h).
                 if (listed(char_base_suites, suite)) run.addPrefixedDirectoryArg("--char-base=", charbase_dir);
+                // test_charbase reads the MakeHuman packages (tests/test_main.c
+                // sets KLY_TEST_MH, KLY_TEST_MH_FACEUNITS, KLY_TEST_MH_SYSTEM);
+                // test_editor_char imports a starter clothing item from the
+                // system package as a project's own.
+                if (std.mem.eql(u8, suite, "charbase") or std.mem.eql(u8, suite, "editor_char")) addMakeHumanTestArgs(b, run);
                 // Suites that build game modules (and the story module) find
                 // zig through $ZIG: default it to the zig running this build so
                 // they run rather than skip under a plain `zig build test`.
@@ -400,7 +432,121 @@ fn shardCount(suite: []const u8) usize {
 const game_build_suites = "gamebuild,editor_build,tutorial";
 
 /// Test suites that read the build's generated character base (tests/char_base.h).
-const char_base_suites = "character_anim,character_render,editor_build,editor_char,editor_modules,gamebuild,runtime_char,runtime_example,runtime_physics,story,tutorial";
+const char_base_suites = "charbase,character,character_anim,character_render,editor_build,editor_char,editor_modules,gamebuild,runtime_char,runtime_example,runtime_physics,story,tutorial";
+
+/// The MakeHuman importer of klyto-charbase (engine/character/build/):
+/// tool-only, never in the runtime library, and always optimised.
+/// The Blender helpers installed under share/klytotech/blender (with the
+/// klytotech_kanim add-on folder): the .blend import script and the part
+/// scripts (parts/: partlib.py, build_parts.py and the example parts),
+/// which build parts from the guide the editor exports.
+const blender_files = [_][]const u8{
+    "README.md",
+    "blend_export.py",
+    "parts/partlib.py",
+    "parts/build_parts.py",
+    "parts/ears_pointed.py",
+    "parts/horns.py",
+    "parts/tail.py",
+    "parts/goat_legs.py",
+};
+
+const charbuild_files = [_][]const u8{
+    "engine/character/build/mh_num.c",
+    "engine/character/build/mh_json.c",
+    "engine/character/build/mh_obj.c",
+    "engine/character/build/mh_target.c",
+    "engine/character/build/weights.c",
+    "engine/character/build/mh_build.c",
+    "engine/character/build/mh_rings.c",
+    "engine/character/build/mh_face.c",
+    "engine/character/build/mh_uv.c",
+    "engine/character/build/mh_cor.c",
+    "engine/character/build/mh_expr_pairs.c",
+    "engine/character/build/mh_face_units.c",
+    "engine/character/build/face_pca.c",
+    "engine/character/build/mh_system.c",
+    "engine/character/build/mh_wear.c",
+    "engine/character/build/part_compile.c",
+    "engine/character/build/char_sources.c",
+    "engine/character/build/char_build.c",
+};
+
+fn addCharBuild(b: *std.Build, target: std.Build.ResolvedTarget, cflags: []const []const u8) *std.Build.Step.Compile {
+    const mod = b.createModule(.{ .target = target, .optimize = .ReleaseFast, .link_libc = true });
+    mod.addIncludePath(b.path("include"));
+    mod.addIncludePath(b.path("engine"));
+    mod.addCSourceFiles(.{ .files = &charbuild_files, .flags = cflags });
+    return b.addLibrary(.{ .name = "klytotech_charbuild", .root_module = mod });
+}
+
+/// The MakeHuman packages (CC0 assets, lazy dependencies) klyto-charbase
+/// compiles the KCB2 base from: --mh, --faceunits, --system.
+const makehuman_packages = .{
+    .{ "mh", "art_makehuman" },
+    .{ "faceunits", "art_makehuman_faceunits" },
+    .{ "system", "art_makehuman_system" },
+};
+
+fn addMakeHumanArgs(b: *std.Build, run: *std.Build.Step.Run) void {
+    inline for (makehuman_packages) |p| {
+        if (b.lazyDependency(p[1], .{})) |dep| {
+            run.addArg("--" ++ p[0]);
+            run.addDirectoryArg(dep.path(""));
+        }
+    }
+    // the starter wear converted from the system package
+    run.addArg("--wear-list");
+    run.addFileArg(b.path("tools/charbase/wear.list"));
+    // the parts' sources (made by tools/blender/parts; Blender never runs here)
+    run.addArg("--parts");
+    run.addDirectoryArg(b.path("assets/character/parts"));
+    // a directory argument's cache key doesn't cover the files in it: each
+    // file is an input too, so editing a part rebuilds the .kpb files
+    addTreeInputs(b, run, "assets/character/parts");
+}
+
+/// Every file under `sub` (relative to the build root, recursively, in name
+/// order) as a file input of `run`.
+fn addTreeInputs(b: *std.Build, run: *std.Build.Step.Run, sub: []const u8) void {
+    const io = b.graph.io;
+    const path = b.pathJoin(&.{ if (b.root.sub_path.len > 0) b.root.sub_path else ".", sub });
+    const dir = b.root.root_dir.handle.openDir(io, path, .{ .iterate = true }) catch return;
+    defer dir.close(io);
+    var names: std.ArrayList([]const u8) = .empty;
+    var dirs: std.ArrayList(bool) = .empty;
+    var it = dir.iterate();
+    while (it.next(io) catch null) |entry| {
+        if (entry.kind != .file and entry.kind != .directory) continue;
+        names.append(b.allocator, b.dupe(entry.name)) catch @panic("OOM");
+        dirs.append(b.allocator, entry.kind == .directory) catch @panic("OOM");
+    }
+    // (sorted, so the inputs' order doesn't depend on the file system)
+    const order = b.allocator.alloc(usize, names.items.len) catch @panic("OOM");
+    for (order, 0..) |*o, i| o.* = i;
+    std.mem.sort(usize, order, names.items, struct {
+        fn less(n: [][]const u8, a: usize, c: usize) bool {
+            return std.mem.lessThan(u8, n[a], n[c]);
+        }
+    }.less);
+    for (order) |i| {
+        const child = b.fmt("{s}/{s}", .{ sub, names.items[i] });
+        if (dirs.items[i]) addTreeInputs(b, run, child) else run.addFileInput(b.path(child));
+    }
+}
+
+/// klyto-charbase's licences output: the converted MakeHuman items'
+/// authors (share/klytotech/licenses/makehuman-assets.txt).
+fn addCharbaseLicences(run: *std.Build.Step.Run) std.Build.LazyPath {
+    run.addArg("--licences");
+    return run.addOutputDirectoryArg("licenses");
+}
+
+fn addMakeHumanTestArgs(b: *std.Build, run: *std.Build.Step.Run) void {
+    inline for (makehuman_packages) |p| {
+        if (b.lazyDependency(p[1], .{})) |dep| run.addPrefixedDirectoryArg("--" ++ p[0] ++ "=", dep.path(""));
+    }
+}
 
 /// Whether `name` is one of the comma-separated names in `list`.
 fn listed(list: []const u8, name: []const u8) bool {
@@ -500,6 +646,10 @@ fn addEditorLib(b: *std.Build, target: std.Build.ResolvedTarget, o: EngineOption
     mod.addIncludePath(b.path("engine"));
     mod.addCSourceFiles(.{ .files = &editor_module.files, .flags = o.cflags });
     for (editor_module.uses) |dep| tp.use(mod, dep);
+    // The editor compiles a project's own character parts and wear on
+    // import (ed_charsrc.c): the tool library klyto-charbase links, in the
+    // editor only (never the runtime library or the players).
+    mod.linkLibrary(addCharBuild(b, target, o.cflags));
     mod.linkLibrary(eng.lib);
     eng.media.use(mod);
     return b.addLibrary(.{ .name = "klytotech_editor", .root_module = mod });
@@ -522,6 +672,10 @@ fn addApp(b: *std.Build, target: std.Build.ResolvedTarget, o: EngineOptions, eng
     mod.addIncludePath(b.path("include"));
     mod.addCSourceFiles(.{ .files = files, .flags = o.cflags });
     if (editor) |e| mod.linkLibrary(e);
+    // klyto-build compiles a project's own character parts and wear before
+    // packaging (kly/char_build.h); the editor gets the importer through
+    // its library. Never the players.
+    if (comptime std.mem.eql(u8, name, "klyto-build")) mod.linkLibrary(addCharBuild(b, target, o.cflags));
     mod.linkLibrary(eng.lib);
     eng.media.use(mod);
     const exe = b.addExecutable(.{ .name = name, .root_module = mod });
@@ -751,7 +905,7 @@ const zig_trim = .{
 ///   share/klytotech/packs/    starter content: the example's kit, the CC0 art packs
 ///   share/klytotech/licenses/ the licences a game build ships
 ///   share/klytotech/character/ the generated character base
-///   share/klytotech/blender/  the Blender export script
+///   share/klytotech/blender/  the Blender helpers: blend_export.py, the .kanim add-on, parts/
 ///   share/klytotech/icons/, share/applications/ (Linux)  icon, .desktop file
 ///   licenses/                 GPL, linking exception and every third-party
 ///                             notice of what the tree holds (THIRD-PARTY-NOTICES.txt)
@@ -820,8 +974,13 @@ fn addDist(b: *std.Build, cfg: DistConfig) void {
     // engine is built anyway), whatever -Dtarget is.
     const host_gi: usize = if (b.graph.host.result.os.tag == .windows) 1 else 0;
     const hg = cfg.game_builds[host_gi];
-    const charbase_run = b.addRunArtifact(addApp(b, hg.target, hg.opts, hg.engine, null, "klyto-charbase", &.{"apps/charbase/main.c"}, false));
+    const charbase_exe = addApp(b, hg.target, hg.opts, hg.engine, null, "klyto-charbase", &.{"apps/charbase/main.c"}, false);
+    charbase_exe.root_module.addIncludePath(b.path("engine"));
+    charbase_exe.root_module.linkLibrary(addCharBuild(b, hg.target, hg.opts.cflags));
+    const charbase_run = b.addRunArtifact(charbase_exe);
     const charbase = charbase_run.addOutputDirectoryArg("character");
+    addMakeHumanArgs(b, charbase_run);
+    const charbase_licences = addCharbaseLicences(charbase_run);
     const example_gen = addApp(b, hg.target, hg.opts, hg.engine, null, "klyto-example-jac", &.{ "apps/example-jac/main.c", "examples/jac/gen_jac.c" }, false);
 
     // ---- programs: optimised and stripped, on the players' engine ----
@@ -922,8 +1081,8 @@ fn addDist(b: *std.Build, cfg: DistConfig) void {
 
     // ---- data: character base, Blender script, icons, desktop entry ----
     d.tree(charbase, "share/klytotech/character");
-    d.file(b.path("tools/blender/blend_export.py"), "share/klytotech/blender/blend_export.py");
-    d.file(b.path("tools/blender/README.md"), "share/klytotech/blender/README.md");
+    d.tree(charbase_licences, "share/klytotech/licenses");
+    inline for (blender_files) |f| d.file(b.path("tools/blender/" ++ f), "share/klytotech/blender/" ++ f);
     d.tree(b.path("tools/blender/klytotech_kanim"), "share/klytotech/blender/klytotech_kanim");
     d.file(b.path("tools/dist/icons/klytotech.svg"), "share/klytotech/icons/klytotech.svg");
     d.file(b.path("tools/dist/icons/klytotech-256.png"), "share/klytotech/icons/klytotech.png");

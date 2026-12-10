@@ -1181,6 +1181,11 @@ static void fill_materials(const KlyTerrainRenderer *r, const KlyTerrain *t, con
     m->slot_tex[15] = kly_rhi_sampler_bindless(rhi, r->wrap);
     float wa = s->wind.direction_deg * KLY_DEG2RAD;
     m->wind[0] = cosf(wa), m->wind[1] = sinf(wa), m->wind[2] = s->wind.strength;
+    if (v->wind) {
+        float speed = sqrtf(v->wind->x * v->wind->x + v->wind->z * v->wind->z);
+        if (speed > 1e-4f) m->wind[0] = v->wind->x / speed, m->wind[1] = v->wind->z / speed;
+        m->wind[2] = s->wind.strength * speed / 5.0f;
+    }
     float view_far = v->foliage_distance > 0 ? v->foliage_distance : 400.0f;
     for (uint32_t f = 0; f < s->foliage_count; ++f) {
         const KlyFoliageType *ft = &s->foliage[f];
@@ -1317,7 +1322,7 @@ static DrawVec *build_list(KlyTerrainRenderer *r, KlyTerrain *t, const KlyTerrai
             uint32_t nlods = kly_foliage_type_distances(ft, dist);
             if (mesh) nlods = mesh->lods;
             float far = KLY_MIN(dist[2], view_far);
-            bool small = !mesh && (shape == KLY_FOLIAGE_GRASS || shape == KLY_FOLIAGE_FLOWER);
+            bool small = !mesh && (shape == KLY_FOLIAGE_GRASS || shape == KLY_FOLIAGE_FLOWER || shape == KLY_FOLIAGE_REED);
             uint32_t pass_lods = pass == LIST_MAIN ? nlods : KLY_MIN(nlods, small ? 1u : 2u);
             if (pass_lods < nlods) far = KLY_MIN(far, dist[pass_lods - 1]);
             float sz = ft->size * ft->max_scale;

@@ -10,7 +10,8 @@
  * image asset, shown as a thumbnail and applied in the viewport like in
  * the game, as are KlyEnvironment components over the node and KlyLights.
  * Its sky section (ed_celestial.c) edits the world's suns, moons, stars,
- * calendar and tides, with a preview time the viewport shows. */
+ * calendar and tides, with a preview time the viewport shows.
+ * The world's wind and ocean follow (ed_water.c). */
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "kly/assets.h"
@@ -89,6 +90,48 @@ static bool f32(const char *label, float *v, double speed, double lo, double hi,
     if (!kui_prop_float(label, &d, speed, lo, hi, units)) return false;
     *v = (float)d;
     return true;
+}
+
+/* The fog's light when automatic (zero): the sky's average horizon
+ * (KlySkyModel.fog), from the suns at the preview time when the world has
+ * suns, moons and stars, as the viewport lights it. */
+static KlyVec3 auto_fog_light(KlyEditor *ed, const KlyEnvironmentDesc *e) {
+    KlySkyModel m;
+    if (e->celestial.enabled) {
+        KlyDVec3 o = ed_active_origin(ed);
+        KlyDVec3 cam = kly_dv3(o.x + ed->vp.cam.pos.x, o.y + ed->vp.cam.pos.y, o.z + ed->vp.cam.pos.z);
+        KlyCelestialState *st = kly_alloc(sizeof *st);
+        KlySkyCelestial *cel = kly_alloc(sizeof *cel);
+        KlyRenderSun suns[KLY_RENDER_MAX_SUNS];
+        KlyVec3 sun_dir, sun_col;
+        kly_celestial_eval(&e->celestial, e->celestial.start + ed->vp.sky_preview, cam, st);
+        kly_sky_celestial(&e->sky, &e->celestial, st, &m, cel, &sun_dir, &sun_col, suns);
+        kly_free(cel);
+        kly_free(st);
+    } else {
+        kly_sky_model(&e->sky, &m);
+    }
+    return m.fog;
+}
+
+/* A colour that is automatic while zero (the fog's albedo and light): the
+ * picker shows the automatic value, editing it stores the colour, and the
+ * "Automatic ..." switch goes back (or keeps the shown value). */
+static bool auto_color3(const char *label, const char *auto_label, KlyVec3 *v, KlyVec3 automatic) {
+    bool is_auto = !(kly_v3_len2(*v) > 0);
+    bool ch = false;
+    if (kui_prop_bool(auto_label, &is_auto)) {
+        *v = is_auto ? kly_v3(0, 0, 0) : automatic;
+        ch = true;
+    }
+    KlyVec3 shown = is_auto ? automatic : *v;
+    float c[4] = { shown.x, shown.y, shown.z, 1 };
+    if (kui_prop_color(label, c, false)) {
+        /* black is stored as a near black: zero means automatic */
+        *v = kly_v3(fmaxf(c[0], 1e-4f), fmaxf(c[1], 1e-4f), fmaxf(c[2], 1e-4f));
+        ch = true;
+    }
+    return ch;
 }
 
 void ed_environment_panel(KlyEditor *ed, void *user) {
@@ -170,8 +213,9 @@ void ed_environment_panel(KlyEditor *ed, void *user) {
             ch |= f32("Fog base height", &e.fog.base_height, 0.1, -10000.0, 10000.0, "m");
             ch |= f32("Fog anisotropy", &e.fog.anisotropy, 0.01, -0.9, 0.9, NULL);
             ch |= f32("Fog distance", &e.fog.distance, 1.0, 0.0, 4096.0, "m");
-            ch |= color3("Fog albedo", &e.fog.albedo);
-            ch |= color3("Fog light", &e.fog.color);
+            /* automatic while zero (KlyRenderFog): the renderer's 0.9 grey, the sky's horizon */
+            ch |= auto_color3("Fog albedo", "Automatic fog albedo", &e.fog.albedo, kly_v3(0.9f, 0.9f, 0.9f));
+            ch |= auto_color3("Fog light", "Automatic fog light", &e.fog.color, auto_fog_light(ed, &e));
         }
         kui_props_end();
     }
@@ -195,6 +239,7 @@ void ed_environment_panel(KlyEditor *ed, void *user) {
         if (!ed_world_edit_active(ed)) ed_world_edit_begin(ed, w);
         ed_world_put_environment(w, &e);
     }
+    ed_water_sections(ed, w); /* wind and ocean (ed_water.c) */
     if (ed_world_edit_active(ed) && !igIsAnyItemActive()) ed_world_edit_end(ed, "Environment");
     if (has) {
         if (kui_button("Use defaults")) kly_editor_set_environment(ed, kly_world_key(w), NULL);

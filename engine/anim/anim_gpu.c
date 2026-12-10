@@ -12,6 +12,7 @@ typedef struct SkinPush {
     uint32_t rest, skin, offsets, entries, weights, palette, output, prev;
     uint32_t vertex_count, mode, first, morph_count;
     uint32_t skin2;
+    uint32_t centers; /* float4 per vertex (KLY_BINDLESS_NONE: none) */
 } SkinPush;
 _Static_assert(sizeof(SkinPush) <= KLY_PUSH_CONSTANT_SIZE, "skin push constants");
 
@@ -20,6 +21,7 @@ struct KlySkinInstance {
     KlyRenderZone *zone;
     KlyRenderZoneBuffers zb;
     KlyBuffer rest, skin, skin2, offsets, entries, weights, palette, prev;
+    KlyBuffer centers;         /* float4 per vertex, when the mesh has centres of rotation */
     uint32_t vertex_count, joint_count, morph_count;
     KlySkinningMode mode;
     KlyGpuCluster *clusters;   /* CPU copy: index ranges; bounds rewritten per update */
@@ -90,6 +92,22 @@ static float *rest_floats(const KlyAnimMesh *mesh, uint32_t vc) {
     return rest;
 }
 
+/* The centres of rotation as the shader reads them (float4 each). */
+static float *center_floats(const KlyAnimMesh *mesh, uint32_t vc) {
+    const KlyVec3 *c = kly_anim_mesh_centers(mesh);
+    float *f = KLY_NEW_ARRAY(float, (size_t)vc * 4);
+    for (uint32_t v = 0; v < vc; v++) memcpy(f + (size_t)v * 4, &c[v], 12);
+    return f;
+}
+
+/* The shader's mode: 1 dual quaternion, 2 centres of rotation (a mesh
+ * without centres skins linearly), 0 linear. */
+static uint32_t gpu_mode(const KlySkinInstance *in) {
+    if (in->mode == KLY_SKINNING_DUAL_QUATERNION) return 1u;
+    if (in->mode == KLY_SKINNING_CENTER_OF_ROTATION && in->centers.id) return 2u;
+    return 0u;
+}
+
 KlySkinInstance *kly_skin_instance_create(KlySkinGpu *g, const KlyAnimMesh *mesh, const KlyMaterialDesc *materials,
                                           uint32_t material_count, KlySkinningMode mode) {
     KlyMeshData geo = kly_anim_mesh_geometry(mesh);
@@ -134,6 +152,11 @@ KlySkinInstance *kly_skin_instance_create(KlySkinGpu *g, const KlyAnimMesh *mesh
     if (sk) in->skin = storage(g->rhi, sk, sizeof(KlyVertexSkin) * in->vertex_count, "skin weights");
     const KlyVertexSkin *sk2 = kly_anim_mesh_skin2(mesh);
     if (sk2) in->skin2 = storage(g->rhi, sk2, sizeof(KlyVertexSkin) * in->vertex_count, "skin weights 5-8");
+    if (kly_anim_mesh_centers(mesh)) {
+        float *cf = center_floats(mesh, in->vertex_count);
+        in->centers = storage(g->rhi, cf, sizeof(float) * 4 * in->vertex_count, "skin centres of rotation");
+        kly_free(cf);
+    }
     const uint32_t *off = kly_anim_mesh_morph_offsets(mesh);
     in->offsets = storage(g->rhi, off, sizeof(uint32_t) * (in->vertex_count + 1), "skin morph offsets");
     in->entries_size = sizeof(KlyMorphEntry) * off[in->vertex_count];
@@ -162,7 +185,7 @@ void kly_skin_instance_destroy(KlySkinGpu *g, KlySkinInstance *in) {
             kly_vec_remove_at(&g->instances, i);
             break;
         }
-    KlyBuffer bufs[] = { in->rest, in->skin, in->skin2, in->offsets, in->entries, in->weights, in->palette }; /* prev: the zone's */
+    KlyBuffer bufs[] = { in->rest, in->skin, in->skin2, in->offsets, in->entries, in->weights, in->palette, in->centers }; /* prev: the zone's */
     for (size_t i = 0; i < KLY_ARRAY_COUNT(bufs); i++)
         if (bufs[i].id) kly_rhi_buffer_destroy(g->rhi, bufs[i]);
     kly_renderer_zone_destroy(g->r, in->zone);
@@ -284,6 +307,8 @@ uint32_t kly_skin_gpu_execute(KlySkinGpu *g) {
             kly_vec_push(&bar, ((KlyBarrier){ { 0 }, in->skin, READS, KLY_RHI_ACCESS_TRANSFER_WRITE, true }));
         if ((in->stale & SKIN_STALE_SKIN) && in->skin2.id)
             kly_vec_push(&bar, ((KlyBarrier){ { 0 }, in->skin2, READS, KLY_RHI_ACCESS_TRANSFER_WRITE, true }));
+        if ((in->stale & SKIN_STALE_SKIN) && in->centers.id)
+            kly_vec_push(&bar, ((KlyBarrier){ { 0 }, in->centers, READS, KLY_RHI_ACCESS_TRANSFER_WRITE, true }));
     }
     if (bar.len) {
         kly_cmd_barriers(cmd, bar.data, bar.len);
@@ -303,6 +328,13 @@ uint32_t kly_skin_gpu_execute(KlySkinGpu *g) {
                 if (in->skin2.id) kly_cmd_upload_buffer(cmd, in->skin2, 0, kly_anim_mesh_skin2(mesh), sizeof(KlyVertexSkin) * in->vertex_count);
                 if (in->skin.id) kly_vec_push(&bar, ((KlyBarrier){ { 0 }, in->skin, KLY_RHI_ACCESS_TRANSFER_WRITE, READS, false }));
                 if (in->skin2.id) kly_vec_push(&bar, ((KlyBarrier){ { 0 }, in->skin2, KLY_RHI_ACCESS_TRANSFER_WRITE, READS, false }));
+                if (in->centers.id) {
+                    float *cf = center_floats(mesh, in->vertex_count);
+                    kly_cmd_upload_buffer(cmd, in->centers, 0, cf, sizeof(float) * 4 * in->vertex_count);
+                    kly_free(cf);
+                    kly_vec_push(&bar, ((KlyBarrier){ { 0 }, in->centers, KLY_RHI_ACCESS_TRANSFER_WRITE, READS, false }));
+                    g->uploaded_bytes += sizeof(float) * 4 * in->vertex_count;
+                }
             }
             if (in->stale & SKIN_STALE_MORPHS) {
                 const uint32_t *off = kly_anim_mesh_morph_offsets(mesh);
@@ -336,7 +368,21 @@ uint32_t kly_skin_gpu_execute(KlySkinGpu *g) {
     for (uint32_t i = 0; i < g->instances.len; i++) {
         KlySkinInstance *in = g->instances.data[i];
         if (!in->due) continue;
-        if (in->mode == KLY_SKINNING_DUAL_QUATERNION) {
+        uint32_t gm = gpu_mode(in);
+        if (gm == 2) {
+            /* rows of the affine 3x4, then the rotation quaternion: 64 B
+             * per joint (skin.slang; the scale is the rows' column lengths) */
+            float *cr = (float *)kly_alloc(sizeof(float) * 16 * in->joint_count);
+            for (uint32_t j = 0; j < in->joint_count; j++) {
+                const float *mm = in->pal[j].m;
+                float *o = cr + 16 * j;
+                for (int r = 0; r < 3; r++) o[4 * r] = mm[r], o[4 * r + 1] = mm[4 + r], o[4 * r + 2] = mm[8 + r], o[4 * r + 3] = mm[12 + r];
+                KlyQuat q = kly_dual_quat_from_mat4(in->pal[j]).real;
+                o[12] = q.x, o[13] = q.y, o[14] = q.z, o[15] = q.w;
+            }
+            kly_cmd_upload_buffer(cmd, in->palette, 0, cr, sizeof(float) * 16 * in->joint_count);
+            kly_free(cr);
+        } else if (gm == 1) {
             /* real, dual, (scale, 0, 0, 0): 48 B per joint (skin.slang) */
             float *dq = (float *)kly_alloc(sizeof(float) * 12 * in->joint_count);
             for (uint32_t j = 0; j < in->joint_count; j++) {
@@ -385,7 +431,8 @@ uint32_t kly_skin_gpu_execute(KlySkinGpu *g) {
             .output = kly_rhi_buffer_bindless(g->rhi, in->zb.vertices),
             .prev = kly_rhi_buffer_bindless(g->rhi, in->prev),
             .vertex_count = in->vertex_count,
-            .mode = in->mode == KLY_SKINNING_DUAL_QUATERNION ? 1u : 0u,
+            .mode = gpu_mode(in),
+            .centers = in->centers.id ? kly_rhi_buffer_bindless(g->rhi, in->centers) : KLY_BINDLESS_NONE,
             .first = in->first ? 1u : 0u,
             .morph_count = in->morph_count,
         };

@@ -125,6 +125,18 @@ typedef struct KlyGameBuildResult {
  * name is replaced; any other existing folder of that name is never
  * touched (the build fails). */
 bool kly_game_build(const KlyGameBuildDesc *desc, KlyGameBuildResult *out);
+
+/* A step between the asset cook and the game's data, with the cooked
+ * asset database: the project's own character parts and wear compile
+ * there from their sources (character/build/char_sources.h). The engine
+ * library doesn't link the importer, so the tools that do register it:
+ * klyto-build and the editor (its --build-game). The step sets *compiled
+ * to the sources it compiled and appends a line to err for each source
+ * that doesn't compile (or why none could); false fails the build. */
+struct KlyAssetDb;
+typedef bool (*KlyGameBuildSourcesFn)(void *user, const char *project, struct KlyAssetDb *db, uint32_t *compiled, KlyStrBuf *err);
+/* Process-wide (NULL: none, as in a host without the importer). */
+void kly_game_build_set_sources_step(KlyGameBuildSourcesFn fn, void *user);
 void kly_game_build_result_free(KlyGameBuildResult *r);
 
 /* The game's name for files: the project title with every character

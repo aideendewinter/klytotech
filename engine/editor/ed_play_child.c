@@ -28,6 +28,7 @@
 #include "kly/rhi.h"
 #include "kly/runtime.h"
 #include "kly/serial.h"
+#include "kly/settings.h"
 #include "kly/terrain.h"
 #include "kly/thread.h"
 #include "kly/world.h"
@@ -51,6 +52,9 @@ typedef struct Child {
     /* Record / Replay (kly_editor_play_record / _replay) */
     bool recording, replaying, replay_reported;
     char record_path[700];
+    /* game sounds (kly/sound.h): the child's own device, none with
+     * KLY_NO_AUDIO=1 or when there is none */
+    KlyAudioDevice *audio;
 } Child;
 
 /* Zero-copy when the editor offers it on the same device and driver. */
@@ -163,17 +167,31 @@ static bool start_runtime(Child *c, KlyStr text) {
     c->replaying = rep != NULL;
     char include_dir[700] = { 0 };
     snprintf(include_dir, sizeof include_dir, "%s", h ? kly_kdl_as_str(kly_kdl_get_prop(h, "engine_include"), "") : "");
+    /* the player's settings: the editor's per-project file (an older
+     * snapshot without one plays with none, as before) */
+    char settings[700] = { 0 };
+    snprintf(settings, sizeof settings, "%s", h ? kly_kdl_as_str(kly_kdl_get_prop(h, "settings"), "") : "");
+    /* and the game's defaults as the editor holds them (unsaved edits play) */
+    const KlyKdlNode *sd = kly_kdl_child(&doc.root, "settings_default");
+    const char *defaults = sd ? kly_kdl_as_str(kly_kdl_get_arg(sd, 0), NULL) : NULL;
     atomic_store(&c->sh->stage, ED_STAGE_RUNTIME);
     uint64_t t0 = kly_time_ns(); // determinism: startup timing for the log (presentation only)
-    c->rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = c->root, .renderer = true, .settings_path = "",
-                                                  .build_modules = true, .hot_reload = true, .ui = true,
-                                                  .engine_include = include_dir[0] ? include_dir : NULL });
+    const char *no_audio = getenv("KLY_NO_AUDIO");
+    bool audio = !(no_audio && no_audio[0] == '1');
+    c->rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = c->root, .renderer = true, .settings_path = settings,
+                                                  .build_modules = true, .hot_reload = true, .ui = true, .audio = audio,
+                                                  .engine_include = include_dir[0] ? include_dir : NULL,
+                                                  .settings_default_text = defaults });
     if (!c->rt) {
         kly_log_error("play: cannot start the runtime on %s", c->root);
         kly_kdl_free(&doc);
         return false;
     }
     kly_log_info("play: runtime ready in %.0f ms", (double)(kly_time_ns() - t0) / 1e6); // determinism: log only
+    KlyAudio *mix = kly_runtime_audio(c->rt);
+    if (mix)
+        c->audio = kly_platform_audio_open(NULL, kly_audio_sample_rate(mix), kly_audio_channels(mix),
+                                           kly_audio_device_callback, mix);
     atomic_store(&c->sh->stage, ED_STAGE_WORLD);
     c->ecs = kly_runtime_ecs(c->rt);
     ed_register_types(c->ecs); /* template components the zones may hold */
@@ -291,19 +309,46 @@ static void ui_query(Child *c, KlyStrBuf *out) {
     kly_vec_free(&depth);
 }
 
+typedef struct ChildIds {
+    KlyVec(KlyId) ids;
+} ChildIds;
+static void child_collect(KlyId id, void *user) { kly_vec_push(&((ChildIds *)user)->ids, id); }
+
 static void answer_read(Child *c, const uint8_t *buf) {
     uint64_t guid;
     memcpy(&guid, buf, 8);
     const char *comp = (const char *)buf + 8;
     bool terrain = strncmp(comp, "@terrain ", 9) == 0, ui = strcmp(comp, "@ui") == 0;
     bool env = strncmp(comp, "@environment ", 13) == 0;
-    terrain |= env; /* not an entity's either */
+    bool settings = strcmp(comp, "@settings") == 0;
+    bool comps = strcmp(comp, "@components") == 0;
+    terrain |= env | settings; /* not an entity's either */
     KlyEntity e = terrain || ui ? 0 : kly_entity_by_guid(c->ecs, guid);
     KlyId id = terrain || ui ? 0 : kly_component_lookup(c->ecs, comp);
     const void *v = e && id ? kly_get_id(c->ecs, e, id) : NULL;
     KlyStrBuf text = { 0 };
     KlyEnvironmentDesc ed;
-    if (env) {
+    if (comps) {
+        /* the entity's components, a name a line (the Inspector's live view) */
+        KlyEntity ce = kly_entity_by_guid(c->ecs, guid);
+        if (ce) {
+            ChildIds ids = { 0 };
+            kly_entity_each_id(c->ecs, ce, child_collect, &ids);
+            kly_vec_foreach(KlyId, idp, &ids.ids) {
+                if (kly_id_is_pair(*idp) || *idp == KLY_ID(KlyGuid) || *idp == KLY_ID(KlyName)) continue;
+                const KlyTypeDesc *t = kly_component_type(c->ecs, *idp);
+                if (t && t->name) kly_sb_appendf(&text, "%s\n", t->name);
+            }
+            kly_vec_free(&ids.ids);
+        } else {
+            kly_sb_append_c(&text, "(missing)");
+        }
+    } else if (settings) {
+        /* the player's settings as the game holds them (settings.user's text) */
+        KlySettings *st = kly_runtime_settings(c->rt);
+        if (st) kly_settings_write_kdl(st, &text);
+        else kly_sb_append_c(&text, "(missing)");
+    } else if (env) {
         if (kly_runtime_world_environment(c->rt, comp + 13, &ed)) {
             KlyKdlDoc doc;
             kly_kdl_init(&doc);
@@ -337,6 +382,8 @@ static void answer_read(Child *c, const uint8_t *buf) {
     kly_sb_free(&text);
 }
 
+static void apply_settings(Child *c, const char *fields);
+
 /* Field edits, between ticks (commands() runs before the tick): fields as
  * children ("pos 1.0 2.0 3.0", ED_MSG_WRITE) or a whole node with them as
  * properties and children (ED_MSG_WRITE_NODE). */
@@ -345,23 +392,63 @@ static void apply_write(Child *c, const uint8_t *buf, bool node) {
     memcpy(&guid, buf, 8);
     const char *comp = (const char *)buf + 8;
     const char *fields = comp + strlen(comp) + 1;
-    KlyEntity e = kly_entity_by_guid(c->ecs, guid);
-    KlyId id = kly_component_lookup(c->ecs, comp);
-    void *v = e && id ? kly_get_mut_id(c->ecs, e, id) : NULL;
-    if (!v) return;
+    if (!node && strcmp(comp, "@settings") == 0) {
+        apply_settings(c, fields);
+        return;
+    }
+    /* a debug edit: applied now and, when recording, kept for the replay */
     KlyStrBuf text = { 0 };
     if (node) kly_sb_append_c(&text, fields);
     else kly_sb_appendf(&text, "c { %s }", fields);
+    if (!kly_runtime_debug_edit(c->rt, KLY_DEBUG_EDIT_SET, guid, comp, kly_sb_cstr(&text)) && !c->replaying)
+        kly_log_info("play: could not edit %s of %016llx", comp, (unsigned long long)guid);
+    kly_sb_free(&text);
+}
+
+/* Player settings changed from the editor ("@settings", ED_MSG_WRITE: one
+ * `key value` line each, as settings.user writes them), as the options
+ * screen would; the runtime saves them at the next frame boundary. */
+static void apply_settings(Child *c, const char *fields) {
+    KlySettings *st = kly_runtime_settings(c->rt);
     KlyKdlDoc doc;
     kly_kdl_init(&doc);
-    if (kly_kdl_parse(&doc, kly_sb_str(&text)) && doc.root.first_child) {
-        KlySerialCtx sc = kly_serial_ctx(kly_ecs_types(c->ecs));
-        kly_serial_read_kdl(&sc, kly_component_type(c->ecs, id)->id, v, doc.root.first_child);
+    if (st && kly_kdl_parse(&doc, kly_str(fields))) {
+        kly_kdl_foreach_child(&doc.root, n) {
+            const KlyKdlValue *v = kly_kdl_get_arg(n, 0);
+            int32_t i = kly_settings_find(st, n->name);
+            KlySettingInfo info;
+            bool ok = v && i >= 0 && kly_settings_info(st, (uint32_t)i, &info);
+            if (ok && info.type == KLY_SETTING_ENUM) ok = kly_setting_set_enum(st, n->name, kly_kdl_as_str(v, ""));
+            else if (ok && info.type == KLY_SETTING_BOOL) ok = kly_setting_set_bool(st, n->name, kly_kdl_as_bool(v, false));
+            else if (ok) ok = kly_setting_set(st, n->name, kly_kdl_as_float(v, 0));
+            if (!ok) kly_log_warn("play: setting %s not changed", n->name);
+        }
     } else {
-        kly_log_warn("play: bad field edit: %s", doc.error);
+        kly_log_warn("play: bad settings edit: %s", doc.error);
     }
     kly_kdl_free(&doc);
-    kly_sb_free(&text);
+}
+
+/* A component added to (or removed from) an entity in the editor while the
+ * game runs (between ticks): added with the editor's fields over its
+ * defaults, or set to them if the game's entity has it already. */
+static void apply_add(Child *c, const uint8_t *buf, bool add) {
+    uint64_t guid;
+    memcpy(&guid, buf, 8);
+    const char *comp = (const char *)buf + 8;
+    const char *fields = comp + strlen(comp) + 1;
+    KlyEntity e = kly_entity_by_guid(c->ecs, guid);
+    KlyId id = kly_component_lookup(c->ecs, comp);
+    if (!e || !id) {
+        kly_log_warn("play: cannot %s %s: %s", add ? "add" : "remove", comp, e ? "the game has no such component" : "no such entity in the game");
+        return;
+    }
+    /* debug edits, recorded like field edits */
+    if (!kly_runtime_debug_edit(c->rt, add ? KLY_DEBUG_EDIT_ADD : KLY_DEBUG_EDIT_REMOVE, guid, comp, fields)) {
+        if (!c->replaying) kly_log_warn("play: could not %s %s", add ? "add" : "remove", comp);
+        return;
+    }
+    kly_log_info("play: %s %s (edited in the editor)", add ? "added" : "removed", comp);
 }
 
 /* A world's environment edited in the editor (presentation only). */
@@ -376,6 +463,20 @@ static void apply_environment(Child *c, const uint8_t *buf) {
             kly_log_info("play: took the edited environment of %s", world);
     } else {
         kly_log_warn("play: bad environment edit: %s", doc.error);
+    }
+    kly_kdl_free(&doc);
+}
+
+static void apply_water(Child *c, const uint8_t *buf) {
+    const char *world = (const char *)buf;
+    const char *text = world + strlen(world) + 1;
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    if (!text[0] || kly_kdl_parse(&doc, kly_str(text))) {
+        if (kly_runtime_set_world_water(c->rt, world, kly_kdl_child(&doc.root, "wind"), kly_kdl_child(&doc.root, "ocean")))
+            kly_log_info("play: took the edited wind and ocean of %s", world);
+    } else {
+        kly_log_warn("play: bad water edit: %s", doc.error);
     }
     kly_kdl_free(&doc);
 }
@@ -413,6 +514,9 @@ static void commands(Child *c) {
         case ED_MSG_WRITE: apply_write(c, buf, false); break;
         case ED_MSG_WRITE_NODE: apply_write(c, buf, true); break;
         case ED_MSG_ENVIRONMENT: apply_environment(c, buf); break;
+        case ED_MSG_ADD_COMPONENT: apply_add(c, buf, true); break;
+        case ED_MSG_REMOVE_COMPONENT: apply_add(c, buf, false); break;
+        case ED_MSG_WATER: apply_water(c, buf); break;
         case ED_MSG_CRASH: debug_crash(); break;
         default: break;
         }
@@ -535,6 +639,7 @@ int kly_editor_play_child_main(const char *shm_name) {
     }
     if (kly_runtime_rhi(c.rt)) kly_rhi_wait_idle(kly_runtime_rhi(c.rt));
     for (uint32_t b = 0; b < 2; b++) ext_release(&c, b);
+    kly_platform_audio_close(c.audio); /* before the mixer goes */
     kly_runtime_destroy(c.rt);
     atomic_store(&sh->state, ED_CHILD_EXITED);
     kly_log_remove_sink(sink);

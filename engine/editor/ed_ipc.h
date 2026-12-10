@@ -126,6 +126,9 @@ enum {
     ED_MSG_CRASH,        /* debug: crash on purpose */
     ED_MSG_WRITE_NODE,   /* u64 guid, component name (NUL), KDL node of the fields to set (NUL): a live Inspector edit */
     ED_MSG_ENVIRONMENT,  /* world key (NUL), KDL `environment` node (NUL; "" = the defaults): a live Environment edit */
+    ED_MSG_ADD_COMPONENT,    /* u64 guid, component name (NUL), KDL node of its fields (NUL; "" for a tag): added in the editor */
+    ED_MSG_REMOVE_COMPONENT, /* u64 guid, component name (NUL): removed in the editor */
+    ED_MSG_WATER,        /* world key (NUL), KDL `wind` and `ocean` nodes (NUL; either may be missing): a live water edit */
     /* child -> editor */
     ED_MSG_LOG = 64,     /* u8 level, text */
     ED_MSG_PROFILE,      /* EdProfileSample */
@@ -163,6 +166,8 @@ bool ed_proc_poll(EdProc *p, int *exit_code);
 /* Waits up to timeout_ms; true if it ended. */
 bool ed_proc_wait(EdProc *p, uint32_t timeout_ms, int *exit_code);
 void ed_proc_kill(EdProc *p);
+/* The process's id (to attach a native debugger); 0 once it ended. */
+uint32_t ed_proc_id(const EdProc *p);
 void ed_proc_free(EdProc *p);
 /* This process's executable path. */
 bool ed_self_exe(char *buf, size_t cap);

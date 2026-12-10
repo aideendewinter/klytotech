@@ -22,8 +22,10 @@
 #include "kly/assets.h"
 #include "kly/editor_undo.h"
 #include "kly/editor_play.h"
+#include "kly/editor_modules.h"
 #include "kly/fs.h"
 #include "kly/log.h"
+#include "kly/physics.h"
 #include "kly/render.h"
 #include "kly/world.h"
 
@@ -45,6 +47,9 @@ typedef struct WorldSnap {
     char tileset[64];          /* "" = no tileset node */
     bool has_env;
     KlyEnvironmentDesc env;
+    bool has_wind, has_ocean;  /* the `wind` and `ocean` nodes (ed_water.c) */
+    KlyWindDesc wind;
+    KlyOceanDesc ocean;
 } WorldSnap;
 
 typedef struct PairSnap {
@@ -68,6 +73,8 @@ struct EdSettings {
     char title[128], version[32], new_module[64];
     char module_edit[64];
     int32_t module_editing;
+    /* Physics layers' names as typed (committed when a field loses focus) */
+    char layer_names[KLY_LAYER_COUNT][KLY_PHYSICS_LAYER_NAME_MAX];
     /* Streaming fields as shown (effective values; committed when a field
      * loses focus) */
     double st_prediction, st_view, st_error, st_sse, st_fade;
@@ -77,6 +84,8 @@ struct EdSettings {
     char nw_key[KLY_WORLD_KEY_MAX + 1], nw_name[128], nw_tileset[64];
     int64_t nw_seed, nw_cell[3], nw_hlod;
     double nw_overlap;
+    /* the world whose bin button was pressed: waiting for its confirmation */
+    char delete_ask[KLY_WORLD_KEY_MAX + 1];
     /* the world World Settings and Environment edit ("" = the active one) */
     char world[KLY_WORLD_KEY_MAX + 1];
     char world_name[128];
@@ -170,6 +179,7 @@ static void proj_take(KlyEditor *ed, ProjSnap *p) {
 static bool proj_equal(const ProjSnap *a, const ProjSnap *b) {
     if (strcmp(a->name, b->name) || strcmp(a->version, b->version) || a->start != b->start || a->player != b->player ||
         a->content.nudity != b->content.nudity || a->content.young_ages != b->content.young_ages ||
+        a->content.underwear != b->content.underwear ||
         memcmp(&a->streaming, &b->streaming, sizeof a->streaming) != 0 ||
         a->modules.len != b->modules.len || a->pairs.len != b->pairs.len)
         return false;
@@ -264,12 +274,15 @@ static void world_take(KlyWorld *w, WorldSnap *s) {
     s->has_env = en != NULL;
     kly_environment_read(en, &s->env);
     kly_world_read_unlock(w);
+    ed_world_read_water(w, &s->has_wind, &s->wind, &s->has_ocean, &s->ocean);
 }
 
 static bool world_equal(const WorldSnap *a, const WorldSnap *b) {
     return !strcmp(a->key, b->key) && !strcmp(a->name, b->name) && a->seed == b->seed && kly_iv3_eq(a->cell, b->cell) &&
            a->overlap == b->overlap && a->hlod == b->hlod && !strcmp(a->tileset, b->tileset) && a->has_env == b->has_env &&
-           (!a->has_env || env_same(&a->env, &b->env));
+           (!a->has_env || env_same(&a->env, &b->env)) && a->has_wind == b->has_wind &&
+           (!a->has_wind || ed_wind_same(&a->wind, &b->wind)) && a->has_ocean == b->has_ocean &&
+           (!a->has_ocean || ed_ocean_same(&a->ocean, &b->ocean));
 }
 
 static const char *const k_env_after[] = { "tileset" };
@@ -318,6 +331,10 @@ static void world_apply(KlyEditor *ed, const WorldSnap *s) {
     if (strcmp(now.tileset, s->tileset)) put_tileset(w, s->tileset);
     if (now.has_env != s->has_env || (s->has_env && !env_same(&now.env, &s->env)))
         ed_world_put_environment(w, s->has_env ? &s->env : NULL);
+    if (now.has_wind != s->has_wind || (s->has_wind && !ed_wind_same(&now.wind, &s->wind)))
+        ed_world_put_wind(w, s->has_wind ? &s->wind : NULL);
+    if (now.has_ocean != s->has_ocean || (s->has_ocean && !ed_ocean_same(&now.ocean, &s->ocean)))
+        ed_world_put_ocean(w, s->has_ocean ? &s->ocean : NULL);
     if (!kly_iv3_eq(now.cell, s->cell) && ed->zones.world == w) /* residency and the viewport follow the new size */
         kly_editor_set_active_zone(ed, kly_world_key(w), ed->zones.anchor);
 }
@@ -798,8 +815,131 @@ bool kly_editor_set_player_character(KlyEditor *ed, uint64_t guid) {
 }
 
 bool kly_editor_set_project_content(KlyEditor *ed, bool nudity, bool young_ages) {
-    KlyProjectContent c = { nudity, young_ages };
+    if (!ed->project) return false;
+    KlyProjectContent c = kly_project_content(ed->project);
+    c.nudity = nudity, c.young_ages = young_ages;
     return proj_edit(ed, "Project content", set_content, &c);
+}
+
+bool kly_editor_set_project_underwear(KlyEditor *ed, bool underwear) {
+    if (!ed->project) return false;
+    KlyProjectContent c = kly_project_content(ed->project);
+    c.underwear = underwear;
+    return proj_edit(ed, "Project content", set_content, &c);
+}
+
+/* ---- physics layers (project.kproj's physics-layers) ---- */
+
+void kly_editor_physics_layers(const KlyEditor *ed, KlyPhysicsLayers *out) {
+    const KlyKdlNode *n = ed->project ? kly_kdl_child(&kly_project_extras(ed->project)->root, "physics-layers") : NULL;
+    kly_physics_layers_read(out, n);
+}
+
+static void layers_put(KlyEditor *ed, const KlyPhysicsLayers *l) {
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    if (kly_physics_layers_write(l, &doc, &doc.root)) kly_project_extras_set(ed->project, "physics-layers", doc.root.first_child);
+    else kly_project_extras_set(ed->project, "physics-layers", NULL);
+    kly_kdl_free(&doc);
+}
+
+typedef struct LayersCmd {
+    KlyEditor *ed;
+    KlyPhysicsLayers before, after;
+} LayersCmd;
+static void layers_undo(void *d) { LayersCmd *c = d; layers_put(c->ed, &c->before); }
+static void layers_redo(void *d) { LayersCmd *c = d; layers_put(c->ed, &c->after); }
+
+bool kly_editor_set_physics_layers(KlyEditor *ed, const KlyPhysicsLayers *l) {
+    if (!ed->project || !l) return false;
+    for (uint32_t i = 0; i < KLY_LAYER_COUNT; i++) {
+        if (!l->names[i][0]) {
+            ed_settings_fail(ed, "A layer needs a name");
+            return false;
+        }
+        for (uint32_t k = 0; k < i; k++)
+            if (!strcmp(l->names[i], l->names[k])) {
+                ed_settings_fail(ed, "Another layer is called %s", l->names[i]);
+                return false;
+            }
+    }
+    LayersCmd *c = KLY_NEW(LayersCmd);
+    c->ed = ed;
+    kly_editor_physics_layers(ed, &c->before);
+    c->after = *l;
+    if (!memcmp(&c->before, &c->after, sizeof c->before)) {
+        kly_free(c);
+        return true;
+    }
+    layers_put(ed, l);
+    if (ed->undo)
+        kly_undo_push(ed->undo, &(KlyUndoCommandDesc){ .label = "Physics layers", .redo = layers_redo, .undo = layers_undo,
+                                                       .free = kly_free, .data = c });
+    else kly_free(c);
+    return true;
+}
+
+/* The section: game layers' names, then which pairs collide (a triangle of
+ * checkboxes over the layers bodies use). */
+static void physics_layers_section(KlyEditor *ed, EdSettings *s) {
+    KlyPhysicsLayers l;
+    kly_editor_physics_layers(ed, &l);
+    kui_text_dim("Name the game layers; a Rigid Body's Layer and Collides With list them, and scripts find them with "
+                 "kly_layer. Untick a pair so those layers never collide.");
+    if (kui_props_begin("physics_layers")) {
+        for (uint32_t i = KLY_LAYER_USER; i < KLY_LAYER_COUNT; i++) {
+            char label[32], *buf = s->layer_names[i];
+            snprintf(label, sizeof label, "Layer %u", i);
+            if (!igIsAnyItemActive() || !buf[0]) snprintf(buf, sizeof s->layer_names[i], "%s", l.names[i]);
+            kui_prop_text(label, buf, sizeof s->layer_names[i]);
+            char an[48];
+            snprintf(an, sizeof an, "physics.layer.%u", i);
+            ed_kui_anchor(an);
+            if (igIsItemDeactivatedAfterEdit() && strcmp(buf, l.names[i])) {
+                KlyPhysicsLayers n = l;
+                snprintf(n.names[i], sizeof n.names[i], "%s", buf);
+                if (kly_editor_set_physics_layers(ed, &n)) l = n;
+            }
+        }
+        kui_props_end();
+    }
+    /* the matrix: rows and columns Static .. User15 (Auto is no layer) */
+    const uint32_t first = KLY_LAYER_STATIC;
+    uint32_t cols = KLY_LAYER_COUNT - first + 1;
+    if (igBeginTable("##layer_matrix", (int)cols, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_ScrollX, ed_v2(0, 0), 0)) {
+        igTableNextRow(0, 0);
+        for (uint32_t b = first; b < KLY_LAYER_COUNT; b++) {
+            igTableSetColumnIndex((int)(b - first + 1));
+            kui_text_dim("%.3s", l.names[b]);
+            if (igIsItemHovered(0)) igSetTooltip("%s", l.names[b]);
+        }
+        for (uint32_t a = first; a < KLY_LAYER_COUNT; a++) {
+            igTableNextRow(0, 0);
+            igTableSetColumnIndex(0);
+            kui_text("%s", l.names[a]);
+            for (uint32_t b = first; b <= a; b++) {
+                igTableSetColumnIndex((int)(b - first + 1));
+                igPushID_Int((int)(a * KLY_LAYER_COUNT + b));
+                bool dflt = kly_physics_layers_default_collide(a, b);
+                bool on = dflt && !((l.ignore[a] >> b) & 1u);
+                if (!dflt) igBeginDisabled(true);
+                if (igCheckbox("##c", &on)) {
+                    KlyPhysicsLayers n = l;
+                    if (on) n.ignore[a] &= (uint16_t)~(1u << b), n.ignore[b] &= (uint16_t)~(1u << a);
+                    else n.ignore[a] |= (uint16_t)(1u << b), n.ignore[b] |= (uint16_t)(1u << a);
+                    if (kly_editor_set_physics_layers(ed, &n)) l = n;
+                }
+                if (!dflt) igEndDisabled();
+                char an[64];
+                snprintf(an, sizeof an, "physics.collide.%u.%u", a, b);
+                ed_kui_anchor(an);
+                if (igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    igSetTooltip(dflt ? "%s and %s collide" : "%s and %s never collide (built in)", l.names[a], l.names[b]);
+                igPopID();
+            }
+        }
+        igEndTable();
+    }
 }
 
 static void set_streaming(KlyEditor *ed, const void *a) { kly_project_set_streaming(ed->project, a); }
@@ -844,13 +984,60 @@ static void rename_module(KlyEditor *ed, const void *a) {
     kly_project_set_module(ed->project, (uint32_t)module_index(ed, r->from), r->to);
 }
 
+/* A new module's folder and starter source: src/<name>/<name>.c, unless it
+ * has sources already (src/<name>/ or src/<name>.c). Returns the file made,
+ * relative to the project, or "" when there was one. */
+static bool module_starter(KlyEditor *ed, const char *name, char *made, size_t cap) {
+    made[0] = 0;
+    char dir[1100], one[1100];
+    snprintf(dir, sizeof dir, "%s/src/%s", ed->root, name);
+    snprintf(one, sizeof one, "%s/src/%s.c", ed->root, name);
+    if (kly_fs_is_dir(dir) || kly_fs_exists(one)) return true;
+    if (!kly_fs_mkdirs(dir)) return false;
+    KlyStrBuf src = { 0 };
+    kly_sb_appendf(&src,
+                   "/* %s: a game module (Project Settings > Game modules). Every .c and\n"
+                   " * .h file in src/%s/ is part of it; the editor rebuilds it when you save.\n"
+                   " * See the manual's \"Systems and queries\" (gameplay/modules). */\n"
+                   "#include \"kly/module.h\"\n"
+                   "\n"
+                   "KLY_MODULE_DECLARE()\n"
+                   "\n"
+                   "KLY_EXPORT void kly_module_load(KlyModuleCtx *ctx) {\n"
+                   "    /* Components first: KLY_COMPONENT(...) above, KLY_MODULE_REGISTER(ctx, Type) here. */\n"
+                   "    KLY_MODULE_TYPES_DONE(ctx); /* the editor wants the types only */\n"
+                   "\n"
+                   "    /* Then systems: ctx->api->system_register(ctx, &(KlySystemDesc){ ... }); */\n"
+                   "    kly_mod_logf(ctx, KLY_LOG_INFO, \"%s loaded (generation %%u)\", ctx->generation);\n"
+                   "}\n"
+                   "\n"
+                   "KLY_EXPORT void kly_module_unload(KlyModuleCtx *ctx) { (void)ctx; }\n",
+                   name, name, name);
+    char file[1200];
+    snprintf(file, sizeof file, "%s/%s.c", dir, name);
+    bool ok = kly_fs_write(file, src.data, src.len);
+    kly_sb_free(&src);
+    if (ok) snprintf(made, cap, "src/%s/%s.c", name, name);
+    return ok;
+}
+
 bool kly_editor_add_module(KlyEditor *ed, const char *name) {
     if (!ed->project || !module_name_ok(ed, name)) return false;
     if (module_index(ed, name) >= 0) {
         ed_settings_fail(ed, "The project already lists module %s", name);
         return false;
     }
-    return proj_edit(ed, "Add module", add_module, name);
+    char made[256];
+    if (!module_starter(ed, name, made, sizeof made)) {
+        ed_settings_fail(ed, "Could not create src/%s/ for module %s", name, name);
+        return false;
+    }
+    if (!proj_edit(ed, "Add module", add_module, name)) return false;
+    if (made[0]) {
+        ed_toast(ed, "Module %s: created %s", name, made);
+        kly_editor_open_source(ed, made, 1);
+    }
+    return true;
 }
 
 bool kly_editor_remove_module(KlyEditor *ed, const char *name) {
@@ -996,6 +1183,13 @@ static bool zone_combo(KlyEditor *ed, const char *label, KlyZoneKey *zone) {
     char cid[96];
     snprintf(cid, sizeof cid, "##%s", label);
     if (igBeginCombo(cid, cur, ImGuiComboFlags_HeightLarge)) {
+        /* no start zone: the game spawns no player of its own (kly_runtime_spawn_player
+         * needs a zone); Play from here still plays */
+        if (igSelectable_Bool("(none)", *zone == 0, 0, ed_v2(0, 0)) && *zone) {
+            *zone = 0;
+            changed = true;
+        }
+        ed_kui_anchor("start.none");
         for (uint32_t i = 0; i < kly_project_world_count(ed->project); i++) {
             KlyWorld *w = kly_project_world_at(ed->project, i);
             igTextDisabled("%s", kly_world_display_name(w));
@@ -1161,13 +1355,17 @@ void ed_settings_panel(KlyEditor *ed, void *user) {
             static const char *const kchar[] = { "kchar" };
             if (ed_settings_asset_field(ed, "Player character", &player, kchar, 1)) kly_editor_set_player_character(ed, player);
             KlyProjectContent c = kly_project_content(p);
-            bool nud = c.nudity, young = c.young_ages;
+            bool nud = c.nudity, young = c.young_ages, under = c.underwear;
             if (kui_prop_bool("Allow nudity", &nud) || kui_prop_bool("Allow young ages", &young))
                 kly_editor_set_project_content(ed, nud, young);
+            if (kui_prop_bool("Underwear on bodies", &under)) kly_editor_set_project_underwear(ed, under);
+            ed_kui_anchor("Underwear on bodies");
             kui_props_end();
         }
     }
     if (kui_component_header("Streaming", KUI_ICON_MAP, NULL)) streaming_props(ed, s);
+    if (kui_component_header("Physics layers", KUI_ICON_CUBE, NULL)) physics_layers_section(ed, s);
+    if (kui_component_header("Default player settings", KUI_ICON_CHART, NULL)) ed_player_settings_section(ed);
     if (kui_component_header("Game modules", KUI_ICON_PLUG, NULL)) {
         for (uint32_t i = 0; i < kly_project_module_count(p); i++) {
             igPushID_Int((int)i);
@@ -1234,15 +1432,29 @@ void ed_settings_panel(KlyEditor *ed, void *user) {
             snprintf(a, sizeof a, "world.%s.open", kly_world_key(w));
             ed_kui_anchor(a);
             kui_same_line();
-            if (kui_button(KUI_ICON_TRASH)) {
-                char key[KLY_WORLD_KEY_MAX + 1];
-                snprintf(key, sizeof key, "%s", kly_world_key(w));
-                kly_editor_delete_world(ed, key);
-                igPopID();
-                break;
-            }
+            if (kui_button(KUI_ICON_TRASH)) snprintf(s->delete_ask, sizeof s->delete_ask, "%s", kly_world_key(w));
             snprintf(a, sizeof a, "world.%s.delete", kly_world_key(w));
             ed_kui_anchor(a);
+            if (!strcmp(s->delete_ask, kly_world_key(w))) {
+                /* asked first: a world is many zones of work */
+                kui_text_accent(KUI_ICON_WARNING " Delete the world %s and its %u zone%s? Undo brings it back; its folder "
+                                "goes to .klyto/trash when you save.", kly_world_display_name(w), kly_world_zone_count(w),
+                                kly_world_zone_count(w) == 1 ? "" : "s");
+                if (kui_button(KUI_ICON_TRASH " Delete world")) {
+                    char key[KLY_WORLD_KEY_MAX + 1];
+                    snprintf(key, sizeof key, "%s", kly_world_key(w));
+                    s->delete_ask[0] = 0;
+                    kly_editor_delete_world(ed, key);
+                    igPopID();
+                    break;
+                }
+                snprintf(a, sizeof a, "world.%s.delete_confirm", kly_world_key(w));
+                ed_kui_anchor(a);
+                kui_same_line();
+                if (kui_button("Cancel##delworld")) s->delete_ask[0] = 0;
+                snprintf(a, sizeof a, "world.%s.delete_cancel", kly_world_key(w));
+                ed_kui_anchor(a);
+            }
             kui_text_dim("    %s: %d x %d x %d m cells, %u zone%s%s%s", kly_world_key(w), cs.x, cs.y, cs.z, kly_world_zone_count(w),
                          kly_world_zone_count(w) == 1 ? "" : "s", partner ? ", paired with " : "", partner ? kly_world_key(partner) : "");
             igPopID();

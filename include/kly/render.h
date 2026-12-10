@@ -963,6 +963,13 @@ void kly_renderer_zone_set_hidden(KlyRenderZone *z, bool hidden);
  * is set aren't drawn by any pass: a level of detail that drops a part of
  * a mesh (a character's hair locks) far away. 0 draws everything. */
 void kly_renderer_zone_set_materials_hidden(KlyRenderZone *z, uint64_t mask);
+/* A cross-fade between two such sets (a level of detail changing): while
+ * 0 < t < 1 the groups of the `fade_out` materials draw a dithered 1 - t
+ * of their pixels and those of the `fade_in` ones exactly the others, so
+ * the two levels share every pixel once and the change doesn't pop (the
+ * same dither as KlyViewZone.fade; shadows draw both). t outside (0, 1)
+ * ends it. Not combined with a view zone's own fade (that one wins). */
+void kly_renderer_zone_set_materials_fade(KlyRenderZone *z, uint64_t fade_out, uint64_t fade_in, float t);
 /* Whether a zone's geometry is on the GPU (always, for blocking uploads). */
 bool kly_renderer_zone_resident(const KlyRenderZone *z);
 /* The zone takes over references the caller acquired (one per entry) and

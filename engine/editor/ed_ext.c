@@ -30,6 +30,7 @@ typedef struct Ext {
     KlyEditorExtEntryFn static_load; /* in-process extension (no library) */
     KlyVec(KlyTypeId) types;         /* registered through register_type */
     bool loaded;
+    bool disabled;                   /* turned off in the Extensions panel: not loaded, not watched */
 } Ext;
 
 typedef struct InspectorReg {
@@ -409,6 +410,66 @@ static bool load_copy(EdExtHost *h, Ext *e) {
     return true;
 }
 
+static bool ext_is_disabled(const KlyEditor *ed, const char *name) {
+    kly_vec_foreach(char *, n, &ed->ext_disabled)
+        if (!strcmp(*n, name)) return true;
+    return false;
+}
+
+static Ext *ext_by_id(EdExtHost *h, uint32_t id) {
+    kly_vec_foreach(Ext *, ep, &h->exts)
+        if ((*ep)->id == id) return *ep;
+    return NULL;
+}
+
+bool kly_editor_ext_set_enabled(KlyEditor *ed, uint32_t id, bool enabled) {
+    EdExtHost *h = ed->ext;
+    Ext *e = h && !ed->desc.safe_mode ? ext_by_id(h, id) : NULL;
+    if (!e) return false;
+    /* remembered by name, so it stays off across restarts */
+    for (uint32_t i = 0; i < ed->ext_disabled.len; i++)
+        if (!strcmp(ed->ext_disabled.data[i], e->name)) {
+            kly_free(ed->ext_disabled.data[i]);
+            kly_vec_remove_at(&ed->ext_disabled, i);
+            break;
+        }
+    if (!enabled) kly_vec_push(&ed->ext_disabled, kly_strdup(e->name));
+    ed_recents_save(ed);
+    if (enabled == !e->disabled && (e->loaded || !enabled)) return true;
+    e->disabled = !enabled;
+    if (!enabled) {
+        unload_ext(h, e);
+        e->error[0] = 0;
+        ed_toast(ed, "Extension %s turned off", e->name);
+        return true;
+    }
+    if (!load_copy(h, e)) {
+        kly_log_warn("editor: extension %s: %s", e->name, e->error);
+        return false;
+    }
+    ed_toast(ed, "Extension %s loaded", e->name);
+    return true;
+}
+
+bool kly_editor_ext_enabled(const KlyEditor *ed, uint32_t id) {
+    Ext *e = ed->ext ? ext_by_id(ed->ext, id) : NULL;
+    return e && !e->disabled;
+}
+
+bool kly_editor_ext_reload(KlyEditor *ed, uint32_t id) {
+    EdExtHost *h = ed->ext;
+    Ext *e = h && !ed->desc.safe_mode ? ext_by_id(h, id) : NULL;
+    if (!e || e->disabled) return false;
+    unload_ext(h, e);
+    if (!load_copy(h, e)) {
+        e->mtime = e->path[0] ? kly_fs_mtime(e->path) : 0; /* don't retry until it changes */
+        kly_log_warn("editor: extension %s failed to reload: %s", e->name, e->error);
+        return false;
+    }
+    ed_toast(ed, "Extension %s reloaded (generation %u)", e->name, e->ctx.generation);
+    return true;
+}
+
 uint32_t kly_editor_ext_load_library(KlyEditor *ed, const char *path) {
     EdExtHost *h = ed->ext;
     if (!h || ed->desc.safe_mode) return 0;
@@ -419,6 +480,11 @@ uint32_t kly_editor_ext_load_library(KlyEditor *ed, const char *path) {
     snprintf(e->name, sizeof e->name, "%.*s", KLY_STR_ARG(stem));
     e->ctx = (KlyEditorExtCtx){ .api = &g_api, .ext_id = e->id, .name = e->name, .editor = ed };
     kly_vec_push(&h->exts, e);
+    if (ext_is_disabled(ed, e->name)) {
+        e->disabled = true; /* listed, not loaded: the panel turns it on */
+        e->mtime = kly_fs_mtime(e->path);
+        return e->id;
+    }
     if (!load_copy(h, e)) {
         kly_log_warn("editor: extension %s: %s", path, e->error);
         return 0;
@@ -437,7 +503,8 @@ uint32_t ed_ext_load_static(KlyEditor *ed, const char *name, KlyEditorExtEntryFn
     e->unload = unload;
     e->ctx = (KlyEditorExtCtx){ .api = &g_api, .ext_id = e->id, .name = e->name, .editor = ed };
     kly_vec_push(&h->exts, e);
-    load_copy(h, e);
+    if (ext_is_disabled(ed, e->name)) e->disabled = true; /* turned off: listed only */
+    else load_copy(h, e);
     return e->id;
 }
 
@@ -462,7 +529,7 @@ uint32_t kly_editor_ext_poll(KlyEditor *ed) {
     uint32_t n = 0;
     kly_vec_foreach(Ext *, ep, &h->exts) {
         Ext *e = *ep;
-        if (e->static_load) continue;
+        if (e->static_load || e->disabled) continue;
         uint64_t m = kly_fs_mtime(e->path);
         if (!m || m == e->mtime) continue;
         unload_ext(h, e);
@@ -589,13 +656,44 @@ void ed_extensions_panel(KlyEditor *ed, void *user) {
         return;
     }
     if (!h || !h->exts.len) kui_text_dim("No extensions loaded.");
+    uint32_t act_id = 0;
+    int act = 0; /* 1 toggle, 2 reload: after the loop (they change the list's registrations) */
+    bool want_on = false;
     for (uint32_t i = 0; h && i < h->exts.len; i++) {
         Ext *e = h->exts.data[i];
-        if (e->loaded) kui_text(KUI_ICON_PLUG " %s  (generation %u)", e->name, e->ctx.generation);
+        igPushID_Int((int)e->id);
+        bool on = !e->disabled;
+        char an[96];
+        if (kui_checkbox("##on", &on)) {
+            act = 1;
+            act_id = e->id;
+            want_on = on;
+        }
+        snprintf(an, sizeof an, "ext.%s.enabled", e->name);
+        ed_kui_anchor(an);
+        kui_tooltip(on ? "Turn this extension off: it unloads, and stays off until turned on again"
+                       : "Turn this extension on: it loads now");
+        igSameLine(0, 6);
+        if (e->disabled) kui_text_dim(KUI_ICON_PLUG " %s  (off)", e->name);
+        else if (e->loaded) kui_text(KUI_ICON_PLUG " %s  (generation %u)", e->name, e->ctx.generation);
         else kui_text_error(KUI_ICON_ERROR " %s: %s", e->name, e->error);
         ed_kui_anchor(e->name);
-        kui_text_dim("    %s", e->path);
+        igSameLine(0, 10);
+        igBeginDisabled(e->disabled);
+        if (igSmallButton(KUI_ICON_REDO " Reload")) {
+            act = 2;
+            act_id = e->id;
+        }
+        igEndDisabled();
+        snprintf(an, sizeof an, "ext.%s.reload", e->name);
+        ed_kui_anchor(an);
+        kui_tooltip("Unloads it and loads it again now (it also reloads by itself when its library changes)");
+        if (e->path[0]) kui_text_dim("    %s", e->path);
+        else kui_text_dim("    built into the editor");
+        igPopID();
     }
+    if (act == 1) kly_editor_ext_set_enabled(ed, act_id, want_on);
+    else if (act == 2) kly_editor_ext_reload(ed, act_id);
     if (h && h->assets.len) {
         igSpacing();
         kui_heading("Asset types");

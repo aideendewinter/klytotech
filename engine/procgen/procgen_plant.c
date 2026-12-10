@@ -1,5 +1,5 @@
 /* Procedural nature meshes (see kly/procgen.h): grass clumps, flowers,
- * bushes, rocks and tree species (broadleaves: oak, birch, a small round
+ * bushes, rocks, reeds and tree species (broadleaves: oak, birch, a small round
  * tree, a dead tree; conifers: pine, spruce), each at a few levels of
  * detail. The look comes from soft shapes rather than geometric detail:
  * normals are bent outwards from a clump's or crown's centre (a
@@ -1010,8 +1010,52 @@ static void rock(Mesh *m, uint32_t seed, uint32_t lod) {
     kly_vec_free(&idx);
 }
 
+/* ---- reeds ---- */
+
+/* A reed clump (bulrush): long, narrow, nearly upright leaves, a few
+ * bending over near their tips, round a few straight stalks, each topped
+ * by a brown seed head (a cigar-shaped spike, bark slot: the stem colour)
+ * and a thin spike above it. */
+static void reed(Mesh *m, uint32_t seed, uint32_t lod) {
+    uint32_t st = seed * 0xc2b2ae35u + 13u;
+    float spin = pg_rand(&st, 0.0f, 2.0f * KLY_PI);
+    uint32_t leaves = 7u + seed % 4u;
+    for (uint32_t i = 0; i < leaves; ++i) {
+        float az = spin + (float)i / (float)leaves * 2.0f * KLY_PI + pg_rand(&st, -0.4f, 0.4f);
+        Blade b = random_blade(&st, az, 0.07f, 0.55f, 0.92f, 0.035f, 0.05f, 0.18f);
+        b.curl = pg_rand(&st, 0.02f, 0.18f);
+        if (i % 3u == 2u) b.curl = pg_rand(&st, 0.35f, 0.6f), b.height *= 0.8f; /* bent over near the tip */
+        b.twist = pg_rand(&st, -0.35f, 0.35f);
+        if (lod && (i & 1u)) continue;
+        if (lod) b.width *= 1.4f;
+        blade_strip(m, &b, lod ? 2u : 5u, KLY_PROC_SLOT_BLADE, 0.4f);
+    }
+    uint32_t stalks = 2u + seed % 2u;
+    for (uint32_t i = 0; i < stalks; ++i) {
+        float a = spin + 0.7f + (float)i * 2.0f * KLY_PI / (float)stalks + pg_rand(&st, -0.3f, 0.3f);
+        float r = pg_rand(&st, 0.0f, 0.05f), lean = pg_rand(&st, 0.02f, 0.09f);
+        float h = i == 0 ? 1.0f : pg_rand(&st, 0.8f, 0.95f);
+        KlyVec3 foot = v3(cosf(a) * r, 0, sinf(a) * r);
+        KlyVec3 dir = norm(v3(cosf(a) * lean, 1.0f, sinf(a) * lean));
+        /* the stalk: a thin straight strip up to under the head */
+        Blade s = { foot, a, lean, 0.0f, h * 0.78f, 0.016f, 0.0f };
+        blade_strip(m, &s, lod ? 1u : 3u, KLY_PROC_SLOT_BLADE, 0.45f);
+        /* the head: rounded at both ends, about a seventh of the height */
+        KlyVec3 h0 = add(foot, mul(dir, h * 0.77f));
+        float len = h * 0.15f, rad = h * 0.02f;
+        KlyVec3 path[5];
+        float radius[5] = { rad * 0.35f, rad * 0.9f, rad, rad * 0.9f, rad * 0.35f };
+        for (uint32_t k = 0; k < 5; ++k) path[k] = add(h0, mul(dir, len * (float)k / 4.0f));
+        tube(m, path, radius, 5, lod ? 4u : 6u, 0.8f, 0.9f, 0.7f, 0.95f, 0.0f, KLY_PROC_SLOT_BARK);
+        /* the spike above it, to the top (both levels: it sets the height) */
+        Blade tip = { path[4], a, lean, 0.0f, h - (h0.y + len * dir.y), 0.008f, 0.0f };
+        blade_strip(m, &tip, 1u, KLY_PROC_SLOT_BLADE, 0.9f);
+    }
+    unit_height(m);
+}
+
 uint32_t kly_procgen_plant_lods(KlyProcPlant kind) {
-    return kind == KLY_PROC_GRASS || kind == KLY_PROC_FLOWER ? 2u : KLY_PROCGEN_LODS;
+    return kind == KLY_PROC_GRASS || kind == KLY_PROC_FLOWER || kind == KLY_PROC_REED ? 2u : KLY_PROCGEN_LODS;
 }
 
 void kly_procgen_plant(KlyProcPlant kind, uint32_t seed, uint32_t lod, KlyProcMesh *out) {
@@ -1034,6 +1078,7 @@ void kly_procgen_plant_aged(KlyProcPlant kind, uint32_t seed, float age, uint32_
     case KLY_PROC_SPRUCE: spruce_tree(out, seed, age, lod); break;
     case KLY_PROC_DEAD_TREE: broadleaf(out, &DEAD, seed, age, lod, 37u); break;
     case KLY_PROC_ROCK: rock(out, seed, lod); break;
+    case KLY_PROC_REED: reed(out, seed, lod); break;
     default: break;
     }
 }
@@ -1050,6 +1095,6 @@ uint64_t kly_procgen_mesh_hash(const KlyProcMesh *m) {
 
 const char *kly_procgen_plant_name(KlyProcPlant kind) {
     static const char *const names[KLY_PROC_PLANT_COUNT] = { "grass", "flower", "bush", "tree", "pine", "rock",
-                                                                 "birch", "round-tree", "spruce", "dead-tree" };
+                                                                 "birch", "round-tree", "spruce", "dead-tree", "reed" };
     return (uint32_t)kind < KLY_PROC_PLANT_COUNT ? names[kind] : "?";
 }

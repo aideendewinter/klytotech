@@ -243,7 +243,7 @@ static void keyboard(KlyEditor *ed, EdAnim *a, const KlyClip *c, const DopeFrame
     if (igIsKeyPressed_Bool(ImGuiKey_X, false) && !io->KeyCtrl) ed_anim_delete_keys(a); /* Delete: edit.delete */
     if (io->KeyCtrl && igIsKeyPressed_Bool(ImGuiKey_C, false)) ed_anim_copy_keys(a);
     if (io->KeyCtrl && igIsKeyPressed_Bool(ImGuiKey_V, false)) ed_anim_paste_keys(a, io->KeyShift);
-    if (!io->KeyCtrl && igIsKeyPressed_Bool(ImGuiKey_A, false)) {
+    if (!io->KeyCtrl && !io->KeyAlt && igIsKeyPressed_Bool(ImGuiKey_A, false)) { /* Alt+A plays */
         ed_anim_select_clear(a);
         kly_vec_foreach(uint32_t, ci, &f->chans) {
             if (*ci >= c->channels.len) continue;

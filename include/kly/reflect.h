@@ -90,9 +90,15 @@ typedef struct KlyFieldDesc {
     /* The Inspector's label (KLY_DISPLAY); NULL = the name, humanised
      * ("half_extents" shows as "Half Extents"). */
     const char *display;
+    /* A fixed char array (type U8 or I8, count > 1) holding NUL-terminated
+     * text: text files save it as one string (cut to count - 1 bytes on
+     * reading); binary streams keep the array. */
+    bool text;
     /* Set by the registry: the exact descriptor of `type` at registration
      * time, so old layouts stay readable during migration. */
     const struct KlyTypeDesc *type_desc;
+    /* Physics layers (KLY_PHYSICS_LAYER, KLY_LAYER_MASK below). */
+    bool physics_layer, layer_mask;
 } KlyFieldDesc;
 
 typedef void (*KlyTypeHook)(void *ptr, uint32_t count, const struct KlyTypeDesc *type);
@@ -268,6 +274,15 @@ uint32_t kly_prim_size(KlyTypeId t);
  * F(float, fov_deg, KLY_DISPLAY("Field of View") KLY_UNITS("deg")). A hint:
  * the field keeps its name everywhere else (files, saves, code). */
 #define KLY_DISPLAY(text) .display = (text),
+/* Physics layers (kly/physics.h), hints for the Inspector, which names
+ * them as the project does (Project Settings > Physics Layers):
+ *   KLY_PHYSICS_LAYER   an integer holding one layer: a list to pick from
+ *   KLY_LAYER_MASK      a uint32_t of KLY_LAYER_BIT()s: a checkbox per
+ *                       layer (0 shows as "Everything")
+ * F(uint32_t, hits, KLY_LAYER_MASK) in a script makes a mask a designer
+ * picks for its queries (kly_raycast_all ...). */
+#define KLY_PHYSICS_LAYER .physics_layer = true,
+#define KLY_LAYER_MASK .layer_mask = true,
 #define KLY_TRANSIENT .transient = true,
 #define KLY_EDITOR_ONLY .editor_only = true,
 

@@ -76,6 +76,16 @@ const char *kly_test_tmpdir(void);
         }                                                                              \
     } while (0)
 
+/* KLY_REQUIRE that jumps to `label` (the test's cleanup) instead of
+ * returning, so a failed requirement does not also leak. */
+#define KLY_REQUIRE_OR_GOTO(cond, label)                                               \
+    do {                                                                               \
+        if (!(cond)) {                                                                 \
+            kly_test_fail(__FILE__, __LINE__, "required: %s", #cond);                  \
+            goto label;                                                                \
+        }                                                                              \
+    } while (0)
+
 #define KLY_EXPECT_EQ_INT(a, b)                                                        \
     do {                                                                               \
         long long kly_a_ = (long long)(a), kly_b_ = (long long)(b);                    \

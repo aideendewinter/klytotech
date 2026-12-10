@@ -29,6 +29,7 @@
  * makes them again right after its settle (rt_physics_restore_content), and
  * each takes its saved id and state. */
 #include "runtime_internal.h"
+#include "runtime_water.h"
 
 #include <math.h>
 
@@ -150,7 +151,15 @@ static KlyShape *compound_from_model(KlyRuntime *rt, const KlyModelView *v) {
 
 KlyShape *rt_resolve_collider(void *user, const KlyCollider *c, uint32_t motion) {
     KlyRuntime *rt = user;
-    if (!rt->assets || !c->asset) return NULL;
+    if (!c->asset) return NULL;
+    if (!rt->assets) {
+        if (!rt->warned_no_assets) {
+            rt->warned_no_assets = true;
+            kly_log_warn("runtime: a collider is built from asset %016llx, but the asset database isn't open "
+                         "(KlyRuntimeDesc.assets): it makes no body", (unsigned long long)c->asset);
+        }
+        return NULL;
+    }
     uint32_t type = c->type;
     if (type != KLY_SHAPE_CONVEX_HULL && type != KLY_SHAPE_MESH && type != KLY_SHAPE_HEIGHTFIELD &&
         type != KLY_SHAPE_COMPOUND)
@@ -409,6 +418,20 @@ static RtCharacter *char_find(KlyRuntime *rt, uint64_t sort, KlyEntity e) {
     return lo < rt->chars.len && char_cmp(&rt->chars.data[lo], &key) == 0 ? &rt->chars.data[lo] : NULL;
 }
 
+KlyCharacter *rt_character_of(const KlyRuntime *rt, KlyEntity e) {
+    kly_vec_foreach(const RtCharacter, c, &rt->chars) if (c->e == e) return c->ch;
+    return NULL;
+}
+
+const KlyPhysicsLayers *rt_physics_layers(KlyRuntime *rt) {
+    if (!rt->layers_read) {
+        const KlyKdlNode *n = rt->project ? kly_kdl_child(&kly_project_extras(rt->project)->root, "physics-layers") : NULL;
+        if (!kly_physics_layers_read(&rt->layers, n)) kly_log_warn("runtime: project.kproj's physics-layers has errors");
+        rt->layers_read = true;
+    }
+    return &rt->layers;
+}
+
 static uint64_t char_sort_key(KlyEcs *ecs, KlyEntity e) {
     uint64_t g = kly_entity_guid(ecs, e);
     return g ? g >> 1 : (1ull << 63) | e;
@@ -443,6 +466,44 @@ static void chars_refresh(KlyRuntime *rt) {
     }
 }
 
+/* Swimming: a character whose feet are deeper than SWIM_DEPTH of its
+ * height swims (no gravity): its move is slowed and it rises or sinks
+ * towards floating with SWIM_FLOAT of its height under the surface.
+ * Stateless (the depth decides every tick), and deeper than wading: a
+ * character walks through water up to its chest. */
+#define SWIM_DEPTH 0.65f
+#define SWIM_FLOAT 0.75f
+#define SWIM_SPEED 0.6f
+
+static KlyVec3 char_water_move(KlyRuntime *rt, RtWorld *rw, RtCharacter *c, const KlyCharacterBody *b, KlyVec3 pos,
+                               KlyEntity zone) {
+    KlyVec3 move = b->move;
+    bool swim = false;
+    if (rw->water) {
+        float r, hh, lift;
+        capsule_dims(b, &r, &hh, &lift);
+        float height = 2.0f * (r + hh);
+        /* the feet in world metres: physics space plus the physics origin */
+        KlyDVec3 off = kly_physics_ecs_zone_offset(rw->binding, zone);
+        KlyDVec3 o = kly_world_cell_origin(rw->world, rw->origin);
+        KlyDVec3 feet = kly_dv3((double)pos.x + off.x + o.x, (double)pos.y + off.y + o.y, (double)pos.z + off.z + o.z);
+        KlyWaterInfo wi;
+        rt_water_at(rt, rw, feet, &wi);
+        if (wi.kind != KLY_WATER_NONE && wi.depth > SWIM_DEPTH * height) {
+            swim = true;
+            float err = wi.depth - SWIM_FLOAT * height; /* > 0: too deep, rise */
+            float vy = KLY_CLAMP(err * 3.0f, -2.0f, 2.0f) + wi.velocity.y;
+            /* touching a walkable bottom (a shore rising under the swimmer):
+             * never pressed down into it, so moving on climbs the slope and
+             * walks out once the water is shallow enough */
+            if (c->ch && kly_physics_character_ground(c->ch) == KLY_GROUND_ON_GROUND) vy = fmaxf(vy, 0.0f);
+            move = kly_v3(move.x * SWIM_SPEED + wi.velocity.x * 0.5f, vy, move.z * SWIM_SPEED + wi.velocity.z * 0.5f);
+        }
+    }
+    kly_physics_character_set_swimming(c->ch, swim);
+    return move;
+}
+
 /* PostUpdate: characters for new entities (in GUID order), teleports and
  * world changes, the desired velocity. */
 static void chars_push(KlyIter *it) {
@@ -474,7 +535,7 @@ static void chars_push(KlyIter *it) {
             c->zone = zone;
             c->synced = t->pos;
         }
-        kly_physics_character_move(c->ch, b->move);
+        kly_physics_character_move(c->ch, char_water_move(rt, rw, c, b, t->pos, zone));
     }
 }
 

@@ -160,7 +160,7 @@ static KlyAnimMesh *anim_mesh(const KlyCharBake *b, const char *name, uint64_t i
     for (uint32_t i = 0; i < b->morph_count; ++i) {
         const KlyCharMorph *m = &b->morphs[i];
         md[i] = (KlyMorphTargetDesc){ .name = m->name, .count = m->count, .indices = m->indices,
-                                      .positions = m->positions, .normals = m->normals, .relative_to = -1,
+                                      .positions = m->positions, .normals = m->normals, .tangents = m->tangents, .relative_to = -1,
                                       .default_weight = m->kind == KLY_CHAR_MORPH_SHAPE ? m->weight : 0.0f };
         md[i].driver_count = m->driver_count <= 2 ? m->driver_count : 0;
         for (uint32_t k = 0; k < md[i].driver_count; ++k)
@@ -170,9 +170,10 @@ static KlyAnimMesh *anim_mesh(const KlyCharBake *b, const char *name, uint64_t i
     static const uint32_t zero_idx = 0;
     static const KlyVec3 zero_d = { 0, 0, 0 };
     for (uint32_t i = 0; i < b->morph_count; ++i)
-        if (!md[i].count) md[i].count = 1, md[i].indices = &zero_idx, md[i].positions = &zero_d, md[i].normals = &zero_d;
+        if (!md[i].count) md[i].count = 1, md[i].indices = &zero_idx, md[i].positions = &zero_d, md[i].normals = &zero_d, md[i].tangents = NULL;
     KlyAnimMeshDesc d = { .name = name ? name : "character", .id = id, .geometry = kly_char_bake_mesh(b), .skin = skin,
-                          .joints = { jc, jn, ib }, .morphs = md, .morph_count = b->morph_count };
+                          .joints = { jc, jn, ib }, .morphs = md, .morph_count = b->morph_count,
+                          .centers = b->centers };
     KlySubmesh *subs = NULL;
     if (lod && b->lod_submesh_count) {
         /* the levels of detail after the bake's submeshes, their indices
@@ -800,7 +801,7 @@ static void detect_contacts(const KlyVec3 *pos, const float *times, uint32_t n, 
 /* The angle between two rotations. */
 static float quat_angle(KlyQuat a, KlyQuat b) {
     float d = fabsf(kly_quat_dot(a, b));
-    return 2.0f * acosf(d < 1.0f ? d : 1.0f);
+    return 2.0f * cm_acos(d < 1.0f ? d : 1.0f);
 }
 
 /* Contact samples of a hand kept only where its pose holds: turning slower
@@ -1603,10 +1604,10 @@ bool kly_char_retarget_clip(const KlyClip *src, const KlyCharRetargetDesc *desc_
 
     /* per target bone: its source bone and K = Q_s(s)^-1 * C * Q_t(b), C
      * turning the target's rest bone direction onto the source's */
-    int32_t src_of[KLY_SKELETON_MAX_BONES > 256 ? 256 : KLY_SKELETON_MAX_BONES];
-    KlyQuat K[256];
+    int32_t src_of[KLY_SKELETON_MAX_BONES];
+    KlyQuat K[KLY_SKELETON_MAX_BONES];
     uint32_t tn = desc.target ? kly_skeleton_bone_count(desc.target) : 0;
-    if (tn > 256) tn = 256;
+    if (tn > KLY_SKELETON_MAX_BONES) tn = KLY_SKELETON_MAX_BONES;
     for (uint32_t b = 0; b < tn; ++b) src_of[b] = -1, K[b] = kly_quat_identity();
     for (uint32_t b = 0; desc.source && b < kly_skeleton_bone_count(desc.source); ++b) {
         const char *m = map_bone_name(&desc, kly_skeleton_bone(desc.source, b)->name);

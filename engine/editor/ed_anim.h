@@ -25,7 +25,8 @@
  *   preview       the selected entity's rig, clip binding and pose,
  *                 sampled at the cursor with the anim API (never written to
  *                 the ECS); pose-mode edits not keyed yet live in
- *                 EdAnimOverrides on top of the sampled pose.
+ *                 EdAnimOverrides on top of the sampled pose, held
+ *                 across cursor moves until keyed or discarded.
  *   widgets       EdTimeView (a time axis: ruler, scrubbing, frame grid)
  *                 and EdCurveView (time + value axes) are shared by the dope
  *                 sheet, the graph editor and the editors that come later
@@ -246,6 +247,8 @@ typedef enum EdTlDrag { ED_TL_NONE, ED_TL_MOVE, ED_TL_TRIM_START, ED_TL_TRIM_END
 typedef struct EdTimelineState {
     KlyVec(EdTimelineDoc) docs;
     uint64_t open;         /* the timeline being edited (guid), 0 = none */
+    KlyEntity followed;    /* the selected director whose timeline was last opened by itself */
+    uint64_t followed_tl;  /* and that timeline (another opened since stays open) */
     EdTimeView tv;
     int32_t sel_track, sel_clip, sel_signal;
     /* drags restore the snapshot and re-apply their total delta */
@@ -495,6 +498,12 @@ KlyMat4 ed_anim_entity_matrix(EdAnim *a, KlyEntity e);
 void ed_anim_overrides_clear(EdAnim *a);
 void ed_anim_override_bone(EdAnim *a, uint32_t bone, KlyTransform local);
 void ed_anim_override_morph(EdAnim *a, uint32_t morph, float w);
+/* Pose-mode changes not keyed yet (bones and shape keys): held while the
+ * cursor moves, until keyed, discarded (ed_anim_overrides_clear), or the
+ * clip or entity changes. */
+uint32_t ed_anim_unkeyed_count(const EdAnim *a);
+/* Keys every held change at the cursor (one undo step). */
+bool ed_anim_key_unkeyed(EdAnim *a);
 /* Keys the selected (or given) bones' loc / rot / scale (mask bits 1 2 4)
  * from the base pose at the cursor. */
 bool ed_anim_key_bones(EdAnim *a, const uint32_t *bones, uint32_t count, uint32_t mask);
@@ -600,6 +609,8 @@ bool ed_anim_graphs_save(KlyEditor *ed);
 
 /* Delete while a key editor has focus deletes keys, not the entity. */
 bool ed_anim_delete_focused(KlyEditor *ed);
+/* Del with the Timeline focused: deletes its selected clip, signal or track. */
+bool ed_anim_timeline_delete_focused(KlyEditor *ed);
 
 /* Inspector "key this field" (ed_inspector.c): state of the key icon of
  * a field of the selected entity: 0 not animated, 1 animated, 2 keyed at

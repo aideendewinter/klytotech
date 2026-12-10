@@ -160,8 +160,8 @@ Press **F5**. The **Play** panel shows *Preparing* (saving and building
 your scripts), *Starting*, then *Running*, and the game appears in the
 viewport. You stand at the player start, looking the way it faces. Move
 the mouse over the game, then walk with **W A S D**, look around with the
-mouse and jump with **Space**. Your crate and the Spinner box spin and
-bob.
+mouse and jump with **Space**. Walk into one of the template's crates
+to push it. Your crate and the Spinner box spin and bob.
 
 ### Change something while it runs
 In the Code panel, change `2.0f` in the `sinf` line to `6.0f` and press
@@ -205,3 +205,4 @@ shows a player set up by a script instead, with its own controls.
 - [Your first script](gameplay/first-module): write a script of your own.
 - [Make a world of zones](worlds/zones): grow your world zone by zone.
 - [The full walkthrough](walkthrough/index): build the whole example, step by step.
+- See the reference: [Welcome screen and projects](editor/welcome).

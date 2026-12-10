@@ -1,5 +1,5 @@
 /* Editor tests: Project Settings, worlds (New World, settings, delete,
- * pairs), the Environment panel, the Input Map panel (with key capture
+ * pairs), the Environment panel (with wind and ocean), the Input Map panel (with key capture
  * through fed events) and character assets. Each edit is checked in the
  * file the editor writes, through undo and redo, and after reopening; the
  * last test recreates the jac example's project, world and input files the
@@ -9,11 +9,14 @@
 #include "../engine/editor/ed_internal.h"
 #include "kly/assets.h"
 #include "kly/ecs.h"
+#include "kly/physics.h"
 #include "kly/platform.h"
 #include "kly/render.h"
 #include "kly/runtime.h"
+#include "kly/settings.h"
 #include "kly/stream.h"
 #include "kly/terrain.h"
+#include "kly/water.h"
 #include "kly/world.h"
 
 typedef struct KlyCharBake KlyCharBake;
@@ -219,6 +222,86 @@ KLY_TEST(editor_settings_project_title_modules_start_undo_and_reopen) {
     edt_fini(&t);
 }
 
+/* Project Settings > Default player settings: settings.default, made at
+ * the first change, one undo step per change, written on save, read back
+ * on reopening; nodes the editor doesn't know (the interface language)
+ * are kept, and Play's kept options go when the defaults change. */
+KLY_TEST(editor_settings_default_player_settings) {
+    EdT t;
+    edt_init(&t, "settings_player_defaults", 1280, 800, false);
+    char root[600];
+    new_project(&t, "jac", root, sizeof root);
+    KlySettings *s = kly_editor_default_settings(t.ed);
+    KLY_REQUIRE(s);
+    KLY_EXPECT_EQ_INT(unsaved(&t), 0); /* no file until a change */
+    char *none = read_text(root, KLY_SETTINGS_DEFAULT_FILE);
+    KLY_EXPECT(none == NULL);
+    kly_free(none);
+    /* Play's options, kept from an earlier session */
+    char play[700];
+    snprintf(play, sizeof play, "%s/.klyto/settings.user", root);
+    KlyStrBuf dir = { 0 };
+    kly_path_join(&dir, root, ".klyto");
+    kly_fs_mkdirs(kly_sb_cstr(&dir));
+    kly_sb_free(&dir);
+    KLY_REQUIRE(kly_fs_write(play, "settings version=1 preset=\"low\"\n", 32));
+    KLY_EXPECT(kly_editor_set_default_setting(t.ed, "display.fov", "100"));
+    KLY_EXPECT_NEAR(kly_setting_get_float(s, "display.fov"), 100.0, 1e-9);
+    KLY_EXPECT(!kly_fs_exists(play));
+    KLY_EXPECT(!kly_editor_set_default_setting(t.ed, "no.such.setting", "1"));
+    KLY_EXPECT(!kly_editor_set_default_setting(t.ed, "display.vsync", "maybe"));
+    KLY_EXPECT_EQ_INT(unsaved(&t), 1);
+    KLY_EXPECT(kly_editor_save(t.ed));
+    KLY_EXPECT(file_has(root, KLY_SETTINGS_DEFAULT_FILE, "display.fov 100.0"));
+    /* the preset: one undo step, undone and redone */
+    KLY_EXPECT(kly_editor_set_default_preset(t.ed, "low"));
+    KLY_EXPECT_EQ_INT(kly_settings_preset(s), KLY_PRESET_LOW);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT(kly_settings_preset(s) != KLY_PRESET_LOW);
+    KLY_EXPECT_NEAR(kly_setting_get_float(s, "display.fov"), 100.0, 1e-9);
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_settings_preset(s), KLY_PRESET_LOW);
+    KLY_EXPECT(kly_editor_set_default_setting(t.ed, "render.shadows.quality", "medium"));
+    KLY_EXPECT_STR(kly_setting_get_enum(s, "render.shadows.quality"), "medium");
+    KLY_EXPECT(kly_editor_save(t.ed));
+    KLY_EXPECT(file_has(root, KLY_SETTINGS_DEFAULT_FILE, "preset=\"custom\""));
+    KLY_EXPECT(file_has(root, KLY_SETTINGS_DEFAULT_FILE, "render.shadows.quality \"medium\""));
+    /* a node the editor doesn't know, written by hand */
+    char *text = read_text(root, KLY_SETTINGS_DEFAULT_FILE);
+    KLY_REQUIRE(text);
+    KlyStrBuf more = { 0 };
+    kly_sb_append_c(&more, text);
+    kly_sb_append_c(&more, "interface.language \"fr\"\n");
+    kly_free(text);
+    KlyStrBuf p = { 0 };
+    kly_path_join(&p, root, KLY_SETTINGS_DEFAULT_FILE);
+    KLY_REQUIRE(kly_fs_write(kly_sb_cstr(&p), more.data, more.len));
+    kly_sb_free(&p);
+    kly_sb_free(&more);
+    reopen(&t, root);
+    s = kly_editor_default_settings(t.ed);
+    KLY_EXPECT_NEAR(kly_setting_get_float(s, "display.fov"), 100.0, 1e-9);
+    KLY_EXPECT_STR(kly_setting_get_enum(s, "render.shadows.quality"), "medium");
+    KLY_EXPECT_EQ_INT(unsaved(&t), 0);
+    KLY_EXPECT(kly_editor_set_default_setting(t.ed, "display.vsync", "false"));
+    KLY_EXPECT(kly_editor_save(t.ed));
+    KLY_EXPECT(file_has(root, KLY_SETTINGS_DEFAULT_FILE, "display.vsync #false"));
+    KLY_EXPECT(file_has(root, KLY_SETTINGS_DEFAULT_FILE, "interface.language \"fr\""));
+    /* the runtime starts its players there */
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = KLY_RUNTIME_NO_THREADS,
+                                                           .settings_path = "" });
+    KLY_REQUIRE(rt);
+    KLY_EXPECT_NEAR(kly_setting_get_float(kly_runtime_settings(rt), "display.fov"), 100.0, 1e-9);
+    KLY_EXPECT(!kly_setting_get_bool(kly_runtime_settings(rt), "display.vsync"));
+    kly_runtime_destroy(rt);
+    /* back to the engine's, and undone */
+    KLY_EXPECT(kly_editor_reset_default_settings(t.ed));
+    KLY_EXPECT_NEAR(kly_setting_get_float(s, "display.fov"), 90.0, 1e-9);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_NEAR(kly_setting_get_float(s, "display.fov"), 100.0, 1e-9);
+    edt_fini(&t);
+}
+
 /* An unknown project node survives the editor's rewrite. */
 KLY_TEST(editor_settings_project_keeps_unknown_nodes) {
     EdT t;
@@ -403,6 +486,160 @@ KLY_TEST(editor_settings_new_world_then_paint_a_zone) {
     edt_frames(&t, 2);
     KLY_EXPECT(kly_terrain_tile_count(kly_editor_terrain(t.ed)) > 0);
     KLY_EXPECT_EQ_INT(unsaved(&t), 0);
+    edt_fini(&t);
+}
+
+/* Wind and ocean: each set one undo step, read back as set, written to
+ * the world file, undone node by node and back after reopening. */
+KLY_TEST(editor_settings_wind_and_ocean_round_trip_and_undo) {
+    EdT t;
+    edt_init(&t, "settings_water", 1280, 800, false);
+    char root[600];
+    new_project(&t, "Coast", root, sizeof root);
+    KlyWindDesc wind;
+    KlyOceanDesc ocean;
+    KLY_EXPECT(!kly_editor_wind(t.ed, "Main", &wind)); /* none yet: the defaults */
+    KLY_EXPECT(!kly_editor_ocean(t.ed, "Main", &ocean));
+    KLY_EXPECT(!ocean.enabled);
+    KLY_EXPECT(!kly_editor_set_wind(t.ed, "Nowhere", &wind));
+    wind.speed = 8;
+    wind.direction = 90;
+    wind.gusts = 0.6f;
+    KLY_EXPECT(kly_editor_set_wind(t.ed, "Main", &wind));
+    kly_ocean_default(&ocean);
+    ocean.enabled = true;
+    ocean.level = -1.5;
+    ocean.wave_scale = 0.5f;
+    ocean.tide_x = 40;
+    ocean.look.clarity = 9;
+    ocean.look.shallow_color = kly_v3(0.2f, 0.5f, 0.45f);
+    KLY_EXPECT(kly_editor_set_ocean(t.ed, "Main", &ocean));
+    KlyWindDesc wb;
+    KlyOceanDesc ob;
+    KLY_EXPECT(kly_editor_wind(t.ed, "Main", &wb));
+    KLY_EXPECT(ed_wind_same(&wb, &wind));
+    KLY_EXPECT(kly_editor_ocean(t.ed, "Main", &ob));
+    KLY_EXPECT(ed_ocean_same(&ob, &ocean));
+    edt_frames(&t, 2); /* the viewport draws the ocean */
+    /* undo the ocean, then the wind; redo both */
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT(!kly_editor_ocean(t.ed, "Main", &ob));
+    KLY_EXPECT(kly_editor_wind(t.ed, "Main", &wb));
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT(!kly_editor_wind(t.ed, "Main", &wb));
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    KLY_EXPECT(kly_editor_ocean(t.ed, "Main", &ob));
+    KLY_EXPECT(ed_ocean_same(&ob, &ocean));
+    /* written to the world file, and back after reopening */
+    KLY_EXPECT(kly_editor_save(t.ed));
+    KLY_EXPECT(file_has(root, "worlds/Main/Main.kworld", "\nwind "));
+    KLY_EXPECT(file_has(root, "worlds/Main/Main.kworld", "\nocean "));
+    reopen(&t, root);
+    KLY_EXPECT(kly_editor_wind(t.ed, "Main", &wb));
+    KLY_EXPECT(ed_wind_same(&wb, &wind));
+    KLY_EXPECT(kly_editor_ocean(t.ed, "Main", &ob));
+    KLY_EXPECT(ed_ocean_same(&ob, &ocean));
+    KLY_EXPECT_EQ_INT(unsaved(&t), 0);
+    /* removing: one step each, undone */
+    KLY_EXPECT(kly_editor_set_ocean(t.ed, "Main", NULL));
+    KLY_EXPECT(!kly_editor_ocean(t.ed, "Main", &ob));
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT(kly_editor_ocean(t.ed, "Main", &ob));
+    edt_fini(&t);
+}
+
+/* One wind: World Settings > Terrain uses its own wind direction only
+ * while the world has no Environment > Wind, then shows that wind's (the
+ * terrain's settings stay as saved), and both panels say which drives. */
+KLY_TEST(editor_settings_terrain_wind_is_driven_by_the_environment_wind) {
+    EdT t;
+    edt_init(&t, "settings_one_wind", 1280, 1000, false);
+    char root[600];
+    new_project(&t, "Breeze", root, sizeof root);
+    KLY_EXPECT(kly_editor_show_panel(t.ed, "World Settings", true));
+    edt_frames(&t, 4);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "terrain.wind_strength", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "terrain.wind_direction", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "No Environment > Wind: foliage sways by Foliage sway and Wind direction.", NULL));
+    KlyWindDesc wind;
+    KLY_EXPECT(!kly_editor_wind(t.ed, "Main", &wind));
+    wind.speed = 7;
+    wind.direction = 120;
+    KLY_EXPECT(kly_editor_set_wind(t.ed, "Main", &wind));
+    edt_frames(&t, 4);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "Foliage sways in the world's wind: Environment > Wind.", NULL));
+    KLY_EXPECT(!kly_editor_ui_find(t.ed, "No Environment > Wind: foliage sways by Foliage sway and Wind direction.", NULL));
+    KlyTerrainSettings ts;
+    KLY_REQUIRE(kly_editor_terrain_settings(t.ed, "Main", &ts));
+    KLY_EXPECT_NEAR(ts.wind.strength, 1.0, 1e-6);
+    KLY_EXPECT_NEAR(ts.wind.direction_deg, 0.0, 1e-6);
+    KLY_EXPECT(kly_editor_show_panel(t.ed, "Environment", true));
+    edt_frames(&t, 4);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "The world's one wind: waves, hair and foliage (World Settings > Terrain > Foliage sway scales how much).", NULL));
+    edt_fini(&t);
+}
+
+/* Fog albedo and light are automatic while zero: the pickers show the
+ * automatic values (switching automatic off keeps them), switching it on
+ * again goes back. */
+KLY_TEST(editor_settings_environment_fog_colours_show_their_automatic_values) {
+    EdT t;
+    edt_init(&t, "settings_fog_auto", 1280, 1000, false);
+    char root[600];
+    new_project(&t, "Mist", root, sizeof root);
+    KlyEnvironmentDesc env;
+    kly_environment_default(&env);
+    env.celestial.enabled = false;
+    env.fog = (KlyRenderFog){ .density = 0.004f, .anisotropy = 0.6f, .distance = 120.0f };
+    KLY_EXPECT(kly_editor_set_environment(t.ed, "Main", &env));
+    KLY_EXPECT(kly_editor_show_panel(t.ed, "Environment", true));
+    edt_frames(&t, 4);
+    KLY_REQUIRE(edt_scroll_to(&t, "Automatic fog albedo"));
+    KLY_EXPECT(edt_click(&t, "Automatic fog albedo", false));
+    edt_frames(&t, 3);
+    KlyEnvironmentDesc back;
+    KLY_REQUIRE(kly_editor_environment(t.ed, "Main", &back));
+    KLY_EXPECT_NEAR(back.fog.albedo.x, 0.9, 1e-6);
+    KLY_EXPECT_NEAR(back.fog.albedo.z, 0.9, 1e-6);
+    KLY_EXPECT_NEAR(kly_v3_len2(back.fog.color), 0.0, 1e-12); /* the light stays automatic */
+    KLY_REQUIRE(edt_scroll_to(&t, "Automatic fog light"));
+    KLY_EXPECT(edt_click(&t, "Automatic fog light", false));
+    edt_frames(&t, 3);
+    KLY_REQUIRE(kly_editor_environment(t.ed, "Main", &back));
+    KlySkyModel m;
+    kly_sky_model(&back.sky, &m);
+    KLY_EXPECT(kly_v3_len2(m.fog) > 0);
+    KLY_EXPECT_NEAR(back.fog.color.x, m.fog.x, 1e-5);
+    KLY_EXPECT_NEAR(back.fog.color.y, m.fog.y, 1e-5);
+    KLY_EXPECT_NEAR(back.fog.color.z, m.fog.z, 1e-5);
+    /* back to automatic */
+    KLY_REQUIRE(edt_scroll_to(&t, "Automatic fog albedo"));
+    KLY_EXPECT(edt_click(&t, "Automatic fog albedo", false));
+    edt_frames(&t, 3);
+    KLY_REQUIRE(kly_editor_environment(t.ed, "Main", &back));
+    KLY_EXPECT_NEAR(kly_v3_len2(back.fog.albedo), 0.0, 1e-12);
+    KLY_EXPECT(kly_v3_len2(back.fog.color) > 0);
+    edt_fini(&t);
+}
+
+/* Suns, moons and stars: the preview's date and time is text in the panel,
+ * not only a tooltip. */
+KLY_TEST(editor_settings_environment_preview_date_is_shown) {
+    EdT t;
+    edt_init(&t, "settings_preview_date", 1280, 1000, false);
+    char root[600];
+    new_project(&t, "Dawn", root, sizeof root);
+    KlyEnvironmentDesc env;
+    kly_environment_default(&env);
+    kly_celestial_earth(&env.celestial, 51.5, 0.0, 2024, 6, 21, 12.0);
+    env.celestial.enabled = true;
+    KLY_EXPECT(kly_editor_set_environment(t.ed, "Main", &env));
+    KLY_EXPECT(kly_editor_show_panel(t.ed, "Environment", true));
+    edt_frames(&t, 4);
+    KlyEditorRect r;
+    KLY_REQUIRE(kly_editor_ui_find(t.ed, "env.preview_date", &r));
+    KLY_EXPECT(r.w > 60.0f); /* "Year 2024, ..." */
     edt_fini(&t);
 }
 
@@ -593,6 +830,170 @@ KLY_TEST(editor_settings_input_panel_capture_button) {
     edt_fini(&t);
 }
 
+/* Mouse motion past the capture distance becomes a mouse-axis binding: the
+ * larger direction wins, small motion doesn't capture. */
+KLY_TEST(editor_settings_input_map_capture_mouse_motion) {
+    EdT t;
+    edt_init(&t, "settings_input_motion", 1280, 800, false);
+    char root[600];
+    new_project(&t, "ControlsMotion", root, sizeof root);
+    uint32_t lx = kly_input_map_find(kly_editor_input_map(t.ed), "look_x");
+    KLY_REQUIRE(lx != KLY_ACTION_NONE);
+    uint32_t n = kly_input_map_binding_count(kly_editor_input_map(t.ed), lx);
+    KLY_EXPECT(kly_editor_input_capture(t.ed, lx, n));
+    edt_frames(&t, 1);
+    KlyEvent m = { .type = KLY_EVENT_MOUSE_MOTION };
+    m.motion.x = 600;
+    m.motion.y = 400;
+    m.motion.dx = 10;
+    m.motion.dy = 3;
+    kly_editor_feed(t.ed, &m); /* a stray move: not yet */
+    edt_frames(&t, 1);
+    KLY_EXPECT(kly_editor_input_capturing(t.ed));
+    for (int i = 0; i < 8; i++) {
+        m.motion.dx = 0;
+        m.motion.dy = -20; /* up, well past the distance */
+        kly_editor_feed(t.ed, &m);
+    }
+    edt_frames(&t, 1);
+    KLY_EXPECT(!kly_editor_input_capturing(t.ed));
+    const KlyInputMap *map = kly_editor_input_map(t.ed);
+    KLY_REQUIRE(kly_input_map_binding_count(map, lx) == n + 1);
+    KlyBinding b = kly_input_map_binding(map, lx, n);
+    KLY_EXPECT_EQ_INT(b.source, KLY_BIND_MOUSE_AXIS);
+    KLY_EXPECT_EQ_INT(b.code, 1);   /* y */
+    KLY_EXPECT(b.scale < 0);        /* moved up */
+    KLY_EXPECT(kly_editor_save(t.ed));
+    KLY_EXPECT(file_has(root, "input.kdl", "mouse-axis \"y\""));
+    /* one undo step */
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_input_map_binding_count(kly_editor_input_map(t.ed), lx), n);
+    edt_fini(&t);
+}
+
+static void right_click(EdT *t, const char *label) {
+    KlyEditorRect r;
+    if (!kly_editor_ui_find(t->ed, label, &r)) {
+        fprintf(stderr, "    (no UI anchor '%s')\n", label);
+        return;
+    }
+    float x = r.x + r.w * 0.5f, y = r.y + r.h * 0.5f;
+    KlyEvent e = { .type = KLY_EVENT_MOUSE_MOTION };
+    e.motion.x = x;
+    e.motion.y = y;
+    kly_editor_feed(t->ed, &e);
+    KlyEvent d = { .type = KLY_EVENT_MOUSE_BUTTON_DOWN };
+    d.button.button = KLY_MOUSE_RIGHT;
+    d.button.x = x;
+    d.button.y = y;
+    d.button.clicks = 1;
+    kly_editor_feed(t->ed, &d);
+    d.type = KLY_EVENT_MOUSE_BUTTON_UP;
+    kly_editor_feed(t->ed, &d);
+}
+
+/* The action header's menu says Remove action (not Remove component), and
+ * Reset to defaults puts the default bindings back (none for a new
+ * action); each is one undo step. */
+KLY_TEST(editor_settings_input_map_remove_and_reset_action) {
+    EdT t;
+    edt_init(&t, "settings_input_reset", 1280, 800, false);
+    char root[600];
+    new_project(&t, "ControlsReset", root, sizeof root);
+    uint32_t jump = kly_input_map_find(kly_editor_input_map(t.ed), "jump");
+    KLY_REQUIRE(jump != KLY_ACTION_NONE);
+    KlyBinding def0 = kly_input_map_binding(kly_editor_input_map(t.ed), jump, 0);
+    /* edit jump: a third binding, the first one removed */
+    KlyBinding k = { .source = KLY_BIND_KEY, .code = KLY_KEY_J, .gamepad = -1, .scale = 1, .threshold = 0.5f };
+    KLY_EXPECT(kly_editor_input_add_binding(t.ed, jump, &k));
+    KLY_EXPECT(kly_editor_input_remove_binding(t.ed, jump, 0));
+    KLY_EXPECT_EQ_INT(kly_input_map_binding_count(kly_editor_input_map(t.ed), jump), 2);
+    /* API */
+    KLY_EXPECT(kly_editor_input_reset_action(t.ed, jump));
+    const KlyInputMap *m = kly_editor_input_map(t.ed);
+    KLY_EXPECT_EQ_INT(kly_input_map_binding_count(m, jump), 2);
+    KLY_EXPECT_EQ_INT(kly_input_map_binding(m, jump, 0).code, def0.code);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_input_map_binding_count(kly_editor_input_map(t.ed), jump), 2);
+    KLY_EXPECT_EQ_INT(kly_input_map_binding(kly_editor_input_map(t.ed), jump, 1).code, KLY_KEY_J);
+    /* through the panel: right click the header, Reset to defaults */
+    KLY_EXPECT(kly_editor_show_panel(t.ed, "Input Map", true));
+    edt_frames(&t, 4);
+    right_click(&t, "input.jump");
+    edt_frames(&t, 3);
+    KLY_EXPECT(edt_click(&t, "input.jump.reset", false));
+    edt_frames(&t, 3);
+    m = kly_editor_input_map(t.ed);
+    KLY_EXPECT_EQ_INT(kly_input_map_binding_count(m, jump), 2);
+    KLY_EXPECT_EQ_INT(kly_input_map_binding(m, jump, 0).code, def0.code);
+    /* a new action resets to no bindings */
+    uint32_t crouch = kly_editor_input_add_action(t.ed, "crouch", KLY_ACTION_BUTTON);
+    KLY_EXPECT(crouch != KLY_ACTION_NONE);
+    k.code = KLY_KEY_C;
+    KLY_EXPECT(kly_editor_input_add_binding(t.ed, crouch, &k));
+    KLY_EXPECT(kly_editor_input_reset_action(t.ed, crouch));
+    KLY_EXPECT_EQ_INT(kly_input_map_binding_count(kly_editor_input_map(t.ed), crouch), 0);
+    /* Remove action from the menu (the new action's header is the last:
+     * scrolled into view first) */
+    edt_frames(&t, 3);
+    KLY_EXPECT(edt_scroll_to(&t, "input.crouch"));
+    edt_frames(&t, 2);
+    right_click(&t, "input.crouch");
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "input.crouch.remove_action", &(KlyEditorRect){ 0 }));
+    KLY_EXPECT(!kly_editor_ui_find(t.ed, "Remove component", &(KlyEditorRect){ 0 }));
+    if (edt_click(&t, "input.crouch.remove_action", false)) {
+        edt_frames(&t, 3);
+        KLY_EXPECT(kly_input_map_find(kly_editor_input_map(t.ed), "crouch") == KLY_ACTION_NONE);
+        KLY_EXPECT(kly_editor_undo(t.ed));
+        KLY_EXPECT(kly_input_map_find(kly_editor_input_map(t.ed), "crouch") != KLY_ACTION_NONE);
+    } else {
+        KLY_EXPECT(!"the Remove action item");
+    }
+    edt_fini(&t);
+}
+
+/* Physics layers: names and ignored pairs in project.kproj, one undo step
+ * each, read back on reopen. */
+KLY_TEST(editor_settings_physics_layers) {
+    EdT t;
+    edt_init(&t, "settings_layers", 1280, 800, false);
+    char root[600];
+    new_project(&t, "Layers", root, sizeof root);
+    KlyPhysicsLayers l;
+    kly_editor_physics_layers(t.ed, &l);
+    KLY_EXPECT_STR(l.names[KLY_LAYER_USER], "User6");
+    snprintf(l.names[KLY_LAYER_USER], sizeof l.names[0], "Enemies");
+    snprintf(l.names[KLY_LAYER_USER + 1], sizeof l.names[0], "Pickups");
+    KLY_EXPECT(kly_editor_set_physics_layers(t.ed, &l));
+    l.ignore[KLY_LAYER_USER] |= 1u << (KLY_LAYER_USER + 1);
+    l.ignore[KLY_LAYER_USER + 1] |= 1u << KLY_LAYER_USER;
+    KLY_EXPECT(kly_editor_set_physics_layers(t.ed, &l));
+    KlyPhysicsLayers bad = l;
+    snprintf(bad.names[KLY_LAYER_USER + 2], sizeof bad.names[0], "Enemies");
+    KLY_EXPECT(!kly_editor_set_physics_layers(t.ed, &bad)); /* a repeated name */
+    KLY_EXPECT(kly_editor_save(t.ed));
+    KLY_EXPECT(file_has(root, "project.kproj", "physics-layers"));
+    KLY_EXPECT(file_has(root, "project.kproj", "\"Enemies\""));
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KlyPhysicsLayers u;
+    kly_editor_physics_layers(t.ed, &u);
+    KLY_EXPECT_EQ_INT(u.ignore[KLY_LAYER_USER], 0);
+    KLY_EXPECT_STR(u.names[KLY_LAYER_USER], "Enemies");
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    KLY_EXPECT(kly_editor_save(t.ed));
+    reopen(&t, root);
+    kly_editor_physics_layers(t.ed, &u);
+    KLY_EXPECT_STR(u.names[KLY_LAYER_USER + 1], "Pickups");
+    KLY_EXPECT(((u.ignore[KLY_LAYER_USER] >> (KLY_LAYER_USER + 1)) & 1u) != 0);
+    KLY_EXPECT_EQ_INT(kly_physics_layers_find(&u, "Enemies"), KLY_LAYER_USER);
+    /* the panel's section draws with its anchors */
+    KLY_EXPECT(kly_editor_show_panel(t.ed, "Project Settings", true));
+    edt_frames(&t, 4);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "physics.layer.6", &(KlyEditorRect){ 0 }));
+    edt_fini(&t);
+}
+
 /* ---- characters ---- */
 
 KLY_TEST(editor_settings_character_asset_and_player_character) {
@@ -685,7 +1086,7 @@ static KlyFoliageType jac_type(const char *name, KlyFoliageShape shape, uint32_t
     KlyFoliageType f = { .layer = layer, .density = density, .max_slope_deg = max_slope, .min_height = min_height,
                          .max_height = 96.0f, .min_scale = 0.75f, .max_scale = 1.3f, .size = size, .shape = (uint32_t)shape,
                          .color = { r, g, b, 1.0f }, .hlod = hlod,
-                         .clearance = shape == KLY_FOLIAGE_GRASS || shape == KLY_FOLIAGE_FLOWER ? 0.0f : 6.0f };
+                         .clearance = shape == KLY_FOLIAGE_GRASS || shape == KLY_FOLIAGE_FLOWER || shape == KLY_FOLIAGE_REED ? 0.0f : 6.0f };
     snprintf(f.name, sizeof f.name, "%s", name);
     return f;
 }
@@ -730,7 +1131,7 @@ KLY_TEST(editor_settings_recreate_jac_terrain_and_foliage) {
     f[8].min_scale = 0.5f, f[8].max_scale = 1.2f;
     f[9] = jac_type("kaykit stone", KLY_FOLIAGE_ROCK, 2, 0.002f, 60, dry, 6.0f, 1, 1, 1, true);
     f[9].mesh = 15045886345244223577ull; /* the model picked in the asset field */
-    f[10] = jac_type("reed", KLY_FOLIAGE_GRASS, 4, 1.4f, 40, -0.5f, 1.2f, 0.36f, 0.43f, 0.15f, false);
+    f[10] = jac_type("reed", KLY_FOLIAGE_REED, 4, 1.4f, 40, -0.5f, 1.2f, 0.36f, 0.43f, 0.15f, false);
     f[10].max_height = -0.04f, f[10].min_scale = 0.6f;
     f[11] = jac_type("marsh marigold", KLY_FOLIAGE_FLOWER, 4, 0.12f, 40, -0.2f, 0.4f, 0.98f, 0.8f, 0.12f, false);
     f[11].max_height = 0.02f;
@@ -812,5 +1213,71 @@ KLY_TEST(editor_settings_panel_shots) {
     }
     edt_frames(&t, 4);
     edt_shot(&t, "settings-character-asset");
+    edt_fini(&t);
+}
+
+/* Project Settings: the start zone can be cleared (zone 0: (none) in its
+ * combo); deleting a world from the panel asks first; Allow nudity adds
+ * the player's nudity setting to the defaults at once; Add module makes
+ * src/<name>/<name>.c when the module has no sources. */
+KLY_TEST(editor_settings_start_none_world_confirm_nudity_module_starter) {
+    EdT t;
+    edt_init(&t, "settings_v1", 1280, 1400, false);
+    char root[600];
+    new_project(&t, "V1", root, sizeof root);
+    KlyProject *p = kly_editor_project(t.ed);
+    KlyWorld *w = kly_project_world(p, "Main");
+    KlyIVec3 c = kly_iv3(1, 0, 0);
+    KlyZoneKey gallery = 0;
+    KLY_REQUIRE(kly_world_zone_create(w, &c, 1, "Gallery", &gallery));
+    KLY_REQUIRE(kly_editor_set_start_zone(t.ed, gallery));
+    KLY_EXPECT(kly_editor_set_start_zone(t.ed, 0));
+    KLY_EXPECT_EQ_U64(kly_project_start_zone(p), 0);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_U64(kly_project_start_zone(p), gallery);
+    /* nudity: the default settings get content.nudity as soon as it is allowed */
+    KLY_EXPECT(kly_settings_find(kly_editor_default_settings(t.ed), "content.nudity") < 0);
+    KLY_REQUIRE(kly_editor_set_project_content(t.ed, true, false));
+    KLY_EXPECT(kly_settings_find(kly_editor_default_settings(t.ed), "content.nudity") >= 0);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT(kly_settings_find(kly_editor_default_settings(t.ed), "content.nudity") < 0);
+    /* deleting a world from the panel: the bin asks, Cancel keeps it, Delete world deletes */
+    KlyEditorWorldDesc d = world_desc("Extra", 2, kly_iv3(64, 32, 64), 8.0f, NULL);
+    KLY_REQUIRE(kly_editor_new_world(t.ed, &d));
+    kly_editor_show_panel(t.ed, "Project Settings", true);
+    edt_frames(&t, 4);
+    KLY_REQUIRE(edt_scroll_to(&t, "world.Extra.delete"));
+    KLY_REQUIRE(edt_click(&t, "world.Extra.delete", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_project_world(p, "Extra") != NULL);
+    KLY_REQUIRE(edt_scroll_to(&t, "world.Extra.delete_cancel"));
+    KLY_REQUIRE(edt_click(&t, "world.Extra.delete_cancel", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_project_world(p, "Extra") != NULL);
+    KLY_EXPECT(!kly_editor_ui_find(t.ed, "world.Extra.delete_confirm", NULL));
+    KLY_REQUIRE(edt_click(&t, "world.Extra.delete", false));
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_scroll_to(&t, "world.Extra.delete_confirm"));
+    KLY_REQUIRE(edt_click(&t, "world.Extra.delete_confirm", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_project_world(p, "Extra") == NULL);
+    /* Add module: the folder and a starter source */
+    KLY_REQUIRE(kly_editor_add_module(t.ed, "doors"));
+    KLY_EXPECT(file_exists(root, "src/doors/doors.c"));
+    KLY_EXPECT(file_has(root, "src/doors/doors.c", "KLY_MODULE_DECLARE()"));
+    KLY_EXPECT(file_has(root, "src/doors/doors.c", "kly_module_load"));
+    /* a module that has sources already gets none */
+    char dir[800];
+    snprintf(dir, sizeof dir, "%s/src", root);
+    kly_fs_mkdirs(dir);
+    snprintf(dir, sizeof dir, "%s/src/lamps.c", root);
+    KLY_REQUIRE(kly_fs_write(dir, "/* mine */\n", 11));
+    KLY_REQUIRE(kly_editor_add_module(t.ed, "lamps"));
+    KLY_EXPECT(!file_exists(root, "src/lamps"));
+    /* undo takes the module off the list, the file stays */
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_project_module_count(p), 0);
+    KLY_EXPECT(file_exists(root, "src/doors/doors.c"));
     edt_fini(&t);
 }

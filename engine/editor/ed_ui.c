@@ -33,7 +33,7 @@
  * position). A click selects the widget under it.
  *
  * UI anchors: ui.new_layout, ui.new_style, ui.new.name, ui.new.create,
- * ui.file, ui.tree.<i>, ui.add, ui.add.<kind>, ui.up, ui.down, ui.delete,
+ * ui.file, ui.tree.<i>, ui.add, ui.add.<kind>, ui.up, ui.down, ui.outdent, ui.delete,
  * ui.text, ui.prop.<key>, ui.prop.remove.<key>, ui.prop_add, ui.bind,
  * ui.bind.pick, ui.format, ui.bind_prop, ui.rule.<i>, ui.rule_add,
  * ui.rule_remove, ui.preview, ui.preview.res. */
@@ -55,6 +55,15 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+
+#include <stb_image.h>
+
+/* A picture the preview draws: the source image decoded to RGBA8. */
+typedef struct EdUiImage {
+    char path[256];
+    uint8_t *px;
+    uint32_t w, h;
+} EdUiImage;
 
 struct EdUi {
     char rel[256];          /* project-relative path of the open file ("" none) */
@@ -86,6 +95,7 @@ struct EdUi {
     bool preview_open_layout;  /* the preview shows the open layout (selection maps) */
     KlyVec(KlyEntity) map;     /* widget index -> preview node (index 0 unused) */
     char preview_err[256];
+    KlyVec(EdUiImage) images; /* image="path" pictures, decoded for the preview (texture = index + 1) */
     KlyStrBuf tree;
     int32_t res;               /* 0 panel size, 1 1280x720, 2 1920x1080, 3 1024x768 */
 };
@@ -115,6 +125,8 @@ static void preview_drop(EdUi *u) {
     u->text_hash = 0;
     u->built_hash = 0;
     kly_vec_clear(&u->map);
+    kly_vec_foreach(EdUiImage, im, &u->images) kly_free(im->px);
+    kly_vec_clear(&u->images);
 }
 
 void ed_ui_close(KlyEditor *ed) {
@@ -138,6 +150,7 @@ void ed_ui_free(KlyEditor *ed) {
     ed_ui_close(ed);
     kly_kdl_free(&u->doc);
     kly_vec_free(&u->map);
+    kly_vec_free(&u->images);
     kly_sb_free(&u->tree);
     kly_free(u);
     ed->ui = NULL;
@@ -688,6 +701,57 @@ uint32_t kly_editor_layout_move(KlyEditor *ed, uint32_t node, int32_t delta) {
     return i;
 }
 
+static bool is_within(const KlyKdlNode *node, const KlyKdlNode *maybe_child) {
+    if (node == maybe_child) return true;
+    for (const KlyKdlNode *c = node->first_child; c; c = c->next)
+        if (is_within(c, maybe_child)) return true;
+    return false;
+}
+
+static uint32_t reparent_node(EdUi *u, uint32_t node, uint32_t parent, uint32_t at) {
+    Walk w, pw;
+    if (!walk_at(u, node, &w)) return 0;
+    KlyKdlNode *p = &u->doc.root;
+    if (parent) {
+        if (!walk_at(u, parent, &pw) || !is_container(pw.node->name) || is_within(w.node, pw.node)) return 0;
+        p = pw.node;
+    }
+    unlink_child(w.parent, w.node);
+    insert_child(p, w.node, at);
+    uint32_t i = index_of(u, w.node);
+    if (u->sel == node) u->sel = i;
+    return i;
+}
+
+uint32_t kly_editor_layout_reparent(KlyEditor *ed, uint32_t node, uint32_t parent, uint32_t at) {
+    char *before;
+    if (!api_begin(ed, false, &before)) return 0;
+    uint32_t i = reparent_node(ed->ui, node, parent, at);
+    commit(ed, before, "Move widget");
+    return i;
+}
+
+/* Edit > Delete (Del) with UI Layout or UI Preview focused: the selected
+ * widget (or style rule, or nothing), never the selected entity. */
+bool ed_ui_delete_focused(KlyEditor *ed) {
+    EdUi *u = ed->ui;
+    if (!u || (strcmp(ed->focused_panel, "UI Layout") != 0 && strcmp(ed->focused_panel, "UI Preview") != 0)) return false;
+    if (u->rel[0] && u->parsed && !u->strings && u->sel) {
+        if (!u->style) {
+            kly_editor_layout_remove(ed, u->sel);
+        } else {
+            uint32_t i = 0;
+            kly_kdl_foreach_child(&u->doc.root, r) {
+                if (++i != u->sel || strcmp(r->name, "style") != 0) continue;
+                const char *sel = kly_kdl_as_str(kly_kdl_get_arg(r, 0), NULL);
+                if (sel) kly_editor_style_remove_rule(ed, sel);
+                break;
+            }
+        }
+    }
+    return true;
+}
+
 bool kly_editor_layout_set(KlyEditor *ed, uint32_t node, const char *key, const char *value) {
     char *before;
     if (!key || !key[0] || !api_begin(ed, false, &before)) return false;
@@ -924,22 +988,52 @@ static KlyText *preview_fonts(KlyEditor *ed) {
     return t;
 }
 
-/* image="path" in the preview: the cooked image's size (the preview draws
- * no textures; the box is laid out as the game lays it out). */
+/* image="path" in the preview: the picture decoded from its source file
+ * (drawn with the text layer; see text_layer), sized as the game sizes it
+ * (the cooked image's size, else the source's). */
 static bool preview_image(void *user, const char *path, uint32_t *texture, float *w, float *h) {
     KlyEditor *ed = user;
+    EdUi *u = ed->ui;
     KlyAssetDb *db = kly_editor_assets(ed);
     uint64_t guid = db ? kly_assets_find(db, path) : 0;
+    bool ok = false;
     KlyMappedFile f;
-    if (!guid || !kly_assets_map(db, guid, &f)) return false;
-    KlyImageView v;
-    bool ok = kly_cooked_image_view(f.data, f.size, &v) && v.info;
-    if (ok) {
-        *w = (float)v.info->width;
-        *h = (float)v.info->height;
+    if (guid && kly_assets_map(db, guid, &f)) {
+        KlyImageView v;
+        ok = kly_cooked_image_view(f.data, f.size, &v) && v.info;
+        if (ok) {
+            *w = (float)v.info->width;
+            *h = (float)v.info->height;
+        }
+        kly_cooked_unmap(&f);
     }
-    kly_cooked_unmap(&f);
     *texture = 0;
+    if (!u) return ok;
+    for (uint32_t i = 0; i < u->images.len; i++)
+        if (!strcmp(u->images.data[i].path, path)) {
+            *texture = i + 1;
+            if (!ok) *w = (float)u->images.data[i].w, *h = (float)u->images.data[i].h;
+            return true;
+        }
+    KlyStrBuf full = { 0 };
+    kly_sb_appendf(&full, "%s/assets/%s", ed->root, path);
+    size_t n = 0;
+    char *data = kly_fs_read(kly_sb_cstr(&full), &n);
+    kly_sb_free(&full);
+    int iw = 0, ih = 0, comp = 0;
+    stbi_uc *px = data && n < INT32_MAX ? stbi_load_from_memory((const stbi_uc *)data, (int)n, &iw, &ih, &comp, 4) : NULL;
+    kly_free(data);
+    if (px && iw > 0 && ih > 0 && iw <= 8192 && ih <= 8192) {
+        EdUiImage im = { .w = (uint32_t)iw, .h = (uint32_t)ih };
+        snprintf(im.path, sizeof im.path, "%s", path);
+        im.px = kly_alloc((size_t)iw * (size_t)ih * 4);
+        memcpy(im.px, px, (size_t)iw * (size_t)ih * 4);
+        kly_vec_push(&u->images, im);
+        *texture = u->images.len;
+        if (!ok) *w = (float)iw, *h = (float)ih;
+        ok = true;
+    }
+    if (px) stbi_image_free(px);
     return ok;
 }
 
@@ -1108,8 +1202,16 @@ static uint64_t text_layer(KlyEditor *ed, const KlyGuiDrawList *gl, float s, ImV
     uint32_t w = (uint32_t)ceilf(size.x), h = (uint32_t)ceilf(size.y);
     if (!w || !h || w > 8192 || h > 8192) return 0;
     uint64_t hash = kly_hash_bytes(&s, sizeof s, (uint64_t)w << 32 | h);
+    hash = kly_hash_bytes(&u->images.len, sizeof u->images.len, hash);
     kly_vec_foreach(const KlyGuiBatch, b, &gl->batches) {
-        if (b->surface != 0 || b->texture < KLY_TEXT_TEXTURE_BASE) continue;
+        if (b->surface != 0) continue;
+        if (b->texture && b->texture <= u->images.len) { /* pictures */
+            hash = kly_hash_bytes(b, sizeof *b, hash);
+            for (uint32_t i = b->first; i < b->first + b->count && i < gl->quads.len; i++)
+                hash = kly_hash_bytes(&gl->quads.data[i], sizeof gl->quads.data[i], hash);
+            continue;
+        }
+        if (b->texture < KLY_TEXT_TEXTURE_BASE) continue;
         hash = kly_hash_bytes(b, sizeof *b, hash);
         for (uint32_t i = b->first; i < b->first + b->count && i < gl->quads.len; i++)
             if (gl->quads.data[i].flags & KLY_GUI_QUAD_GLYPH) hash = kly_hash_bytes(&gl->quads.data[i], sizeof gl->quads.data[i], hash);
@@ -1122,6 +1224,40 @@ static uint64_t text_layer(KlyEditor *ed, const KlyGuiDrawList *gl, float s, ImV
             u->text_h = h;
         }
         memset(u->text_px, 0, (size_t)w * h * 4);
+        /* pictures first (bilinear, tinted), the glyphs over them */
+        kly_vec_foreach(const KlyGuiBatch, b, &gl->batches) {
+            if (b->surface != 0 || !b->texture || b->texture > u->images.len) continue;
+            const EdUiImage *im = &u->images.data[b->texture - 1];
+            float cx0 = b->clip.x * s, cy0 = b->clip.y * s, cx1 = (b->clip.x + b->clip.w) * s, cy1 = (b->clip.y + b->clip.h) * s;
+            for (uint32_t i = b->first; i < b->first + b->count && i < gl->quads.len; i++) {
+                const KlyGuiQuad *q = &gl->quads.data[i];
+                if (!(q->flags & KLY_GUI_QUAD_TEXTURED) || (q->flags & (KLY_GUI_QUAD_SOLID | KLY_GUI_QUAD_GLYPH))) continue;
+                float x0 = q->x0 * s, y0 = q->y0 * s, x1 = q->x1 * s, y1 = q->y1 * s, qw = x1 - x0, qh = y1 - y0;
+                if (!(qw > 0) || !(qh > 0)) continue;
+                int ix0 = (int)floorf(fmaxf(fmaxf(x0, cx0), 0)), iy0 = (int)floorf(fmaxf(fmaxf(y0, cy0), 0));
+                int ix1 = (int)ceilf(fminf(fminf(x1, cx1), (float)w)), iy1 = (int)ceilf(fminf(fminf(y1, cy1), (float)h));
+                float tr = (float)(q->color >> 24) / 255.0f, tg = (float)((q->color >> 16) & 0xff) / 255.0f,
+                      tb = (float)((q->color >> 8) & 0xff) / 255.0f, ta = (float)(q->color & 0xff) / 255.0f;
+                for (int y = iy0; y < iy1; y++)
+                    for (int x = ix0; x < ix1; x++) {
+                        float sx = (float)x + 0.5f, sy = (float)y + 0.5f;
+                        float uu = q->u0 + (q->u1 - q->u0) * (sx - x0) / qw, vv = q->v0 + (q->v1 - q->v0) * (sy - y0) / qh;
+                        float fx = KLY_CLAMP(uu, 0.0f, 1.0f) * (float)im->w - 0.5f, fy = KLY_CLAMP(vv, 0.0f, 1.0f) * (float)im->h - 0.5f;
+                        int x_0 = (int)floorf(fx), y_0 = (int)floorf(fy);
+                        float ax = fx - (float)x_0, ay = fy - (float)y_0;
+                        float c[4] = { 0, 0, 0, 0 };
+                        for (int k = 0; k < 4; k++) {
+                            int px_ = KLY_CLAMP(x_0 + (k & 1), 0, (int)im->w - 1), py_ = KLY_CLAMP(y_0 + (k >> 1), 0, (int)im->h - 1);
+                            float wt = ((k & 1) ? ax : 1.0f - ax) * ((k >> 1) ? ay : 1.0f - ay);
+                            const uint8_t *sp = &im->px[((size_t)py_ * im->w + (size_t)px_) * 4];
+                            for (int ch = 0; ch < 4; ch++) c[ch] += wt * (float)sp[ch];
+                        }
+                        uint32_t rgba = ((uint32_t)lroundf(c[0] * tr) << 24) | ((uint32_t)lroundf(c[1] * tg) << 16) |
+                                        ((uint32_t)lroundf(c[2] * tb) << 8) | 0xffu;
+                        text_blend(&u->text_px[((size_t)y * w + (size_t)x) * 4], rgba, c[3] / 255.0f * ta);
+                    }
+            }
+        }
         kly_vec_foreach(const KlyGuiBatch, b, &gl->batches) {
             KlyTextAtlasPage page;
             if (b->surface != 0 || b->texture < KLY_TEXT_TEXTURE_BASE ||
@@ -1194,7 +1330,10 @@ void ed_ui_preview_panel(KlyEditor *ed, void *user) {
                 if (q->flags & KLY_GUI_QUAD_GLYPH) continue; /* text runs below */
                 ImVec2 a = ed_v2(o.x + q->x0 * s, o.y + q->y0 * s), c = ed_v2(o.x + q->x1 * s, o.y + q->y1 * s);
                 if ((q->flags & KLY_GUI_QUAD_TEXTURED) && !(q->flags & KLY_GUI_QUAD_SOLID)) {
-                    ImDrawList_AddRectFilled(dl, a, c, ed_rgba(0x80808080u), 0, 0); /* images: GPU only */
+                    /* pictures are drawn with the text layer; a grey box
+                     * without a GPU or for an image that didn't load */
+                    if (!ed->gpu || !b->texture || b->texture > u->images.len)
+                        ImDrawList_AddRectFilled(dl, a, c, ed_rgba(0x80808080u), 0, 0);
                     continue;
                 }
                 if (q->color & 0xff) ImDrawList_AddRectFilled(dl, a, c, ed_rgba(q->color), q->radius * s, 0);
@@ -1237,7 +1376,7 @@ void ed_ui_preview_panel(KlyEditor *ed, void *user) {
 
 /* ---- the panel ---- */
 
-static const char *const g_kinds[] = { "box", "text", "image", "button", "slider", "list", "scroll", "edit" };
+static const char *const g_kinds[] = { "box", "text", "image", "button", "slider", "list", "scroll", "edit", "custom" };
 
 /* kgui's style properties: name and kind (kly/kgui.h). */
 typedef struct PropInfo {
@@ -1446,7 +1585,23 @@ static bool prop_row(KlyEditor *ed, KlyKdlNode *n, bool style, const char *key) 
     bool changed = false;
     char nv[256];
     float rgba[4];
-    if (!strcmp(kind, "COLOR") && parse_color(val, rgba)) {
+    const char *enames[16];
+    KlyGuiProp gp;
+    uint32_t ne = kly_gui_prop_from_name(key, &gp) ? kly_gui_prop_values(gp, enames, 16) : 0;
+    int64_t evals[16];
+    int64_t ecur = -1;
+    for (uint32_t i = 0; i < ne && i < 16; i++) {
+        evals[i] = (int64_t)i;
+        if (!strcmp(enames[i], val)) ecur = (int64_t)i;
+    }
+    if (ne && ne <= 16 && (ecur >= 0 || !val[0])) {
+        /* a fixed set of values: a combo of them */
+        if (ecur < 0) ecur = 0;
+        if ((changed = kui_prop_enum(key, &ecur, enames, evals, ne))) snprintf(nv, sizeof nv, "%s", enames[ecur]);
+    } else if (!strcmp(kind, "BOOL") && (!strcmp(val, "#true") || !strcmp(val, "#false") || !val[0])) {
+        bool b = !strcmp(val, "#true");
+        if ((changed = kui_prop_bool(key, &b))) snprintf(nv, sizeof nv, "%s", b ? "#true" : "#false");
+    } else if (!strcmp(kind, "COLOR") && parse_color(val, rgba)) {
         if ((changed = kui_prop_color(key, rgba, true))) {
             uint32_t c = 0;
             for (int i = 0; i < 4; i++) c = (c << 8) | (uint32_t)lroundf(KLY_CLAMP(rgba[i], 0.0f, 1.0f) * 255.0f);
@@ -1506,6 +1661,9 @@ static void props_section(KlyEditor *ed, KlyKdlNode *n, bool style) {
                 const char *dflt = !strcmp(k, "COLOR") ? "#ffffffff" : !strcmp(k, "FLOAT") || !strcmp(k, "LEN") || !strcmp(k, "SHORT") ? "0"
                                    : !strcmp(k, "BOOL")                                                                         ? "#false"
                                                                                                                                  : "";
+                const char *first[1];
+                KlyGuiProp gp;
+                if (kly_gui_prop_from_name(g_props[i].name, &gp) && kly_gui_prop_values(gp, first, 1)) dflt = first[0];
                 if (!strcmp(g_props[i].name, "position")) dflt = "absolute";
                 if (!strcmp(g_props[i].name, "direction")) dflt = "column";
                 char *before = kly_strdup(ed->ui->text ? ed->ui->text : "");
@@ -1621,8 +1779,30 @@ static void widget_section(KlyEditor *ed, uint32_t index) {
     props_section(ed, n, false);
 }
 
+/* A tree row dropped on another (see tree_rows). */
+static void ed_ui_drop_widget(KlyEditor *ed, uint32_t node, uint32_t target) {
+    EdUi *u = ed->ui;
+    Walk w, t;
+    if (!walk_at(u, node, &w) || !walk_at(u, target, &t)) return;
+    if (is_within(w.node, t.node)) {
+        ed_toast(ed, "A widget can't go inside itself or its own children");
+        return;
+    }
+    uint32_t r;
+    if (is_container(t.node->name)) {
+        r = kly_editor_layout_reparent(ed, node, target, UINT32_MAX);
+    } else {
+        uint32_t parent = t.parent == &u->doc.root ? 0 : index_of(u, t.parent);
+        uint32_t at = child_pos(t.parent, t.node) + 1;
+        if (w.parent == t.parent && child_pos(w.parent, w.node) < at) at--; /* its own place goes first */
+        r = kly_editor_layout_reparent(ed, node, parent, at);
+    }
+    if (r) u->sel = r;
+}
+
 static void tree_rows(KlyEditor *ed) {
     EdUi *u = ed->ui;
+    uint32_t drag_node = 0, drop_on = 0;
     uint32_t n = walk_all(&u->doc.root, NULL, 0);
     Walk *all = kly_alloc(sizeof(Walk) * (n ? n : 1));
     walk_all(&u->doc.root, all, n);
@@ -1639,8 +1819,27 @@ static void tree_rows(KlyEditor *ed) {
         char an[48];
         snprintf(an, sizeof an, "ui.tree.%u", i + 1);
         ed_kui_anchor(an);
+        /* drag a row onto another: into it when it is a container, else
+         * after it, under its parent */
+        if (igBeginDragDropSource(0)) {
+            uint32_t idx = i + 1;
+            igSetDragDropPayload("KLY_UI_WIDGET", &idx, sizeof idx, 0);
+            kui_text("%s", node->name);
+            kui_text_dim(is_container(node->name) ? "Drop on a container to move it inside, on a widget to move it after"
+                                                  : "Drop on a container to move it inside, on a widget to move it after");
+            igEndDragDropSource();
+        }
+        if (igBeginDragDropTarget()) {
+            const ImGuiPayload *pl = igAcceptDragDropPayload("KLY_UI_WIDGET", 0);
+            if (pl && pl->DataSize == (int)sizeof(uint32_t)) {
+                drag_node = *(const uint32_t *)pl->Data;
+                drop_on = i + 1;
+            }
+            igEndDragDropTarget();
+        }
     }
     kly_free(all);
+    if (drag_node && drop_on && drag_node != drop_on) ed_ui_drop_widget(ed, drag_node, drop_on);
 }
 
 static void layout_ui(KlyEditor *ed) {
@@ -1675,6 +1874,16 @@ static void layout_ui(KlyEditor *ed) {
     kui_same_line();
     if (kui_icon_button(KUI_ICON_ARROW_DOWN, "Move down", false)) kly_editor_layout_move(ed, u->sel, 1);
     ed_kui_anchor("ui.down");
+    kui_same_line();
+    if (kui_icon_button(KUI_ICON_ARROW_LEFT, "Move out of its parent (after it)", false) && have && w.parent != &u->doc.root) {
+        Walk pw;
+        uint32_t pi = index_of(u, w.parent);
+        if (walk_at(u, pi, &pw)) {
+            uint32_t gp = pw.parent == &u->doc.root ? 0 : index_of(u, pw.parent);
+            kly_editor_layout_reparent(ed, u->sel, gp, child_pos(pw.parent, pw.node) + 1);
+        }
+    }
+    ed_kui_anchor("ui.outdent");
     kui_same_line();
     if (kui_icon_button(KUI_ICON_TRASH, "Delete the widget and its children", false)) kly_editor_layout_remove(ed, u->sel);
     ed_kui_anchor("ui.delete");

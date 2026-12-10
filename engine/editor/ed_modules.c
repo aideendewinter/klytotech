@@ -15,14 +15,14 @@
 #include "kly/module.h"
 #include "kly/platform.h"
 #include "kly/thread.h"
-
-#include <ctype.h>
 #include "kly/world.h"
 
+#include <ctype.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* Module ids in the editor's host: a range no other system tag uses. */
 #define ED_MODULE_BASE 0x45440000u
@@ -270,11 +270,26 @@ static void finish_job(EdModules *m) {
         kly_module_parse_diagnostics(kly_sb_cstr(&b->output), &x->diags);
         if (!b->ok) {
             x->failed = true;
+            /* A failure the compiler reported no error lines for (it didn't
+             * start, it crashed, the link failed): one error that says so,
+             * with the output's first line, so Problems and the error
+             * counts never claim every module built. */
+            bool has_error = false;
+            kly_vec_foreach(KlyModuleDiagnostic, d, &x->diags) has_error |= d->severity == KLY_DIAG_ERROR;
+            if (!has_error) {
+                const char *out = kly_sb_cstr(&b->output);
+                size_t len = strcspn(out, "\n");
+                char msg[512];
+                if (len) snprintf(msg, sizeof msg, "the build failed: %.*s (the Console has the whole output)", (int)(len < 400 ? len : 400), out);
+                else snprintf(msg, sizeof msg, "the build failed without any output");
+                kly_vec_push(&x->diags, ((KlyModuleDiagnostic){ .severity = KLY_DIAG_ERROR, .file = kly_strdup(""), .message = kly_strdup(msg) }));
+            }
             if (x->id) kly_module_host_report_build_failure(m->host, x->id, kly_sb_cstr(&b->output), b->ns);
             console(ed, KLY_LOG_ERROR, "[modules] %s did not build%s:", x->name,
                     x->id ? " (the loaded version stays)" : "; its components are kept as written");
             if (b->output.len) ed_console_add(ed, KLY_LOG_ERROR, kly_sb_cstr(&b->output));
-            ed_toast(ed, "Game module %s did not build (see the Console)", x->name);
+            ed_toast(ed, "Game module %s did not build (see Problems)", x->name);
+            kly_editor_show_panel(ed, "Problems", true); /* as a failed Build Game does */
             continue;
         }
         if (b->output.len) ed_console_add(ed, KLY_LOG_WARN, kly_sb_cstr(&b->output)); /* warnings */
@@ -290,7 +305,7 @@ static void finish_job(EdModules *m) {
     /* What happened, from the host's reports. */
     uint32_t n = 0;
     const KlyModuleReport *reps = kly_module_host_reports(m->host, &n);
-    bool loaded = false, relayout = false;
+    bool loaded = false, relayout = false, reloaded = false;
     for (uint32_t i = 0; i < n; i++) {
         const KlyModuleReport *r = &reps[i];
         EdModule *x = find_module(m, kly_sb_cstr(&r->module_name));
@@ -307,6 +322,7 @@ static void finish_job(EdModules *m) {
             x->generation = r->generation;
         }
         loaded = true;
+        reloaded |= r->event == KLY_MODULE_EVENT_RELOAD;
         if (r->components_migrated || r->components_orphaned) relayout = true;
         console(ed, KLY_LOG_INFO, "[modules] %s %s: %u component(s), %u system(s) (not run in the editor)%s",
                 kly_sb_cstr(&r->module_name), r->event == KLY_MODULE_EVENT_LOAD ? "loaded" : "reloaded",
@@ -325,6 +341,8 @@ static void finish_job(EdModules *m) {
     }
     attach_pending(m);
     m->revision++;
+    /* a reloaded generator: zones baked from it are baked again */
+    if (reloaded && kly_module_host_generator_count(m->host)) ed_gen_modules_reloaded(ed);
 }
 
 /* ---- lifetime ---- */
@@ -633,13 +651,18 @@ uint32_t kly_editor_scripts(const KlyEditor *ed, KlyPathList *names) {
     return n;
 }
 
-bool kly_editor_open_source(KlyEditor *ed, const char *path, uint32_t line) {
+bool kly_editor_open_source(KlyEditor *ed, const char *path, uint32_t line) { return kly_editor_open_source_at(ed, path, line, 0); }
+
+bool kly_editor_open_source_at(KlyEditor *ed, const char *path, uint32_t line, uint32_t column) {
     if (!path || !path[0]) return false;
     char abs[1024];
     if (path[0] == '/' || (path[0] && path[1] == ':')) snprintf(abs, sizeof abs, "%s", path);
     else snprintf(abs, sizeof abs, "%s/%s", ed->root, path);
     /* the hook a built-in code editor takes first, then the host's, then the system's */
-    if (ed->open_source && ed->open_source(ed->open_source_user, ed, abs, line)) return true;
+    ed->open_column = column; /* the opener reads it (its signature has the line only) */
+    bool opened = ed->open_source && ed->open_source(ed->open_source_user, ed, abs, line);
+    ed->open_column = 0;
+    if (opened) return true;
     if (ed->host.open_file && ed->host.open_file(ed->host.user, ed, abs, line)) return true;
     char url[1100];
     snprintf(url, sizeof url, "file://%s%s", abs[0] == '/' ? "" : "/", abs);
@@ -711,7 +734,7 @@ void ed_problems_panel(KlyEditor *ed, void *user) {
             char an[32];
             snprintf(an, sizeof an, "problem.%d", row - 1);
             ed_kui_anchor(an);
-            if (open && d->file[0]) kly_editor_open_source(ed, d->file, d->line);
+            if (open && d->file[0]) kly_editor_open_source_at(ed, d->file, d->line, d->column);
             if (igIsItemHovered(0)) igSetTooltip("%s (module %s): click to open", d->file[0] ? d->file : "link", x->name);
         }
     }

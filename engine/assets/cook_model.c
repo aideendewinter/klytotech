@@ -21,7 +21,9 @@
  * Nodes are written in depth-first order from the roots, so a node's parent
  * always precedes it. Extras are copied through as JSON text (see
  * kly_assets_json_to_kdl). Embedded images (GLB buffer views, data URIs)
- * are not extracted yet: their texture references stay 0 with a warning.
+ * are not read here: their texture references stay 0 with a warning (the
+ * editor's Import Assets unpacks such a model into a .gltf, a .bin and
+ * image files first, and the .blend export writes them so).
  *
  * Second UV sets (TEXCOORD_1) and vertex colours (COLOR_0) are kept in
  * the UVS1 / COLR sections (format version 3), and a material whose extras
@@ -250,7 +252,7 @@ static KlyCookedTexRef tex_ref(ModelBuild *b, const cgltf_texture_view *tv, floa
     const cgltf_image *img = tv->texture->image;
     if (!img) return r;
     if (!img->uri || strncmp(img->uri, "data:", 5) == 0) {
-        WARN(b, "model %s: embedded image \"%s\" is not extracted", b->in->source_path,
+        WARN(b, "model %s: embedded image \"%s\" is not read: import the file with File > Import Assets, which unpacks it", b->in->source_path,
              img->name ? img->name : "");
         return r;
     }

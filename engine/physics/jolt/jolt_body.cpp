@@ -3,6 +3,7 @@
 #include "jolt_internal.h"
 
 #include <Jolt/Core/QuickSort.h>
+#include <Jolt/Physics/Collision/GroupFilter.h>
 
 using namespace kly_jolt;
 
@@ -34,6 +35,35 @@ uint32_t auto_layer(const KlyBodyDesc &d) {
     }
 }
 
+// KlyBodyDesc.collide_mask: every body's collision group carries its mask
+// (group id) and its layer (sub group id); a pair collides only when each
+// one's mask has the other's layer. A pure function of the two bodies, so
+// the simulation stays deterministic; all-ones masks change nothing.
+class MaskFilter final : public JPH::GroupFilter {
+public:
+    bool CanCollide(const JPH::CollisionGroup &a, const JPH::CollisionGroup &b) const override {
+        return admits(a.GetGroupID(), b.GetSubGroupID()) && admits(b.GetGroupID(), a.GetSubGroupID());
+    }
+
+private:
+    static bool admits(JPH::CollisionGroup::GroupID mask, JPH::CollisionGroup::SubGroupID layer) {
+        return layer >= 32 || ((mask >> layer) & 1u) != 0;
+    }
+};
+
+// One filter for every world, in static storage (embedded: bodies' refs
+// never free it), so nothing is allocated for it.
+const JPH::GroupFilter *mask_filter() {
+    static const MaskFilter f;
+    static const bool embedded = (f.SetEmbedded(), true);
+    (void)embedded;
+    return &f;
+}
+
+JPH::CollisionGroup mask_group(uint32_t mask, uint32_t layer) {
+    return JPH::CollisionGroup(mask_filter(), mask ? mask : ~0u, layer);
+}
+
 JPH::BodyCreationSettings settings_from(const KlyBodyDesc &d) {
     JPH::BodyCreationSettings s(shape_of(d.shape), JPH::RVec3(to_jph(d.position)), to_jph(d.rotation),
                                 to_jph_motion(d.motion), (JPH::ObjectLayer)auto_layer(d));
@@ -48,6 +78,7 @@ JPH::BodyCreationSettings settings_from(const KlyBodyDesc &d) {
     s.mIsSensor = d.sensor;
     s.mAllowSleeping = d.allow_sleeping;
     s.mMotionQuality = d.continuous ? JPH::EMotionQuality::LinearCast : JPH::EMotionQuality::Discrete;
+    s.mCollisionGroup = mask_group(d.collide_mask, auto_layer(d));
     // Dynamic and kinematic bodies may switch between the two at runtime.
     s.mAllowDynamicOrKinematic = d.motion != KLY_MOTION_STATIC;
     // Kinematic sensors (triggers carried by animation) must see statics too.
@@ -233,6 +264,9 @@ extern "C" uint32_t kly_physics_body_layer(const KlyPhysicsWorld *w, KlyBodyId b
 extern "C" void kly_physics_body_set_layer(KlyPhysicsWorld *w, KlyBodyId b, uint32_t layer) {
     if (layer == KLY_LAYER_AUTO || layer >= KLY_LAYER_COUNT) return;
     BI(w).SetObjectLayer(to_jph_id(b), (JPH::ObjectLayer)layer);
+    JPH::BodyLockWrite lock(w->system.GetBodyLockInterface(), to_jph_id(b));
+    if (lock.Succeeded() && lock.GetBody().GetCollisionGroup().GetGroupFilter() == mask_filter())
+        lock.GetBody().GetCollisionGroup().SetSubGroupID(layer);
 }
 extern "C" float kly_physics_body_mass(const KlyPhysicsWorld *w, KlyBodyId b) {
     JPH::BodyLockRead lock(w->system.GetBodyLockInterface(), to_jph_id(b));

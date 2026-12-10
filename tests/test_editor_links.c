@@ -207,9 +207,9 @@ KLY_TEST(editor_links_add_portal) {
 }
 
 /* Two portals linked within the Entrance Hall show the hall through each
- * other in the viewport: the runtime's portal renderer draws their views
- * (the example's portal to the Meadow, in another world, shows the
- * fallback colour). */
+ * other in the viewport: the runtime's portal renderer draws their views.
+ * (The example's portal to the Meadow, in another world, has its exit end
+ * among the surfaces too: see the next test.) */
 KLY_TEST(editor_links_viewport_draws_portal_views) {
     EdT t;
     edt_init(&t, "links_view", 1280, 800, true);
@@ -237,7 +237,8 @@ KLY_TEST(editor_links_viewport_draws_portal_views) {
         if (i) KLY_EXPECT(sc->portals.data[i - 1].guid < s->guid);
         if (s->guid == ga) KLY_EXPECT_EQ_U64(s->partner, gb);
         mine += s->guid == ga || s->guid == gb;
-        KLY_EXPECT(s->flags & KLY_PORTAL_SOURCE);
+        if (s->world == kly_editor_world(t.ed)) KLY_EXPECT(s->flags & KLY_PORTAL_SOURCE);
+        else KLY_EXPECT(!(s->flags & KLY_PORTAL_SOURCE)); /* another world's exit end */
     }
     KLY_EXPECT_EQ_INT(mine, 2);
     if (t.rhi) {
@@ -251,6 +252,70 @@ KLY_TEST(editor_links_viewport_draws_portal_views) {
     mine = 0;
     for (uint32_t i = 0; i < sc->portals.len; i++) mine += sc->portals.data[i].guid == ga || sc->portals.data[i].guid == gb;
     KLY_EXPECT_EQ_INT(mine, 0);
+    edt_fini(&t);
+}
+
+/* A portal into another world: the editor loads the linked zone (the
+ * Meadow, in Outdoors) read-only and the viewport draws the view through
+ * the hall's portal from it, as the game does, instead of a flat colour.
+ * The Meadow stays out of the viewport itself, can't be picked, and
+ * leaves the project unsaved-free. */
+static void portal_into_another_world(EdT *t) {
+    char root[600];
+    jac_root(t, root, sizeof root);
+    KLY_REQUIRE(kly_editor_open_project(t->ed, root));
+    kly_editor_assets_wait(t->ed);
+    KLY_REQUIRE(kly_editor_set_active_zone(t->ed, "Main", kly_iv3(0, 0, 0)));
+    edt_frames(t, 3);
+    KlyProject *p = kly_editor_project(t->ed);
+    KlyWorld *outdoors = kly_project_world(p, "Outdoors");
+    KLY_REQUIRE(outdoors);
+    KlyZoneKey meadow = kly_world_zone_at_cell(outdoors, kly_iv3(0, 0, 0));
+    KLY_REQUIRE(meadow);
+    EdResident *r = ed_zones_find(t->ed, meadow);
+    KLY_REQUIRE(r);
+    KLY_EXPECT(r->foreign && r->loaded);
+    /* in the scene as another world's zone, with something to draw */
+    const EdScene *sc = &t->ed->scene;
+    bool found = false;
+    for (uint32_t i = 0; i < sc->zones.len; i++) {
+        const EdSceneZone *z = &sc->zones.data[i];
+        if (z->key != meadow) continue;
+        found = true;
+        KLY_EXPECT(z->world == outdoors);
+        KLY_EXPECT(z->mesh_count + z->box_count > 0);
+    }
+    KLY_EXPECT(found);
+    /* the hall's portal looks out of the Meadow's (an exit only) */
+    bool src = false, exit = false;
+    for (uint32_t i = 0; i < sc->portals.len; i++) {
+        const KlyPortalSurface *s = &sc->portals.data[i];
+        if (s->guid == MAIN_PORTAL) src = s->partner == MEADOW_PORTAL && (s->flags & KLY_PORTAL_SOURCE);
+        if (s->guid == MEADOW_PORTAL) exit = s->world == outdoors && !(s->flags & KLY_PORTAL_SOURCE);
+    }
+    KLY_EXPECT(src && exit);
+    KLY_EXPECT_EQ_INT(kly_editor_unsaved(t->ed, NULL), 0);
+    if (t->rhi) {
+        /* in front of the hall's portal (at 10, 0.2, 20; the model faces +Z), looking at it */
+        t->ed->vp.cam.pos = kly_v3(10, 1.6f, 23);
+        t->ed->vp.cam.yaw = 0.0f;
+        t->ed->vp.cam.pitch = 0.0f;
+        edt_frames(t, 4);
+        EdSceneGpuStats st = ed_scene_gpu_stats(ed_gpu_scene(t->ed->gpu));
+        KLY_EXPECT(st.portal_views >= 1);
+        edt_shot(t, "links_viewport_portal_other_world");
+    }
+    /* another active zone without such a portal lets the Meadow go */
+    KLY_REQUIRE(kly_editor_set_active_zone(t->ed, "Outdoors", kly_iv3(0, 0, 0)));
+    edt_frames(t, 2);
+    r = ed_zones_find(t->ed, meadow);
+    KLY_EXPECT(r && !r->foreign); /* now the zone being edited */
+}
+
+KLY_TEST(editor_links_viewport_draws_a_portal_into_another_world) {
+    EdT t;
+    edt_init(&t, "links_view_world", 1280, 800, true);
+    portal_into_another_world(&t); /* its REQUIREs return here, so the editor is freed either way */
     edt_fini(&t);
 }
 
@@ -470,6 +535,92 @@ KLY_TEST(editor_links_effect_edits_round_trip) {
     edt_fini(&t);
 }
 
+/* Choosing custom as the Composite sticks before a shader name is typed
+ * (saved as "custom", not as the built-in it had). */
+KLY_TEST(editor_links_effect_custom_composite_sticks) {
+    EdT t;
+    edt_init(&t, "links_fx_custom", 1280, 800, false);
+    char root[600];
+    jac_root(&t, root, sizeof root);
+    KLY_REQUIRE(kly_editor_open_project(t.ed, root));
+    kly_editor_assets_wait(t.ed);
+    KLY_REQUIRE(kly_editor_new_effect(t.ed, "Custom Test", NULL));
+    KLY_EXPECT_EQ_INT(kly_editor_effect(t.ed, NULL)->builtin, KLY_FX_DISSOLVE);
+    kly_editor_show_panel(t.ed, "Effects", true);
+    edt_frames(&t, 4);
+    KLY_REQUIRE(edt_click(&t, "fx.composite", false));
+    edt_frames(&t, 3); /* a combo's popup is placed on its second frame */
+    KLY_REQUIRE(edt_click(&t, "custom", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT_EQ_INT(kly_editor_effect(t.ed, NULL)->builtin, KLY_FX_CUSTOM);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "fx.shader", NULL));
+    KLY_EXPECT(kly_editor_effect_unsaved(t.ed));
+    KLY_EXPECT(kly_editor_save(t.ed));
+    char *now = read_text(root, "assets/fx/custom_test.kfx");
+    KLY_EXPECT(now && strstr(now, "composite \"custom\""));
+    kly_free(now);
+    KlyShiftFx back;
+    KlyStrBuf err = { 0 }, full = { 0 };
+    kly_path_join(&full, root, "assets/fx/custom_test.kfx");
+    KLY_REQUIRE(kly_shift_fx_load(kly_sb_cstr(&full), &back, &err));
+    KLY_EXPECT_EQ_INT(back.builtin, KLY_FX_CUSTOM);
+    kly_sb_free(&err);
+    kly_sb_free(&full);
+    /* an empty shader name stays custom and still saves a loadable file */
+    KlyShiftFx e = *kly_editor_effect(t.ed, NULL);
+    e.composite[0] = 0;
+    KLY_REQUIRE(kly_editor_effect_set(t.ed, &e));
+    KLY_EXPECT(!kly_editor_effect_unsaved(t.ed)); /* written the same as "custom" */
+    edt_fini(&t);
+}
+
+/* Undoing a change to an effect that isn't open opens it and keeps the open
+ * effect's unsaved changes: they stay listed as unsaved, and Save writes them. */
+KLY_TEST(editor_links_effect_undo_keeps_the_open_effects_changes) {
+    EdT t;
+    edt_init(&t, "links_fx_stash", 1280, 800, false);
+    char root[600];
+    jac_root(&t, root, sizeof root);
+    KLY_REQUIRE(kly_editor_open_project(t.ed, root));
+    kly_editor_assets_wait(t.ed);
+    KLY_REQUIRE(kly_editor_new_effect(t.ed, "First", NULL));
+    KlyShiftFx e = *kly_editor_effect(t.ed, NULL);
+    e.duration_s = 2.0f;
+    KLY_REQUIRE(kly_editor_effect_set(t.ed, &e)); /* step 1: first */
+    KLY_REQUIRE(kly_editor_new_effect(t.ed, "Second", NULL)); /* saves first, opens second */
+    e = *kly_editor_effect(t.ed, NULL);
+    e.duration_s = 3.0f;
+    KLY_REQUIRE(kly_editor_effect_set(t.ed, &e)); /* step 2: second */
+    KLY_REQUIRE(kly_editor_save(t.ed));
+    KLY_REQUIRE(kly_editor_undo(t.ed)); /* second back to 1 s: unsaved */
+    KLY_EXPECT(kly_editor_effect_unsaved(t.ed));
+    KLY_REQUIRE(kly_editor_undo(t.ed)); /* opens first; second's change is kept aside */
+    const char *path = NULL;
+    KLY_EXPECT(kly_editor_effect(t.ed, &path) && !strcmp(path, "fx/first.kfx"));
+    KlyStrBuf names = { 0 };
+    ed_unsaved(t.ed, &names, false);
+    KLY_EXPECT(strstr(kly_sb_cstr(&names), "assets/fx/second.kfx") != NULL);
+    KLY_EXPECT(strstr(kly_sb_cstr(&names), "assets/fx/first.kfx") != NULL);
+    kly_sb_free(&names);
+    /* reopening second (redo) brings its kept change back */
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    KLY_EXPECT(kly_editor_effect(t.ed, &path) && !strcmp(path, "fx/second.kfx"));
+    KLY_EXPECT_NEAR(kly_editor_effect(t.ed, NULL)->duration_s, 3.0f, 1e-6f);
+    KLY_EXPECT(!kly_editor_effect_unsaved(t.ed)); /* back to what is on disk */
+    /* undo both again, then Save writes the kept change too */
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_REQUIRE(kly_editor_save(t.ed));
+    char *now = read_text(root, "assets/fx/second.kfx");
+    KLY_EXPECT(now && strstr(now, "duration 1"));
+    kly_free(now);
+    now = read_text(root, "assets/fx/first.kfx");
+    KLY_EXPECT(now && strstr(now, "duration 1"));
+    kly_free(now);
+    edt_fini(&t);
+}
+
 /* ---- place pickers ---- */
 
 /* A game-module style component with every kind of place. */
@@ -481,6 +632,59 @@ KLY_TEST(editor_links_effect_edits_round_trip) {
     F(uint64_t, effect, KLY_ASSET_REF_OF("kfx"))
 KLY_COMPONENT(TestPlaces, TEST_PLACES_FIELDS)
 KLY_COMPONENT_IMPL(TestPlaces, TEST_PLACES_FIELDS)
+
+/* The Effects panel's preview moves the viewport camera with the effect's
+ * camera curves, as the game does (the "fov" curve's degrees added, the
+ * view shaken by "shake"), and fires each cue as it passes it, every loop. */
+KLY_TEST(editor_links_effect_preview_camera_and_cues) {
+    EdT t;
+    edt_init(&t, "links_fx_preview", 1280, 800, false);
+    char root[600];
+    jac_root(&t, root, sizeof root);
+    KLY_REQUIRE(kly_editor_open_project(t.ed, root));
+    kly_editor_assets_wait(t.ed);
+    KLY_REQUIRE(kly_editor_new_effect(t.ed, "Preview Test", NULL));
+    KlyShiftFx e = *kly_editor_effect(t.ed, NULL);
+    e.duration_s = 0.5f;
+    KlyCurve shake = { .name = "shake", .key_count = 1, .keys = { { 0, 1, KLY_CURVE_LINEAR } } };
+    KlyCurve fov = { .name = "fov", .key_count = 1, .keys = { { 0, 12, KLY_CURVE_LINEAR } } };
+    KLY_REQUIRE(kly_shift_fx_set_curve(&e, &shake) && kly_shift_fx_set_curve(&e, &fov));
+    e.cue_count = 2;
+    snprintf(e.cues[0].name, sizeof e.cues[0].name, "whoosh");
+    e.cues[0].at = 0.25f;
+    snprintf(e.cues[1].name, sizeof e.cues[1].name, "thud");
+    e.cues[1].at = 0.75f;
+    KLY_REQUIRE(kly_editor_effect_set(t.ed, &e));
+    kly_editor_show_panel(t.ed, "Viewport", true);
+    edt_frames(&t, 2);
+    float fov_off = 0;
+    KlyQuat rot;
+    KLY_EXPECT(!kly_editor_effect_preview_camera(t.ed, &fov_off, &rot)); /* off */
+    /* held at u = 0.6: the field of view 12 degrees wider, the view turned */
+    kly_editor_effect_preview(t.ed, true, 0.6f);
+    edt_frames(&t, 2);
+    KLY_REQUIRE(kly_editor_effect_preview_camera(t.ed, &fov_off, &rot));
+    KLY_EXPECT_NEAR(fov_off, 12.0f, 1e-4f);
+    KLY_EXPECT(fabsf(rot.x) + fabsf(rot.y) + fabsf(rot.z) > 1e-5f);
+    KLY_EXPECT(fabsf(rot.x) + fabsf(rot.y) + fabsf(rot.z) < 0.05f); /* a degree or so */
+    /* the same u shakes the same way */
+    float fov2 = 0;
+    KlyQuat rot2;
+    KLY_REQUIRE(kly_editor_effect_preview_camera(t.ed, &fov2, &rot2));
+    KLY_EXPECT(rot2.x == rot.x && rot2.y == rot.y && rot2.z == rot.z && rot2.w == rot.w);
+    /* the scrub passed the first cue: it fired once */
+    const char *last = NULL;
+    KLY_EXPECT_EQ_INT(kly_editor_effect_preview_cues(t.ed, &last), 1);
+    KLY_EXPECT_STR(last, "whoosh");
+    /* looping: 0.5 s and a pause per pass, both cues each pass */
+    kly_editor_effect_preview(t.ed, true, -1.0f);
+    uint32_t before = kly_editor_effect_preview_cues(t.ed, NULL);
+    edt_frames(&t, 2 * 66 + 10); /* two passes and a bit (1.1 s each) */
+    uint32_t fired = kly_editor_effect_preview_cues(t.ed, &last);
+    KLY_EXPECT(fired - before >= 4 && fired - before <= 6);
+    kly_editor_effect_preview(t.ed, false, -1);
+    edt_fini(&t);
+}
 
 KLY_TEST(editor_links_place_pickers_set_fields) {
     EdT t;

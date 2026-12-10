@@ -234,7 +234,13 @@ static void index_rebuild(KlyEditor *ed) {
             KlyZoneKey z = kly_world_zone_at(w, zi);
             EdResident *r = ed_zones_find(ed, z);
             if (r && r->loaded) {
-                kly_vec_foreach(EdPortalEntry, e, &live) if (e->zone == z) kly_vec_push(&s->index, *e);
+                /* a zone of another world, loaded read-only for a portal
+                 * view, isn't loaded for editing */
+                kly_vec_foreach(EdPortalEntry, e, &live) if (e->zone == z) {
+                    EdPortalEntry pe = *e;
+                    pe.loaded = !r->foreign;
+                    kly_vec_push(&s->index, pe);
+                }
             } else {
                 const EntryVec *fp = file_portals(ed, w, z);
                 kly_vec_foreach(const EdPortalEntry, e, fp) kly_vec_push(&s->index, *e);
@@ -696,10 +702,56 @@ void ed_portal_surfaces(KlyEditor *ed, EdPortalSurfaceVec *out) {
             if (!l->one_way || end == 0) flags |= KLY_PORTAL_SOURCE;
             kly_vec_push(out, ((KlyPortalSurface){ me, other, sw, sa, kly_world_cell_size(sw), fs,
                                                    kly_portal_link_xf(fs.pose, fd.pose), flags, KLY_PORTAL_QUALITY_DEFAULT }));
+            /* a partner in another world: its surface is the exit the view
+             * looks out of (its zone is loaded read-only for it); views are
+             * never planned from there */
+            if (dw != sw) {
+                bool have = false;
+                kly_vec_foreach(KlyPortalSurface, x, out) have |= x->guid == other;
+                if (!have)
+                    kly_vec_push(out, ((KlyPortalSurface){ other, me, dw, da, kly_world_cell_size(dw), fd,
+                                                           kly_portal_link_xf(fd.pose, fs.pose), KLY_PORTAL_LINKED,
+                                                           KLY_PORTAL_QUALITY_DEFAULT }));
+            }
         }
     }
     kly_vec_free(&links);
     if (out->len > 1) qsort(out->data, out->len, sizeof out->data[0], surface_cmp);
+}
+
+static int key_cmp(const void *a, const void *b) {
+    KlyZoneKey x = *(const KlyZoneKey *)a, y = *(const KlyZoneKey *)b;
+    return x < y ? -1 : x > y;
+}
+
+void ed_portal_foreign_zones(KlyEditor *ed, EdZoneKeyVec *out) {
+    kly_vec_clear(out);
+    if (!ed->project || !ed->zones.world) return;
+    /* zones may have loaded since this frame's index (ed_zones_refresh) */
+    if (ed->portals) ed->portals->index_frame = 0;
+    index_rebuild(ed);
+    EdPortalLinkVec links = { 0 };
+    ed_portal_links(ed, &links);
+    kly_vec_foreach(EdPortalLink, l, &links) {
+        for (int end = 0; end < 2; end++) {
+            const EdPortalEntry *src = entry_find(ed, end ? l->b : l->a);
+            if (!src || !src->loaded || strcmp(src->world, kly_world_key(ed->zones.world)) != 0) continue;
+            if (l->one_way && end == 1) continue; /* only the source end looks through */
+            KlyWorld *sw = ed->zones.world;
+            KlyZoneKey sz = kly_world_zone_resolve(sw, src->zone);
+            EdResident *sr = sz ? ed_zones_find(ed, sz) : NULL;
+            if (!sr || sr->foreign) continue;
+            const EdPortalEntry *dst = entry_find(ed, end ? l->a : l->b);
+            KlyWorld *dw = dst ? kly_project_world(ed->project, dst->world) : NULL;
+            KlyZoneKey dz = dw && dw != sw ? kly_world_zone_resolve(dw, dst->zone) : 0;
+            if (!dz) continue;
+            bool have = false;
+            kly_vec_foreach(KlyZoneKey, k, out) have |= *k == dz;
+            if (!have) kly_vec_push(out, dz);
+        }
+    }
+    kly_vec_free(&links);
+    if (out->len > 1) qsort(out->data, out->len, sizeof out->data[0], key_cmp);
 }
 
 void ed_portal_overlay(KlyEditor *ed, void *draw_list) {

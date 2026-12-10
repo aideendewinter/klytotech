@@ -31,7 +31,7 @@ static bool api_action_pressed(const KlyRuntime *rt, const char *name) {
 
 static KlyEntity api_entity_by_guid(const KlyRuntime *rt, uint64_t guid) { return kly_entity_by_guid(rt->ecs, guid); }
 static uint64_t api_entity_guid(const KlyRuntime *rt, KlyEntity e) {
-    return kly_entity_alive(rt->ecs, e) ? kly_entity_guid(rt->ecs, e) : 0;
+    return kly_entity_alive(rt->ecs, e) || (e & KLY_ENTITY_PROVISIONAL) ? kly_entity_guid(rt->ecs, e) : 0;
 }
 
 static bool api_entity_world_pos(const KlyRuntime *rt, KlyEntity e, KlyWorld **world, KlyDVec3 *out) {
@@ -110,10 +110,15 @@ void rt_game_api_init(KlyRuntime *rt) {
         .celestial_state = kly_runtime_celestial_state, .tide = kly_runtime_tide,
     };
     rt_scripts_api_init(&rt->game_api);
+    rt_water_api_init(&rt->game_api);
     rt_ui_api_init(&rt->game_api);
+    rt_rebind_api_init(&rt->game_api);
     rt->game_api.char_set_look = kly_runtime_char_set_look;
     rt->game_api.char_copy_look = kly_runtime_char_copy_look;
     rt->game_api.char_creator = kly_runtime_char_creator;
+    rt->game_api.char_set_expression = kly_runtime_char_set_expression;
+    rt_sound_api_init(&rt->game_api);
+    rt_slots_api_init(&rt->game_api);
 }
 
 const KlyGameApi *kly_runtime_game_api(const KlyRuntime *rt) { return &rt->game_api; }

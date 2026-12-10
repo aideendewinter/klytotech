@@ -39,6 +39,7 @@ typedef struct EdGameBuild {
     float progress;
     char stage[128];
     bool result_ok;
+    bool cancelled;             /* the last build was cancelled (not failed) */
     char game_dir[1100], exe[1100], zip_path[1100];
     KlyModuleDiagnostics diags;
     uint32_t errors;
@@ -251,7 +252,13 @@ bool kly_editor_build_game(KlyEditor *ed) {
     if (g->proc) return false;
     kly_editor_save_all(ed); /* the build reads the files */
     save_settings(ed);
+    /* the project's character parts and wear: the editor's compiles in
+     * flight finish first (the build compiles what changed since itself,
+     * with the same code, and copies the cooked character folder) */
+    kly_editor_assets_poll(ed);
+    ed_asset_charsrc_wait(ed);
     clear_result(g);
+    g->cancelled = false;
     char dir[700];
     snprintf(dir, sizeof dir, "%s/.klyto/build", ed->root);
     kly_fs_mkdirs(dir);
@@ -319,7 +326,8 @@ KlyEditorGameBuildStatus kly_editor_game_build_status(KlyEditor *ed) {
     return (KlyEditorGameBuildStatus){ .state = g->state, .progress = g->progress, .stage = g->stage,
                                        .log = kly_sb_cstr(&g->log), .errors = g->errors,
                                        .game_dir = ok ? g->game_dir : "", .executable = ok ? g->exe : "",
-                                       .zip = ok ? g->zip_path : "" };
+                                       .zip = ok ? g->zip_path : "",
+                                       .cancelled = g->state == KLY_EDITOR_GAME_BUILD_FAILED && g->cancelled };
 }
 
 bool kly_editor_game_build_wait(KlyEditor *ed, uint32_t timeout_ms) {
@@ -344,6 +352,8 @@ void kly_editor_game_build_cancel(KlyEditor *ed) {
     read_log(g);
     kly_sb_append_c(&g->log, "Cancelled.\n");
     g->state = KLY_EDITOR_GAME_BUILD_FAILED;
+    g->cancelled = true;
+    g->errors = 0;
     snprintf(g->stage, sizeof g->stage, "Cancelled");
 }
 
@@ -388,7 +398,7 @@ void ed_gamebuild_problems(KlyEditor *ed, int *row) {
         if (d->severity == KLY_DIAG_ERROR) igPushStyleColor_Vec4(ImGuiCol_Text, (ImVec4){ 1.0f, 0.5f, 0.45f, 1.0f });
         bool open = igSelectable_Bool(label, false, ImGuiSelectableFlags_AllowDoubleClick, (ImVec2){ 0, 0 });
         if (d->severity == KLY_DIAG_ERROR) igPopStyleColor(1);
-        if (open && d->file[0]) kly_editor_open_source(ed, d->file, d->line);
+        if (open && d->file[0]) kly_editor_open_source_at(ed, d->file, d->line, d->column);
         else if (open) kly_editor_show_panel(ed, "Build Game", true);
         if (igIsItemHovered(0)) igSetTooltip("%s", d->file[0] ? "From the last game build: click to open" : "From the last game build");
     }
@@ -453,8 +463,13 @@ void ed_gamebuild_panel(KlyEditor *ed, void *user) {
         char overlay[160];
         snprintf(overlay, sizeof overlay, "%s", g->stage);
         igProgressBar(g->progress, ed_v2(-1, 0), overlay);
-        if (g->state == KLY_EDITOR_GAME_BUILD_FAILED)
+        if (g->state == KLY_EDITOR_GAME_BUILD_FAILED && g->cancelled) {
+            kui_text_dim("Cancelled");
+            ed_kui_anchor("gamebuild.cancelled");
+        } else if (g->state == KLY_EDITOR_GAME_BUILD_FAILED) {
             kui_text_error("%u error%s: see Problems", g->errors, g->errors == 1 ? "" : "s");
+            ed_kui_anchor("gamebuild.errors");
+        }
         else if (ok)
             kui_text_accent("Built %s%s%s", g->game_dir, g->zip_path[0] ? " and " : "", g->zip_path);
     }

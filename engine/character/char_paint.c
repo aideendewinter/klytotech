@@ -14,6 +14,7 @@
 #include "kly/job.h"
 
 #include <math.h>
+#include <stb_image.h>
 
 /* sRGB encode/decode tables (per painter: no shared state, so bakes can
  * run on any thread) */
@@ -112,6 +113,71 @@ static uint32_t build_mips(const PaintLuts *l, KlyCharBytes *px, uint32_t w, uin
     }
     kly_free(alpha);
     return levels;
+}
+
+/* ---- textures read from files ---- */
+
+static bool png_ok(const void *png, size_t len, int *iw, int *ih, int *comp) {
+    static const uint8_t sig[8] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
+    return png && len >= 8 && len <= INT32_MAX && memcmp(png, sig, 8) == 0 && stbi_info_from_memory(png, (int)len, iw, ih, comp) &&
+           *iw > 0 && *ih > 0 && *iw <= 8192 && *ih <= 8192;
+}
+
+bool char_png_maps(const void *png, size_t len, uint32_t max_side, bool flip, CharPngKind kind, KlyCharBytes *px, uint32_t *w,
+                   uint32_t *h, uint32_t *mips) {
+    return char_png_maps_opacity(png, len, NULL, 0, max_side, flip, kind, px, w, h, mips);
+}
+
+bool char_png_maps_opacity(const void *png, size_t len, const void *opacity, size_t opacity_len, uint32_t max_side, bool flip,
+                           CharPngKind kind, KlyCharBytes *px, uint32_t *w, uint32_t *h, uint32_t *mips) {
+    kly_vec_clear(px);
+    int iw = 0, ih = 0, comp = 0;
+    if (max_side == 0 || !png_ok(png, len, &iw, &ih, &comp)) return false;
+    uint8_t *img = stbi_load_from_memory(png, (int)len, &iw, &ih, &comp, 4);
+    if (!img) return false;
+    uint32_t cw = (uint32_t)iw, ch = (uint32_t)ih;
+    size_t row = (size_t)cw * 4;
+    kly_vec_resize(px, (uint32_t)(row * ch));
+    for (uint32_t y = 0; y < ch; ++y) memcpy(px->data + row * y, img + row * (flip ? ch - 1 - y : y), row);
+    stbi_image_free(img);
+    /* the opacity map: its alpha (a file with one) or its grey value,
+     * sampled at the nearest texel when its size differs, times the
+     * colour's own alpha (in the file's row order, flipped the same) */
+    int ow = 0, oh = 0, oc = 0;
+    if (opacity && png_ok(opacity, opacity_len, &ow, &oh, &oc)) {
+        bool has_alpha = oc == 2 || oc == 4;
+        uint8_t *op = stbi_load_from_memory(opacity, (int)opacity_len, &ow, &oh, &oc, 4);
+        if (op) {
+            for (uint32_t y = 0; y < ch; ++y) {
+                uint32_t sy = (uint32_t)(((uint64_t)(flip ? ch - 1 - y : y) * (uint32_t)oh) / ch);
+                for (uint32_t x = 0; x < cw; ++x) {
+                    uint32_t sx = (uint32_t)(((uint64_t)x * (uint32_t)ow) / cw);
+                    const uint8_t *o = &op[((size_t)sy * (uint32_t)ow + sx) * 4];
+                    uint32_t a = has_alpha ? o[3] : o[0];
+                    uint8_t *d = &px->data[row * y + (size_t)x * 4 + 3];
+                    *d = (uint8_t)((*d * a + 127u) / 255u);
+                }
+            }
+            stbi_image_free(op);
+        }
+    }
+    PaintLuts *l = kly_alloc(sizeof *l);
+    luts_init(l);
+    uint32_t levels = build_mips(l, px, cw, ch, kind == CHAR_PNG_COVERAGE ? MIP_SRGB_COVERAGE : kind == CHAR_PNG_NORMAL ? MIP_NORMAL : MIP_SRGB);
+    kly_free(l);
+    /* the first level that fits */
+    size_t skip = 0;
+    while ((cw > max_side || ch > max_side) && levels > 1) {
+        skip += (size_t)cw * ch * 4;
+        cw = cw > 1 ? cw / 2 : 1, ch = ch > 1 ? ch / 2 : 1;
+        levels--;
+    }
+    if (skip) {
+        memmove(px->data, px->data + skip, px->len - skip);
+        kly_vec_resize(px, (uint32_t)(px->len - skip));
+    }
+    *w = cw, *h = ch, *mips = levels;
+    return true;
 }
 
 /* ---- the painter ---- */
@@ -351,17 +417,28 @@ void paint_coarse_free(PaintCoarse *pc) {
 }
 
 bool paint_coarse_sample(const PaintCoarse *pc, uint32_t x, uint32_t y, uint8_t chart, float *out) {
+    return paint_coarse_sample_ex(pc, x, y, chart, false, out);
+}
+
+bool paint_coarse_sample_ex(const PaintCoarse *pc, uint32_t x, uint32_t y, uint8_t chart, bool whole, float *out) {
     /* bilinear between the coarse texels' middles, over those on the same
-     * chart (weights renormalised); false where none is near enough */
+     * chart (weights renormalised); false where none is near enough, or
+     * (whole) where any of the four is off the chart */
     float fx = ((float)x + 0.5f) / (float)pc->step - 0.5f, fy = ((float)y + 0.5f) / (float)pc->step - 0.5f;
     int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
     float tx = fx - (float)x0, ty = fy - (float)y0, wsum = 0;
     for (int k = 0; k < PAINT_COARSE_VALUES; ++k) out[k] = 0;
     for (int c = 0; c < 4; ++c) {
         int cx = x0 + (c & 1), cy = y0 + (c >> 1);
-        if (cx < 0 || cy < 0 || cx >= (int)pc->cw || cy >= (int)pc->ch) continue;
+        if (cx < 0 || cy < 0 || cx >= (int)pc->cw || cy >= (int)pc->ch) {
+            if (whole) return false;
+            continue;
+        }
         size_t i = (size_t)cy * pc->cw + (size_t)cx;
-        if (pc->chart[i] != chart) continue;
+        if (pc->chart[i] != chart) {
+            if (whole) return false;
+            continue;
+        }
         float w = ((c & 1) ? tx : 1.0f - tx) * ((c >> 1) ? ty : 1.0f - ty);
         if (w <= 0) continue;
         for (int k = 0; k < PAINT_COARSE_VALUES; ++k) out[k] += w * pc->v[i * PAINT_COARSE_VALUES + (size_t)k];

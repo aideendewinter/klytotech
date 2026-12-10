@@ -1,7 +1,7 @@
 /* klyto-editor: the Klytotech editor executable.
  *
  *   klyto-editor --version
- *   klyto-editor [--project DIR] [--safe-mode] [--light] [--theme FILE]
+ *   klyto-editor [--project DIR] [--safe-mode] [--light | --dark] [--theme FILE]
  *   klyto-editor --screenshot OUT.png [--project DIR] [--frames N]
  *                     renders offscreen (no window) and writes a PNG
  *   klyto-editor --play-child SHM   the play-mode child (started by the editor)
@@ -14,6 +14,8 @@
  * the RHI, events fed to the editor, one frame built and presented per
  * loop. Preferences and recent projects live in the user config dir;
  * extensions are loaded from <exe dir>/../extensions. */
+#include "kly/audio.h"
+#include "kly/char_build.h"
 #include "kly/editor.h"
 #include "kly/fs.h"
 #include "kly/gamebuild.h"
@@ -32,7 +34,7 @@ int self_test(const char *work); /* self_test.c: --self-test */
 
 typedef struct Args {
     const char *project, *theme, *screenshot, *play_child, *self_test;
-    bool safe_mode, light;
+    bool safe_mode, light, dark;
     int frames;
 } Args;
 
@@ -135,6 +137,16 @@ static int windowed(const Args *a, KlyEditorDesc *desc) {
     KlyEditorHost eh = { .user = &host, .show_dialog = host_dialog, .set_clipboard = host_set_clipboard,
                          .get_clipboard = host_get_clipboard };
     desc->host = &eh;
+    /* previews' sounds (the Effects panel's cues); none without a device */
+    KlyAudio *audio = kly_audio_create(&(KlyAudioDesc){ 0 });
+    KlyAudioDevice *audio_dev = audio ? kly_platform_audio_open(plat, kly_audio_sample_rate(audio), kly_audio_channels(audio),
+                                                                kly_audio_device_callback, audio)
+                                      : NULL;
+    if (!audio_dev && audio) {
+        kly_audio_destroy(audio);
+        audio = NULL;
+    }
+    desc->audio = audio;
     KlyEditor *ed = kly_editor_create(desc);
     host.ed = ed;
     char title[256] = "";
@@ -166,6 +178,7 @@ static int windowed(const Args *a, KlyEditorDesc *desc) {
             resize = false;
         }
         running = kly_editor_frame(ed, dt, (uint32_t)pw, (uint32_t)ph);
+        if (audio) kly_audio_update(audio);
         bool want_text = kly_editor_wants_text_input(ed); /* SDL sends text only while asked to */
         if (want_text != text_input) {
             if (want_text) kly_window_start_text_input(win);
@@ -182,6 +195,8 @@ static int windowed(const Args *a, KlyEditorDesc *desc) {
     /* Dialogs still open are answered nowhere: the platform drops their
      * answers (it is no longer pumped for this editor). */
     kly_editor_destroy(ed);
+    if (audio_dev) kly_platform_audio_close(audio_dev);
+    if (audio) kly_audio_destroy(audio);
     if (sc) kly_editor_swapchain_destroy(rhi, sc);
     if (rhi) kly_editor_rhi_destroy(rhi);
     kly_window_destroy(win);
@@ -198,7 +213,10 @@ int main(int argc, char **argv) {
             return 0;
         }
         /* the rest are klyto-build's arguments (argv[i] stands in for its name) */
-        if (strcmp(argv[i], "--build-game") == 0) return kly_game_build_main(argc - i, argv + i);
+        if (strcmp(argv[i], "--build-game") == 0) {
+            kly_char_build_register_game_build_step(); /* the project's own character parts and wear */
+            return kly_game_build_main(argc - i, argv + i);
+        }
         if (strcmp(argv[i], "--play-child") == 0 && i + 1 < argc) a.play_child = argv[++i];
         else if (strcmp(argv[i], "--generate-child") == 0 && i + 1 < argc) return kly_editor_gen_child_main(argv[++i]);
         else if (strcmp(argv[i], "--project") == 0 && i + 1 < argc) a.project = argv[++i];
@@ -206,11 +224,14 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) a.screenshot = argv[++i];
         else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) a.frames = atoi(argv[++i]);
         else if (strcmp(argv[i], "--safe-mode") == 0) a.safe_mode = true;
-        else if (strcmp(argv[i], "--light") == 0) a.light = true;
+        else if (strcmp(argv[i], "--light") == 0 || strcmp(argv[i], "--dark") == 0) {
+            a.light = argv[i][2] == 'l'; /* the last one given wins */
+            a.dark = !a.light;
+        }
         else if (strcmp(argv[i], "--self-test") == 0 && i + 1 < argc) a.self_test = argv[++i];
         else if (argv[i][0] != '-' && !a.project) a.project = argv[i]; /* a folder or its project.kproj (file association) */
         else {
-            fprintf(stderr, "usage: klyto-editor [PROJECT | --project DIR] [--safe-mode] [--light] [--theme FILE]\n"
+            fprintf(stderr, "usage: klyto-editor [PROJECT | --project DIR] [--safe-mode] [--light | --dark] [--theme FILE]\n"
                             "       klyto-editor --screenshot OUT.png [--project DIR] [--frames N]\n"
                             "       klyto-editor --self-test WORK_DIR\n"
                             "       klyto-editor --version\n");
@@ -238,6 +259,7 @@ int main(int argc, char **argv) {
         dirs[ndirs++] = ext;
     }
     KlyEditorDesc desc = { .config_dir = cfg, .safe_mode = a.safe_mode, .theme_path = a.theme, .light_theme = a.light,
+                           .dark_theme = a.dark,
                            .extension_dirs = dirs, .extension_dir_count = ndirs };
     return a.screenshot ? screenshot(&a, &desc) : windowed(&a, &desc);
 }

@@ -74,6 +74,38 @@ typedef enum KlyPhysicsLayer {
 #define KLY_PHYSICS_LAYER_NAMES \
     "Auto Static Dynamic Kinematic Sensor Character User6 User7 User8 User9 User10 User11 User12 User13 User14 User15"
 
+/* A project's layers (project.kproj's `physics-layers` node, edited in
+ * Project Settings > Physics Layers): names for the game layers (6..15)
+ * and the pairs of layers that don't collide on top of the world's
+ * default table, applied to every world the runtime makes.
+ *
+ *   physics-layers {
+ *       name 6 "Enemies"
+ *       name 7 "Pickups"
+ *       ignore "Enemies" "Pickups"     // these two layers never collide
+ *   }
+ *
+ * The built-in layers keep their names (Static, Dynamic ...). */
+#define KLY_PHYSICS_LAYER_NAME_MAX 32
+typedef struct KlyPhysicsLayers {
+    char names[KLY_LAYER_COUNT][KLY_PHYSICS_LAYER_NAME_MAX];
+    uint16_t ignore[KLY_LAYER_COUNT];  /* bit b of ignore[a] (and a of ignore[b]): a and b never collide */
+} KlyPhysicsLayers;
+/* The defaults: built-in names, "User6" ... for the rest, nothing ignored. */
+void kly_physics_layers_default(KlyPhysicsLayers *out);
+/* Reads the node over the defaults (NULL: just the defaults); false (and
+ * what it could read) when something in it is wrong. */
+struct KlyKdlNode;
+struct KlyKdlDoc;
+bool kly_physics_layers_read(KlyPhysicsLayers *out, const struct KlyKdlNode *node);
+/* Adds a `physics-layers` node under parent holding what differs from the
+ * defaults; false (nothing added) when nothing does. */
+bool kly_physics_layers_write(const KlyPhysicsLayers *l, struct KlyKdlDoc *doc, struct KlyKdlNode *parent);
+/* A layer by name (case-sensitive; built-in and game layers), -1 if none. */
+int32_t kly_physics_layers_find(const KlyPhysicsLayers *l, const char *name);
+/* Whether the default table lets a and b collide (before `ignore`). */
+bool kly_physics_layers_default_collide(uint32_t a, uint32_t b);
+
 /* ---- worlds ------------------------------------------------------------ */
 
 typedef struct KlyPhysicsWorldDesc {
@@ -181,6 +213,10 @@ KlyShape *kly_physics_shape_box(KlyPhysics *phys, KlyVec3 half_extents);
 /* Capsules and cylinders run along Y. */
 KlyShape *kly_physics_shape_capsule(KlyPhysics *phys, float half_height, float radius);
 KlyShape *kly_physics_shape_cylinder(KlyPhysics *phys, float half_height, float radius);
+/* A sphere, box or capsule for a query, outside the cache (so a query of
+ * any size leaves nothing behind): release it when done. A capsule with no
+ * height is a sphere. NULL for another type or a size that isn't > 0. */
+KlyShape *kly_physics_shape_query(KlyShapeType type, KlyVec3 half_extents, float radius, float half_height);
 KlyShape *kly_physics_shape_convex_hull(KlyPhysics *phys, const KlyVec3 *points, uint32_t count);
 KlyShape *kly_physics_shape_mesh(KlyPhysics *phys, const KlyMeshShapeDesc *desc);
 KlyShape *kly_physics_shape_heightfield(KlyPhysics *phys, const KlyHeightfieldDesc *desc);
@@ -224,6 +260,11 @@ typedef struct KlyBodyDesc {
     uint64_t user_data;        /* the entity */
     uint64_t sort_key;         /* batch creation order (entity GUID) */
     uint64_t key;              /* identity across saves (0 = none), unique per world */
+    /* KLY_LAYER_BIT()s of the layers this body collides with, on top of
+     * the world's layer table (0 = all): a pair collides only when each
+     * one's mask has the other's layer. Between bodies only; character
+     * controllers and queries don't look at it. */
+    uint32_t collide_mask;
 } KlyBodyDesc;
 
 /* Defaults: identity rotation, friction 0.2, damping 0.05, gravity 1,
@@ -300,11 +341,23 @@ KlyBodyId kly_physics_body_transfer(KlyPhysicsWorld *src, KlyBodyId body, KlyPhy
 /* ---- queries -------------------------------------------------------------
  * Queries see the world as of the last step boundary plus any changes made
  * since (bodies added, teleports), never a half-simulated state. Results are
- * sorted: by fraction, then body id, then sub-shape (overlaps: by body id). */
+ * sorted: by fraction, then body id, then sub-shape (overlaps: by body id).
+ *
+ * Character controllers aren't bodies (unless made with inner_body), so
+ * queries pass through them unless the filter has KLY_QUERY_CHARACTERS:
+ * then each character's shape (on the CHARACTER layer, so the mask must
+ * include it; 0 does) is tested too, at its position as of its last
+ * update. A character's hit has body KLY_BODY_NONE, its user data and its
+ * id (`character`); at the same fraction bodies come first, then
+ * characters by id (overlaps: bodies by id, then characters by id). */
+
+enum { KLY_QUERY_CHARACTERS = 1u << 0 };
 
 typedef struct KlyQueryFilter {
     uint32_t layer_mask;   /* KLY_LAYER_BIT() set; 0 = every layer but SENSOR */
     KlyBodyId ignore_body;
+    uint32_t flags;        /* KLY_QUERY_* */
+    const KlyCharacter *ignore_character;
 } KlyQueryFilter;
 
 typedef struct KlyRayHit {
@@ -314,6 +367,7 @@ typedef struct KlyRayHit {
     KlyVec3 point;
     KlyVec3 normal;
     uint32_t sub_shape;
+    uint32_t character;    /* a character controller's id (KLY_QUERY_CHARACTERS), 0 for a body */
 } KlyRayHit;
 
 /* direction is not normalised: its length is the ray length. */
@@ -331,6 +385,7 @@ typedef struct KlyShapeCastHit {
     KlyVec3 normal;        /* surface normal of the hit body, towards the cast shape */
     float penetration;     /* > 0 when the shape already overlaps at fraction 0 */
     uint32_t sub_shape;
+    uint32_t character;    /* a character controller's id (KLY_QUERY_CHARACTERS), 0 for a body */
 } KlyShapeCastHit;
 
 uint32_t kly_physics_shape_cast(const KlyPhysicsWorld *world, const KlyShape *shape, KlyVec3 pos, KlyQuat rot,
@@ -340,6 +395,7 @@ uint32_t kly_physics_shape_cast(const KlyPhysicsWorld *world, const KlyShape *sh
 typedef struct KlyOverlapHit {
     KlyBodyId body;
     uint64_t user_data;
+    uint32_t character;    /* a character controller's id (KLY_QUERY_CHARACTERS), 0 for a body */
 } KlyOverlapHit;
 
 /* Bodies overlapping the shape, one entry per body. Returns the total count. */
@@ -407,6 +463,11 @@ KlyCharacter *kly_physics_character_create(KlyPhysicsWorld *world, const KlyChar
 void kly_physics_character_destroy(KlyCharacter *ch);
 /* Desired velocity for the following steps. */
 void kly_physics_character_move(KlyCharacter *ch, KlyVec3 velocity);
+/* Swimming: the velocity kly_physics_character_move gives is followed in
+ * all three axes, with no gravity and no sticking to the floor (set every
+ * step by the caller; not part of saved state). */
+void kly_physics_character_set_swimming(KlyCharacter *ch, bool swimming);
+bool kly_physics_character_swimming(const KlyCharacter *ch);
 void kly_physics_character_set_position(KlyCharacter *ch, KlyVec3 pos);
 void kly_physics_character_set_rotation(KlyCharacter *ch, KlyQuat rot);
 KlyVec3 kly_physics_character_position(const KlyCharacter *ch);
@@ -419,6 +480,9 @@ KlyGroundState kly_physics_character_ground(const KlyCharacter *ch);
 KlyVec3 kly_physics_character_ground_normal(const KlyCharacter *ch);
 KlyBodyId kly_physics_character_ground_body(const KlyCharacter *ch);
 KlyBodyId kly_physics_character_inner_body(const KlyCharacter *ch);
+/* The id queries report for it (KlyRayHit.character ...): unique in its
+ * world, from creation order (a restore gives it back). */
+uint32_t kly_physics_character_id(const KlyCharacter *ch);
 uint64_t kly_physics_character_user_data(const KlyCharacter *ch);
 /* Re-points a character and its inner body at another entity (one that
  * kly_entity_relocate moved); other characters' contacts with it follow. */
@@ -521,13 +585,14 @@ KLY_EXTERN_C_END
 #include "ecs.h"
 KLY_EXTERN_C_BEGIN
 
-/* Authored rigid body. motion is a KlyMotionType, layer a KlyPhysicsLayer.
+/* Authored rigid body. motion is a KlyMotionType, layer a KlyPhysicsLayer,
+ * mask the layers it collides with (KlyBodyDesc.collide_mask; 0 = all).
  * The velocities are the initial ones; for dynamic bodies the binding keeps
  * them and `asleep` up to date, so a saved body resumes where it was (an
  * asleep body is recreated asleep). */
 #define KLY_RIGID_BODY_FIELDS(F)                                    \
     F(uint32_t, motion, KLY_ENUM("Static Kinematic Dynamic"))       \
-    F(uint32_t, layer, KLY_ENUM(KLY_PHYSICS_LAYER_NAMES))           \
+    F(uint32_t, layer, KLY_ENUM(KLY_PHYSICS_LAYER_NAMES) KLY_PHYSICS_LAYER) \
     F(float, mass, KLY_RANGE(0.0, 1e9) KLY_UNITS("kg"))             \
     F(float, friction, KLY_RANGE(0.0, 10.0))                        \
     F(float, restitution, KLY_RANGE(0.0, 1.0))                      \
@@ -539,7 +604,8 @@ KLY_EXTERN_C_BEGIN
     F(bool, sensor, KLY_NONE)                                       \
     F(bool, allow_sleeping, KLY_NONE)                               \
     F(bool, continuous, KLY_NONE)                                   \
-    F(bool, asleep, KLY_NONE)
+    F(bool, asleep, KLY_NONE)                                       \
+    F(uint32_t, mask, KLY_LAYER_MASK KLY_DISPLAY("Collides With"))
 KLY_COMPONENT(KlyRigidBody, KLY_RIGID_BODY_FIELDS)
 
 /* Authored collider. type is a KlyShapeType. Primitive shapes use the size

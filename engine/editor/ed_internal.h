@@ -48,6 +48,7 @@
 #include "kly/portal_types.h"
 #include "kly/render.h"
 #include "kly/shift_fx.h"
+#include "kly/water.h"
 
 /* Forward declarations of engine types (see the note above). */
 typedef struct KlyTileset KlyTileset;
@@ -73,6 +74,7 @@ typedef struct EdChar EdChar;
 typedef struct EdShader EdShader;
 typedef struct EdSettings EdSettings;
 typedef struct EdInput EdInput;
+typedef struct EdPlayerSettings EdPlayerSettings;
 typedef struct EdMaterial EdMaterial;
 typedef struct EdUi EdUi;
 typedef struct EdCode EdCode;
@@ -113,7 +115,9 @@ typedef struct EdTheme {
     float rounding, frame_rounding, tab_rounding;
     float spacing, padding, frame_padding;
     float font_size, mono_size, icon_size;
-    char ui_font[32], mono_font[32];
+    /* fonts ui= / mono=: a .ttf or .otf file (relative to the theme file),
+     * or "" / "Inter" / "JetBrains Mono" for the built-in faces */
+    char ui_font[256], mono_font[256];
 } EdTheme;
 
 const char *ed_color_name(EdColor c);
@@ -122,7 +126,12 @@ const char *ed_theme_builtin_text(void);
 bool ed_theme_parse(EdTheme *out, KlyStr text, bool light, KlyStrBuf *err);
 void ed_theme_write(const EdTheme *dark, const EdTheme *light, KlyStrBuf *out);
 void ed_theme_apply(KlyEditor *ed);   /* ImGui style + colours */
-void ed_fonts_load(KlyEditor *ed);    /* embedded fonts into the atlas */
+void ed_fonts_load(KlyEditor *ed);    /* the theme's fonts (else the embedded ones) into the atlas */
+/* Reads a theme file (or the built-in theme when path is NULL or it doesn't
+ * parse, with the reason logged) into the editor's dark and light themes. */
+bool ed_theme_load_file(KlyEditor *ed, const char *path);
+void ed_prefs_panel(KlyEditor *ed, void *user);
+void ed_prefs_free(KlyEditor *ed);
 
 /* ---- panels and commands ---- */
 
@@ -175,6 +184,10 @@ typedef struct EdResident {
     bool hlod_stale;
     uint32_t hlod_triangles;   /* last bake */
     float hlod_error;
+    /* a zone of another world, loaded read-only so a portal of the active
+     * world can show it (ed_portal_foreign_zones): never edited, drawn
+     * only through its portal */
+    bool foreign;
 } EdResident;
 
 /* A zone file to delete at the next save if its zone is still gone
@@ -203,6 +216,7 @@ typedef struct EdZoneState {
     int cell_tool;                 /* EdCellTool */
     KlyVec(KlyIVec3) marked;       /* cells marked to split off */
     KlyVec(EdGoneZone) gone;
+    uint64_t foreign_seen;         /* hash of the foreign zones the last refresh loaded */
 } EdZoneState;
 
 void ed_zones_init(KlyEditor *ed);
@@ -359,6 +373,7 @@ bool ed_ref_asset_field(KlyEditor *ed, const char *scope, const char *label, con
 /* ---- portals and links (ed_portals.c; kly/editor_links.h) ---- */
 
 typedef struct EdPortals EdPortals;
+typedef struct EdPrefabs EdPrefabs;
 typedef struct EdPortalLink {
     uint64_t a, b;         /* portal GUIDs; a is the source of a one-way link */
     KlyZoneKey za, zb;
@@ -373,6 +388,11 @@ void ed_portal_links(KlyEditor *ed, EdPortalLinkVec *out);
  * runtime's kly_portal_surfaces (GUID order). */
 typedef KlyVec(KlyPortalSurface) EdPortalSurfaceVec;
 void ed_portal_surfaces(KlyEditor *ed, EdPortalSurfaceVec *out);
+/* Zones of other worlds that linked portals of the active world's
+ * resident zones open onto (their zone keys, sorted): the editor loads
+ * them read-only for the portal views, as the game streams them in. */
+typedef KlyVec(KlyZoneKey) EdZoneKeyVec;
+void ed_portal_foreign_zones(KlyEditor *ed, EdZoneKeyVec *out);
 /* "name (World / Zone)" of a portal of the project. */
 const char *ed_portal_label(KlyEditor *ed, uint64_t guid, char *buf, size_t cap);
 /* The link tool: armed, the next portal clicked is linked. */
@@ -442,6 +462,8 @@ typedef enum EdDialogPurpose {
     ED_DIALOG_HEIGHTMAP,       /* the Terrain panel's heightmap file */
     ED_DIALOG_BUILD_OUTPUT,    /* the Build Game panel's output folder */
     ED_DIALOG_UI_FONT,         /* the UI Layout panel's Add font (into ui/fonts/) */
+    ED_DIALOG_PART_GUIDE,      /* Export Part Guide: where the guide goes */
+    ED_DIALOG_COUNT
 } EdDialogPurpose;
 void ed_dialog_request(KlyEditor *ed, EdDialogPurpose purpose);
 
@@ -522,10 +544,15 @@ typedef struct EdViewport {
     bool show_grid;
     bool show_sky;             /* the world's sky behind the scene instead of the theme's background */
     bool show_lights;          /* the scene's KlyLights light the viewport (on by default) */
+    float speed_shown;         /* seconds left showing the fly speed (changed with the wheel) */
     uint32_t bake_probes;      /* frames left that capture every light probe (kly_editor_bake_probes) */
     /* the Environment panel's sky preview: seconds after the celestial
      * system's start the viewport shows (not saved; 0 = the start) */
     double sky_preview;
+    /* the selected spatial Sound Emitter's spheres, drawn this frame: its
+     * place (active-zone metres) and min / max distance (0 = none drawn) */
+    KlyVec3 sound_pos;
+    float sound_radius[2];
 } EdViewport;
 
 void ed_viewport_init(KlyEditor *ed);
@@ -594,7 +621,7 @@ typedef struct EdSceneSkin {
     uint32_t first_weight, morph_count; /* EdScene.skin_weights (0: the mesh's defaults) */
     uint32_t zone;         /* index into EdScene.zones */
     bool selected;
-    bool dual_quaternion;  /* skinning mode (characters: dual quaternions) */
+    bool dual_quaternion;  /* skinning mode (meshes with centres of rotation, like characters', use those) */
     /* materials (characters: the bake's), valid for the frame; NULL = the model's */
     const KlyMaterialDesc *mats;
     uint32_t mat_count;
@@ -605,12 +632,22 @@ typedef struct EdSceneSkin {
     uint32_t texture_count;
     const int8_t (*mat_texture)[3];
     KlyMat4 object;        /* the entity's transform in its zone (the palette's) */
+    /* levels of detail (characters' hair, as the runtime's
+     * rt_anim_set_material_lod): the materials left out at each, by the
+     * share of the view's height lod_size covers (0: always full) */
+    uint64_t lod_hide[3];
+    float lod_size, lod_screen[2];
 } EdSceneSkin;
 typedef struct EdSceneZone {
     KlyZoneKey key;
     uint32_t revision;
     uint8_t tier;
-    KlyVec3 offset;        /* origin relative to the active zone */
+    /* NULL: the active world's. Else another world's zone, drawn only in
+     * the views through portals into it, its offset relative to `base` (a
+     * cell of that world) */
+    KlyWorld *world;
+    KlyIVec3 base;
+    KlyVec3 offset;        /* origin relative to the active zone (or base) */
     KlyAabb core;          /* zone-local core bounds (tier visuals) */
     uint32_t first_box, box_count;
     uint32_t first_mesh, mesh_count;
@@ -675,6 +712,13 @@ typedef struct EdScene {
      * with this blend (ed_fx.c) */
     bool fx_preview;
     KlyShiftBlend fx_blend;
+    /* the active world's ocean and its KlyWater volumes (camera-relative,
+     * GUID order) at the Environment panel's preview time (ed_water.c),
+     * and its wind there (has_wind: the world has one) */
+    KlyWaterView water;
+    KlyVec(KlyWaterBodyView) water_bodies;
+    bool has_wind;
+    KlyVec3 wind;
 } EdScene;
 
 /* ---- GPU (ed_gpu.c) ---- */
@@ -699,6 +743,14 @@ void ed_gpu_frame_begin(EdGpu *g);
  * simulated; bone models, NULL if not drawn). */
 const EdScene *ed_char_panel_scene(const KlyEditor *ed);
 const KlyMat4 *ed_char_view_models(const KlyEditor *ed, KlyEntity e, uint32_t *count);
+/* The Character panel's Expression preview (editor-only, never saved):
+ * expression `name` (kly_char_expression_name; NULL or "" none) at
+ * strength 0..1 on entity e's preview and viewport bake. False for an
+ * unknown name. */
+bool ed_char_set_expression_preview(KlyEditor *ed, KlyEntity e, const char *name, float strength);
+/* The weight entity e's preview draws morph `name` with (NaN: no bake or
+ * no such morph; tests). */
+float ed_char_preview_morph_weight(const KlyEditor *ed, KlyEntity e, const char *name);
 /* ImTextureID of a CPU image (play-mode frames), re-uploaded when its
  * generation changes. Slots: 0 play mode, 3 the Character panel, 4 the UI
  * Preview's text. */
@@ -843,6 +895,67 @@ void ed_scene_gpu_release_terrain(EdSceneGpu *s, const KlyTerrain *t);
 
 void ed_char_panel(KlyEditor *ed, void *user);
 void ed_char_free(KlyEditor *ed);
+/* The parts and wear the panel lists and the viewport bakes with (the
+ * project's cooked character folder, then the installed one); opened on
+ * first use. */
+const struct KlyCharLibrary *ed_char_library(KlyEditor *ed);
+/* The library opened again (the project's compiled items changed): the
+ * panel lists what is there now and every character re-bakes. */
+void ed_char_library_reload(KlyEditor *ed);
+/* The base the panel and the viewport bake with (loaded on first use; NULL
+ * if there is none). */
+struct KlyCharBase *ed_char_base(KlyEditor *ed);
+/* The part guide of the project's base (what tools/blender/parts builds
+ * parts from) written to path (NULL: <project>/characters/part_guide.json);
+ * says where in the console. False if there is no base or no file. */
+bool ed_char_export_part_guide(KlyEditor *ed, const char *path);
+/* The default path above, into out. */
+void ed_char_part_guide_path(const KlyEditor *ed, char *out, size_t cap);
+/* The Blender scripts an install ships (share/klytotech/blender: the part
+ * scripts, blend_export.py, the .kanim add-on), into out; false if none. */
+bool ed_blender_scripts_dir(char *out, size_t cap);
+
+/* ---- character part and wear sources (ed_charsrc.c) ----
+ * part.kpart folders and .mhclo files under assets/, compiled against the
+ * editor's base into .klyto/cooked/character/project when they change. */
+typedef struct EdCharSrc EdCharSrc;
+typedef struct EdCharSrcStatus {
+    bool wear;            /* a .mhclo (else a part.kpart) */
+    bool compiled;        /* the last compile succeeded */
+    bool has_output;      /* an output is in use (the last good one) */
+    bool compiling;       /* compiling now, on a worker */
+    const char *id;       /* the item's id ("" before a compile) */
+    const char *error;    /* why the last compile failed (NULL: it didn't) */
+    const char *note;     /* a warning of the last compile (no licence given), or NULL */
+} EdCharSrcStatus;
+EdCharSrc *ed_charsrc_create(const char *root);
+void ed_charsrc_destroy(EdCharSrc *s);
+/* The UI thread, every asset update (changed: a scan saw a change). Takes
+ * a finished batch's results; then, on a change, removes the outputs of
+ * sources gone and starts a batch of the sources whose inputs changed on
+ * jobs (NULL: compiles here). Opens the Character panel's library again
+ * when outputs changed; the old one stays meanwhile. */
+struct KlyJobSystem;
+void ed_charsrc_update(KlyEditor *ed, EdCharSrc *s, KlyAssetDb *db, struct KlyJobSystem *jobs, bool changed);
+/* Waits for the batch out and takes it (and one of changes seen meanwhile). */
+void ed_charsrc_wait(KlyEditor *ed, EdCharSrc *s, KlyAssetDb *db, struct KlyJobSystem *jobs);
+/* Waits for the batch out and records it, without opening the library (closing). */
+void ed_charsrc_finish(EdCharSrc *s);
+/* A batch out, or a change waiting for one. */
+bool ed_charsrc_busy(const EdCharSrc *s);
+/* The source at rel (relative to assets/) compiles at the next pass. */
+void ed_charsrc_forget(EdCharSrc *s, const char *rel);
+/* The source at rel: false if rel is none. Strings valid until the next pass. */
+bool ed_charsrc_status(const EdCharSrc *s, const char *rel, EdCharSrcStatus *out);
+/* Compiles run, of which failed, and the passes that changed outputs (tests). */
+uint32_t ed_charsrc_stats(const EdCharSrc *s, uint32_t *failures, uint64_t *generation);
+/* The project's (ed_assets.c), and a pass now if a scan saw a change. */
+EdCharSrc *ed_asset_charsrc(const KlyEditor *ed);
+void ed_asset_charsrc_update(KlyEditor *ed);
+/* Waits for the compiles out (a game build reads their outputs). */
+void ed_asset_charsrc_wait(KlyEditor *ed);
+/* Records the compiles out without opening the library (project close). */
+void ed_asset_charsrc_finish(KlyEditor *ed);
 /* Characters in the viewport (ed_char.c): an entity with a KlyCharacter
  * (and no KlySkinnedMesh of its own) is baked through the runtime's path
  * (KlyCharBaker -> kly_char_bake_anim_mesh_ex / _skeleton_ex, live shape
@@ -910,6 +1023,10 @@ typedef struct EdKuiKeySlot {
     char anchor[160];
 } EdKuiKeySlot;
 extern EdKuiKeySlot ed_kui_key;
+/* A revert arrow the next kui_prop_label draws in its label column, left
+ * of the key icon (a prefab instance's overridden field); disarmed there,
+ * `clicked` set. */
+extern EdKuiKeySlot ed_kui_revert;
 /* What the next kui_prop_label shows instead of its label (the label stays
  * the widget's id and anchor), with tooltip on hover: the inspector's
  * friendly field names over the raw ones. NULL clears it. take: returns
@@ -944,17 +1061,31 @@ bool ed_open_project_file(KlyEditor *ed, const char *project_rel);
 void ed_new_source_draw(KlyEditor *ed);
 /* <project>/.klyto/replays/last.krec: Record's file, Replay's input. */
 void ed_play_recording_path(const KlyEditor *ed, char *out, size_t cap);
+/* The player's settings Play reads and writes (<project>/.klyto/settings.user). */
+void ed_play_settings_path(const KlyEditor *ed, char *out, size_t cap);
 
 /* ---- console ---- */
 
+/* A Console line: the whole message (no length limit). */
 typedef struct EdLogLine {
     uint8_t level;
-    char text[240];
+    char *text;
 } EdLogLine;
-#define ED_LOG_LINES 512
+#define ED_LOG_LINES_DEFAULT 5000u  /* the Console's history, unless the user chose another (editor.kdl) */
+#define ED_LOG_LINES_MIN 100u
+#define ED_LOG_LINES_MAX 1000000u
+typedef struct EdConsole EdConsole;
 void ed_console_init(KlyEditor *ed);
 void ed_console_fini(KlyEditor *ed);
 void ed_console_add(KlyEditor *ed, int level, const char *text);
+/* The Console's lines, oldest first: count, and line i's text and level
+ * (copied into out; false past the end). */
+uint32_t ed_console_count(KlyEditor *ed);
+bool ed_console_line(KlyEditor *ed, uint32_t i, int *level, KlyStrBuf *out);
+/* How many lines the Console keeps (clamped to ED_LOG_LINES_MIN..MAX; the
+ * oldest go first); kept in editor.kdl. */
+void ed_console_set_history(KlyEditor *ed, uint32_t lines);
+const char *ed_console_copied(const KlyEditor *ed); /* what Copy / Copy All copied last */
 void ed_console_panel(KlyEditor *ed, void *user);
 void ed_problems_panel(KlyEditor *ed, void *user); /* ed_modules.c */
 
@@ -973,10 +1104,16 @@ struct KlyEditor {
     char theme_path[512];
     KlyVec(char *) play_args;
     KlyVec(char *) ext_dirs;
+    KlyPathList ext_disabled;       /* names of extensions turned off in the Extensions panel (editor.kdl) */
     ImGuiContext *imgui;
     ImFont *font_ui, *font_bold, *font_mono;
+    void *font_files[2];            /* a theme's own UI and mono font files (the atlas borrows them) */
     EdTheme theme_dark, theme_light;
+    char theme_saved_file[512];     /* editor.kdl's theme-file: the .kstyle used without --theme */
+    struct EdPrefs *prefs;          /* the Preferences panel (ed_theme.c) */
     bool light;
+    bool theme_saved_light;         /* the choice kept in editor.kdl */
+    bool theme_forced;              /* --light / --dark: the session ignores the saved choice */
     float scale;
     EdGpu *gpu;
     ImDrawData *draw_data;          /* last built frame */
@@ -1019,6 +1156,7 @@ struct KlyEditor {
     EdShader *shader;               /* Shader Graph panel (ed_shader.c) */
     EdSettings *settings;           /* Project / World Settings, Environment (ed_settings.c) */
     EdInput *input;                 /* Input Map panel, input.kdl (ed_input.c) */
+    EdPlayerSettings *player_settings; /* Default player settings, settings.default (ed_player_settings.c) */
     EdMaterial *material;           /* Material panel, the open .kmat (ed_material.c) */
     EdUi *ui;                       /* UI Layout panel, .kui / .kstyle (ed_ui.c) */
     KlyGraphRegistry *graphs;
@@ -1039,8 +1177,8 @@ struct KlyEditor {
     float toast_time;
     char message[256];              /* modal-ish prompt ("Make this zone active") */
     char tooltip[256];              /* last tooltip shown */
-    EdLogLine *log;
-    uint32_t log_head, log_count;
+    EdConsole *console;             /* the Console's lines and view (ed_console.c) */
+    uint32_t console_history;       /* lines kept (editor.kdl console-lines; 0 = the default) */
     int log_sink;
     char zone_map_selected_world[32];
     KlyZoneKey zone_map_selected;
@@ -1079,20 +1217,28 @@ struct KlyEditor {
     KlyPathList script_names;       /* scripts/ names, read as Add Component opens */
     KlyEditorOpenSourceFn open_source; /* kly_editor_set_source_opener (default: the Code panel) */
     void *open_source_user;
+    uint32_t open_column;           /* the column kly_editor_open_source_at is opening at (1-based, 0 = none) */
     EdCode *code;                   /* the Code panel (ed_code.c) */
     char code_external[512];        /* external editor command ("" = the built-in one; editor.kdl) */
+    bool code_wrap;                 /* the Code panel wraps long lines (editor.kdl) */
     char blender[512];              /* Blender's location ("" = found by kly_module_find_blender; editor.kdl) */
     bool blender_prefs;             /* the Blender Location dialog is open */
     bool code_keys;                 /* the code editor owns the keyboard this frame */
     bool code_keep_tabs;            /* a project reload: the Code panel's tabs stay */
     char projects_dir[512];
     char focused_panel[64];         /* the panel last focused (File > Save's scope) */
+    /* the command palette (Ctrl+Shift+P, ed_commands.c) */
+    bool palette_open, palette_focus;
+    char palette_query[128];
+    int32_t palette_sel;
+    bool history_graph;             /* the History panel lists the Graph panel's steps (it was focused last) */
     struct EdPrompt *prompt;
     bool dirty;                     /* unsaved changes (title marker), refreshed every few frames */
     uint64_t dirty_frame;
     char title[256];
     EdRefPick ref_pick;             /* Inspector reference pick in progress */
     EdPortals *portals;             /* portal index, link tool, Add Portal (ed_portals.c) */
+    EdPrefabs *prefabs;             /* prefab cache, open prefab, Create Prefab... (ed_prefab.c) */
     EdFields *fields;               /* point picks and box handles (ed_fields.c) */
     EdFx *fx;                       /* Effects panel (ed_fx.c) */
     struct EdGameBuild *gamebuild;  /* Build Game panel (ed_gamebuild.c) */
@@ -1123,7 +1269,10 @@ void ed_dist_free(KlyEditor *ed);
 
 /* Per-panel entry points. */
 void ed_outliner_panel(KlyEditor *ed, void *user);
+void ed_history_panel(KlyEditor *ed, void *user); /* ed_history.c: the undo history */
 void ed_inspector_panel(KlyEditor *ed, void *user);
+/* Frees the Inspector's live view (Play's game values) of this editor. */
+void ed_inspector_live_free(KlyEditor *ed);
 void ed_zonemap_panel(KlyEditor *ed, void *user);
 void ed_zone_settings_panel(KlyEditor *ed, void *user);
 void ed_build_panel(KlyEditor *ed, void *user);
@@ -1201,6 +1350,18 @@ void ed_world_edit_end(KlyEditor *ed, const char *label);
  * viewport reads it); NULL removes the node. */
 struct KlyEnvironmentDesc;
 void ed_world_put_environment(KlyWorld *w, const struct KlyEnvironmentDesc *env);
+/* A world's wind and ocean (ed_water.c): the nodes written or removed
+ * (NULL), read, compared, and the Environment panel's sections for them. */
+void ed_world_put_wind(KlyWorld *w, const KlyWindDesc *wind);
+void ed_world_put_ocean(KlyWorld *w, const KlyOceanDesc *ocean);
+void ed_world_read_water(KlyWorld *w, bool *has_wind, KlyWindDesc *wind, bool *has_ocean, KlyOceanDesc *ocean);
+bool ed_wind_same(const KlyWindDesc *a, const KlyWindDesc *b);
+bool ed_ocean_same(const KlyOceanDesc *a, const KlyOceanDesc *b);
+void ed_water_sections(KlyEditor *ed, KlyWorld *w);
+double ed_water_tide(KlyWorld *w, const KlyOceanDesc *ocean, double seconds);
+/* The world's ocean seen from `camera` (world metres) at the preview time
+ * (no volumes); true when it has one. */
+bool ed_water_view(KlyEditor *ed, KlyWorld *w, KlyDVec3 camera, KlyWaterView *out, bool *has_wind, KlyVec3 *wind);
 /* The world stops being shown or edited (deleted, undone): another world
  * becomes active, its terrain is dropped. */
 void ed_world_leave(KlyEditor *ed, KlyWorld *w);
@@ -1216,6 +1377,15 @@ bool ed_input_capture_event(KlyEditor *ed, const KlyEvent *ev);
 void ed_input_panel(KlyEditor *ed, void *user);
 /* The default map new projects get (the walkthrough's actions). */
 const char *ed_input_default_text(void);
+
+/* Default player settings (ed_player_settings.c): settings.default as the
+ * editor holds it. */
+void ed_player_settings_open(KlyEditor *ed);
+void ed_player_settings_close(KlyEditor *ed);
+/* The editor's settings.default (false: the project has none). */
+bool ed_player_settings_text(KlyEditor *ed, KlyStrBuf *out);
+/* Project Settings' "Default player settings" section. */
+void ed_player_settings_section(KlyEditor *ed);
 
 /* Character documents (ed_char.c): a .kchar asset edited in the Character
  * panel, saved with the documents. */
@@ -1319,6 +1489,11 @@ void ed_gen_free(KlyEditor *ed);
 void ed_gen_world_settings(KlyEditor *ed, KlyWorld *w);
 void ed_gen_zone_settings(KlyEditor *ed);
 void ed_gen_zone_created(KlyEditor *ed, KlyZoneKey zone);
+/* World Settings' Parameters text of a generator row as shown ("" if none). */
+const char *ed_gen_params_text(const KlyEditor *ed, uint32_t row);
+/* A game module that registers zone generators reloaded: queues the
+ * loaded zones of the active world that hold a bake to be baked again. */
+void ed_gen_modules_reloaded(KlyEditor *ed);
 void ed_modules_destroy(EdModules *m);
 void ed_modules_update(KlyEditor *ed);
 
@@ -1357,6 +1532,13 @@ void ed_asset_db_update(KlyEditor *ed);
 void ed_asset_set_blender(EdAssets *a, const char *path);
 /* The Blender Location dialog (Tools menu), drawn each frame while open. */
 void ed_prefs_draw(KlyEditor *ed);
+/* The command palette: every command, fuzzy-searched (ed_commands.c). */
+void ed_palette_draw(KlyEditor *ed);
+/* The graph on the Graph panel's canvas (its own undo stack), or NULL. */
+struct KlyGraph *ed_graph_history(KlyEditor *ed);
+/* How well `query` matches `text` as a subsequence (case-insensitive):
+ * -1 = no match, higher is better (runs and word starts score). */
+int32_t ed_fuzzy_score(const char *query, const char *text);
 uint64_t ed_asset_generation(const KlyEditor *ed);
 uint32_t ed_asset_cooking(const KlyEditor *ed);
 void ed_asset_db_collect(KlyEditor *ed);
@@ -1375,9 +1557,20 @@ uint32_t ed_graph_selected_node(KlyEditor *ed, KlyGraph **graph);
  * one (*type_title: its type's title, shown after it), else that title. */
 void ed_graph_node_title(KlyEditor *ed, const KlyGraph *g, uint32_t node, char *out, size_t cap, const char **type_title);
 EdGraphView *ed_graph_view_create(KlyEditor *ed);
+void ed_graph_add_reroute(const KlyGraphType *t);
 void ed_graph_view_destroy(EdGraphView *v);
 /* Diagnostics beyond the graph's own validation (a graph type's compiler):
  * badged on their nodes too. Not owned; NULL clears. */
 void ed_graph_view_set_extra_diags(KlyEditor *ed, const KlyGraphDiagList *diags);
+
+/* Prefabs (ed_prefab.c). */
+void ed_prefab_free(KlyEditor *ed);
+void ed_prefab_update(KlyEditor *ed);                         /* overrides after history changes */
+void ed_prefab_zone_loaded(KlyEditor *ed, KlyZoneKey zone);   /* instances synced with their prefabs */
+void ed_prefab_asset_cooked(KlyEditor *ed, uint64_t guid);    /* a prefab file changed: instances synced */
+void ed_prefab_create_dialog(KlyEditor *ed, KlyEntity e);     /* Outliner: Create Prefab... */
+void ed_prefab_draw(KlyEditor *ed);
+void ed_prefab_inspector(KlyEditor *ed, KlyEntity e, bool locked);
+bool ed_prefab_field_overridden(KlyEditor *ed, KlyEntity e, const char *comp, const char *field);
 
 #endif

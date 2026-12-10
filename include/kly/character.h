@@ -1,18 +1,18 @@
 /* Klytotech — character creator core.
  *
- * Stylized humanoid characters built from one procedurally generated base:
- * a single shared topology and skeleton, continuous body and face
- * parameters stored as morph targets on that topology, modular anatomy,
+ * Stylized humanoid characters built from one base compiled from the
+ * MakeHuman assets: a single shared topology and skeleton, continuous body
+ * and face parameters stored as morph targets on that topology, modular anatomy,
  * skin, hair, accessories and clothing, baked to a skinned mesh with morph
  * targets and materials. Pure CPU, deterministic, any thread.
  *
- *   base     KlyCharBase: template mesh (quad-dominant, edge loops at the
- *            joints, UV atlas), standard skeleton, smooth skin weights and
- *            every parameter/expression morph target. Generated from
- *            parametric shapes (kly_char_base_generate) by the
- *            klyto-charbase tool at build time (`zig build charbase`), or at
- *            load when no generated file is present. Same seed and
- *            generator version give the same bytes on every platform.
+ *   base     KlyCharBase: template mesh (MakeHuman's quad body, UV atlas),
+ *            standard skeleton, skin weights and every parameter and
+ *            expression morph target. Compiled from the MakeHuman assets
+ *            by the klyto-charbase tool at build time (`zig build
+ *            charbase`; kly/char_build.h) and read from the base files
+ *            (kly_char_base_find). The same inputs and tool version give
+ *            the same bytes on every platform.
  *   desc     KlyCharacter: the reflected component and the content of a
  *            .kchar file. Parameters, never meshes: saves store this.
  *   bake     KlyCharBaker: description -> KlyCharBake (glTF-style skinned
@@ -64,8 +64,8 @@ KLY_EXTERN_C_BEGIN
 #define KLY_CHAR_ADULT_AGE 18.0f
 #define KLY_CHAR_MIN_AGE 6.0f   /* lowest age when KlyCharGates.young_ages is set */
 #define KLY_CHAR_MAX_AGE 90.0f
-#define KLY_CHAR_FILE_VERSION 1
-#define KLY_CHAR_BASE_VERSION 13 /* generator version: bump on any output change */
+#define KLY_CHAR_FILE_VERSION 2 /* 2: parts and wear */
+#define KLY_CHAR_BASE_VERSION 20 /* base file version: bump on any output change */
 
 /* ---- parameters ------------------------------------------------------------
  * Continuous parameters, one float field each. The X-macro lists are the
@@ -115,6 +115,11 @@ typedef enum KlyCharParamFlags {
     /* Changes attachment geometry (hair, clothing, accessories) or the
      * placed parts (the eyes' rest). */
     KLY_CHAR_PARAM_ATTACHMENT = 1u << 6,
+    /* Replaced by something else and kept only so old files read: never
+     * available (creators don't show it, kly_char_set refuses it), always
+     * 0 after kly_char_sanitize, never written to a .kchar and never a
+     * live morph. ear_point: the pointed-ears part took its place. */
+    KLY_CHAR_PARAM_RETIRED = 1u << 7,
 } KlyCharParamFlags;
 
 #define KLY_CHAR_SK (KLY_CHAR_PARAM_SKELETAL | KLY_CHAR_PARAM_MORPH)
@@ -126,8 +131,8 @@ typedef enum KlyCharParamFlags {
     X(height, "Height", BODY, 1.40, 2.10, 1.72, KLY_CHAR_PARAM_SKELETAL, "Short", "Tall")                 \
     X(age, "Age", BODY, 18, 90, 30, KLY_CHAR_SK | KLY_CHAR_PARAM_AGE, "Younger", "Older")                 \
     X(frame, "Frame width", BODY, -1, 1, 0, KLY_CHAR_SK, "Narrow", "Broad")                                \
-    X(muscle, "Muscle", BODY, 0, 1, 0.3, KLY_CHAR_MO, "Soft", "Muscular")                                 \
-    X(fat, "Body fat", BODY, 0, 1, 0.25, KLY_CHAR_MO, "Lean", "Heavy")                                    \
+    X(muscle, "Muscle", BODY, 0, 1, 0.3, KLY_CHAR_SK, "Soft", "Muscular")                                 \
+    X(fat, "Body fat", BODY, 0, 1, 0.25, KLY_CHAR_SK, "Lean", "Heavy")                                    \
     X(posture, "Posture", BODY, -1, 1, 0, KLY_CHAR_SK, "Slouched", "Upright")                             \
     X(shoulder_width, "Shoulder width", PROPORTIONS, -1, 1, 0, KLY_CHAR_SK, "Narrow", "Wide")             \
     X(chest_width, "Ribcage width", PROPORTIONS, -1, 1, 0, KLY_CHAR_MO, "Narrow", "Wide")                 \
@@ -146,8 +151,8 @@ typedef enum KlyCharParamFlags {
     X(fat_thighs, "Thighs", FAT, -1, 1, 0, KLY_CHAR_MO, "Slim", "Full")                                   \
     X(fat_arms, "Upper arms", FAT, -1, 1, 0, KLY_CHAR_MO, "Slim", "Full")                                 \
     X(fat_face, "Face fullness", FAT, -1, 1, 0, KLY_CHAR_MO, "Gaunt", "Full")                             \
-    X(face_width, "Face width", FACE, -1, 1, 0, KLY_CHAR_MO, "Narrow", "Wide")                            \
-    X(face_length, "Face length", FACE, -1, 1, 0, KLY_CHAR_MO, "Short", "Long")                           \
+    X(face_width, "Face width", FACE, -1, 1, 0, KLY_CHAR_SK, "Narrow", "Wide")                            \
+    X(face_length, "Face length", FACE, -1, 1, 0, KLY_CHAR_SK, "Short", "Long")                           \
     X(eye_size, "Eye size", EYES, -1, 1, 0, KLY_CHAR_SK, "Small", "Large")                                \
     X(eye_spacing, "Eye spacing", EYES, -1, 1, 0, KLY_CHAR_SK, "Close", "Wide")                           \
     X(eye_height, "Eye height", EYES, -1, 1, 0, KLY_CHAR_SK, "Low", "High")                               \
@@ -165,12 +170,15 @@ typedef enum KlyCharParamFlags {
     X(mouth_height, "Mouth height", MOUTH, -1, 1, 0, KLY_CHAR_MO, "Low", "High")                          \
     X(ear_size, "Ear size", EARS, -1, 1, 0, KLY_CHAR_MO, "Small", "Large")                                \
     X(ear_angle, "Ear angle", EARS, -1, 1, 0, KLY_CHAR_MO, "Flat", "Protruding")                          \
-    X(ear_point, "Ear point", EARS, 0, 1, 0, KLY_CHAR_MO, "Round", "Pointed")                             \
-    X(jaw_width, "Jaw width", JAW, -1, 1, 0, KLY_CHAR_MO, "Narrow", "Wide")                               \
+    X(ear_point, "Ear point", EARS, 0, 1, 0, KLY_CHAR_MO | KLY_CHAR_PARAM_RETIRED, "Round", "Pointed")    \
+    X(jaw_width, "Jaw width", JAW, -1, 1, 0, KLY_CHAR_SK, "Narrow", "Wide")                               \
     X(chin_length, "Chin length", JAW, -1, 1, 0, KLY_CHAR_MO, "Short", "Long")                            \
     X(chin_width, "Chin width", JAW, -1, 1, 0, KLY_CHAR_MO, "Pointed", "Square")                          \
     X(cheekbones, "Cheekbones", CHEEKS, -1, 1, 0, KLY_CHAR_MO, "Soft", "Prominent")                       \
-    X(cheek_fullness, "Cheeks", CHEEKS, -1, 1, 0, KLY_CHAR_MO, "Hollow", "Full")
+    X(cheek_fullness, "Cheeks", CHEEKS, -1, 1, 0, KLY_CHAR_MO, "Hollow", "Full")                         \
+    X(midface_projection, "Mid-face projection", FACE, -1, 1, 0, KLY_CHAR_SK, "Flat", "Forward")          \
+    X(face_breadth, "Face breadth", FACE, -1, 1, 0, KLY_CHAR_SK, "Narrow", "Broad")                       \
+    X(feature_width, "Feature width", FACE, -1, 1, 0, KLY_CHAR_SK, "Fine", "Wide")
 
 /* Anatomy: continuous parts. Chest form is adult-only; genital parameters
  * also need nudity. */
@@ -337,6 +345,29 @@ typedef struct KlyCharGarment {
 
 typedef KlyVec(KlyCharGarment) KlyCharGarmentVec;
 
+/* A body part from the parts library (share/klytotech/character/parts):
+ * pointed ears, horns, a tail, digitigrade legs. Parameters are the
+ * part's own (its .kpart file), in declaration order. */
+#define KLY_CHAR_PART_ID_MAX 32
+#define KLY_CHAR_PART_PARAMS 4
+typedef struct KlyCharPart {
+    char id[KLY_CHAR_PART_ID_MAX];
+    float params[KLY_CHAR_PART_PARAMS];
+    KlyVec3 color; /* sRGB; parts with their own material (horns) */
+} KlyCharPart;
+
+typedef KlyVec(KlyCharPart) KlyCharPartVec;
+
+/* An authored clothing or hair item from the wear library
+ * (share/klytotech/character/wear). */
+#define KLY_CHAR_WEAR_ID_MAX 48
+typedef struct KlyCharWear {
+    char id[KLY_CHAR_WEAR_ID_MAX];
+    KlyVec3 tint; /* sRGB multiplier, (1, 1, 1) keeps the item's colours */
+} KlyCharWear;
+
+typedef KlyVec(KlyCharWear) KlyCharWearVec;
+
 typedef struct KlyCharacter {
     uint64_t seed;            /* placement of procedural skin features */
     KlyCharShape shape;
@@ -347,6 +378,8 @@ typedef struct KlyCharacter {
     KlyCharLimb limbs[KLY_CHAR_LIMB_COUNT];
     KlyCharAccessories accessories;
     KlyCharGarmentVec garments; /* any order; drawn by layer */
+    KlyCharPartVec parts;     /* at most one per id; conflicts resolved by kly_char_sanitize */
+    KlyCharWearVec wear;      /* any order; drawn by the item's layer */
     int32_t shading;          /* KlyCharShading */
     /* This character may appear without clothing when the project and the
      * player allow nudity. Default false. */
@@ -398,6 +431,146 @@ bool kly_char_nudity_allowed(const KlyCharacter *c, const KlyCharGates *g);
  * validates choices, clamps age to the gated range and clears anatomy on
  * bodies below the adult age. Returns the number of corrections. */
 uint32_t kly_char_sanitize(KlyCharacter *c, const KlyCharGates *g);
+
+/* ---- the parts and wear library ----
+ *
+ * What parts (parts/<id>.kpb, "KCP2") and wear items (wear/<id>.kwear,
+ * "KCW1") are installed, read from each file's header and META chunk only
+ * (docs/character-formats.md). A library scans one or more directories,
+ * usually the project's cooked .klyto/cooked/character first and the
+ * install's share/klytotech/character second; an id found again in a later
+ * directory is skipped. Corrupt files, wrong magic or version, and files
+ * built for another core base are skipped with one warning each. Parts and
+ * wear are listed in id order (bytewise), whatever the directory order. */
+
+#define KLY_CHAR_LABEL_MAX 64
+#define KLY_CHAR_PART_RINGS_MAX 8
+#define KLY_CHAR_RING_NAME_MAX 24
+#define KLY_CHAR_PART_CONFLICTS_MAX 16
+#define KLY_CHAR_PART_PARAM_NAME_MAX 32
+#define KLY_CHAR_WEAR_TEXT_MAX 128
+#define KLY_CHAR_WEAR_FILE_MAX 64
+
+typedef enum KlyCharPartKind {
+    KLY_CHAR_PART_REPLACE, /* removes the far side of its rings and takes their place */
+    KLY_CHAR_PART_ADDON,   /* bound to the body's surface */
+    KLY_CHAR_PART_KIND_COUNT
+} KlyCharPartKind;
+
+typedef enum KlyCharWearKind {
+    KLY_CHAR_WEAR_CLOTHING,
+    KLY_CHAR_WEAR_HAIR,
+    KLY_CHAR_WEAR_EYEBROWS,
+    KLY_CHAR_WEAR_EYELASHES,
+    KLY_CHAR_WEAR_KIND_COUNT
+} KlyCharWearKind;
+
+typedef struct KlyCharPartParam {
+    char name[KLY_CHAR_PART_PARAM_NAME_MAX]; /* "point", "length", "curl" */
+    float min, max, def;                     /* min < max, def within */
+} KlyCharPartParam;
+
+typedef struct KlyCharPartDesc {
+    char id[KLY_CHAR_PART_ID_MAX];
+    char label[KLY_CHAR_LABEL_MAX];
+    uint8_t kind;     /* KlyCharPartKind */
+    uint8_t mirror;   /* built on both sides (ears) */
+    uint8_t material; /* 0: drawn with the skin; else its own material (KlyCharPart.color) */
+    uint8_t has_color; /* the part file gives its own material's default colour */
+    KlyVec3 color;     /* (sRGB) that colour */
+    uint32_t ring_count, conflict_count, param_count;
+    char rings[KLY_CHAR_PART_RINGS_MAX][KLY_CHAR_RING_NAME_MAX];
+    /* part and wear ids this part can't be worn with (either side may list
+     * it), and the creator's garment kinds as "garment_<id>" (garment_shoes) */
+    char conflicts[KLY_CHAR_PART_CONFLICTS_MAX][KLY_CHAR_WEAR_ID_MAX];
+    KlyCharPartParam params[KLY_CHAR_PART_PARAMS];
+    uint64_t core_hash;
+    const char *path; /* the file it was read from */
+} KlyCharPartDesc;
+
+typedef struct KlyCharWearDesc {
+    char id[KLY_CHAR_WEAR_ID_MAX];
+    char label[KLY_CHAR_LABEL_MAX];
+    uint8_t kind;  /* KlyCharWearKind */
+    uint8_t layer; /* drawing order, inner first (MakeHuman's z_depth) */
+    char author[KLY_CHAR_WEAR_TEXT_MAX], licence[KLY_CHAR_WEAR_TEXT_MAX];
+    /* texture files beside the .kwear file ("" = none) */
+    char diffuse[KLY_CHAR_WEAR_FILE_MAX], normal[KLY_CHAR_WEAR_FILE_MAX], opacity[KLY_CHAR_WEAR_FILE_MAX];
+    uint64_t core_hash;
+    const char *path;
+} KlyCharWearDesc;
+
+typedef struct KlyCharLibrary KlyCharLibrary;
+
+/* An empty library. */
+KlyCharLibrary *kly_char_library_create(void);
+/* Adds dir/parts/ *.kpb and dir/wear/ *.kwear. core_hash: the core base
+ * the files must have been built for (0 = any). Returns how many items it
+ * added; a missing directory adds none. */
+uint32_t kly_char_library_scan(KlyCharLibrary *lib, const char *dir, uint64_t core_hash);
+/* create, then scan each directory in order. */
+KlyCharLibrary *kly_char_library_open(const char *const *dirs, uint32_t dir_count, uint64_t core_hash);
+/* A project's own parts and wear, compiled by the editor from their sources
+ * under assets/ (or by klyto-charbase --base DIR --parts/--wear SRC --out
+ * DIR): a library folder (parts/, wear/) inside the cooked character
+ * folder, <cooked>/character/project, listed before the rest (an id there
+ * wins), with every item's author and licence (licences.txt) and a credit
+ * line each (credits.txt) that a game build adds to its licences and
+ * credits. */
+#define KLY_CHAR_PROJECT_ITEMS_DIR "project"
+#define KLY_CHAR_PROJECT_LICENCES_FILE "licences.txt"
+#define KLY_CHAR_PROJECT_CREDITS_FILE "credits.txt"
+/* The editor's and klyto-build's record of what they compiled (source
+ * paths, fingerprints): kept in .klyto/cooked, never shipped in a game. */
+#define KLY_CHAR_PROJECT_STATE_FILE "sources.kdl"
+
+void kly_char_library_close(KlyCharLibrary *lib);
+
+uint32_t kly_char_library_part_count(const KlyCharLibrary *lib);
+const KlyCharPartDesc *kly_char_library_part(const KlyCharLibrary *lib, uint32_t index);
+const KlyCharPartDesc *kly_char_library_find_part(const KlyCharLibrary *lib, const char *id);
+uint32_t kly_char_library_wear_count(const KlyCharLibrary *lib);
+const KlyCharWearDesc *kly_char_library_wear(const KlyCharLibrary *lib, uint32_t index);
+const KlyCharWearDesc *kly_char_library_find_wear(const KlyCharLibrary *lib, const char *id);
+/* Whether a part and another part or wear item can't be worn together:
+ * either part lists the other id. */
+bool kly_char_library_conflict(const KlyCharLibrary *lib, const char *part_id, const char *other_id);
+/* Whether a part can't be worn with one of the creator's garment kinds: it
+ * lists "garment_<id>" (kly_char_garment_id: "garment_shoes"). */
+bool kly_char_library_conflict_garment(const KlyCharLibrary *lib, const char *part_id, KlyCharGarmentKind kind);
+
+/* The header and META chunk of a part or wear file (all the library
+ * reads), appended to out. klyto-charbase appends the geometry chunks;
+ * tests write files with nothing more. d->path and the counts beyond
+ * the arrays are ignored. */
+void kly_char_part_write_head(const KlyCharPartDesc *d, KlyStrBuf *out);
+void kly_char_wear_write_head(const KlyCharWearDesc *d, KlyStrBuf *out);
+
+/* An id the description can hold: 1 to max - 1 bytes of a-z, 0-9 and '_',
+ * NUL-terminated within max. */
+bool kly_char_id_valid(const char *id, uint32_t max);
+
+/* kly_char_sanitize, plus what needs the library: part parameters clamped
+ * to their declared ranges (unused ones zeroed) and conflicts resolved (a
+ * part conflicting with an earlier part is dropped; a wear item
+ * conflicting with a part is dropped, and so is a garment of a kind a part
+ * conflicts with). Without a library (NULL) parts and
+ * wear only lose malformed and repeated ids, non-finite values and
+ * colours outside 0..1. Ids the library doesn't have are kept. */
+uint32_t kly_char_sanitize_with_library(KlyCharacter *c, const KlyCharGates *g, const KlyCharLibrary *lib);
+
+/* Parts and wear on a description. Adding a part gives it its declared
+ * defaults and the default part colour and removes the parts, wear and
+ * garments it conflicts with (the newest choice wins); adding a wear item removes
+ * the parts it conflicts with. Adding fails for an id the library
+ * doesn't have or one already there. */
+#define KLY_CHAR_PART_COLOR_DEFAULT { 0.78f, 0.72f, 0.62f }
+int32_t kly_char_find_part(const KlyCharacter *c, const char *id); /* index in c->parts, or -1 */
+int32_t kly_char_find_wear(const KlyCharacter *c, const char *id);
+bool kly_char_add_part(KlyCharacter *c, const KlyCharLibrary *lib, const char *id);
+bool kly_char_add_wear(KlyCharacter *c, const KlyCharLibrary *lib, const char *id);
+bool kly_char_remove_part(KlyCharacter *c, const char *id);
+bool kly_char_remove_wear(KlyCharacter *c, const char *id);
 
 /* Registers the player-level setting "content.nudity" (bool, default
  * false, category "Content"). A game whose project disallows nudity
@@ -513,19 +686,20 @@ KlyVec3 kly_char_srgb_to_lab(KlyVec3 srgb);
 
 typedef struct KlyCharBase KlyCharBase;
 
-typedef struct KlyCharBaseDesc {
-    uint64_t seed;      /* surface variation of the template; 0 = none */
-    float variation;    /* amplitude of that variation in millimetres (0 = none) */
-    bool anatomy;       /* also generate the anatomy targets */
-} KlyCharBaseDesc;
-
-/* Generates the base (deterministic: same desc, same bytes everywhere). */
-KlyCharBase *kly_char_base_generate(const KlyCharBaseDesc *desc);
 void kly_char_base_free(KlyCharBase *b);
-/* The core file and the separate anatomy file. */
+/* The base files' names in their directory: the core, anatomy and young
+ * ages files (humanoid.kcbase, humanoid_anatomy.kcbase,
+ * humanoid_young.kcbase). */
+extern const char *const kly_char_base_file_names[3];
+/* The directory holding the base files: the project's cooked files
+ * (<project_root>/.klyto/cooked/character), else $KLY_CHAR_BASE_DIR, else
+ * install_dir (the install's share/klytotech/character); false if none
+ * has the core file. Any argument may be NULL. */
+bool kly_char_base_find(const char *project_root, const char *install_dir, char *dir, size_t cap);
+/* The three files' bytes (anatomy and young empty when not loaded). */
 typedef KlyVec(uint8_t) KlyCharBytes;
-bool kly_char_base_save(const KlyCharBase *b, KlyCharBytes *core, KlyCharBytes *anatomy);
-bool kly_char_base_write(const KlyCharBase *b, const char *core_path, const char *anatomy_path);
+bool kly_char_base_save(const KlyCharBase *b, KlyCharBytes *core, KlyCharBytes *anatomy, KlyCharBytes *young);
+bool kly_char_base_write(const KlyCharBase *b, const char *core_path, const char *anatomy_path, const char *young_path);
 /* Loads a core file (validated; corrupt input fails cleanly). */
 KlyCharBase *kly_char_base_load(const void *data, size_t size);
 KlyCharBase *kly_char_base_read(const char *path);
@@ -533,16 +707,22 @@ KlyCharBase *kly_char_base_read(const char *path);
  * them only when nudity or chest form is allowed. */
 bool kly_char_base_load_anatomy(KlyCharBase *b, const void *data, size_t size);
 bool kly_char_base_has_anatomy(const KlyCharBase *b);
+/* Adds the young ages' targets (validated against the core). Bakes ask
+ * for them only for ages below 11 (KlyCharGates.young_ages). */
+bool kly_char_base_load_young(KlyCharBase *b, const void *data, size_t size);
+bool kly_char_base_has_young(const KlyCharBase *b);
 uint64_t kly_char_base_hash(const KlyCharBase *b);
 
 typedef struct KlyCharBaseInfo {
-    uint32_t vertex_count;    /* welded */
-    uint32_t face_count;      /* quads and triangles of the template */
+    uint32_t vertex_count;    /* welded body vertices */
+    uint32_t helper_count;    /* hidden helper vertices (eyes, teeth, ...: summed, not rendered) */
+    uint32_t face_count;      /* quads of the template */
     uint32_t triangle_count;
     uint32_t joint_count;
     uint32_t target_count;    /* morph targets in the core */
     uint32_t anatomy_target_count;
-    uint64_t seed;
+    uint32_t young_target_count;
+    uint64_t source_hash;     /* of the inputs the tool compiled it from */
     uint32_t version;
 } KlyCharBaseInfo;
 void kly_char_base_info(const KlyCharBase *b, KlyCharBaseInfo *out);
@@ -565,11 +745,15 @@ typedef struct KlyCharBakeOptions {
     KlyCharGates gates;
     uint32_t texture_size;    /* skin texture side, power of two; 0 = 1024 */
     bool no_textures;         /* skip textures (materials keep flat colours) */
-    /* A bake while a slider is dragged: with live shape morphs, their
-     * garment push-out in creases (the per-target crease corrections) is
-     * left to kly_char_baker_refine; everything else is the full bake's,
-     * and at the baked weights the garments still are (the garment
-     * corrective is made against the uncorrected shapes). */
+    /* A bake while a slider is dragged: the morph targets (expressions,
+     * their correctives, live shapes), the garment corrective and the fit
+     * of bend correctives whose inputs changed are left to
+     * kly_char_baker_refine. Meanwhile the morphs are the last bake's
+     * where the output vertex layout is unchanged (their deltas made on
+     * that body), else they are there without deltas (count 0); their
+     * names, kinds, weights, drivers and the live shapes' joint and
+     * collider deltas are the full bake's either way, and so is
+     * everything else. */
     bool interactive;
 } KlyCharBakeOptions;
 
@@ -602,6 +786,10 @@ typedef struct KlyCharMorph {
     const uint32_t *indices;
     const KlyVec3 *positions;  /* deltas */
     const KlyVec3 *normals;    /* deltas */
+    /* deltas of the tangents (xyz; NULL: none): a live shape turns the
+     * hair's strands with the surface (the hair shader's strand is the
+     * tangent frame's), other vertices' are zero */
+    const KlyVec3 *tangents;
     /* KLY_CHAR_MORPH_CORRECTIVE: its weight is the product over its
      * drivers (indices of plain morphs of the same bake) of each driver's
      * weight (clamped to 0..1) through a hat: 0 at and below lo, 1 at
@@ -623,7 +811,7 @@ typedef struct KlyCharMorph {
 } KlyCharMorph;
 
 /* The most textures a bake carries (KlyCharBake.texture_count). */
-#define KLY_CHAR_MAX_TEXTURES 16
+#define KLY_CHAR_MAX_TEXTURES 32
 
 typedef struct KlyCharTexture {
     const char *name;
@@ -656,11 +844,14 @@ KlyMaterialDesc kly_char_material_desc(const KlyCharMaterial *m, const uint32_t 
 
 /* A strand of the hair rig (long styles): joints [first_joint,
  * first_joint + joint_count), each the parent of the next, the first a
- * child of Head. The runtime simulates them (kly/char_anim.h). */
+ * child of Head; or a part's chain (a tail: up to 8 joints, the first a
+ * child of the joint the part hangs from). The runtime simulates them
+ * (kly/char_anim.h). */
 typedef struct KlyCharStrand {
     uint32_t first_joint, joint_count;
     float radius;              /* the strand's thickness against colliders */
     float stiffness;           /* pull to the styled shape per step; 0 = the simulation's (short guides, a bun: stiffer) */
+    bool part;                 /* a part's chain (a tail): simulated whether or not hair is (KlyCharSecondaryDesc.no_hair) */
 } KlyCharStrand;
 
 typedef enum KlyCharColliderKind {
@@ -727,7 +918,8 @@ typedef struct KlyCharBake {
     uint32_t crease_count;
     const uint32_t *crease_indices;
     const KlyVec3 *crease_rest;
-    /* Levels of detail of the sculpted hair (its mass and locks): at level
+    /* Levels of detail of the sculpted hair (its mass and locks) and the
+     * shoes (every second and fourth section, row and column): at level
      * 1 and 2 (the head small in the view, smaller) each listed submesh is
      * drawn instead of its material's own one, and the hair's small locks
      * ("hair.tips") not at all at level 2. Their indices follow the
@@ -735,6 +927,10 @@ typedef struct KlyCharBake {
      * that ignore them draw full detail (kly_char_bake_anim_mesh_lod). */
     const KlyCharLodSubmesh *lod_submeshes;
     uint32_t lod_submesh_count;
+    /* Rest centre of rotation per vertex (vertex_count entries; NULL: none)
+     * for KLY_SKINNING_CENTER_OF_ROTATION: the anim meshes made from the
+     * bake carry them (KlyAnimMeshDesc.centers). Presentation only. */
+    const KlyVec3 *centers;
 } KlyCharBake;
 
 /* What the last update changed (re-upload only those). */
@@ -768,6 +964,12 @@ const KlyCharBake *kly_char_baker_result(const KlyCharBaker *bk);
  * the system must outlive the baker or be unset first. */
 typedef struct KlyJobSystem KlyJobSystem;
 void kly_char_baker_set_jobs(KlyCharBaker *bk, KlyJobSystem *jobs);
+/* The wear library the baker reads the description's wear items from
+ * (NULL: none, the default; items are then left out). Each item's file
+ * and textures are read when first worn and kept while the library is
+ * set; the library must outlive the baker or be unset first. Setting it
+ * makes the next update a full one. */
+void kly_char_baker_set_library(KlyCharBaker *bk, const KlyCharLibrary *lib);
 /* Whether the last update was interactive and left its refinement to do. */
 bool kly_char_baker_pending(const KlyCharBaker *bk);
 /* Completes an interactive bake: afterwards the result is byte for byte the
@@ -795,12 +997,12 @@ void kly_char_bake_apply_morphs(const KlyCharBake *b, const float *weights, KlyV
 float kly_char_bake_morph_weight(const KlyCharBake *b, const float *weights, uint32_t i);
 
 /* ---- stand-ins ----
- * A proxy bake for when no base is available yet (a runtime generating it
- * in the background): the parametric body model's primitives, coarsely
- * tessellated and each skinned rigidly to its bone, on the standard
- * skeleton with this character's proportions, one flat skin material, no
- * morphs or textures. Needs no base; well under a millisecond. The result
- * stays valid until the next update or destroy. */
+ * A proxy bake for when no base is available yet (a runtime loading it in
+ * the background): a capsule per bone, each skinned rigidly to it, on the
+ * standard skeleton at the base's rest joints for this character's
+ * presentation and height (a table generated from the base), one flat
+ * skin material, no morphs or textures. Needs no base; well under a
+ * millisecond. The result stays valid until the next update or destroy. */
 typedef struct KlyCharProxy KlyCharProxy;
 KlyCharProxy *kly_char_proxy_create(void);
 void kly_char_proxy_destroy(KlyCharProxy *p);
@@ -808,12 +1010,21 @@ const KlyCharBake *kly_char_proxy_update(KlyCharProxy *p, const KlyCharacter *c,
 
 /* ---- .kchar files ----
  *
- *   kchar version=1
+ *   kchar version=2
  *   character seed=0x2a nudity=#false ... {
  *       shape presentation=0.0 height=1.72 ...
  *       anatomy ...; skin ...; hair ...; eyes ...; limbs ...; accessories ...
- *       garments { garment kind="pants" color=... }
+ *       garments { - kind="pants" { color ... } }
+ *       parts { - id="horns" { params 0.6 0.3 0.0 0.0; color 0.78 0.72 0.62 } }
+ *       wear { - id="shirt01" { tint 1.0 1.0 1.0 } }
  *   }
+ *
+ * Older files are read too: version 1 had no parts and wear, and a
+ * pointed ear shape (shape.ear_point > 0, written by version 1 and by
+ * version 2 files of earlier releases) becomes the part "ears_pointed"
+ * with its value as the part's `point` parameter (unless the file names
+ * the part already); the shape itself is retired (always 0, no longer
+ * written).
  *
  * Writing is deterministic (same description, same bytes) and reading is
  * fuzz-tested: unknown entries are skipped with a warning, values are

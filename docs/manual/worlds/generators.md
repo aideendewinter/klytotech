@@ -69,11 +69,19 @@ ctx->api->zone_generator_register(ctx, &(KlyZoneGenDesc){
     .version = RUINS_VERSION, .generate = ruins_generate });
 ```
 
-Unloading or reloading the module unregisters it. The parameters live in
-the world: in **World Settings > Generator**, set **Name** to the
-generator's name and **Parameters** to what it reads, as `name=value`
-pairs (`pillars=12 size=32.0`). They are saved as the world file's
-`generator` node.
+Unloading or reloading the module unregisters it; a zone being generated
+on a background thread at that moment finishes first, so reloading is
+safe while the game streams. The parameters live in the world: in
+**World Settings > Generators**, set **Name** to the generator's name and
+**Parameters** to what it reads, as `name=value` pairs
+(`pillars=12 size=32.0`). They are saved as one of the world file's
+`generator` nodes.
+
+A world can use several generators, each registered for a region of
+cells (`.region`, the smallest region containing a cell wins). Type the
+next one's name in the empty **Add generator** row; **Remove** deletes
+one. Each zone runs the generator registered for its cells, with the
+parameters of the entry that has that generator's name.
 
 ## Run it
 
@@ -89,6 +97,10 @@ pairs (`pillars=12 size=32.0`). They are saved as the world file's
   one undo step; generating again replaces what the last bake made.
   With **Generate new zones** ticked in World Settings, every zone you
   create in that world is baked at once.
+- **Baked again after a code change.** When your module rebuilds and
+  reloads, the editor bakes again, one after another in the background,
+  every zone loaded in the editor that holds an earlier bake. Each is its
+  own undo step.
 
 Spawned objects arrive with an ID, a name (the spawn's type) and a
 position; your module's systems give them the rest (a model, a collider).
@@ -111,11 +123,10 @@ solved from both zones' seeds. The world's tileset must fit its cells.
   you sculpt ([Sculpt and paint terrain](worlds/terrain)).
 - A generator runs once per cell. For a zone of several cells, mix the
   cell into the spawn IDs so cells don't repeat each other.
-- The engine records which generator version made a zone, but doesn't
-  regenerate zones when the version changes, and the editor bakes only
-  when you press Generate (or create a zone).
-- World Settings edits one generator per world; more (each for a region
-  of cells) need the world file edited by hand.
+- The engine records which generator version made a zone, but the game
+  doesn't regenerate zones when the version changes. The editor bakes
+  again after a reload only the zones it has loaded; others keep their
+  bake until you press Generate there.
 
 ## Troubleshooting
 
@@ -125,6 +136,8 @@ solved from both zones' seeds. The world's tileset must fit its cells.
 | Nothing is generated | **Generated in the game** isn't ticked for the zone, the module didn't load (see the Problems panel), or the generator is registered for another world key. |
 | *The generator failed (or none is registered for this world)* | Generate found no generator for the zone's cells, or it returned `false`. Check the name and world key it registers with. |
 | Objects move between runs | Something depends on more than the input: a global, the clock, or random numbers drawn in an unfixed order. |
+
+See the reference: [Generators](editor/generators) lists every control.
 
 ## Next
 

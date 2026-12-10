@@ -128,6 +128,7 @@ typedef enum KlyFoliageShape {
     KLY_FOLIAGE_ROUND_TREE,   /* "round-tree": a small bushy tree with a rounded crown */
     KLY_FOLIAGE_SPRUCE,       /* "spruce": a dense conical conifer of overlapping skirts */
     KLY_FOLIAGE_DEAD_TREE,    /* "dead-tree": bare trunk and forked limbs */
+    KLY_FOLIAGE_REED,         /* "reed": tall narrow leaves, stalks with brown seed heads (the stem colour) */
     KLY_FOLIAGE_SHAPE_COUNT,
 } KlyFoliageShape;
 const char *kly_foliage_shape_name(KlyFoliageShape s);
@@ -140,8 +141,8 @@ uint32_t kly_foliage_shape_variants(KlyFoliageShape s);
 /* Whether a shape is a tree (variants by age, scatter scales skewed
  * towards mature). */
 bool kly_foliage_shape_is_tree(KlyFoliageShape s);
-/* Levels of detail a foliage type can have (built-in shapes: grass and
- * flowers 2, the others 3; meshes up to this). */
+/* Levels of detail a foliage type can have (built-in shapes: grass,
+ * flowers and reeds 2, the others 3; meshes up to this). */
 #define KLY_FOLIAGE_LODS 3u
 
 /* A scatter rule: instances appear where `layer` is painted, `density`

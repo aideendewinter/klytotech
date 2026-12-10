@@ -542,3 +542,255 @@ KLY_TEST(char_creator_drives_the_preview) {
     kly_ecs_destroy(ecs);
     kly_anim_library_destroy(lib);
 }
+
+/* ---- parts and wear ---- */
+
+static void cc_put(const char *dir, const char *sub, const char *name, const KlyStrBuf *sb) {
+    char path[700];
+    snprintf(path, sizeof path, "%s/%s", dir, sub);
+    kly_fs_mkdirs(path);
+    snprintf(path, sizeof path, "%s/%s/%s", dir, sub, name);
+    KLY_CHECK(kly_fs_write(path, sb->data, sb->len));
+}
+
+/* Horns (two parameters, their own colour), a tail that lists the horns,
+ * and boots. */
+static KlyCharLibrary *cc_library(const char *dir) {
+    kly_fs_remove_tree(dir);
+    KlyStrBuf sb = { 0 };
+    KlyCharPartDesc horns = { .id = "horns", .label = "Horns", .kind = KLY_CHAR_PART_ADDON, .material = 1, .param_count = 2 };
+    horns.params[0] = (KlyCharPartParam){ "length", 0, 1, 0.4f };
+    horns.params[1] = (KlyCharPartParam){ "curl", -1, 1, 0 };
+    kly_char_part_write_head(&horns, &sb);
+    cc_put(dir, "parts", "horns.kpb", &sb);
+    kly_sb_clear(&sb);
+    KlyCharPartDesc tail = { .id = "tail", .label = "Tail", .param_count = 1, .conflict_count = 1 };
+    tail.params[0] = (KlyCharPartParam){ "length", 0.2f, 1.5f, 1.0f };
+    snprintf(tail.conflicts[0], sizeof tail.conflicts[0], "horns");
+    kly_char_part_write_head(&tail, &sb);
+    cc_put(dir, "parts", "tail.kpb", &sb);
+    kly_sb_clear(&sb);
+    KlyCharWearDesc boots = { .id = "boots01", .label = "Boots" };
+    kly_char_wear_write_head(&boots, &sb);
+    cc_put(dir, "wear", "boots01.kwear", &sb);
+    kly_sb_free(&sb);
+    const char *dirs[1] = { dir };
+    return kly_char_library_open(dirs, 1, 0);
+}
+
+/* The Body tab lists the installed parts and the Clothing tab the wear,
+ * each with its kind: a part's toggle adds it with its defaults, its
+ * parameter sliders show while it is on, a part that would take another
+ * off is greyed and says so, and wear toggles and tints. Without a library
+ * both say nothing is installed. */
+KLY_TEST(char_creator_parts_and_wear) {
+    Fx f = fx_open(NULL, NULL, NULL);
+    kly_char_creator_select_tab(f.cc, 0);
+    kly_gui_update(f.gui, 0);
+    KLY_EXPECT(visible(&f, node(&f, "cc-parts-none")));
+    KLY_EXPECT_STR(kly_gui_text(f.gui, node(&f, "cc-parts-none")), "No parts installed");
+    kly_char_creator_select_tab(f.cc, 4);
+    kly_gui_update(f.gui, 0);
+    KLY_EXPECT(visible(&f, node(&f, "cc-wear-none")));
+    fx_close(&f);
+
+    char dir[512];
+    snprintf(dir, sizeof dir, "%s/cc_library", kly_test_tmpdir());
+    KlyCharLibrary *lib = cc_library(dir);
+    KLY_REQUIRE(kly_char_library_part_count(lib) == 2 && kly_char_library_wear_count(lib) == 1);
+    f.ecs = kly_ecs_create(&(KlyEcsDesc){ 0 });
+    f.gui = kly_gui_create(&(KlyGuiDesc){ .ecs = f.ecs });
+    kly_gui_set_viewport(f.gui, 1600, 900, (KlyGuiInsets){ 0 });
+    f.cc = kly_char_creator_open(&(KlyCharCreatorDesc){ .gui = f.gui, .gates = kly_char_gates_default(), .seed = 7, .library = lib });
+    kly_gui_update(f.gui, 0);
+    kly_char_creator_select_tab(f.cc, 0);
+    kly_gui_update(f.gui, 0);
+    KLY_EXPECT(node(&f, "cc-parts-none") == 0);
+    KLY_EXPECT(visible(&f, node(&f, "cc-part-horns")) && visible(&f, node(&f, "cc-part-tail")));
+    KLY_EXPECT(!visible(&f, node(&f, "cc-row-pp-horns-0"))); /* off: no sliders */
+    KLY_EXPECT(!visible(&f, node(&f, "cc-pc-horns-0")));
+    /* on: the declared defaults, sliders and colours */
+    click(&f, node(&f, "cc-part-horns"));
+    const KlyCharacter *c = kly_char_creator_character(f.cc);
+    KLY_REQUIRE(c->parts.len == 1);
+    KLY_EXPECT_STR(c->parts.data[0].id, "horns");
+    KLY_EXPECT(c->parts.data[0].params[0] == 0.4f);
+    KLY_EXPECT(visible(&f, node(&f, "cc-row-pp-horns-0")) && visible(&f, node(&f, "cc-row-pp-horns-1")));
+    KLY_EXPECT_STR(kly_gui_text(f.gui, node(&f, "cc-pv-horns-0")), "40%");
+    KLY_EXPECT(visible(&f, node(&f, "cc-pc-horns-0")));
+    KLY_EXPECT(kly_gui_state(f.gui, node(&f, "cc-pc-horns-0")) & KLY_GUI_STATE_CHECKED); /* the default colour */
+    click(&f, node(&f, "cc-pc-horns-3"));
+    KLY_EXPECT(kly_char_creator_character(f.cc)->parts.data[0].color.x == 0.30f);
+    /* a parameter slider: clamped, one undo step per drag */
+    KlyEntity s = node(&f, "cc-pp-horns-1");
+    kly_gui_set_value(f.gui, s, 0.5);
+    KlyGuiEvent ev = { .type = KLY_GUI_EV_CHANGED, .node = s, .value = 0.5 };
+    KLY_EXPECT(kly_char_creator_event(f.cc, &ev));
+    ev.value = 7.0;
+    KLY_EXPECT(kly_char_creator_event(f.cc, &ev));
+    KLY_EXPECT(kly_char_creator_character(f.cc)->parts.data[0].params[1] == 1.0f);
+    KLY_EXPECT(kly_char_creator_undo(f.cc));
+    KLY_EXPECT(kly_char_creator_character(f.cc)->parts.data[0].params[1] == 0.0f);
+    /* the tail would replace the horns, and says so */
+    kly_gui_update(f.gui, 0);
+    KlyEntity note = node(&f, "cc-part-note-tail");
+    KLY_EXPECT(visible(&f, note));
+    KLY_EXPECT_STR(kly_gui_text(f.gui, note), "Takes off Horns");
+    KLY_EXPECT(kly_gui_displayed_opacity(f.gui, node(&f, "cc-part-tail")) < 0.6f); /* greyed */
+    KLY_EXPECT(!visible(&f, node(&f, "cc-part-note-horns")));
+    KLY_EXPECT(kly_gui_displayed_opacity(f.gui, node(&f, "cc-part-horns")) > 0.99f);
+    KLY_EXPECT_STR(kly_gui_text(f.gui, node(&f, "cc-part-kind-horns")), "Add-on");
+    click(&f, node(&f, "cc-part-tail"));
+    c = kly_char_creator_character(f.cc);
+    KLY_REQUIRE(c->parts.len == 1);
+    KLY_EXPECT_STR(c->parts.data[0].id, "tail");
+    KLY_EXPECT(!visible(&f, node(&f, "cc-row-pp-horns-0")));
+    KLY_EXPECT(visible(&f, node(&f, "cc-row-pp-tail-0")));
+    KLY_EXPECT_STR(kly_gui_text(f.gui, node(&f, "cc-pv-tail-0")), "1.00");
+    KLY_EXPECT(kly_char_creator_undo(f.cc));
+    KLY_EXPECT_STR(kly_char_creator_character(f.cc)->parts.data[0].id, "horns");
+    /* wear: on, tinted, off */
+    kly_char_creator_select_tab(f.cc, 4);
+    kly_gui_update(f.gui, 0);
+    KLY_EXPECT(node(&f, "cc-wear-none") == 0);
+    KLY_EXPECT(!visible(&f, node(&f, "cc-wt-boots01-0")));
+    click(&f, node(&f, "cc-wear-boots01"));
+    c = kly_char_creator_character(f.cc);
+    KLY_REQUIRE(c->wear.len == 1);
+    KLY_EXPECT(c->wear.data[0].tint.x == 1.0f);
+    KLY_EXPECT(visible(&f, node(&f, "cc-wt-boots01-0")));
+    click(&f, node(&f, "cc-wt-boots01-2"));
+    KLY_EXPECT(kly_char_creator_character(f.cc)->wear.data[0].tint.x == 0.15f);
+    click(&f, node(&f, "cc-wear-boots01"));
+    KLY_EXPECT(kly_char_creator_character(f.cc)->wear.len == 0);
+    fx_close(&f);
+    kly_char_library_close(lib);
+    kly_fs_remove_tree(dir);
+}
+
+/* The recipe flow with parts and wear: a recipe given to the creator
+ * keeps its parts, the wear an addon can't be worn with is greyed with the
+ * reason and putting it on takes the addon off, undo and redo step
+ * through both, and a preset saved and loaded again (a .kchar) is the same
+ * recipe. */
+KLY_TEST(char_creator_parts_and_wear_recipes) {
+    char dir[512], user[512];
+    snprintf(dir, sizeof dir, "%s/cc_recipe_library", kly_test_tmpdir());
+    snprintf(user, sizeof user, "%s/cc_recipe_user", kly_test_tmpdir());
+    kly_fs_remove_tree(user);
+    /* the library: cc_library's, with a cap the horns can't be worn with */
+    KlyCharLibrary *lib0 = cc_library(dir);
+    kly_char_library_close(lib0);
+    KlyStrBuf sb = { 0 };
+    KlyCharPartDesc horns = { .id = "horns", .label = "Horns", .kind = KLY_CHAR_PART_ADDON, .material = 1, .param_count = 2,
+                              .conflict_count = 1 };
+    horns.params[0] = (KlyCharPartParam){ "length", 0, 1, 0.4f };
+    horns.params[1] = (KlyCharPartParam){ "curl", -1, 1, 0 };
+    snprintf(horns.conflicts[0], sizeof horns.conflicts[0], "cap01");
+    kly_char_part_write_head(&horns, &sb);
+    cc_put(dir, "parts", "horns.kpb", &sb);
+    kly_sb_clear(&sb);
+    KlyCharWearDesc cap = { .id = "cap01", .label = "Cap", .kind = KLY_CHAR_WEAR_CLOTHING };
+    kly_char_wear_write_head(&cap, &sb);
+    cc_put(dir, "wear", "cap01.kwear", &sb);
+    kly_sb_free(&sb);
+    const char *dirs1[1] = { dir };
+    KlyCharLibrary *lib = kly_char_library_open(dirs1, 1, 0);
+    KLY_REQUIRE(lib && kly_char_library_wear_count(lib) == 2);
+
+    /* the recipe: horns at a length of their own, boots */
+    KlyCharacter recipe;
+    kly_char_init(&recipe);
+    KLY_REQUIRE(kly_char_add_part(&recipe, lib, "horns"));
+    recipe.parts.data[0].params[0] = 0.7f;
+    KLY_REQUIRE(kly_char_add_wear(&recipe, lib, "boots01"));
+    recipe.wear.data[0].tint = kly_v3(0.15f, 0.15f, 0.15f);
+    const KlyCharPresetDir pdirs[1] = { { user, "Yours", true } };
+    Fx f = { 0 };
+    f.ecs = kly_ecs_create(&(KlyEcsDesc){ 0 });
+    f.gui = kly_gui_create(&(KlyGuiDesc){ .ecs = f.ecs });
+    kly_gui_set_viewport(f.gui, 1600, 900, (KlyGuiInsets){ 0 });
+    f.cc = kly_char_creator_open(&(KlyCharCreatorDesc){ .gui = f.gui, .gates = kly_char_gates_default(), .initial = &recipe,
+                                                        .preset_dirs = pdirs, .preset_dir_count = 1, .seed = 7, .library = lib });
+    kly_gui_update(f.gui, 0);
+    const KlyCharacter *c = kly_char_creator_character(f.cc);
+    KLY_REQUIRE(c->parts.len == 1 && c->wear.len == 1);
+    KLY_EXPECT(c->parts.data[0].params[0] == 0.7f);
+    kly_char_creator_select_tab(f.cc, 0);
+    kly_gui_update(f.gui, 0);
+    KLY_EXPECT_STR(kly_gui_text(f.gui, node(&f, "cc-pv-horns-0")), "70%");
+    /* the cap: greyed, why, and its kind */
+    kly_char_creator_select_tab(f.cc, 4);
+    kly_gui_update(f.gui, 0);
+    KLY_EXPECT_STR(kly_gui_text(f.gui, node(&f, "cc-wear-kind-cap01")), "Clothing");
+    KLY_EXPECT(visible(&f, node(&f, "cc-wear-note-cap01")));
+    KLY_EXPECT_STR(kly_gui_text(f.gui, node(&f, "cc-wear-note-cap01")), "Takes off Horns");
+    KLY_EXPECT(kly_gui_displayed_opacity(f.gui, node(&f, "cc-wear-cap01")) < 0.6f);
+    KLY_EXPECT(!visible(&f, node(&f, "cc-wear-note-boots01")));
+    /* on: the horns come off; undo and redo */
+    click(&f, node(&f, "cc-wear-cap01"));
+    c = kly_char_creator_character(f.cc);
+    KLY_EXPECT(c->parts.len == 0 && c->wear.len == 2);
+    KLY_EXPECT(kly_gui_displayed_opacity(f.gui, node(&f, "cc-wear-cap01")) > 0.99f);
+    KLY_EXPECT(kly_char_creator_undo(f.cc));
+    KLY_EXPECT(kly_char_equal(kly_char_creator_character(f.cc), &recipe));
+    KLY_EXPECT(kly_char_creator_redo(f.cc));
+    c = kly_char_creator_character(f.cc);
+    KLY_EXPECT(c->parts.len == 0 && c->wear.len == 2);
+    KLY_EXPECT(kly_char_creator_undo(f.cc));
+    /* a preset: saved, the look changed, loaded again */
+    KLY_REQUIRE(kly_char_creator_save_preset(f.cc, "Horned"));
+    KlyCharacter plain;
+    kly_char_init(&plain);
+    kly_char_creator_set_character(f.cc, &plain);
+    KLY_EXPECT(kly_char_creator_character(f.cc)->parts.len == 0);
+    KLY_REQUIRE(kly_char_creator_preset_count(f.cc) == 1);
+    KLY_REQUIRE(kly_char_creator_load_preset(f.cc, 0));
+    KLY_EXPECT(kly_char_equal(kly_char_creator_character(f.cc), &recipe));
+    kly_char_fini(&plain);
+    kly_char_fini(&recipe);
+    fx_close(&f);
+    kly_char_library_close(lib);
+    kly_fs_remove_tree(dir);
+    kly_fs_remove_tree(user);
+}
+
+/* What the creator shows, for hosts that play it themselves (the runtime's
+ * preview of a script-opened creator): the chosen pose and expression,
+ * and each expression's face shapes (NaN: not set, the clips' own). */
+KLY_TEST(char_creator_pose_and_expression_for_hosts) {
+    const char *names[16];
+    float w[16];
+    uint32_t n = kly_char_creator_expression_weights(KLY_CHAR_EXPR_NEUTRAL, names, w, 16);
+    KLY_REQUIRE(n > 0 && n <= 16);
+    for (uint32_t i = 0; i < n; ++i) KLY_EXPECT(w[i] != w[i] && kly_char_expression_find(names[i]) >= 0);
+    static const KlyCharExpression ex[3] = { KLY_CHAR_EXPR_SMILE, KLY_CHAR_EXPR_SURPRISE, KLY_CHAR_EXPR_BLINK };
+    for (int k = 0; k < 3; ++k) {
+        KLY_EXPECT_EQ_INT(kly_char_creator_expression_weights(ex[k], names, w, 16), n);
+        uint32_t set = 0;
+        for (uint32_t i = 0; i < n; ++i)
+            if (w[i] == w[i]) {
+                set++;
+                KLY_EXPECT(w[i] > 0.0f && w[i] <= 1.0f);
+            }
+        KLY_EXPECT(set > 0);
+    }
+    /* a short buffer: only what fits, the count all the same */
+    float w2[2] = { 7, 7 };
+    KLY_EXPECT_EQ_INT(kly_char_creator_expression_weights(KLY_CHAR_EXPR_BLINK, NULL, w2, 2), n);
+    KLY_EXPECT(w2[0] != 7 && w2[1] != 7);
+    KLY_EXPECT_EQ_INT(kly_char_creator_pose(NULL), KLY_CHAR_POSE_REST);
+    KLY_EXPECT_EQ_INT(kly_char_creator_expression(NULL), KLY_CHAR_EXPR_NEUTRAL);
+    KlyEcs *uecs = kly_ecs_create(&(KlyEcsDesc){ 0 });
+    KlyGuiCtx *gui = kly_gui_create(&(KlyGuiDesc){ .ecs = uecs });
+    kly_gui_set_viewport(gui, 1600, 900, (KlyGuiInsets){ 0 });
+    KlyCharCreator *cc = kly_char_creator_open(&(KlyCharCreatorDesc){ .gui = gui, .gates = kly_char_gates_default() });
+    KLY_REQUIRE(cc != NULL);
+    kly_char_creator_set_pose(cc, KLY_CHAR_POSE_WAVE);
+    kly_char_creator_set_expression(cc, KLY_CHAR_EXPR_SURPRISE);
+    KLY_EXPECT_EQ_INT(kly_char_creator_pose(cc), KLY_CHAR_POSE_WAVE);
+    KLY_EXPECT_EQ_INT(kly_char_creator_expression(cc), KLY_CHAR_EXPR_SURPRISE);
+    kly_char_creator_close(cc);
+    kly_gui_destroy(gui);
+    kly_ecs_destroy(uecs);
+}

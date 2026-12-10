@@ -834,6 +834,93 @@ KLY_TEST(physics_character_inner_body_visible_to_queries) {
     kly_physics_destroy(p);
 }
 
+/* Queries can include character controllers (KLY_QUERY_CHARACTERS), with
+ * no inner body: hits carry the character's id and user data, bodies come
+ * first at a tie, and the asking character can be left out. */
+KLY_TEST(physics_queries_include_characters_on_request) {
+    KlyPhysics *p = kly_physics_create(NULL);
+    KlyPhysicsWorld *w = kly_physics_world_create(p, NULL);
+    add_ground(w, p);
+    KlyBodyId far = add_box(w, p, kly_v3(6, 0.8f, 0), 41);
+    KlyCharacter *ch = make_character(p, w, kly_v3(0, 0.8f, 0), false);
+    KlyCharacter *other = make_character(p, w, kly_v3(-3, 0.8f, 0), false);
+    KLY_REQUIRE(ch && other);
+    KLY_EXPECT(kly_physics_character_id(ch) != 0);
+    KLY_EXPECT(kly_physics_character_id(ch) != kly_physics_character_id(other));
+    kly_physics_world_step(w);
+    KlyRayHit rh[8];
+    /* without the flag: only the box */
+    uint32_t n = kly_physics_raycast_all(w, kly_v3(-10, 0.8f, 0), kly_v3(20, 0, 0), NULL, rh, 8);
+    KLY_EXPECT_EQ_INT(n, 1);
+    KLY_EXPECT(n && rh[0].body == far && rh[0].character == 0);
+    /* with it: the other character, this one, then the box, nearest first */
+    KlyQueryFilter f = { .flags = KLY_QUERY_CHARACTERS };
+    n = kly_physics_raycast_all(w, kly_v3(-10, 0.8f, 0), kly_v3(20, 0, 0), &f, rh, 8);
+    KLY_REQUIRE(n == 3);
+    KLY_EXPECT_EQ_INT(rh[0].character, kly_physics_character_id(other));
+    KLY_EXPECT_EQ_INT(rh[1].character, kly_physics_character_id(ch));
+    KLY_EXPECT_EQ_U64(rh[1].user_data, 77);
+    KLY_EXPECT(rh[2].body == far);
+    KLY_EXPECT(rh[0].fraction < rh[1].fraction && rh[1].fraction < rh[2].fraction);
+    KLY_EXPECT_NEAR(rh[1].point.x, -0.3, 1e-3);  /* the capsule's side */
+    KLY_EXPECT_NEAR(rh[1].normal.x, -1.0, 1e-3);
+    /* the asking character left out; a mask without Character leaves both out */
+    f.ignore_character = ch;
+    n = kly_physics_raycast_all(w, kly_v3(-10, 0.8f, 0), kly_v3(20, 0, 0), &f, rh, 8);
+    KLY_EXPECT_EQ_INT(n, 2);
+    KlyQueryFilter dyn = { .layer_mask = KLY_LAYER_BIT(KLY_LAYER_DYNAMIC), .flags = KLY_QUERY_CHARACTERS };
+    KLY_EXPECT_EQ_INT(kly_physics_raycast_all(w, kly_v3(-10, 0.8f, 0), kly_v3(20, 0, 0), &dyn, rh, 8), 1);
+    /* shape casts and overlaps */
+    KlyShape *ball = kly_physics_shape_query(KLY_SHAPE_SPHERE, kly_v3(0, 0, 0), 0.25f, 0);
+    KLY_REQUIRE(ball != NULL);
+    KlyShapeCastHit sh[8];
+    KlyQueryFilter all = { .flags = KLY_QUERY_CHARACTERS };
+    n = kly_physics_shape_cast(w, ball, kly_v3(-10, 0.8f, 0), qid(), kly_v3(20, 0, 0), &all, sh, 8);
+    KLY_REQUIRE(n == 3);
+    KLY_EXPECT_EQ_INT(sh[0].character, kly_physics_character_id(other));
+    KLY_EXPECT(sh[2].body == far);
+    KlyOverlapHit ov[8];
+    n = kly_physics_overlap_shape(w, ball, kly_v3(0, 0.8f, 0), qid(), &all, ov, 8);
+    KLY_EXPECT_EQ_INT(n, 1);
+    KLY_EXPECT(n && ov[0].character == kly_physics_character_id(ch));
+    n = kly_physics_overlap_shape(w, ball, kly_v3(0, 0.8f, 0), qid(), NULL, ov, 8);
+    KLY_EXPECT_EQ_INT(n, 0);
+    kly_physics_shape_release(ball);
+    /* a capsule query shape with no height is a sphere */
+    KlyShape *cap = kly_physics_shape_query(KLY_SHAPE_CAPSULE, kly_v3(0, 0, 0), 0.25f, 0);
+    KLY_EXPECT(cap != NULL);
+    if (cap) kly_physics_shape_release(cap);
+    kly_physics_world_destroy(w);
+    kly_physics_destroy(p);
+}
+
+/* A body's collide mask (KlyBodyDesc.collide_mask): it meets only the
+ * layers in it, whichever body of a pair has the mask. */
+KLY_TEST(physics_body_collide_mask) {
+    KlyPhysics *p = kly_physics_create(NULL);
+    KlyPhysicsWorld *w = kly_physics_world_create(p, NULL);
+    add_ground(w, p);
+    KlyShape *s = kly_physics_shape_box(p, kly_v3(0.5f, 0.5f, 0.5f));
+    KlyBodyDesc d = kly_physics_body_desc(s, KLY_MOTION_DYNAMIC);
+    d.position = kly_v3(-3, 2, 0);
+    KlyBodyId plain = kly_physics_body_create(w, &d);
+    d.position = kly_v3(3, 2, 0);
+    d.collide_mask = KLY_LAYER_BIT(KLY_LAYER_DYNAMIC); /* not Static: through the ground */
+    KlyBodyId masked = kly_physics_body_create(w, &d);
+    /* a box resting on a masked one, both off the ground: they meet
+     * (Dynamic is in the mask) and fall through together */
+    d.position = kly_v3(3, 3.01f, 0);
+    d.collide_mask = KLY_LAYER_BIT(KLY_LAYER_DYNAMIC);
+    KlyBodyId above = kly_physics_body_create(w, &d);
+    kly_physics_shape_release(s);
+    for (int i = 0; i < 120; i++) kly_physics_world_step(w);
+    KLY_EXPECT(kly_physics_body_position(w, above).y > kly_physics_body_position(w, masked).y + 0.9f);
+    KLY_EXPECT(kly_physics_body_position(w, plain).y > 0.3f);  /* rests */
+    KLY_EXPECT(kly_physics_body_position(w, masked).y < -3.0f); /* fell through */
+    kly_physics_world_destroy(w);
+    kly_physics_destroy(p);
+}
+
 /* ---- rebasing ---- */
 
 KLY_TEST(physics_rebase_is_deferred_and_exact) {

@@ -1,26 +1,108 @@
 ---
-title: Import from Blender
-summary: Put .blend files straight into your project, place their rigged models in a scene and play their actions, or export clips with the Klytotech add-on for Blender.
+title: Models from Blender
+summary: Model a prop in Blender at the right scale and facing, bring it into your project as a .blend or a glTF, place it, give it materials and make things collide with it.
 time: 30 minutes
 needs: The example project open in the editor; Blender 3.6 or newer (tested with 4.2 LTS and 4.5 LTS)
 ---
 
-Klytotech works with Blender files directly. Save a `.blend` into your
-project and the editor runs Blender in the background to bring in its
-meshes, armatures and actions. Place the model, pick a clip, and it
-animates. For clips you keep outside the project, there is also a
-Blender add-on that exports actions one by one.
+Klytotech reads glTF models, and it reads Blender files directly: save a
+`.blend` into your project and the editor runs Blender in the background
+to bring its meshes in. Drag the model onto the viewport and it stands
+in your scene.
 
-In this guide you'll bring a `.blend` into a project, place its rigged
-model in a zone, play one of its actions on it, and then export a clip
-with the add-on.
+This guide is about static models: props, furniture, kit pieces. You'll
+set a model up in Blender so it arrives the right size and the right way
+round, bring it in, place it, give it materials and make it solid.
+Rigged and animated models are in [Animated and skinned
+models](look/blender-animated).
 
-:::shot look-blender-animated-entity
-The Inspector with the swing_door entity selected in the Entrance Hall, showing its Anim Rig, Anim Player and Skinned Mesh components
-caption: An animated entity: a rig, a skinned mesh and a clip player. The example's swinging door is set up this way.
+:::shot look-blender-imported
+The crate model placed in the Entrance Hall and selected, the Assets panel open on the kit folder with crate.gltf selected and its details showing Type Model and Cook Cooked
+caption: An imported model: its tile and details in the Assets panel, and the entity it made in the scene.
 :::
 
-## Part 1: .blend files in your project
+The Blender guides in this section:
+
+- **Models from Blender** (this page): static models.
+- [Animated and skinned models](look/blender-animated): rigs, clips, the
+  `.kanim` add-on and clips for creator characters.
+- [Make a character part in Blender](look/blender-parts): horns, ears,
+  tails and legs for the character creator.
+- [Make clothes for characters](look/blender-clothes): modelled clothes
+  for the creator's **Wear** list.
+- [Script Blender for the pipeline](look/blender-scripts): generate parts
+  and assets with Blender's Python, without opening Blender.
+
+## Model for the engine {#modelling}
+
+Blender's defaults are close to what the engine wants. Check these before
+you bring a model in.
+
+| | In Blender | Why |
+| --- | --- | --- |
+| **Scale** | 1 Blender unit is 1 metre (the default **Unit Scale** of 1). A door is about 2 m tall, a chair seat 0.45 m off the floor. Apply the object's scale (**Object > Apply > Scale**) so it reads 1, 1, 1. | The engine works in metres; physics, characters and the editor's grid all assume them. An unapplied scale comes across as the mesh's own size times the scale, which is confusing to fix later. |
+| **Up** | Z up, as Blender has it. | The export turns Blender's +Z up into the engine's +Y up for you. |
+| **Front** | Model the front of the object facing Blender's **+Y** (away from you in **Front** view). | An entity's forward in the engine is its −Z, which is Blender's +Y after the export. A prop that faces somewhere (a chair, a sign, a door) then faces where its entity faces. |
+| **Origin** | Put the object's origin where it should turn and stand: the middle of its base for most props, the hinge for a door. | The origin is the entity's position. When you drop a model on the viewport, the editor stands it on the floor by its lowest point, and it turns about its origin. |
+| **Transforms** | **Object > Apply > All Transforms** on each object before export. | Rotations and scales left on objects come across as node transforms inside the model, which are easy to forget about. |
+| **Modifiers** | Apply them (**Ctrl+A** over each modifier) on a copy you export, or export the glTF yourself with **Apply Modifiers** ticked. | The editor's automatic `.blend` export leaves modifiers out: a Mirror or Bevel you didn't apply isn't in the model. |
+| **Normals** | Shade smooth or flat as you want it to look; use **Auto Smooth** or a **Smooth by Angle** modifier (applied) for hard edges. | The engine draws the normals it gets. Meshes without normals get smooth ones. |
+| **UVs** | One UV map for textures. A second UV map comes across too (shader graphs read it with a **UV** node's **Set** 1). | Tangents for normal maps are made from the first UV map. |
+| **Polygons** | Any; quads and n-gons are triangulated on export. | |
+
+Keep one object per prop: each mesh object becomes a mesh of the model,
+and a placed entity draws one of them (the first; its **Static Mesh**'s
+**Mesh** field picks another), without the object's own transform. Join
+the pieces of a prop (**Object > Join**) into one object.
+
+### Materials {#materials}
+
+The engine reads Blender's **Principled BSDF** through the glTF
+exporter, like any glTF importer:
+
+| Principled BSDF | In Klytotech |
+| --- | --- |
+| **Base Color** (colour or Image Texture) | base colour and its texture |
+| **Metallic**, **Roughness** (values or one texture) | metallic and roughness |
+| **Normal** (a **Normal Map** node with an Image Texture) | normal map |
+| **Emission Color** and **Strength** | glow (strengths above 1 come across) |
+| **Alpha**, with the material's blend mode | opaque, alpha-tested or blended |
+| **Backface Culling** off (Blender's default) | drawn double-sided: tick **Backface Culling** in the material's settings for single-sided surfaces |
+| An **Ambient Occlusion** texture (through a glTF Material Output group) | occlusion |
+
+Image textures come across as image assets beside the model, so you can
+open, replace or reuse them like any other image in the project. Pack
+them into the `.blend` (**File > External Data > Pack Resources**) or
+keep them next to it; either way the export writes them out.
+
+To draw part of a model with one of your project's
+[shader-graph materials](look/shader-graphs) instead, give the Blender
+material a custom property (**Material Properties > Custom Properties >
+New**) named `kly_material` with the material's path under `assets/`,
+for example `materials/portal_glow.kmat`. Every mesh drawn with that
+Blender material then uses the shader graph.
+
+The engine reads three custom properties:
+
+| Custom property | Where | Value | What it does |
+| --- | --- | --- | --- |
+| `kly_material` | the material | a `.kmat` path | Draws the material with that shader-graph material. |
+| `kly_detail` | the material, or the mesh data (**Object Data Properties > Custom Properties**) | ticked (a boolean) | Drawn, but left out of the model's collision: trims, mouldings, handles. |
+| `kly_portal` | the material, or the mesh data | ticked | Marks a flat face as a portal opening (see [Link worlds with a portal](worlds/portals)). Naming the material `KLY_PORTAL` does the same. |
+
+Custom properties on the *object* (rather than its mesh data or
+material) are not read.
+
+In your own glTF export, tick **Include > Custom Properties** so these
+come across.
+
+## Bring the model in {#import}
+
+There are two ways in. Both end with a model in the project's `assets/`
+folder that the editor imports (it calls this *cooking*) and keeps up to
+date.
+
+### A .blend file in the project
 
 :::steps
 ### Install Blender
@@ -29,30 +111,34 @@ and in the usual install places (Program Files, Steam, Applications,
 Snap, Flatpak, `/opt`).
 
 If yours is somewhere else (a portable download, say), choose **Tools >
-Blender Location...**, click **Detect** or **Browse** to its `blender`
-executable, and click **Save**. The editor remembers it for every project.
+Blender Location...**. Type the path of its `blender` executable (or
+`blender.exe`) and click **Save**. **Detect** searches the usual places
+again and fills in what it finds. With the path left empty, the dialog
+says which Blender the editor found (`Using ...`) and uses that one; a
+path that doesn't exist says `No file there`. The editor remembers the
+setting for every project.
 
 ### Bring the .blend in
-Choose **File > Import Assets...** and pick your file, for example
-`lantern.blend` with a mesh, an armature and an action called `swing`, or
-drag the file from your file manager onto the **Assets** panel.
-The editor copies it into the project's `assets/` folder. (Saving the
-`.blend` from Blender straight into `assets/` works too.)
+Choose **File > Import Assets...** and pick your file, or drag it from
+your file manager onto the **Assets** panel. The editor copies it into
+the folder the Assets panel shows (`assets/` at first). Saving the
+`.blend` from Blender straight into `assets/` works too.
 
 ### Wait for the export
-The editor runs Blender in the background; your work isn't interrupted.
-Blender takes a few seconds per file. When it's done, the **Console**
-shows `blend: exported .../assets/lantern.blend`, and a folder named
-`lantern.blend.export` appears in the **Assets** panel:
+The editor runs Blender in the background, a few seconds per file. When
+it's done, the **Console** shows `blend: exported .../assets/lamp.blend`,
+and a folder named `lamp.blend.export` appears in the Assets panel with
+the model inside: `lamp.gltf`, its `lamp.bin` and its textures as image
+files.
+:::
 
-```text
-lantern.blend.export/
-    lantern.glb      the meshes, materials, armatures, skins and the actions
-    swing.kanim      one animation clip per action
-```
+Every time you save the `.blend` again, the editor exports it again and
+the placed copies update. Don't edit the files in the export folder:
+they are replaced each time.
 
-Every time you save the `.blend` again, the editor exports it again.
-Don't edit the files in the export folder: they are replaced each time.
+:::shot look-blender-location
+The Blender Location dialog over the editor: the path field, Detect, Save and Cancel, with the line saying which Blender the editor uses
+caption: Tools > Blender Location... tells the editor where Blender is.
 :::
 
 :::note
@@ -63,167 +149,114 @@ without Blender installed, keep the `.blend.export` folders in your
 version control.
 :::
 
-## Part 2: place the model and play a clip
+### A glTF export
+
+Use this to choose exactly what is exported, for example with modifiers
+applied.
 
 :::steps
-### Place the model
-In the **Assets** panel, open `lantern.blend.export` and drag
-`lantern.glb` onto the viewport. A new entity named `lantern` stands on
-the point you dropped it on, and is selected.
+### Export from Blender
+In Blender choose **File > Export > glTF 2.0 (.glb/.gltf)**. Set
+**Format** to **glTF Separate (.gltf + .bin + textures)**, and under
+**Include** tick **Custom Properties**; under **Data > Mesh** tick
+**Apply Modifiers**. Keep **+Y Up** on (the default). Save it anywhere,
+for example `lamp.gltf`.
 
-Because the model has a skeleton, the editor gives the entity an **Anim
-Rig** (the skeleton), a **Skinned Mesh** (the mesh, bent by the
-skeleton) and an **Animator** (which plays an animation graph). The
-animator gets the project's graph named after the model if there is one
-(`anim/lantern.kgraph`), or the project's only animation graph; otherwise
-a message says it needs a graph.
+### Import it
+In the editor choose **File > Import Assets...** and pick `lamp.gltf`.
+The editor copies it into a folder of its own, `assets/lamp/`, with the
+`.bin` file and the textures it names, so they keep working.
 
-### Swap the animator for a clip player
-For a model that plays one clip, a clip player is simpler than a graph.
-In the **Inspector**, right-click the **Animator** header and choose
-**Remove component**. Then click **Add Component** and add **Anim
-Player**.
-
-### Pick the clip
-In **Anim Player**, set **Clip** to `swing` (the list shows every clip
-in the project by name). Tick **Playing** and **Loop**, and leave
-**Speed** at 1.
-
-### Watch it
-Open **View > Animation** and press its play button (or **Alt+A**): the
-model swings in the viewport. Press **Play** (F5) to see it in the game.
-Save the zone with **File > Save** (Ctrl+S).
+Exporting straight into a folder under `assets/` works too.
 :::
 
-For a model with several clips (idle, walk, wave), keep the **Animator**
-and give it an [animation graph](look/anim-graphs) instead: select the
-entity and click **New Animation Graph** in the **Anim Graphs** panel. Name the
-graph after the model (`anim/lantern.kgraph` for `lantern.glb`) and every
-copy you place afterwards gets it automatically.
-
-Drag `lantern.blend` from your file manager straight onto the viewport
-and the editor imports it, waits for the export and places the model
-where you dropped it.
-
-**Other glTF models work the same way.** Import a `.glb` or `.gltf` with
-**File > Import Assets...** and drag it onto the viewport, or drop the
-file from your file manager onto the viewport. A rigged glTF
-that carries its own animations gets an **Anim Player** looping the
-first one (**New Animation Graph** swaps it for an animator); a model
-without a skeleton gets a plain **Static Mesh**.
-
-Clips also play in cutscenes, as timeline clips; see
-[Cutscenes and cameras](look/cutscenes).
-
-## Part 3: the add-on
-
-The add-on exports actions as `.kanim` clips from inside Blender. Use it
-when the `.blend` stays outside the project, or when you want to choose
-exactly which actions to export.
-
-:::steps
-### Find the add-on
-It comes with the editor, in the install folder under
-`share/klytotech/blender/klytotech_kanim`.
-
-### Zip it
-Zip the `klytotech_kanim` folder itself, so the archive contains
-`klytotech_kanim/__init__.py`. (On Windows: right-click the folder,
-*Send to > Compressed (zipped) folder*.)
-
-### Install it in Blender
-In Blender choose *Edit > Preferences > Add-ons*, install the zip (in
-Blender 4.2 and later: *Install from Disk* in the drop-down menu at the
-top right of the Add-ons tab), and tick **Klytotech Animation (.kanim)**.
-
-### Select the animated object
-Select the armature (or other object) whose action you want, so it is the
-active object.
-
-### Export
-Choose **File > Export > Klytotech Animation (.kanim)**. The options:
-
-- **Up**: **+Y Up** (the default) matches the engine and Blender's own
-  glTF exporter, so the clip fits a model exported from the same rig.
-  **+Z Up** keeps Blender's axes.
-- **Bone Samples / s**: how finely curved bone motion is sampled (0, the
-  default, uses the scene's frame rate). Raise it if fast curved motion
-  looks too smooth.
-- **All Actions**: export every action in the file into the chosen
-  folder, one file per action, named after it.
-
-Save into your project's `assets/` folder (for example
-`assets/anim/wave.kanim`). Blender's status bar says *Wrote 1 clip(s)*.
-The editor picks the new clip up within a few seconds.
-:::
-
-## What comes across from Blender
-
-| In Blender | In Klytotech |
-| --- | --- |
-| object and bone location, rotation (any mode) and scale | keyed the same; bone keys are converted to the engine's conventions |
-| shape key values | shape key channels (the **Shape Keys** panel shows them) |
-| a custom property named `Component.field`, for example `["KlyLight.intensity"]` | that component field, animated |
-| hide in render / viewport | visibility |
-| pose markers | markers; a marker named `event:<name>` becomes an event your scripts can react to |
-| the action's **Cyclic Animation** setting | the clip loops |
-| frames | seconds, from the action's first frame |
-
-- **Kept as you made them:** interpolation (constant, linear, bezier and
-  the easing modes), handle types, extrapolation, and the generator,
-  noise, cycles, stepped and limits modifiers. The engine evaluates the
-  same curves Blender does. Noise has the same character as Blender's but
-  not the same exact values.
-- **Baked into keys:** envelope and built-in function modifiers (a
-  warning says so), and curved bone motion (sampled at **Bone Samples /
-  s**).
-- **Skipped, with a warning:** anything else, such as material or
-  modifier settings.
-
-The clip file itself is described in
-[Reference > File formats](reference/formats#kanim).
-
-### Clip names and renaming {#clip-guids}
-
-Graphs, players and timelines remember a clip by an ID made from its
-action's name. Renaming the action therefore gives the clip a new ID, and
-whatever used the old one loses it. To keep a clip's ID through renames,
-give the action a custom property `kly_guid` with any number or string,
-for example from Blender's Python console:
-
-```text
-bpy.data.actions["wave"]["kly_guid"] = "0x51e3a2f4c0de0001"
-```
-
-### Layered actions (Blender 4.4 and later)
-
-A layered action can animate several objects, each through a slot. An
-action with one slot becomes one clip named after the action. An action
-with several slots becomes one clip per slot, named `<action>_<slot>`
-(for example `duo_Door`); `kly_guid` doesn't apply to those.
-
-## Clips for creator characters
-
-Characters made with the [character creator](look/characters) have their
-own skeleton (`Hips`, `Spine`, `LeftArm`, `LeftForeArm`, `LeftUpLeg`, ...,
-with `Root` at the floor) in an A-pose. A clip from your own armature keys
-your bone names and rest pose, so it doesn't play on a character as it
-is.
+A `.glb` (glTF Binary, everything in one file) imports the same way.
+Its packed textures are unpacked on import: the editor writes the model
+into `assets/lamp/` as `lamp.gltf`, `lamp.bin` and the image files.
 
 :::warn
-**Retargeting has no editor tool yet.** The engine can convert clips
-from Blender, Rigify, Mixamo, Unreal and Unity humanoid rigs to the
-character skeleton, but only from C code outside scripts. Until then,
-animate on a rig with the character's bone names and rest pose, or key
-the character directly in the **Animation** panel.
+**Use Import Assets for a `.glb`.** A `.glb` copied straight into
+`assets/` (by your file manager, or saved there from Blender) isn't
+unpacked, and its textures are missing: the **Console** says `embedded
+image "NAME" is not read`. Delete it and import it with **File > Import
+Assets...**, or export **glTF Separate**. See [Known
+issues](reference/known-issues).
 :::
 
-## Troubleshooting
+## Check the import {#assets-panel}
+
+Open **View > Assets** and find the model. Its tile shows a thumbnail
+once it has cooked. Click it to see its details:
+
+| Field | What it says |
+| --- | --- |
+| **GUID** | The asset's ID. Scenes refer to the model by it, so it survives renames. |
+| **Type** | `Model`. |
+| **Cook** | `Cooking`, `Cooked`, or `Cook failed` with the importer's message under it. `(with warnings)` and a line such as `1 importer warning(s) in the last cook` mean something was left out; the **Console** says what. |
+| **Path** | The file's path under `assets/`. Edit it and click **Rename / Move** to move the file: its GUID, and every reference to it, come with it. |
+
+**Reimport** cooks the file again. You rarely need it: the editor
+notices saved files within a second.
+
+## Place it {#place}
+
+Drag the model's tile from the Assets panel onto the viewport. A new
+entity named after the model stands where you dropped it, on the floor
+or on whatever is under the mouse, and is selected. It has a
+**Transform** and a **Static Mesh** naming the model.
+
+Drag a `.blend`, `.gltf` or `.glb` from your file manager straight onto
+the viewport, and the editor imports it, waits for it to cook and places
+it where you dropped it, in one go.
+
+Move, turn and scale it with the gizmo like any entity, and save the
+zone with **File > Save** (Ctrl+S).
+
+## Make it solid {#collision}
+
+A model on its own is only drawn: the player walks through it. To make
+it solid, give its entity a body and a shape.
+
+:::steps
+### Add a Rigid Body
+Select the entity, click **Add Component** in the **Inspector** and add
+**Rigid Body**. Leave **Motion** at **Static** for something that never
+moves.
+
+### Add a Collider
+Click **Add Component** again and add **Collider**. Set **Type** and the
+shape:
+
+- **Box**, **Sphere**, **Capsule** or **Cylinder** for simple shapes:
+  set **Half Extents**, **Radius** or **Half Height** to fit. The
+  viewport draws the box as you change it. These are the cheapest.
+- **Mesh** for the model's exact shape: set **Asset** to the model.
+  Only for static bodies.
+- **ConvexHull** for a moving object (a crate that falls and tumbles):
+  set **Asset** to the model. The shape is the model's outer hull, with
+  hollows filled in.
+- **Compound** for a moving object with hollows: one hull per object
+  (mesh node) of the model, so model it as a few convex pieces.
+- **Heightfield** for a large static floor-like model: its top surface.
+
+### Play
+Press **Play** (F5) and walk into it.
+:::
+
+Parts of the model marked `kly_detail` stay out of **Mesh**, **ConvexHull**
+and **Compound** shapes, so a fancy trim doesn't snag the player.
+
+For a moving body, set **Motion** to **Dynamic** (pushed around by the
+physics) or **Kinematic** (moved by your scripts), and give it a mass.
+Tiles placed with the [tile tools](worlds/rooms) get their collision
+from the tileset, not from this.
+
+## Troubleshooting {#troubleshooting}
 
 **Console: `blend: ...: Blender (blender) can't be started`.** The
 editor can't find Blender. Set its location with **Tools > Blender
-Location...** (see Part 1). The error shows
-once per file until the file changes.
+Location...** (see above). The error shows once per file until the file
+changes.
 
 **Console: `blend: ...: tools/blender/blend_export.py not found`.** The
 editor's install is incomplete: its `share/klytotech/blender/` folder is
@@ -231,32 +264,40 @@ missing. Reinstall the editor.
 
 **Console: `blend: ...: Blender's export failed`** followed by Blender's
 output. Blender hit an error in your file; the last line starting with
-`blend_export:` says which. Open the file in Blender and export the
-action with the add-on to see the problem there.
+`blend_export:` says which. Open the file in Blender and export it with
+**File > Export > glTF 2.0** to see the problem there.
 
-**Blender: *No action to export*.** The active object plays no action.
-Select the armature, or tick **All Actions**.
+**The model is tiny or huge.** Its scale wasn't applied, or the scene's
+**Unit Scale** isn't 1. Apply the scale in Blender and save again.
 
-**Blender warning: `...: not exported (unsupported data path)`.** The
-curve animates something the engine can't (see the table above).
+**The model faces the wrong way.** Turn it in Blender so its front
+faces +Y, apply the rotation, and save.
 
-**Blender warning: `bone B: no rest transform, not exported`.** The
-action was exported from an object that isn't its armature. Select the
-armature and export again.
+**The model is untextured.** It is a `.glb` copied into `assets/`
+rather than imported. Import it with **File > Import Assets...** (see
+[A glTF export](look/blender#import)). Or the textures aren't connected
+to the **Principled BSDF** in Blender (see
+[Materials](look/blender#materials)).
 
-**The clip plays but the model doesn't move.** The clip's bones don't
-match the model's skeleton. A clip and a model fit when they come from
-the same armature.
+**`model ...: texture "..." is not an asset under assets/`.** The glTF
+names an image outside `assets/`. Import it with **File > Import
+Assets...**, which copies its textures with it.
 
-**The model lies on its back.** The clip was exported with **+Z Up**. Use
-**+Y Up** for clips that play on glTF models.
+**`material "..." names "...", which is not an asset under assets/`.**
+The `kly_material` property names a path that isn't a `.kmat` in the
+project. Paths are relative to `assets/`.
+
+**A modifier's effect is missing.** The `.blend` export doesn't apply
+modifiers; apply them, or export the glTF yourself.
+
+**The player walks through the model.** It has no **Rigid Body** and
+**Collider** (see [Make it solid](look/blender#collision)).
 
 ## Next
 
-- [Animation graphs](look/anim-graphs): several clips on one model,
-  blended by game state.
-- [Cutscenes and cameras](look/cutscenes): clips on a timeline.
-- [The character creator](look/characters): characters with their own
-  skeleton.
-- [Reference > File formats](reference/formats#kanim): the `.kanim` clip
-  file.
+- [Animated and skinned models](look/blender-animated): rigs and clips.
+- [Shader-graph materials](look/shader-graphs): materials of your own.
+- [Build rooms with the tile tools](worlds/rooms): kit pieces as tiles.
+- [Reference > File formats](reference/formats#kmeta): the `.kmeta` file
+  each asset gets.
+- See the reference: [Assets](editor/assets).

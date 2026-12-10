@@ -86,8 +86,9 @@
  *                        pulses (a "pulse" subgraph) in scrolling bands (a
  *                        custom Slang node)
  *   pond_water.kmat / portal_glow.kmat  their materials (parameter
- *                        overrides), on the Meadow's pond surface and on both
- *                        portal frames (KlyStaticMesh.material) */
+ *                        overrides): the water one for the tutorials (the
+ *                        Meadow's pond itself is a KlyWater volume, kly/water.h),
+ *                        the glow on both portal frames (KlyStaticMesh.material) */
 #include "kly/anim.h"
 #include "kly/anim_graph.h"
 #include "kly/assets.h"
@@ -2595,22 +2596,22 @@ static void portal_graph(SgGen *s, KlyStrBuf *out) {
     KlyGraphId glow = sgn(s, g, "param.color", 0, 0);
     sgs(s, g, glow, "name", "glow");
     sgv(s, g, glow, "value", 0.5f, 0.9f, 3.0f, 1);
-    KlyGraphId rate = sgn(s, g, "param.float", 0, 300);
+    KlyGraphId rate = sgn(s, g, "param.float", 0, 360);
     sgs(s, g, rate, "name", "pulse_rate");
     sgf(s, g, rate, "value", 2.0f);
     sgf(s, g, rate, "max", 10);
-    KlyGraphId time = sgn(s, g, "input.time", 0, 200);
+    KlyGraphId time = sgn(s, g, "input.time", 0, 150);
     KlyGraphId inst = sgn(s, g, KLY_GRAPH_NODE_SUBGRAPH, 200, 220);
     s->ok = s->ok && kly_graph_set_props(g, inst, &(KlyGraphSubgraphRef){ sid });
     sgl(s, g, time, "time", inst, "t");
     sgl(s, g, rate, "out", inst, "rate");
-    KlyGraphId bands = sgn(s, g, "custom.slang", 200, 400);
+    KlyGraphId bands = sgn(s, g, "custom.slang", 200, 480);
     sgs(s, g, bands, "inputs", "float3 pos, float t");
     sgs(s, g, bands, "outputs", "float bands");
     sgs(s, g, bands, "code", "// bright bands climbing the frame (object-space height, metres)\n"
                              "float f = frac(pos.y * 1.2 - t * 0.5);\n"
                              "bands = smoothstep(0.0, 0.15, f) * (1.0 - smoothstep(0.4, 0.7, f));");
-    KlyGraphId pos = sgn(s, g, "input.position", 0, 420);
+    KlyGraphId pos = sgn(s, g, "input.position", 0, 520);
     sgf(s, g, pos, "space", 0); /* object */
     sgl(s, g, pos, "position", bands, "pos");
     sgl(s, g, time, "time", bands, "t");
@@ -2751,18 +2752,21 @@ static void story_entities(KlyWorld *w, KlyZoneKey key, KlyStrBuf *sb) {
                        "}\n",
                        (unsigned long long)DEATH_ZONE_GUID, (unsigned long long)kly_zone_key("Spirit", kly_iv3(0, 0, 0)),
                        (unsigned long long)asset_guid("fx/shift_death.kfx"));
-        /* its water: the pond kit piece flattened into a 14 x 14 m sheet
-         * whose top is at y = -0.2, in the basin outdoor_shape digs (the
-         * ground round the basin hides the rest), drawn with the
-         * pond_water material */
+        /* its water: a 14 x 14 m water volume whose surface is at
+         * y = -0.2, down to the basin's floor outdoor_shape digs (the
+         * ground round the basin hides the rest of the box): murky
+         * green-brown, a thin line of foam where it meets the bank */
         kly_sb_appendf(sb,
                        "entity %llu {\n"
                        "    KlyName name=\"pond_water\"\n"
-                       "    KlyTransform { pos 32.0 -0.18 52.0; rot 0.0 0.0 0.0 1.0; scale 3.5 0.1 3.5; }\n"
-                       "    KlyStaticMesh asset=%llu mesh=0 material=%llu\n"
+                       "    KlyTransform { pos 32.0 -0.95 52.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }\n"
+                       "    KlyWater clarity=1.5 shore_foam=0.12 ripples=0.35 {\n"
+                       "        half_extents 7.0 0.75 7.0\n"
+                       "        shallow_color 0.16 0.24 0.12\n"
+                       "        deep_color 0.012 0.03 0.022\n"
+                       "    }\n"
                        "}\n",
-                       (unsigned long long)POND_WATER_GUID, (unsigned long long)asset_guid("kit/pond.gltf"),
-                       (unsigned long long)asset_guid("materials/pond_water.kmat"));
+                       (unsigned long long)POND_WATER_GUID);
     }
 }
 
@@ -2975,7 +2979,7 @@ static KlyFoliageType foliage(const char *name, KlyFoliageShape shape, uint32_t 
     KlyFoliageType f = { .layer = layer_index, .density = density, .max_slope_deg = max_slope, .min_height = min_height,
                          .max_height = 96.0f, .min_scale = 0.75f, .max_scale = 1.3f, .size = size, .shape = (uint32_t)shape,
                          .color = { r, g, b, 1.0f }, .hlod = hlod,
-                         .clearance = shape == KLY_FOLIAGE_GRASS || shape == KLY_FOLIAGE_FLOWER ? 0.0f : 6.0f };
+                         .clearance = shape == KLY_FOLIAGE_GRASS || shape == KLY_FOLIAGE_FLOWER || shape == KLY_FOLIAGE_REED ? 0.0f : 6.0f };
     snprintf(f.name, sizeof f.name, "%s", name);
     return f;
 }
@@ -3022,7 +3026,7 @@ static KlyTerrainSettings outdoor_settings(void) {
     /* the pond: reeds in its shallows and on the wet bank below the
      * meadow's level, marsh marigolds among them */
     s.foliage_count = 12;
-    s.foliage[10] = foliage("reed", KLY_FOLIAGE_GRASS, 4, 1.4f, 40, -0.5f, 1.2f, 0.36f, 0.43f, 0.15f, false);
+    s.foliage[10] = foliage("reed", KLY_FOLIAGE_REED, 4, 1.4f, 40, -0.5f, 1.2f, 0.36f, 0.43f, 0.15f, false);
     s.foliage[10].max_height = -0.04f;
     s.foliage[10].min_scale = 0.6f;
     s.foliage[11] = foliage("marsh marigold", KLY_FOLIAGE_FLOWER, 4, 0.12f, 40, -0.2f, 0.4f, 0.98f, 0.8f, 0.12f, false);
@@ -3352,21 +3356,47 @@ static void jac_character(KlyStrBuf *out) {
     KlyCharacter c;
     kly_char_init(&c);
     c.seed = 0x4a4143;
-    c.shape.height = 1.70f;
+    c.shape.presentation = 0.25f;
+    c.shape.height = 1.65f;
     c.shape.muscle = 0.4f;
     c.shape.shoulder_width = 0.1f;
+    c.shape.hip_width = -0.3f;
+    c.shape.leg_length = 0.2f;
+    c.shape.arm_length = 0.15f;
+    c.shape.neck_length = 0.35f;
+    c.shape.neck_width = -0.2f;
+    c.shape.fat_hips = -0.2f;
+    c.shape.fat_thighs = -0.3f;
+    c.shape.fat_face = 0.3f;
+    c.shape.face_width = 0.25f;
+    c.shape.face_breadth = 0.4f;
+    c.shape.midface_projection = -0.3f;
+    c.shape.eye_size = 0.8f;
+    c.shape.eye_spacing = 0.3f;
+    c.shape.nose_width = 0.5f;
     c.shape.nose_bridge = 0.2f;
+    c.shape.mouth_width = -0.2f;
+    c.shape.lip_upper = -0.3f;
+    c.shape.lip_lower = -0.2f;
+    c.shape.chin_length = 0.2f;
+    c.shape.chin_width = 0.3f;
+    c.eyes.gaze = 0.15f;
     c.skin.tone = 0.62f;
     c.skin.undertone = KLY_CHAR_UNDERTONE_WARM;
     c.skin.freckles = 0.25f;
     c.hair.style = KLY_CHAR_HAIR_CURLY;
-    c.hair.length = 0.35f;
-    c.hair.melanin = 0.85f;
-    c.hair.redness = 0.3f;
-    c.eyes.iris = kly_v3(0.36f, 0.24f, 0.12f);
-    kly_char_add_garment(&c, KLY_CHAR_GARMENT_TSHIRT, kly_v3(0.22f, 0.45f, 0.62f));
-    kly_char_add_garment(&c, KLY_CHAR_GARMENT_PANTS, kly_v3(0.25f, 0.22f, 0.20f));
-    kly_char_add_garment(&c, KLY_CHAR_GARMENT_SHOES, kly_v3(0.85f, 0.82f, 0.75f));
+    c.hair.length = 0.3f;
+    c.hair.volume = 0.35f;
+    c.hair.fringe = 0.0f;
+    c.hair.brows = 0.3f;
+    c.hair.melanin = 0.95f;
+    c.hair.redness = 0.1f;
+    /* colours as the Character panel shows them (0 to 255): the values
+     * the walkthrough has the reader type, exactly */
+    c.eyes.iris = kly_v3(92.0f / 255.0f, 61.0f / 255.0f, 31.0f / 255.0f);
+    kly_char_add_garment(&c, KLY_CHAR_GARMENT_TSHIRT, kly_v3(56.0f / 255.0f, 115.0f / 255.0f, 158.0f / 255.0f));
+    kly_char_add_garment(&c, KLY_CHAR_GARMENT_PANTS, kly_v3(64.0f / 255.0f, 56.0f / 255.0f, 51.0f / 255.0f));
+    kly_char_add_garment(&c, KLY_CHAR_GARMENT_SHOES, kly_v3(217.0f / 255.0f, 209.0f / 255.0f, 191.0f / 255.0f));
     kly_char_write_kdl(&c, out);
     kly_char_fini(&c);
 }

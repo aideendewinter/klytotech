@@ -203,6 +203,9 @@ ThreadBuf ecs_set_thread_buffer(KlyEcs *ecs, CmdBuf *b);
 void ecs_restore_thread_buffer(ThreadBuf prev);
 /* Applies commands queued by observers during an immediate operation. */
 void ecs_flush_pending(KlyEcs *ecs);
+/* Children a flush put under a parent without a sibling order: appended
+ * after their siblings, in the order given (the commands'). */
+void ecs_sibling_fill(KlyEcs *ecs, const KlyEntity *children, uint32_t count);
 KlyEntity cmd_new(KlyEcs *ecs, CmdBuf *b);
 void cmd_push(CmdBuf *b, CmdKind kind, KlyEntity e, KlyId id, void *data);
 void *cmd_stage(KlyEcs *ecs, CmdBuf *b, KlyId id);

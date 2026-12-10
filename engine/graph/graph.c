@@ -342,6 +342,14 @@ bool kly_graph_can_undo(const KlyGraph *g) { return g->undo.len > 0; }
 bool kly_graph_can_redo(const KlyGraph *g) { return g->redo.len > 0; }
 const char *kly_graph_undo_label(const KlyGraph *g) { return g->undo.len ? kly_vec_last(&g->undo).label : NULL; }
 
+uint32_t kly_graph_history_count(const KlyGraph *g) { return g->undo.len + g->redo.len; }
+uint32_t kly_graph_history_depth(const KlyGraph *g) { return g->undo.len; }
+const char *kly_graph_history_label(const KlyGraph *g, uint32_t i) {
+    if (i < g->undo.len) return g->undo.data[i].label;
+    i -= g->undo.len;
+    return i < g->redo.len ? g->redo.data[g->redo.len - 1 - i].label : NULL; /* redo's top is the next step */
+}
+
 void kly_graph_clear_history(KlyGraph *g) {
     txns_clear(g, &g->undo);
     txns_clear(g, &g->redo);

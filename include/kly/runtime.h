@@ -102,10 +102,13 @@
 #include "platform.h"
 #include "portal.h"
 #include "save.h"
+#include "save_slots.h"
 #include "shift.h"
 #include "settings.h"
+#include "sound.h"
 #include "stream.h"
 #include "tiles.h"
+#include "water.h"
 #include "world.h"
 #include "zonegen.h"
 
@@ -378,9 +381,11 @@ typedef struct KlyRuntimeDesc {
      * when it wants them on disk before it exits. */
     const char *settings_path;
     const char *input_path;     /* NULL = <project>/input.kdl (default map if missing); "" = default */
-    bool assets;                /* open the asset database (implied by renderer, and by terrain
-                                 * layer materials: physics follows their static vertex offsets) */
-    bool cook_assets;           /* cook stale assets at startup and wait */
+    bool assets;                /* open the asset database (implied by renderer, by cook_assets and
+                                 * by terrain layer materials: physics follows their static vertex
+                                 * offsets). Without it, colliders built from assets (mesh, hull,
+                                 * compound) make no bodies. */
+    bool cook_assets;           /* cook stale assets at startup and wait (opens the asset database) */
     bool renderer;              /* Vulkan renderer; skipped (logged) without a device */
     bool audio;                 /* mixer (the device belongs to the platform) */
     KlyWindow *window;          /* with renderer: present frames into this window */
@@ -410,6 +415,13 @@ typedef struct KlyRuntimeDesc {
     bool ui;
     const struct KlyRuntimeFont *fonts; /* faces for the text backend (copied) */
     uint32_t font_count;
+    /* The project's default settings as text, read instead of its
+     * KLY_SETTINGS_DEFAULT_FILE (the editor's unsaved ones in Play); NULL =
+     * the file, "" = none. */
+    const char *settings_default_text;
+    /* Save slots (kly/save_slots.h): the directory they are kept in; NULL
+     * = <project>/.klyto/saves, "" = none (requests fail). */
+    const char *save_dir;
 } KlyRuntimeDesc;
 
 /* NULL (logged) if the project can't be loaded. */
@@ -473,31 +485,36 @@ KlyAnimLibrary *kly_runtime_anim_library(const KlyRuntime *rt);
  * KlyCharacterAsset fills KlyCharacter from a .kchar asset. Gates: the
  * project's `content` flags and the player's "content.nudity" setting.
  * Saves store the parameters; characters re-bake after a load. The base
- * files are read from the project's cooked folder (written there when the
- * runtime cooks assets), else from $KLY_CHAR_BASE_DIR, else generated on
- * a background job (never blocking a tick) while characters show a
- * stand-in mannequin with their proportions (kly_char_proxy_update), which
- * the real bake replaces once the base is ready. */
+ * files are read from the project's cooked folder (copied there when the
+ * runtime cooks assets), else from $KLY_CHAR_BASE_DIR, else from the
+ * install's share/klytotech/character, on a background job (never
+ * blocking a tick) while characters show a stand-in mannequin with their
+ * proportions (kly_char_proxy_update), which the real bake replaces once
+ * the base is in. Without any base the stand-ins stay. */
 typedef struct KlyCharBase KlyCharBase;
 typedef struct KlyCharBake KlyCharBake;
 typedef struct KlyCharGates KlyCharGates;
-/* The base (loaded or generated on first use, waiting for a background
- * generation; NULL if that failed). */
+/* The base (loaded on first use, waiting for a background load; NULL if
+ * there is none). */
 const KlyCharBase *kly_runtime_char_base(KlyRuntime *rt);
+/* The parts and wear the characters are baked with (the library beside
+ * the base: the project's cooked character folder or the installed one),
+ * opened with the base; NULL while there is no base. */
+typedef struct KlyCharLibrary KlyCharLibrary;
+const KlyCharLibrary *kly_runtime_char_library(KlyRuntime *rt);
 bool kly_runtime_char_gates(const KlyRuntime *rt, KlyCharGates *out);
 /* The bake last applied to an entity's character (the stand-in while the
- * base generates), NULL if none yet. With workers bakes are interactive
+ * base loads), NULL if none yet. With workers bakes are interactive
  * and their refinement lands in the background (runtime_char.c): the
- * live shapes' morph deltas are then presentation data (what a tick sees
- * of them depends on thread timing); everything else is the same at any
- * time. */
+ * morph deltas are then presentation data (what a tick sees of them
+ * depends on thread timing); everything else is the same at any time. */
 const KlyCharBake *kly_runtime_char_bake(const KlyRuntime *rt, KlyEntity e);
 typedef struct KlyRuntimeCharStats {
     uint32_t characters;      /* entities with a KlyCharacter */
     uint32_t bakes;           /* bakes applied so far */
     uint32_t texture_uploads;
     bool base_loaded;
-    bool base_generating;     /* the base is being generated in the background */
+    bool base_loading;        /* the base is loading in the background */
     uint32_t stand_ins;       /* characters showing a stand-in until it is ready */
     uint32_t refined;         /* background refinements landed (meshes re-baked in place) */
     uint32_t in_place;        /* bakes whose mesh was re-baked in place (same topology) */
@@ -513,9 +530,23 @@ bool kly_runtime_char_copy_look(KlyRuntime *rt, KlyEntity dst, KlyEntity src);
 /* The player character creator (kly/char_creator.h) over the game UI for
  * entity e, starting from its look: Done applies the result to e at the
  * start of the next tick (a KLY_GAME_UI_CHARACTER event, recorded with a
- * session like other UI events), Cancel changes nothing. One at a time;
- * false without ui or when one is open. */
+ * session like other UI events), Cancel changes nothing. It offers the
+ * parts and wear library (once the character base is in), the project's
+ * characters in assets/characters as presets, and previews on e itself:
+ * view 0 looks at e from the creator's orbit camera while it is open (the
+ * preview area beside the panel), and e shows the look being edited, the
+ * chosen pose and expression through KLY_GAME_UI_CHARACTER_PREVIEW events
+ * applied at tick starts (recorded like the others), until Done or Cancel
+ * hands its own pose, expressions and, on Cancel, look back. One at a
+ * time; false without ui or when one is open. */
 bool kly_runtime_char_creator(KlyRuntime *rt, KlyEntity e);
+/* An expression's weight on a character entity: `name` one of
+ * kly_char_expression_name's ("jawOpen", "mouthSmileLeft"), weight 0..1
+ * (clamped), NaN to hand it back to clips and graphs. An override on the
+ * entity's rig (kly_anim_set_morph), held until set again, so a tick sets
+ * it the same in a replay. False for an unknown name, an entity without a
+ * KlyCharacter, or one whose first bake hasn't landed yet. */
+bool kly_runtime_char_set_expression(KlyRuntime *rt, KlyEntity e, const char *name, float weight);
 bool kly_runtime_char_creator_open(const KlyRuntime *rt);
 /* Hot reload of assets: scan, cook and collect (the frame boundary does
  * this every 30 frames with KlyRuntimeDesc.hot_reload); re-cooked
@@ -680,6 +711,18 @@ typedef enum KlyGameUiEventType {
      * entity's GUID in hex, value 1 when Done (its look is the result by
      * the time the tick sees this) or 0 when cancelled */
     KLY_GAME_UI_CHARACTER,
+    /* the open creator's preview on its entity (the runtime applies it at
+     * the tick's start; scripts can ignore it): action "character.preview"
+     * with the look as KDL in text and value expression * 8 + pose
+     * (KlyCharExpression, KlyCharPose), then "character.preview.end" (or
+     * ".remove") when it closes, text the entity's own look on Cancel */
+    KLY_GAME_UI_CHARACTER_PREVIEW,
+    /* a control the player pressed for an action that was listening
+     * (KlyGameApi.input_listen): id is the action, value the binding's
+     * slot, action "input.bound" (text: the binding as an input.kdl node,
+     * `key "F"`, already in the map when the tick sees this) or
+     * "input.cancelled" (Escape) */
+    KLY_GAME_UI_REBIND,
 } KlyGameUiEventType;
 typedef struct KlyGameUiEvent {
     uint32_t type;       /* KlyGameUiEventType */
@@ -688,6 +731,30 @@ typedef struct KlyGameUiEvent {
     float value;         /* CHANGED: slider value, 1 / 0 for a toggle, list index */
     const char *text;    /* SUBMIT, TEXT: the edit's text ("" otherwise) */
 } KlyGameUiEvent;
+/* A shape a physics query sweeps or tests (KlyGameApi.cast and overlap;
+ * kly/script.h's kly_cast_sphere, kly_cast_capsule, kly_cast_box). */
+typedef struct KlyGameShape {
+    uint32_t type;          /* KLY_SHAPE_SPHERE, KLY_SHAPE_BOX or KLY_SHAPE_CAPSULE */
+    KlyQuat rot;            /* box and capsule, zone-local (all zero = identity); a capsule's axis is its y */
+    KlyVec3 half_extents;   /* box */
+    float radius;           /* sphere and capsule */
+    float half_height;      /* capsule: half the distance between its two sphere centres */
+} KlyGameShape;
+/* What a physics query sees (NULL: the defaults, all zero). */
+typedef struct KlyGameFilter {
+    uint32_t mask;          /* KLY_LAYER_BIT()s (kly/physics.h); 0 = every layer but Sensor */
+    bool characters;        /* also character controllers (the player), on the Character layer */
+} KlyGameFilter;
+/* Which controls KlyGameApi.input_listen takes (0: all of them). */
+enum {
+    KLY_LISTEN_KEYS = 1u << 0,
+    KLY_LISTEN_MOUSE_BUTTONS = 1u << 1,
+    KLY_LISTEN_MOUSE_MOTION = 1u << 2,
+    KLY_LISTEN_MOUSE_WHEEL = 1u << 3,
+    KLY_LISTEN_GAMEPAD_BUTTONS = 1u << 4,
+    KLY_LISTEN_GAMEPAD_AXES = 1u << 5,
+};
+
 /* What KlyGameApi.ui_set and ui_get address on a widget. */
 typedef enum KlyGameUiProp {
     KLY_GAME_UI_PROP_TEXT,    /* text, button, edit (ui_set: text) */
@@ -697,6 +764,23 @@ typedef enum KlyGameUiProp {
     KLY_GAME_UI_PROP_ENABLED,
     KLY_GAME_UI_PROP_CHECKED,
 } KlyGameUiProp;
+
+/* An event one script sends another (kly/script.h's kly_send,
+ * kly_broadcast; on_event receives it). The sender fills in the payload
+ * fields it wants; name, sender and target are set by the runtime. Events
+ * are delivered within the tick they are sent in (kly/script.h's order),
+ * so none is pending between ticks: saves and replays need nothing more. */
+#define KLY_EVENT_TEXT_MAX 64u   /* name and text: longer ones are cut */
+typedef struct KlyScriptEvent {
+    const char *name;     /* the event's name */
+    KlyEntity sender;     /* the entity whose script sent it */
+    KlyEntity target;     /* the entity it was sent to; 0 when broadcast */
+    /* payload */
+    KlyEntity entity;
+    double value;
+    KlyVec3 vec;
+    const char *text;     /* "" none */
+} KlyScriptEvent;
 
 typedef struct KlyGameApi {
     uint32_t size, version;
@@ -779,6 +863,100 @@ typedef struct KlyGameApi {
     bool (*celestial_date)(KlyRuntime *rt, const KlyWorld *w, KlyCalendarDate *out);
     bool (*celestial_state)(KlyRuntime *rt, const KlyWorld *w, KlyDVec3 at, KlyCelestialState *out);
     bool (*tide)(KlyRuntime *rt, const KlyWorld *w, KlyDVec3 at, KlyTide *out);
+    /* ---- shift events (kly/script.h's kly_shift_tick_event) ----
+     * The i-th world shift event the last tick raised (what on_shift is
+     * called with this tick), false past the last. Reading takes nothing
+     * away: on_shift still sees every event. */
+    bool (*shift_event)(const KlyRuntime *rt, uint32_t i, KlyShiftEvent *out);
+    /* ---- water and wind (kly/water.h; kly/script.h's kly_water_at,
+     * kly_in_water, kly_wind, kly_sea_level, kly_add_force) ----
+     * Points are world metres (entity_world_pos). add_force: a force at the
+     * body's origin and a torque on an entity's dynamic body, for the next
+     * physics step (false: no such body). */
+    bool (*water_at)(KlyRuntime *rt, KlyWorld *world, KlyDVec3 p, KlyWaterInfo *out);
+    bool (*wind_at)(KlyRuntime *rt, KlyWorld *world, KlyDVec3 p, KlyVec3 *out);
+    double (*sea_level)(KlyRuntime *rt, KlyWorld *world);
+    bool (*add_force)(KlyRuntime *rt, KlyEntity e, KlyVec3 force, KlyVec3 torque);
+    /* ---- character expressions (kly_runtime_char_set_expression) ---- */
+    bool (*char_set_expression)(KlyRuntime *rt, KlyEntity e, const char *name, float weight);
+    /* ---- sounds (kly/sound.h; kly/script.h's kly_sound_*) ----
+     * sound_play: kly_runtime_sound_play. sound_set: what 0 stops, 1 sets
+     * the volume, 2 the pitch (kly_runtime_sound_stop, _set_volume,
+     * _set_pitch), 3 asks whether a loop still plays (value unused).
+     * sound_bus: sets a bus's volume when volume >= 0, returns it. */
+    KlySound (*sound_play)(KlyRuntime *rt, KlyEntity from, const KlySoundDesc *desc);
+    bool (*sound_set)(KlyRuntime *rt, KlySound s, uint32_t what, float value);
+    float (*sound_bus)(KlyRuntime *rt, uint32_t bus, float volume);
+    /* ---- save slots (kly/save_slots.h; kly/script.h's kly_save_game,
+     * kly_load_game, kly_save_list, kly_save_status) ---- */
+    bool (*save_request)(KlyRuntime *rt, uint32_t op, const char *slot, const char *meta);
+    uint32_t (*save_slots)(KlyRuntime *rt, KlySaveSlot *out, uint32_t cap);
+    void (*save_status)(const KlyRuntime *rt, KlySaveStatus *out);
+    /* ---- physics queries with shapes and layers (kly/script.h's
+     * kly_raycast_all, kly_shape_cast, kly_overlap, kly_layer) ----
+     * In from's world, positions zone-local to from, from itself (its body
+     * and its character) ignored. cast: a ray (shape NULL) or a shape swept
+     * from origin along dir (normalised here) up to max_dist; every hit,
+     * nearest first (equal distances: by entity GUID, terrain and tiles
+     * last), an entity once (at its nearest), a shape that starts inside
+     * something hits it at distance 0. overlap: the entities whose bodies
+     * (and characters, with filter->characters) touch the shape at center,
+     * by entity GUID, terrain and tiles left out. Both write up to cap and
+     * return how many there are. physics_layer: a layer by name, the
+     * project's (Project Settings) or built in, -1 if none. */
+    uint32_t (*cast)(const KlyRuntime *rt, KlyEntity from, const KlyGameShape *shape, KlyVec3 origin, KlyVec3 dir,
+                     float max_dist, const KlyGameFilter *filter, KlyGameHit *hits, uint32_t cap);
+    uint32_t (*overlap)(const KlyRuntime *rt, KlyEntity from, const KlyGameShape *shape, KlyVec3 center,
+                        const KlyGameFilter *filter, KlyEntity *out, uint32_t cap);
+    int32_t (*physics_layer)(const KlyRuntime *rt, const char *name);
+    /* ---- input rebinding (kly/script.h's kly_input_*; kly_runtime_rebind
+     * below) ----
+     * input_rebind: sets binding `slot` of an action (slot == its binding
+     * count: adds one; b NULL: removes the slot). input_listen: the next
+     * control the player presses (of `sources`, KLY_LISTEN_*) becomes that
+     * binding, delivered as a KLY_GAME_UI_REBIND event at the start of a
+     * later tick; Escape cancels; listening again replaces it.
+     * input_reset: an action's bindings (NULL: every action's) back to the
+     * project's input.kdl. input_binding: an action's i-th binding (false
+     * past the last); input_binding_label its name for a menu ("Space",
+     * "Mouse Left", "Gamepad South", "Mouse X"). Changes go into the
+     * player's input.user (beside settings.user), outside saves. */
+    bool (*input_rebind)(KlyRuntime *rt, const char *action, uint32_t slot, const KlyBinding *b);
+    bool (*input_listen)(KlyRuntime *rt, const char *action, uint32_t slot, uint32_t sources);
+    bool (*input_listening)(const KlyRuntime *rt, const char **action);
+    bool (*input_reset)(KlyRuntime *rt, const char *action);
+    bool (*input_binding)(const KlyRuntime *rt, const char *action, uint32_t i, KlyBinding *out);
+    bool (*input_binding_label)(const KlyRuntime *rt, const KlyBinding *b, char *buf, uint32_t cap);
+    /* ---- script timers, events and prefabs (kly/script.h's kly_timer_*,
+     * kly_send, kly_broadcast, kly_spawn_prefab) ----
+     * Timers belong to the calling script on s->entity (its script_timers
+     * field). timer_start: fires `ticks` ticks from now (at least 1), then
+     * every `period` ticks (0: once); returns the handle (0: no such
+     * script instance). timer_cancel: the timer `timer`, or (timer 0)
+     * every timer named `name` (NULL: every timer); returns how many.
+     * timer_left: ticks until the timer (or the first named one) fires,
+     * -1 when none runs. timer_fired: whether it (or one named `name`)
+     * fired this tick. event_send: queues an event for target's scripts,
+     * or for every script when broadcast; false when the name is empty or
+     * the tick's event limit is reached. spawn_prefab: a .kprefab asset's
+     * entities in near's zone (kly/prefab.h, kly_runtime_spawn_prefab). */
+    uint64_t (*timer_start)(KlyRuntime *rt, const KlyScript *s, uint64_t ticks, uint64_t period, const char *name);
+    uint32_t (*timer_cancel)(KlyRuntime *rt, const KlyScript *s, uint64_t timer, const char *name);
+    int64_t (*timer_left)(const KlyRuntime *rt, const KlyScript *s, uint64_t timer, const char *name);
+    bool (*timer_fired)(const KlyRuntime *rt, const KlyScript *s, uint64_t timer, const char *name);
+    bool (*event_send)(KlyRuntime *rt, const KlyScript *s, KlyEntity target, bool broadcast, const char *name,
+                       const KlyScriptEvent *payload);
+    KlyEntity (*spawn_prefab)(KlyRuntime *rt, uint64_t prefab, KlyEntity near, KlyVec3 pos);
+    /* ---- the hierarchy (kly/script.h's kly_children, kly_prefab_root) ----
+     * children: e's children (ChildOf) in sibling order (kly/ecs.h's
+     * KlySibling: the authored order, the same in every run, replay and
+     * load); writes up to cap,
+     * returns how many there are. prefab_root: the root of the prefab
+     * instance e is part of (e itself or the nearest entity above it whose
+     * KlyPrefabLink is a root; a nested prefab's instance is its own),
+     * 0 when e isn't part of one. */
+    uint32_t (*children)(const KlyRuntime *rt, KlyEntity e, KlyEntity *out, uint32_t cap);
+    KlyEntity (*prefab_root)(const KlyRuntime *rt, KlyEntity e);
 } KlyGameApi;
 
 const KlyGameApi *kly_runtime_game_api(const KlyRuntime *rt);
@@ -900,6 +1078,13 @@ typedef struct KlyPlayerDesc {
     bool walk;
 } KlyPlayerDesc;
 
+/* A .kprefab asset's entities (kly/prefab.h) in near's zone and world,
+ * the root at a zone-local position, GUIDs from the ECS's deterministic
+ * sequence; 0 when the asset isn't a prefab that loads (or there is no
+ * asset database). Parsed prefabs are kept until the asset cooks again.
+ * Works inside systems (deferred). What scripts call (kly_spawn_prefab). */
+KlyEntity kly_runtime_spawn_prefab(KlyRuntime *rt, uint64_t prefab, KlyEntity near, KlyVec3 pos);
+
 /* New game: spawns the player (Global save profile, KlyDynamic, KlyPlayer,
  * kinematic capsule, and the project's player character as a
  * KlyCharacterAsset when it names one) and makes the view follow it. */
@@ -933,7 +1118,11 @@ uint32_t kly_runtime_instantiated(const KlyRuntime *rt, KlyZoneKey *out, uint32_
  * lockstep rounds a load runs, without advancing time), so the runtime
  * that saved and one that loads the save continue identically; a session
  * being recorded notes the settle and its replay repeats it. Call between
- * ticks. */
+ * ticks. Game code saves and loads through save slots instead
+ * (kly/save_slots.h), at the end of a tick; a load made here also counts
+ * as a finished load for kly_runtime_save_status (slot ""), so the next
+ * tick's scripts see that the game was loaded. The sound chunk keeps the
+ * looping sounds and bus volumes (kly/sound.h). */
 bool kly_runtime_save(KlyRuntime *rt, const char *path);
 bool kly_runtime_load(KlyRuntime *rt, const char *path, KlySaveReport *report);
 void kly_runtime_save_mem(KlyRuntime *rt, KlyBinWriter *out);
@@ -996,6 +1185,54 @@ bool kly_runtime_replay_finished(const KlyRuntime *rt);
 void kly_runtime_replay_result(const KlyRuntime *rt, KlyReplayResult *out);
 void kly_runtime_replay_stop(KlyRuntime *rt);
 
+/* What a recording keeps besides the per-tick action states (the input
+ * recording) and the digest stream: session events, each at the tick
+ * boundary it happened after (counted in ticks since recording began, so
+ * a load turning the game's tick back doesn't move them), which a replay
+ * repeats there instead of taking them live:
+ *   - what save slot requests read and returned (kly_save_game and
+ *     friends: a load's file bytes, slot lists, results);
+ *   - a save's streaming settle and when the character base appeared;
+ *   - every game UI event a tick saw (clicks, slider changes, the
+ *     character creator, answers to kly_input_listen);
+ *   - the input bindings in effect when recording started (the player's
+ *     input.user over the project's input.kdl), applied before the first
+ *     replayed tick so scripts that read them (kly_input_binding) see what
+ *     the recorded session saw; changes after that are script calls,
+ *     which repeat, or listen answers, which are UI events;
+ *   - debug edits (kly_runtime_debug_edit): fields, components added and
+ *     removed from the editor while the game ran.
+ * A replay writes nothing to the player's files. */
+
+/* ---- debug edits ----
+ * A change made to the running game from outside it (the editor's
+ * Inspector while Play is paused, its live edits), applied now, between
+ * ticks, and recorded as a session event, so a replay of the session
+ * makes the same change at the same boundary. op: set fields (kdl: a node
+ * whose properties and children are the fields, "c { pos 1.0 2.0 3.0 }"),
+ * add the component (kdl: its fields over the defaults, "" for a tag), or
+ * remove it (kdl ignored). False (nothing changed) while replaying (the
+ * recording's own edits apply), for an unknown entity or component, or
+ * bad text. */
+typedef enum KlyDebugEditOp {
+    KLY_DEBUG_EDIT_SET,
+    KLY_DEBUG_EDIT_ADD,
+    KLY_DEBUG_EDIT_REMOVE,
+} KlyDebugEditOp;
+bool kly_runtime_debug_edit(KlyRuntime *rt, KlyDebugEditOp op, uint64_t guid, const char *component, const char *kdl);
+
+/* ---- the player's bindings (KlyGameApi.input_rebind and friends) ----
+ * The same calls for tools and tests, checked now (false: no such action,
+ * slot or control) and made at the start of the next tick as game UI
+ * events (KLY_GAME_UI_REBIND, action "input.set", "input.listen",
+ * "input.reset"), so a recording keeps them and a replay makes them at
+ * the same tick. bindings_path: input.user's path (NULL when the runtime
+ * has no settings path). */
+bool kly_runtime_rebind(KlyRuntime *rt, const char *action, uint32_t slot, const KlyBinding *b);
+bool kly_runtime_rebind_listen(KlyRuntime *rt, const char *action, uint32_t slot, uint32_t sources);
+bool kly_runtime_rebind_reset(KlyRuntime *rt, const char *action);
+const char *kly_runtime_bindings_path(const KlyRuntime *rt);
+
 /* ---- rendering ------------------------------------------------------------------ */
 
 struct KlyRuntimeFrameView {
@@ -1027,6 +1264,22 @@ bool kly_runtime_environment_desc(KlyRuntime *rt, uint32_t view, struct KlyEnvir
  * Environment edits during Play. Presentation only. False: no such world. */
 struct KlyKdlNode;
 bool kly_runtime_set_world_environment(KlyRuntime *rt, const char *world, const struct KlyKdlNode *env);
+/* Water and wind (kly/water.h). What a world point (metres) is in: the
+ * ocean (its waves and this tick's tide included) or a KlyWater volume;
+ * false and kind NONE when neither. */
+bool kly_runtime_water_at(KlyRuntime *rt, KlyWorld *world, KlyDVec3 p, KlyWaterInfo *out);
+/* The world's wind at a point now (still air without a `wind` node;
+ * false: no such world). */
+bool kly_runtime_wind_at(KlyRuntime *rt, KlyWorld *world, KlyDVec3 p, KlyVec3 *out);
+/* The sea level this tick (the ocean's mean level plus the tide; 0 without
+ * an ocean). */
+double kly_runtime_sea_level(KlyRuntime *rt, KlyWorld *world);
+/* Replaces world `world`'s `wind` and `ocean` nodes (NULL: none) while the
+ * game runs: the editor's live edits during Play. Unlike the environment
+ * this changes the simulation (waves, buoyancy, swimming) from the next
+ * tick. False: no such world. */
+bool kly_runtime_set_world_water(KlyRuntime *rt, const char *world, const struct KlyKdlNode *wind,
+                                 const struct KlyKdlNode *ocean);
 /* World `world`'s environment as the game holds it (its file's, hot
  * reloaded or set live; no KlyEnvironment over it). False: no such world. */
 bool kly_runtime_world_environment(KlyRuntime *rt, const char *world, struct KlyEnvironmentDesc *out);
@@ -1197,6 +1450,11 @@ bool kly_runtime_ui_credits_open(const KlyRuntime *rt);
 void kly_runtime_ui_push_event(KlyRuntime *rt, uint32_t type, const char *id, const char *action, float value,
                                const char *text);
 KlyEntity kly_runtime_ui_credits_root(const KlyRuntime *rt);
+/* The credit lines the engine's libraries ask a game to carry in its
+ * documentation (FreeType's), one per entry: the credits screen ends with
+ * the ones the project's files don't already have, and Build Game adds
+ * them to the game's credits (licenses/project/). */
+const char *const *kly_engine_credit_lines(uint32_t *count);
 /* One UI frame at a viewport size (kly_runtime_frame does this with the
  * window's size; 0 keeps the last size). */
 void kly_runtime_ui_update(KlyRuntime *rt, float dt, uint32_t width, uint32_t height);

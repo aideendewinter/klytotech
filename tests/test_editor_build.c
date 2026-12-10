@@ -8,6 +8,7 @@
 #include "runtime_fixtures.h"
 #include "kly/editor_kui.h"
 #include "kly/editor_modules.h"
+#include "kly/char_build.h"
 #include "kly/gamebuild.h"
 #include "kly/module.h"
 
@@ -30,6 +31,7 @@ KLY_TEST(build_child_entry) {
         argv[argc++] = s;
         s = nl ? nl + 1 : NULL;
     }
+    kly_char_build_register_game_build_step(); /* as the editor's --build-game */
     int code = kly_game_build_main(argc, argv);
     fflush(stdout);
     fflush(stderr);
@@ -159,5 +161,40 @@ KLY_TEST_SLOW(editor_build_errors_go_to_problems) {
     KLY_EXPECT(after >= before + s.errors);
     KLY_EXPECT(kly_editor_panel_open(t.ed, "Problems"));
     KLY_EXPECT(strstr(s.log, "broken.c:2") != NULL);
+    edt_fini(&t);
+}
+
+/* Cancel: the build stops, the panel says Cancelled (not an error count)
+ * and the status says so. */
+KLY_TEST(editor_build_cancel_says_cancelled) {
+    if (!have_zig()) {
+        fprintf(stderr, "    skip: no zig (ZIG) or no players (--players=, --licenses=)\n");
+        return;
+    }
+    use_engine_headers();
+    char root[512], out[600];
+    rf_copy_example(rf_dir("edbuild-cancel", root, sizeof root));
+    snprintf(out, sizeof out, "%s/../edbuild-cancel-out", root);
+    EdT t;
+    build_editor(&t, "edbuild_cancel");
+    KLY_REQUIRE(kly_editor_open_project(t.ed, root));
+    KLY_REQUIRE(kly_editor_run_command(t.ed, "file.build_game"));
+    kly_editor_set_game_build_settings(t.ed, &(KlyEditorGameBuildSettings){ .target = kly_build_target_host(),
+                                                                            .config = KLY_BUILD_RELEASE, .output_dir = out });
+    KLY_REQUIRE(kly_editor_build_game(t.ed));
+    edt_frames(&t, 2);
+    kly_editor_game_build_cancel(t.ed);
+    edt_frames(&t, 3);
+    KlyEditorGameBuildStatus s = kly_editor_game_build_status(t.ed);
+    KLY_EXPECT(s.state == KLY_EDITOR_GAME_BUILD_FAILED);
+    KLY_EXPECT(s.cancelled);
+    KLY_EXPECT_EQ_INT(s.errors, 0);
+    KLY_EXPECT_STR(s.stage, "Cancelled");
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "gamebuild.cancelled", NULL));
+    KLY_EXPECT(!kly_editor_ui_find(t.ed, "gamebuild.errors", NULL));
+    /* a new build clears it */
+    KLY_REQUIRE(kly_editor_build_game(t.ed));
+    KLY_EXPECT(!kly_editor_game_build_status(t.ed).cancelled);
+    kly_editor_game_build_cancel(t.ed);
     edt_fini(&t);
 }

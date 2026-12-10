@@ -392,12 +392,33 @@ void kly_sb_free(KlyStrBuf *sb) {
 
 static KlyMutex g_intern_lock = KLY_MUTEX_INIT;
 static KlyMap g_intern_map;     /* hash -> chain head index */
-static KlyArena g_intern_arena;
 typedef struct InternEntry {
     const char *str;
     size_t len;
     struct InternEntry *next;
 } InternEntry;
+
+/* The interned strings live as long as the process, in blocks of their
+ * own taken straight from malloc: they are never freed, so they aren't
+ * live allocations of whoever interned a new name (the tests' leak counts
+ * would charge a block to the first case that happens to fill one). */
+#define INTERN_BLOCK (64u * 1024u)
+static unsigned char *g_intern_block;
+static size_t g_intern_used, g_intern_size;
+
+static void *intern_alloc(size_t size) {
+    size_t off = KLY_ALIGN_UP(g_intern_used, (size_t)16);
+    if (!g_intern_block || off + size > g_intern_size) {
+        size_t bs = size > INTERN_BLOCK ? size : INTERN_BLOCK;
+        g_intern_block = check_oom(malloc(bs), bs);
+        g_intern_size = bs;
+        off = 0;
+    }
+    void *p = g_intern_block + off;
+    g_intern_used = off + size;
+    memset(p, 0, size);
+    return p;
+}
 
 const char *kly_intern(KlyStr s) {
     uint64_t h = kly_hash_str(s);
@@ -410,8 +431,10 @@ const char *kly_intern(KlyStr s) {
             return e->str;
         }
     }
-    InternEntry *e = KLY_ARENA_NEW(&g_intern_arena, InternEntry);
-    e->str = kly_arena_strdup(&g_intern_arena, s);
+    InternEntry *e = intern_alloc(sizeof(InternEntry));
+    char *str = intern_alloc(s.len + 1);
+    if (s.len) memcpy(str, s.ptr, s.len);
+    e->str = str;
     e->len = s.len;
     e->next = (InternEntry *)(uintptr_t)head;
     kly_map_set(&g_intern_map, h, (uint64_t)(uintptr_t)e);

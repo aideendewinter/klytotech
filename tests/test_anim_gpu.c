@@ -306,6 +306,79 @@ KLY_TEST(anim_gpu_eight_influences_match_cpu) {
     kly_anim_mesh_destroy(m8);
 }
 
+/* Centres of rotation (mode 2): GPU and CPU agree with morphs, with four
+ * and eight influences, across mode switches on one instance (the palette
+ * layout follows the mode); a mesh without centres in that mode skins
+ * linearly on both. */
+KLY_TEST(anim_gpu_center_of_rotation_matches_cpu) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KlySkinGpu *sg = kly_skin_gpu_create(r);
+    KLY_REQUIRE(sg);
+    KlyMaterialDesc mat = { .base_color = { 1, 1, 1, 1 }, .roughness = 0.5f, .base_color_texture = KLY_BINDLESS_NONE };
+    for (int eight = 0; eight < 2; eight++) {
+        Tube t;
+        KlyAnimMesh *plain = tube_mesh_ex(&t, eight != 0);
+        KLY_REQUIRE(plain);
+        static KlyVec3 centers[72], bulge[72];
+        KLY_REQUIRE(kly_anim_compute_centers(t.pos, t.vc, t.idx, t.ic, t.skin, eight ? t.skin2 : NULL, 0.0f, centers));
+        for (uint32_t v = 0; v < 72; v++) bulge[v] = kly_v3(t.pos[v].x * 0.5f, 0, t.pos[v].z * 0.5f);
+        static const char *joints[2] = { "base", "tip" };
+        KlyMorphTargetDesc morph = { "bulge", 0, NULL, bulge, NULL, NULL, 0, 0, -1, 0 };
+        KlyAnimMeshDesc d = { 0 };
+        d.name = "tube cor";
+        d.id = 43;
+        d.geometry = (KlyMeshData){ .positions = t.pos, .vertex_count = t.vc, .indices = t.idx, .index_count = t.ic };
+        d.skin = t.skin;
+        d.skin2 = eight ? t.skin2 : NULL;
+        d.joints = (KlySkinDesc){ 2, joints, NULL };
+        d.morphs = &morph;
+        d.morph_count = 1;
+        d.centers = centers;
+        KlyAnimMesh *mesh = kly_anim_mesh_create(&d);
+        KLY_REQUIRE(mesh && kly_anim_mesh_centers(mesh));
+        KlySkinInstance *inst = kly_skin_instance_create(sg, mesh, &mat, 1, KLY_SKINNING_CENTER_OF_ROTATION);
+        KlySkinInstance *pinst = kly_skin_instance_create(sg, plain, &mat, 1, KLY_SKINNING_CENTER_OF_ROTATION);
+        KLY_REQUIRE(inst && pinst);
+        KlyGpuVertex gv[72];
+        KlyVec3 cpu[72];
+        static const KlySkinningMode seq[4] = { KLY_SKINNING_CENTER_OF_ROTATION, KLY_SKINNING_LINEAR, KLY_SKINNING_CENTER_OF_ROTATION,
+                                                KLY_SKINNING_DUAL_QUATERNION };
+        for (int step = 0; step < 4; step++) {
+            KlyMat4 pal[2];
+            palette_for(0.5f + 0.35f * (float)step, pal);
+            float w[1] = { 0.3f * (float)step };
+            kly_skin_instance_set_mode(inst, seq[step]);
+            kly_skin_instance_update(inst, pal, w);
+            kly_skin_instance_update(pinst, pal, NULL);
+            kly_rhi_frame_begin(rhi);
+            KLY_EXPECT_EQ_INT(kly_skin_gpu_execute(sg), 2);
+            kly_rhi_frame_end(rhi);
+            kly_rhi_wait_idle(rhi);
+            readback(rhi, kly_skin_instance_vertices(inst), sizeof gv, gv);
+            kly_anim_deform(mesh, w, pal, seq[step], &(KlyDeformOut){ cpu, NULL, NULL });
+            KlyAabb bb = kly_skin_instance_bounds(inst);
+            for (uint32_t v = 0; v < 72; v++) {
+                KlyVec3 g = kly_v3(gv[v].px, gv[v].py, gv[v].pz);
+                KLY_EXPECT(kly_v3_near(g, cpu[v], 2e-5f));
+                KLY_EXPECT(kly_aabb_contains(bb, (KlyAabb){ g, g }));
+            }
+            /* no centres: linear, on the GPU as on the CPU */
+            readback(rhi, kly_skin_instance_vertices(pinst), sizeof gv, gv);
+            kly_anim_deform(plain, NULL, pal, KLY_SKINNING_LINEAR, &(KlyDeformOut){ cpu, NULL, NULL });
+            for (uint32_t v = 0; v < 72; v++) KLY_EXPECT(kly_v3_near(kly_v3(gv[v].px, gv[v].py, gv[v].pz), cpu[v], 2e-5f));
+        }
+        kly_skin_instance_destroy(sg, pinst);
+        kly_skin_instance_destroy(sg, inst);
+        kly_anim_mesh_destroy(mesh);
+        kly_anim_mesh_destroy(plain);
+    }
+    kly_skin_gpu_destroy(sg);
+    kly_renderer_destroy(r);
+    gpu_done(rhi);
+}
+
 typedef struct CopyTex { KlyRgTexture src; KlyRgBuffer dst; } CopyTex;
 static void exec_copy_tex(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
     const CopyTex *d = data;

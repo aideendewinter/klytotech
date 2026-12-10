@@ -291,7 +291,8 @@ void kly_terrain_mesh_from_data(const KlyTerrainTileData *d, KlyVec2 spacing, ui
 
 const char *kly_foliage_shape_name(KlyFoliageShape s) {
     static const char *const names[KLY_FOLIAGE_SHAPE_COUNT] = { "grass", "bush",  "tree",       "rock",   "flower",
-                                                                 "pine",  "birch", "round-tree", "spruce", "dead-tree" };
+                                                                 "pine",  "birch", "round-tree", "spruce", "dead-tree",
+                                                                 "reed" };
     return (uint32_t)s < KLY_FOLIAGE_SHAPE_COUNT ? names[s] : "grass";
 }
 
@@ -343,7 +344,7 @@ KlyProcPlant terrain_shape_plant(uint32_t shape) {
     static const KlyProcPlant plants[KLY_FOLIAGE_SHAPE_COUNT] = { KLY_PROC_GRASS,  KLY_PROC_BUSH,       KLY_PROC_TREE,
                                                                   KLY_PROC_ROCK,   KLY_PROC_FLOWER,     KLY_PROC_PINE,
                                                                   KLY_PROC_BIRCH,  KLY_PROC_ROUND_TREE, KLY_PROC_SPRUCE,
-                                                                  KLY_PROC_DEAD_TREE };
+                                                                  KLY_PROC_DEAD_TREE, KLY_PROC_REED };
     return shape < KLY_FOLIAGE_SHAPE_COUNT ? plants[shape] : KLY_PROC_GRASS;
 }
 
@@ -365,6 +366,7 @@ static const ShapeDefaults shape_defaults[KLY_FOLIAGE_SHAPE_COUNT] = {
     { 5.0f, 32.0f, 100.0f, 450.0f, { 0.32f, 0.22f, 0.14f, 1 } }, /* round tree */
     { 11.0f, 40.0f, 120.0f, 600.0f, { 0.28f, 0.19f, 0.12f, 1 } },/* spruce */
     { 7.0f, 40.0f, 120.0f, 500.0f, { 0.42f, 0.38f, 0.33f, 1 } }, /* dead tree */
+    { 1.4f, 18.0f, 0.0f, 60.0f, { 0.36f, 0.23f, 0.12f, 1 } },  /* reed: brown seed heads */
 };
 
 uint32_t kly_foliage_type_distances(const KlyFoliageType *f, float out[3]) {

@@ -29,6 +29,7 @@ ones gameplay touches most:
 | **Static Mesh** | `KlyStaticMesh` | Draws a model. Dragging a model from Assets onto the viewport adds it. |
 | **Dynamic** | `KlyDynamic` | Says the entity moves: it is drawn where it is each frame, and changes zone when it crosses a border. |
 | **Rigid Body** and **Collider** | `KlyRigidBody`, `KlyCollider` | Physics: a body (**Motion** Static, Kinematic or Dynamic; **Sensor** for a trigger) and its shape. A new Rigid Body falls with gravity. |
+| **Water** and **Buoyancy** | `KlyWater`, `KlyBuoyancy` | A pond or pool (a box of water up to its top) and floating: a dynamic body with Buoyancy floats or sinks by its weight. See [Water, waves and wind](worlds/water). |
 | **Light**, **Light Probe**, **Camera**, **Animator**, ... | `KlyLight`, `KlyLightProbe`, `KlyCamera`, `KlyAnimator` | Lights, light probes, cameras and animation; see the Look and content guides. |
 | **Save Profile** | `SaveProfile` | Whether and how a save keeps the entity: see [Saves](gameplay/saves). |
 
@@ -179,7 +180,7 @@ compile error.
 | `on_destroy(s, self)` | The component or its entity goes away, or its zone unloads. | `OnDestroy` |
 | `on_trigger_enter/stay/exit(s, self, other)` | A sensor and something else start, keep, stop touching. | `OnTrigger...` |
 | `on_collision_enter/stay/exit(s, self, c)` | Solid contact: `c->other`, `c->point`, `c->normal`. | `OnCollision...` |
-| `on_shift(s, self, ev)` | A world shift starts, passes one of its effect's cues, or ends ([Author a world shift](worlds/shifts)). | |
+| `on_shift(s, self, ev)` | A world shift starts, passes one of its effect's cues, or ends ([Author a world shift](worlds/shifts)). A script can also look at the same events in its update with `kly_shift_tick_event(s, i, &ev)`. | |
 
 Every script also gets an **Enabled** checkbox in the Inspector
 (`self->enabled` in code): clear it and the script's updates stop.
@@ -199,12 +200,21 @@ what makes [replays](gameplay/replays) exact.
 | Find entities with a component | `kly_find_with(s, Pickup)`, `kly_find_all_with(s, Pickup, list, 16)` |
 | Read or change a component | `kly_get(s, e, T)`, `kly_get_mut(s, e, T)`, `kly_has(s, e, T)` |
 | Add, set or remove one | `kly_add(s, e, T)`, `kly_set(s, e, T, { .speed = 2 })`, `kly_remove(s, e, T)` |
+| Walk the hierarchy | `kly_parent(s, e)`, `kly_children(s, e, list, 16)`, `kly_child(s, e, "Arm")`, `kly_find_child(s, e, "Arm/Hand")` |
+| Find a component below or above | `kly_get_in_children(s, e, T)`, `kly_find_all_in_children(s, e, T, list, 16)`, `kly_get_in_parent(s, e, T)` |
+| Find the prefab instance an entity is part of | `kly_prefab_root(s, e)` (a nested prefab's instance is its own) |
 | Copy an entity (Instantiate) | `kly_spawn(s, original, position)` |
 | Remove an entity | `kly_destroy(s, e)` |
 | Measure | `kly_distance(s, a, b)`, even across zones |
 | Roll random numbers | `kly_random(s)` (0 to 1), `kly_random_range(s, lo, hi)`, `kly_random_int(s, lo, hi)`, `kly_random_chance(s, p)`: the same in every run ([replays](gameplay/replays#random)) |
 | Read input | `kly_action(s, "move_x")`, `kly_action_pressed(s, "jump")` (actions from **View > Input Map**) |
 | Log | `kly_print`, `kly_warn`, `kly_error` (to the Console, prefixed with the script's name) |
+
+The hierarchy lookups are deterministic: children come in their sibling
+order (the Outliner's order, kept in the zone and prefab files; spawned or
+reparented children go after the others), and searches go
+depth first, an entity before its children (`kly_get_in_children` looks at
+`e` itself first, then down; `kly_get_in_parent` at `e`, then up).
 
 A script with no fields works as a **tag**:
 `KLY_SCRIPT(Enemy, KLY_NO_FIELDS)` on every enemy, then
@@ -239,9 +249,13 @@ was when the zone loaded.
 
 ## Next
 
+- [Respond to input](gameplay/input), [Physics queries and triggers](gameplay/physics),
+  [Spawn and destroy entities](gameplay/spawning) and [Timers, sequences and events](gameplay/timers):
+  the next things most games need.
 - [Hot reload](gameplay/hot-reload): change these scripts while the game
   runs.
 - [Saves](gameplay/saves): which fields a save keeps.
 - [Deterministic replays](gameplay/replays): the rules scripts follow.
 - [Determinism rules](reference/determinism) and [C API](reference/api):
   the complete lists.
+- See the reference: [Inspector](editor/inspector).

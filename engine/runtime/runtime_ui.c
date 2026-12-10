@@ -49,6 +49,16 @@ struct RtUi {
     KlyRuntimeUiEventFn on_event;  /* the game's handler of the events the runtime leaves */
     KlyCharCreator *creator;       /* kly_runtime_char_creator: open for creator_guid */
     uint64_t creator_guid;
+    /* the creator's stand: an ECS of its own (never the simulation's) with
+     * a stand-in at the entity's place, where the creator writes the look
+     * it shows, and the camera it aims; what it shows goes to the entity
+     * as preview events (creator_preview) */
+    KlyEcs *pecs;
+    KlyEntity pchar, pcam;
+    uint64_t preview_sent;         /* what the last preview event carried (hash) */
+    char *creator_original;        /* the entity's look when it opened (KDL; NULL: it had none) */
+    float creator_fov;             /* degrees: the view's while the creator aims it */
+    char *creator_presets;         /* the project's assets/characters */
     KlyVec(char *) layout_names;   /* layouts scripts showed (ui/<name>.kui) and their roots */
     KlyVec(KlyEntity) layout_roots;
     KlyVec(uint64_t) image_keys;   /* textures image="path" nodes hold (released with the UI) */
@@ -371,6 +381,9 @@ void rt_ui_destroy(RtUi *ui) {
     kly_vec_free(&ui->gpu_batches);
     kly_vec_free(&ui->sheets);
     if (ui->creator) kly_char_creator_close(ui->creator);
+    kly_free(ui->creator_original);
+    kly_free(ui->creator_presets);
+    if (ui->pecs) kly_ecs_destroy(ui->pecs);
     kly_vec_foreach(char *, n, &ui->layout_names) kly_free(*n);
     kly_vec_free(&ui->layout_names);
     kly_vec_free(&ui->layout_roots);
@@ -482,6 +495,18 @@ bool kly_runtime_ui_options_open(const KlyRuntime *rt) { return rt->ui && rt->ui
  * styled by the project's sheets like any. on-click="credits.close"
  * closes it, as do Escape and gamepad back. */
 
+/* Licences whose terms ask for an acknowledgement in a product's
+ * documentation (the others ask only for their notice beside it, which
+ * Build Game's licenses/third-party/ ships): the FreeType License. */
+static const char *const k_engine_credits[] = {
+    "Portions of this software are copyright \xc2\xa9 2026 The FreeType Project (https://freetype.org). All rights reserved.",
+};
+
+const char *const *kly_engine_credit_lines(uint32_t *count) {
+    if (count) *count = KLY_ARRAY_COUNT(k_engine_credits);
+    return k_engine_credits;
+}
+
 static bool credits_name(const char *n) {
     return !strncmp(n, "CREDITS", 7) || !strncmp(n, "LICENSE", 7) || !strncmp(n, "LICENCE", 7) || !strncmp(n, "NOTICE", 6);
 }
@@ -527,10 +552,12 @@ static void credits_kui(RtUi *ui, KlyStrBuf *out) {
         kly_kdl_arg(&doc, n, kly_kdl_str(&doc, name));
         kly_kdl_prop(&doc, n, "class", kly_kdl_str(&doc, "credits-project"));
     }
+    bool engine_has[KLY_ARRAY_COUNT(k_engine_credits)] = { 0 };
     kly_vec_foreach(char *, f, &files) {
         size_t size = 0;
         char *text = kly_fs_read(*f, &size);
         if (!text) continue;
+        for (uint32_t i = 0; i < KLY_ARRAY_COUNT(k_engine_credits); i++) engine_has[i] |= strstr(text, k_engine_credits[i]) != NULL;
         KlyStr fname = kly_path_filename(kly_str(*f));
         char heading[128];
         snprintf(heading, sizeof heading, "%.*s", KLY_STR_ARG(fname));
@@ -554,6 +581,14 @@ static void credits_kui(RtUi *ui, KlyStrBuf *out) {
             if (end >= text + size) break;
         }
         kly_free(text);
+    }
+    /* the acknowledgements the engine's libraries ask for, unless a file
+     * above carries them already (a game build's credits do) */
+    for (uint32_t i = 0; i < KLY_ARRAY_COUNT(k_engine_credits); i++) {
+        if (engine_has[i]) continue;
+        n = kly_kdl_add(&doc, root, "text");
+        kly_kdl_arg(&doc, n, kly_kdl_str(&doc, k_engine_credits[i]));
+        kly_kdl_prop(&doc, n, "class", kly_kdl_str(&doc, "credits-body"));
     }
     n = kly_kdl_add(&doc, root, "text");
     kly_kdl_arg(&doc, n, kly_kdl_str(&doc, "Made with Klytotech"));
@@ -752,8 +787,11 @@ void rt_ui_tick_begin(KlyRuntime *rt) {
         kly_vec_clear(&rt->ui_pending);
     }
     kly_vec_foreach(RtUiEvent, e, &rt->ui_tick) {
+        if (e->type == KLY_GAME_UI_CHARACTER_PREVIEW) /* the open creator's preview */
+            rt_char_preview(rt, strtoull(e->id, NULL, 16), e->action, e->value, e->text);
         if (e->type == KLY_GAME_UI_CHARACTER && e->value != 0) /* the creator's Done */
             rt_char_apply_text(rt, strtoull(e->id, NULL, 16), e->text);
+        if (e->type == KLY_GAME_UI_REBIND) rt_rebind_tick_event(rt, e->id, e->value, e->action, e->text); /* a listen's answer */
         if (e->type != KLY_GAME_UI_CHANGED || !e->id[0]) continue;
         value_set(rt, e->id, KLY_GAME_UI_PROP_VALUE, e->value);
         value_set(rt, e->id, KLY_GAME_UI_PROP_CHECKED, e->value != 0 ? 1.0f : 0.0f);
@@ -843,24 +881,135 @@ void rt_ui_api_init(KlyGameApi *api) {
     api->ui_event = api_ui_event;
 }
 
+/* The in-game creator (kly_runtime_char_creator): the whole screen of
+ * kly/char_creator.h with the runtime's parts and wear library (once the
+ * character base is in), the project's characters (assets/characters, as
+ * the editor's Character panel lists them) as presets, and a live preview.
+ *
+ * The preview is the entity itself, seen through view 0. The creator
+ * edits a stand of its own (an ECS of the UI's, never the simulation's):
+ * a stand-in kept at the entity's place, which gets the look it shows, and
+ * a camera it aims. Each frame whose look, pose or expression differs from
+ * the last sent becomes a preview event (KLY_GAME_UI_CHARACTER_PREVIEW)
+ * that the next tick applies to the entity (rt_char_preview: the look,
+ * the pose clip, the expression), recorded with a session like every UI
+ * event, so ticks see the same in a replay. While it is open view 0 draws
+ * from the creator's camera (presentation only: what the simulation reads
+ * of the view doesn't change). Closing sends the end of the preview (the
+ * entity's own pose and expressions back, and on Cancel its own look)
+ * before the result. */
+static void creator_stand(RtUi *ui) {
+    if (!ui->pecs) {
+        /* Registering sets the component's global type id to this ECS's;
+         * ids are per ECS, so the simulation's stay the global ones (the
+         * creator looks its own up). */
+        KlyTypeId ch = KlyCharacter__kly_type, asset = KlyCharacterAsset__kly_type;
+        ui->pecs = kly_ecs_create(&(KlyEcsDesc){ 0 });
+        kly_char_register(ui->pecs);
+        KlyCharacter__kly_type = ch;
+        KlyCharacterAsset__kly_type = asset;
+    }
+    if (!ui->pchar || !kly_entity_alive(ui->pecs, ui->pchar)) ui->pchar = kly_entity_new(ui->pecs);
+    if (!ui->pcam || !kly_entity_alive(ui->pecs, ui->pcam)) ui->pcam = kly_entity_new(ui->pecs);
+    KlyId pchar_id = kly_component_lookup(ui->pecs, "KlyCharacter");
+    if (pchar_id) kly_remove_id(ui->pecs, ui->pchar, pchar_id);
+    kly_set(ui->pecs, ui->pchar, KlyTransform, { { 0, 0, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } });
+    kly_set(ui->pecs, ui->pcam, KlyTransform, { { 0, 0, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } });
+}
+
+/* The stand-in at the entity's place (zone-local), before the creator aims its camera. */
+static void creator_follow(RtUi *ui) {
+    KlyEntity e = kly_entity_by_guid(ui->rt->ecs, ui->creator_guid);
+    const KlyTransform *t = e ? kly_get(ui->rt->ecs, e, KlyTransform) : NULL;
+    KlyTransform *st = ui->pecs ? kly_get_mut(ui->pecs, ui->pchar, KlyTransform) : NULL;
+    if (t && st) *st = *t;
+}
+
+static void creator_id(const RtUi *ui, char *id, size_t cap) { snprintf(id, cap, "%016llx", (unsigned long long)ui->creator_guid); }
+
+/* What the creator shows, to the entity at the next tick when it changed. */
+static void creator_preview(RtUi *ui) {
+    /* the preview ECS's own KlyCharacter id (the global one is the simulation's) */
+    KlyId pid = ui->pecs ? kly_component_lookup(ui->pecs, "KlyCharacter") : 0;
+    const KlyCharacter *pc = pid ? kly_get_id(ui->pecs, ui->pchar, pid) : NULL;
+    if (!pc) return;
+    uint32_t pose = (uint32_t)kly_char_creator_pose(ui->creator), expr = (uint32_t)kly_char_creator_expression(ui->creator);
+    uint64_t h = kly_hash_combine(kly_char_hash(pc), ((uint64_t)expr << 8 | pose) + 1) | 1u;
+    if (h == ui->preview_sent) return;
+    ui->preview_sent = h;
+    char id[24];
+    creator_id(ui, id, sizeof id);
+    KlyStrBuf text = { 0 };
+    kly_char_write_kdl(pc, &text);
+    kly_runtime_ui_push_event(ui->rt, KLY_GAME_UI_CHARACTER_PREVIEW, id, "character.preview", (float)(expr * 8u + pose),
+                              kly_sb_cstr(&text));
+    kly_sb_free(&text);
+}
+
 bool kly_runtime_char_creator(KlyRuntime *rt, KlyEntity e) {
     RtUi *ui = rt->ui;
     uint64_t guid = e ? kly_entity_guid(rt->ecs, e) : 0;
     if (!ui || ui->creator || !guid) return false;
     KlyCharGates g = { 0 };
     kly_runtime_char_gates(rt, &g);
-    ui->creator = kly_char_creator_open(&(KlyCharCreatorDesc){ .gui = ui->gui, .initial = kly_get(rt->ecs, e, KlyCharacter),
-                                                               .gates = g, .seed = guid });
-    ui->creator_guid = ui->creator ? guid : 0;
+    const KlyCharacter *cur = kly_get(rt->ecs, e, KlyCharacter);
+    kly_free(ui->creator_original);
+    ui->creator_original = NULL;
+    if (cur) {
+        KlyStrBuf t = { 0 };
+        kly_char_write_kdl(cur, &t);
+        ui->creator_original = kly_strdup(kly_sb_cstr(&t));
+        kly_sb_free(&t);
+    }
+    kly_free(ui->creator_presets);
+    ui->creator_presets = NULL;
+    if (rt->project_path) {
+        KlyStrBuf d = { 0 };
+        kly_path_join(&d, rt->project_path, "assets/characters");
+        ui->creator_presets = kly_strdup(kly_sb_cstr(&d));
+        kly_sb_free(&d);
+    }
+    const KlyCharPresetDir presets[1] = { { ui->creator_presets, "Characters", false } };
+    double fov = kly_setting_get_float(rt->settings, "display.fov");
+    ui->creator_fov = fov > 0 ? (float)fov : 70.0f;
+    creator_stand(ui);
+    ui->creator_guid = guid;
+    creator_follow(ui);
+    ui->preview_sent = 0;
+    ui->creator = kly_char_creator_open(&(KlyCharCreatorDesc){
+        .gui = ui->gui, .initial = cur, .gates = g, .seed = guid, .preview_ecs = ui->pecs, .preview_entity = ui->pchar,
+        .camera_entity = ui->pcam, .fov_y_deg = ui->creator_fov, .library = rt_char_library_loaded(rt),
+        .preset_dirs = presets, .preset_dir_count = ui->creator_presets ? 1u : 0u });
+    if (!ui->creator) ui->creator_guid = 0;
     return ui->creator != NULL;
 }
 
 bool kly_runtime_char_creator_open(const KlyRuntime *rt) { return rt->ui && rt->ui->creator; }
 
-/* The creator closed: its result goes to the next tick as an event. */
+bool rt_ui_creator_camera(const KlyRuntime *rt, uint32_t view, KlyEntity *e, KlyVec3 *pos, KlyQuat *rot, float *fov_deg) {
+    const RtUi *ui = rt->ui;
+    if (!ui || !ui->creator || view != 0 || !ui->pecs) return false;
+    KlyEntity ent = kly_entity_by_guid(rt->ecs, ui->creator_guid);
+    const KlyTransform *ct = kly_get(ui->pecs, ui->pcam, KlyTransform);
+    if (!ent || !ct || !kly_get(rt->ecs, ent, KlyTransform)) return false;
+    if (e) *e = ent;
+    if (pos) *pos = ct->pos;
+    if (rot) *rot = ct->rot;
+    if (fov_deg) *fov_deg = ui->creator_fov;
+    return true;
+}
+
+/* The creator closed: the end of its preview, then its result, go to the
+ * next tick as events. */
 static void creator_closed(RtUi *ui, bool accepted) {
     char id[24];
-    snprintf(id, sizeof id, "%016llx", (unsigned long long)ui->creator_guid);
+    creator_id(ui, id, sizeof id);
+    if (ui->preview_sent) {
+        /* the entity's own pose and expressions back; cancelled, its own look */
+        const char *orig = !accepted && ui->creator_original ? ui->creator_original : "";
+        const char *action = !accepted && !ui->creator_original ? "character.preview.remove" : "character.preview.end";
+        kly_runtime_ui_push_event(ui->rt, KLY_GAME_UI_CHARACTER_PREVIEW, id, action, -1.0f, orig);
+    }
     KlyStrBuf text = { 0 };
     if (accepted) kly_char_write_kdl(kly_char_creator_character(ui->creator), &text);
     kly_runtime_ui_push_event(ui->rt, KLY_GAME_UI_CHARACTER, id, accepted ? "character.done" : "character.cancel",
@@ -869,6 +1018,7 @@ static void creator_closed(RtUi *ui, bool accepted) {
     kly_char_creator_close(ui->creator);
     ui->creator = NULL;
     ui->creator_guid = 0;
+    ui->preview_sent = 0;
 }
 
 /* The game's UI events (tests, tools): as the next tick will see them. */
@@ -912,8 +1062,10 @@ void kly_runtime_ui_update(KlyRuntime *rt, float dt, uint32_t width, uint32_t he
         }
     }
     if (ui->creator) {
+        creator_follow(ui);
         KlyCharCreatorState s = kly_char_creator_update(ui->creator, dt);
-        if (s != KLY_CHAR_CREATOR_EDITING) creator_closed(ui, s == KLY_CHAR_CREATOR_ACCEPTED);
+        if (s == KLY_CHAR_CREATOR_EDITING) creator_preview(ui);
+        else creator_closed(ui, s == KLY_CHAR_CREATOR_ACCEPTED);
     }
     ui->dl = kly_gui_draw(ui->gui);
     ui->updates++;

@@ -68,6 +68,10 @@ bool kly_editor_code_save(KlyEditor *ed);
 enum {
     KLY_EDITOR_FIND_MATCH_CASE = 1u << 0,
     KLY_EDITOR_FIND_WHOLE_WORD = 1u << 1,
+    /* `what` is a regular expression (one line): . [a-z] [^a-z] \d \w \s
+     * \b ^ $ ( ) (?: ) | * + ? {m,n}, lazy with a trailing ?. Replacements
+     * take $0 (the match) and $1 .. $9 (its groups). */
+    KLY_EDITOR_FIND_REGEX = 1u << 2,
 };
 /* Selects the next match after the cursor (wrapping); returns how many
  * matches the text has. */
@@ -99,6 +103,11 @@ bool kly_editor_code_help(const char *name, const char **signature, const char *
  * editor (the default). Saved in editor.kdl. */
 void kly_editor_code_set_external(KlyEditor *ed, const char *command);
 const char *kly_editor_code_external(const KlyEditor *ed);
+/* Word wrap: long lines continue on the next row at the panel's edge
+ * (Alt+Z in the text, Wrap on the toolbar). Off by default; saved in
+ * editor.kdl. */
+void kly_editor_code_set_wrap(KlyEditor *ed, bool wrap);
+bool kly_editor_code_wrap(const KlyEditor *ed);
 
 KLY_EXTERN_C_END
 

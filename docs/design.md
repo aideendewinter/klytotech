@@ -435,7 +435,7 @@ During the blend, the renderer draws the source and destination views of the sam
 
 ## Lost displays
 
-An X server that drops the connection doesn't end the process (Xlib's exit is replaced, `kly_platform_display_lost`). The player keeps the game in memory, paused (or, with `--tick-while-lost` / `kly_runtime_set_tick_while_lost`, still ticking without a window: the same fixed steps, so recordings replay alike), while `kly_platform_reconnect` tears SDL's video down (the dead connection closed: Xlib requests to it are dropped, its full output buffer emptied first) and connects again once a server answers on `DISPLAY` (up to `KLY_RECONNECT_SECONDS`, default 30), then presents into a new window (`kly_runtime_set_window`): GPU zones, textures and the simulation stay, and a new window whose swapchain has another format gets its frames converted (a blit into the swapchain image). SDL's second Xlib connection is guarded by wrapping the XCloseDisplay pointer SDL links in (static SDL builds only: Xlib takes a display's exit handler before it calls the process-wide IO error handler, so a connection SDL keeps to itself can't be guarded through Xlib's API).
+An X server that drops the connection doesn't end the process (Xlib's exit is replaced, `kly_platform_display_lost`). The player keeps the game in memory, paused (or, with `--tick-while-lost` / `kly_runtime_set_tick_while_lost`, still ticking without a window: the same fixed steps, so recordings replay alike), while `kly_platform_reconnect` tears SDL's video down (the dead connection closed: Xlib requests to it are dropped, its full output buffer emptied first) and connects again once a server answers on `DISPLAY` (up to `KLY_RECONNECT_SECONDS`, default 30), then presents into a new window (`kly_runtime_set_window`): GPU zones, textures and the simulation stay, and a new window whose swapchain has another format gets its frames converted (a blit into the swapchain image). SDL's second Xlib connection is guarded by wrapping the XCloseDisplay pointer SDL links in (static SDL builds only: Xlib takes a display's exit handler before it calls the process-wide IO error handler, so a connection SDL keeps to itself can't be guarded through Xlib's API). On Wayland, SDL itself survives the compositor going away (the `wl_display` is left in error and SDL sends a quit); the platform notices the error after pumping and takes the same path: lost, one quit, then on reconnect SDL's video quit (the dead display disconnected) and initialised again on the Wayland driver once a compositor answers on `WAYLAND_DISPLAY`. The lost / down / live steps are one state machine for both (`engine/platform/display_link.c`).
 
 ## Saving and save profiles
 
@@ -696,7 +696,12 @@ simulation ticks on simulation time and is part of the state hash. Pure
 presentation (bone matrices for rendering) may interpolate between ticks.
 
 **Rendering.** Skinning (linear blend, optional dual quaternion with each
-joint's uniform scale blended linearly) and sparse
+joint's uniform scale blended linearly, or optimized centres of rotation
+after Le and Hodgins 2016: the vertex turns by the blended joint rotation
+about a precomputed rest centre that follows the linear blend,
+`KLY_SKINNING_CENTER_OF_ROTATION` with `KlyAnimMeshDesc.centers` from
+`kly_anim_compute_centers`, a deterministic precompute any skinned mesh can
+use) and sparse
 morph targets run in compute and feed the normal mesh path. Animated meshes are
 excluded from static batching and HLOD merging. Static meshes an activation
 track may hide are cooked as instances of their own (detected from the
@@ -725,8 +730,8 @@ kgui) and used by designers in the editor. It produces a character asset
 
 **Bodies are a spectrum.** There are no "male" and "female" bodies.
 
-- Three authored bases (feminine, neutral, masculine) are blend endpoints on a
-  continuous *presentation* axis, not categories.
+- The base's two gender macro ends are blend endpoints on a continuous
+  *presentation* axis, not categories.
 - Every other body parameter is independent of presentation and never defaulted
   from it: height, build, muscle, fat distribution, shoulder, chest, waist and
   hip widths, limb and torso proportions, posture, age.
@@ -749,7 +754,10 @@ kgui) and used by designers in the editor. It produces a character asset
 
 **Faces.** Shape parameters for every feature (eyes, brows, nose, mouth, ears,
 jaw, cheeks), plus a standard set of expression blend shapes for animation and
-lip sync.
+lip sync. The face variation sliders (mid-face projection, face breadth,
+feature width) are principal components of face shape taken at import from
+data inside the MakeHuman package; that data stays hidden: it is never a
+parameter, a name or a label.
 
 **Skin and hair.**
 
@@ -766,53 +774,177 @@ lip sync.
 accessories such as glasses and hearing aids.
 
 **Clothing** fits any body through shared-topology morph transfer, in layers.
+Authored clothing and hair (wear) and body parts (ears, horns, a tail, legs
+of another shape) are bound to the base, so they fit every body too.
 
-**Content.** Base meshes are generated procedurally from parametric shapes with
-one shared topology and skeleton. That keeps the engine free of external art
-dependencies; artists can replace the bases with their own meshes that follow
-the same topology and skeleton conventions.
+**Content.** The body is MakeHuman's base mesh (CC0): an authored mesh of
+13,380 body vertices, all quads, watertight and exactly mirror-symmetric,
+with modelled toes, nostrils and ears, and hidden helper geometry (tights,
+skirt and hair proxies, eyes, teeth, tongue, eyelashes) that bound items
+follow. An authored mesh gets small anatomy right (separate toes,
+closed nostrils, a thumb root that keeps the mirror map and the skin
+weights), and parts let it carry bodies the human base doesn't have. The skeleton is the
+engine's own (the `J_*` joints, with twist bones), so one clip plays on
+every body. The MakeHuman assets are pinned dependencies read only when
+the engine is built: `klyto-charbase` compiles them into the base files,
+the engine reads only those, and no MakeHuman code is used (the engine's
+own importer reads the file formats).
 
 Characters are reflected components, so their parameters can be animated (shape
 keys), saved in save games and edited in the inspector.
 
-**Implementation (v1).** `include/kly/character.h`, `engine/character/`. The
-base is a two-level Catmull-Clark subdivision of a ring cage swept along the
-skeleton, fitted to a smooth-union field of round cones, ellipsoids and
-rounded boxes (each limb one continuous sweep: its bones' round cones meet
-at the joints with matching radii and join without a smooth blend, which
-would inflate the concentric ends, and the elbow point and kneecap are
-small offset features; at rest every elbow and wrist ring is within 5% of
-its neighbours' on bodies across the extremes, a knee at most 8% under a
-full thigh tapering into it, a finger knuckle at most 8% proud); every
-parameter's range ends are refitted on the same topology
-into sparse morph targets (with joint and landmark deltas), plus the 52
-ARKit-named expressions, each authored as FACS action units (region masks
-of compact support on the template over the distance along the skin from
-each unit's centre, a geodesic in the unit's ellipsoidal metric that takes
-over gradually from the straight-line distance where the way round grows,
-gated by the lip, lid and jaw labels; painted masks are art content, which
-the generated base carries none of: artists' bases bring their own shapes)
-with a displacement per unit; lids turn about
-the eyeball and stop at the other lid (a rising lower lid short of the
-upper's rest, a closing upper lid at the lower lid's top after its own
-turn, whichever of its vertices, rim or outer surface, ends highest; a
-partial blink takes each upper lid vertex the same share of its way
-down), lips never cross each other (the
-guard compares their seams as continuous curves: the envelope of each
-lip's mesh edges seen from the front, checked at every lip vertex);
-correctives keep partial and combined shapes right (in-betweens of the
-blink and the jaw, combinations of the blink with the other lid shapes, the
-jaw with mouthClose and mouthFunnel, the smile with cheekSquint, and every
-other pair of lip shapes, of one eye's lid shapes, of a lid shape with the
-brows, cheeks or sneer and of a lip shape with the cheeks or sneer whose
-sum crosses the lips or lids or sinks a lid into the eye, found by summing
-every pair at full and half weights: driven morph targets,
-`KlyMorphTargetDesc.drivers`, at the full, half and uneven nodes of each
-pair, the quarter lattice's points between them and eighths where a lid's
-chord would sink into the eye between those; they carry the template's
-normal deltas; mouthClose at jawOpen's weight seals the lips' seam as at
-rest, with a funnel or a smile on top too). `klyto-charbase` (`zig build charbase`) writes the
-core and the separate anatomy file. A `KlyCharBaker` turns a `KlyCharacter`
+**Implementation (v1).** `include/kly/character.h`, `engine/character/`.
+
+*The importer* (`engine/character/build/`, compiled only into
+`klyto-charbase`, `zig build charbase`) reads MakeHuman's OBJ, target,
+`.mhskel` weights, `.mhclo` and manifest files itself. Numbers are parsed
+without `strtod` (an integer mantissa and a decimal exponent, then one IEEE
+division, which also turns decimetres into metres) and every sum runs in a
+fixed order with the module's own math, so the same packages give the same
+bytes on every machine. It reindexes the mesh (body vertices, then the
+helpers; the joint cubes dropped once their means are taken), re-poses it
+to the engine's rest (the arms at the 45 degree A-pose, the legs straight,
+the feet level), places the `J_*` joints at the means of MakeHuman's joint
+cubes (`build/mh_joints.inc`; twist joints at fixed fractions along their
+bones), sums MakeHuman's bones onto them (`build/mh_bones.inc`), splits the
+twist, keeps four influences and mirrors them exactly (`build/weights.c`),
+and freezes the rings parts and limb differences cut along
+(`build/mh_rings.inc`). Every target is read in MakeHuman's own numbering,
+re-posed with the mesh and only then reduced to joint, landmark and vertex
+deltas, so the skeleton and the surface move together.
+
+*The KCB2 base* (`char_base2.c`, `docs/character-formats.md`) is three
+files: `humanoid.kcbase` (the topology with its mirror map and face tags,
+the repacked UVs, the skeleton and landmarks, skin weights, centres of
+rotation, rings, the core targets, a head-and-neck distance grid and the
+system meshes: eyes, teeth, tongue and eyelashes as MakeHuman bindings),
+`humanoid_anatomy.kcbase` (KCA2: the breast macro, read only when a bake
+needs it) and `humanoid_young.kcbase` (KCY2: the baby-age corners, read
+only with young ages on). Deltas are int16 triples with a power-of-two
+quantum per target over runs of vertex indices; readers check every count,
+index and float, so a corrupt file fails cleanly.
+
+*Macros and slider targets.* Presentation, age, muscle and body fat drive
+MakeHuman's universal macro corners (gender × age × muscle × weight, the
+other macro corners folded in at a fixed equal mix at import): gender is
+`0.5 + 0.5·presentation`, ages 1, 11, 25 and 90 map to 0, 0.1875, 0.5 and
+1, and muscle and fat map so the defaults land on MakeHuman's average; a
+corner's weight is the product of its axes' factors. Height is a uniform
+scale, the height over the young adult's of average build at that gender,
+so age and build change the stature as MakeHuman's corners do. The other
+sliders keep their names and ranges: each end is one shape target, summed
+at import from the MakeHuman targets `build/mh_sliders.inc` lists. Macros
+move the skeleton, so presentation, age, muscle and fat are skeletal
+parameters (a re-bake), and so are face width, face length and jaw width,
+whose targets scale the whole head.
+
+*Expressions* are MakeHuman's 52 face units (the `faceunits01` extra
+targets, named as ARKit's shapes), one target each. They move the helpers
+too, so the eyelashes, eyeballs, lower teeth and tongue follow, and the
+jaw's shapes carry the jaw's rigid motion (a turn about the hinge and a
+translation, fitted by least squares to the lower teeth's helper, which
+the lower teeth and tongue follow in the bake). The units were authored
+one at a time, so the importer generates their correctives
+(`build/mh_expr_pairs.c`): every lip and lid shape, and every pair the
+face combines (the lip shapes with each other and with the cheeks and
+sneer; one eye's lid shapes with each other and with the brows, cheeks and
+sneer; mouthClose with jawOpen and with each other lip shape over the jaw
+it closes), is summed on a lattice of weights, a guard keeps the lips from
+passing each other's seam and the upper lid above the lower one and out of
+the eye, and each correction becomes a driven morph target
+(`KlyMorphTargetDesc.drivers`) with hats a half, a quarter or an eighth
+wide, the finer only where the coarser leave work: about 1100 nodes,
+mirrored to the right side.
+
+*The body field* (`char_field.c`, `CharField`): hair, beards, garments,
+locks and skin painting ask where the skin is. A bounding volume hierarchy
+over the default rest mesh's triangles (median split, ties broken by
+index, so builds are byte-identical) answers with the exact distance, the
+sign from angle-weighted pseudonormals (the whole mesh's winding number
+where the surface folds over itself), and a smooth gradient interpolated
+from the vertices' pseudonormals; a group mask selects an open piece of
+the body, closed across its border. It is built once per base, never per
+bake.
+
+*Shoes* (`char_shoe.c`) are a mesh of their own, not the skin's shell:
+on each foot a loft of 44 sections from a pole behind the heel to one
+in front of the toes, each a row of 25 vertices from one welt up over
+the top to the other, and a flat sole of 9 across between the welts.
+The cuff is a level ellipse round the leg at the ankle's height plus
+3 cm: the 12 sections across it stop at its ring (their tops split into
+its two sides), the 8 behind it close over the heel and the 24 in front
+over the instep and toes. The topology, its UVs (the upper unwrapped
+round, both halves on the same texels, and the sole, on a chart of their
+own at the clothes atlas's right edge, `CHAR_UV_SHOE`, where
+`char_cloth.c` paints the leather with its welt, collar, heel and toe cap
+seams, creases over the ball and laces) and its two coarser levels
+(every second and every fourth section, row and column) are the same on
+every body. Each bake fits the mesh over that body's foot, in the
+foot's frame (heel to toe tip along it, every length the template's
+times the foot's length over the template's): the foot's shell (its
+skin out by 1.4 cm, `CHAR_SHOE_UPPER`, whatever else is worn: the shoe
+is the outermost layer on the foot; a trousers hem over two layers
+hangs at or inside its cuff) below the cuff, in 48 bins along the foot
+and 96 round each, gives the farthest shell point each way from
+the bin's centre, so the upper follows the skin's own height column by
+column across the instep and hugs its sides; over the toes the bins are
+widened and made convex, so the toe box is one rounded shape and not
+the toes'. That hull is smoothed round and along, grown wherever a
+shell point would still be outside, and rounded to the poles over the
+heel's first centimetres (a quarter ellipse, closing towards a point
+3 mm above the sole) and the toe's last 3.5 (a superellipse of power 3,
+so the toe box stays round to near its end, closing towards a point
+halfway from 8 mm above the sole, the toe's spring, up to the section's
+centre: a dome, not a slope down to a point at the sole). Each section's
+row is spread by arc length (its first step the sole's edge) and the
+sections along the foot by the arc length of the shoe's profile, the
+toe's last 2 cm counted up to half as long again, so they gather where
+the caps and the instep turn and where the toe cap closes; a side whose end at the cuff is
+inside the hull goes up the hull and in along the cuff's height, not
+through it. Each quad takes the diagonal that folds it least where its
+vertices are, again after the push out of the body. The shoe is skinned
+to the foot and, past the ball, the toe, its cuff blending to the leg
+skin's own weights at the ankle, and bound for morphs to the foot's and
+leg's triangles, never a toe's. The skin under it (the foot's and
+leg's faces wholly 1.2 cm below the cuff) isn't drawn, as under a worn
+item that hides it; a foot whose skin a limb difference removes loses
+its shoe. Its clearance for the push is 0.35 of its offset rather than
+the shells' 0.6: the fit already keeps it off the foot, and the push
+moves single vertices. The sole is flat, 1.2 cm (`CHAR_SHOE_SOLE`, at
+the body's scale) below the foot's lowest skin, and a bake that draws a
+shoe stands the body on it: its rest is grounded so that the lowest skin
+of the shod feet is the sole's depth above the floor, rather than by the
+heels' and toe tips' landmarks. Whether a shoe is drawn (worn, not in
+conflict with a part, not over a replace part's hole such as goat legs'
+hooves, not covered by worn clothes, on a foot a limb difference leaves)
+is decided from the template before the rest, so a barefoot body, or
+one whose shoes aren't drawn, bakes byte for byte as it did; one cut leg
+leaves the body standing on the other shoe. The lift is the bake's
+alone: the physics capsule (`KlyCharacterBody`) and the character's
+transform at its feet are unchanged, and the mesh and skeleton stand on
+the soles above them.
+
+*Parts* (`char_partfile.c`, `parts/<id>.kpb`, KCP2) are compiled from a
+`.kpart` source and its glb. A replace part removes the faces past its
+rings and draws its seam on the body's own ring vertices, so it is
+watertight; an addon sits on the surface. Every other vertex, and the
+ends of the part's bones and of the joints it moves, is bound to a body
+triangle (or an anchor triangle, for rigid pieces), so a part follows
+every macro, slider, expression and live shape. Its settings are live
+morphs; its bones come after the hair rig's, a chain of them simulated
+and saved like a hair strand; a joint it moves keeps its name, so clips
+still play. *Wear* (`char_wear.c`, `wear/<id>.kwear`, KCW1) is MakeHuman
+clothing and hair converted by `klyto-charbase` from the system package's
+`.mhclo` items (`tools/charbase/wear.list`): each vertex a MakeHuman
+binding on three base vertices (body or helper) with a scaled offset, the
+body faces the item hides, its layer and textures. A worn item takes the
+skin of the vertices it is bound to, hides its faces of the body and draws
+with its own material, tinted; worn hair replaces the hair style. The
+parts and wear library (`char_library.c`) reads only the files' headers;
+`kly_char_sanitize_with_library` resolves conflicts (of two parts the
+later goes; a wear item that conflicts with a part goes).
+
+A `KlyCharBaker` turns a `KlyCharacter`
 into vertex arrays with JOINTS_0/WEIGHTS_0, inverse binds, sparse morph
 targets, materials and RGBA8 textures; edits re-sum only the touched
 vertices and report what changed; an expression or corrective whose inputs
@@ -825,16 +957,37 @@ body, landmarks and parts, the hair colliders, the guides, the stature) is
 bit for bit the last bake's. Given a job system, a bake pushes
 garments out, builds morph targets and hashes its output on the workers
 (the same bytes as on one thread); interactive bakes (a slider being
-dragged) leave the live shapes' garment push-out in creases to a
-refinement that runs in the background and lands the full bake's bytes,
-carrying the last refined push-out of the same layout meanwhile. A
+dragged) leave the morph targets (the expressions, their correctives and
+the live shapes, with the live shapes' garment push-out in creases), the
+garment corrective, and the fit of the limb bend correctives whose inputs
+changed (the table's blend meanwhile; a chain whose inputs are the last
+fitted ones keeps its fit, so an edit elsewhere leaves nothing pending),
+to a refinement that runs in the background and lands the full bake's
+bytes. Meanwhile an interactive bake keeps the last bake's morph targets
+in place when the output vertex layout is the same (no part, garment or
+limb difference added or removed), their deltas made on that body; when
+the layout changed it has them without deltas (count 0) until the
+refinement lands. Either way the morph list (names, kinds, weights,
+drivers) and the live shapes' strand rig and collider deltas, all the
+simulation reads of the morphs, are the full bake's. The morph caches
+(the expressions' and correctives' last outputs, the face shapes',
+the normal deltas) are checked against the body the targets were last
+made on, not the last update's. A
 re-bake of the same topology updates the animated mesh in place
 (`kly_anim_mesh_assign`: same address, no new library generation) and
 its GPU skinning instance uploads only what changed. Waits on the job
 system help only their own job tree, so one character's background
 refinement never runs inline in another's bake.
-Characters skin with dual quaternions (`KlySkinnedMesh.dual_quaternion`),
-and the skeleton has twist bones for the upper arms, forearms and thighs
+Characters skin with centres of rotation (Le and Hodgins, "Real-time
+Skeletal Skinning with Optimized Centers of Rotation", 2016;
+`KLY_SKINNING_CENTER_OF_ROTATION`, `KlyAnimMeshDesc.centers`): the
+importer computes a rest centre per vertex from the body's triangles
+weighted by how alike their skin weights are (`kly_anim_compute_centers`,
+`build/mh_cor.c`), a bake moves each with its joints
+(`c = S·(c0 + Σ w·(J − J0))`, `char_centers.c`), and the skinning turns a
+vertex about its centre by the blend of its joints' rotations and moves
+the centre linearly; the CPU reference and the GPU path give the same
+result, and a mesh without centres skins linearly. The skeleton has twist bones for the upper arms, forearms and thighs
 (appended after the standard joints, so those keep their indices; never
 keyed: the secondary motion turns each onto its limb's twist, the skin's
 share of it growing along the limb, the inner thigh's excepted, so a 90
@@ -846,18 +999,36 @@ elevation (8 degrees with the arm out to the side, 30 overhead) and turns
 forward with an arm reaching forward, less what the clip already raised
 it, the arm keeping the direction the pose gave it. The joints' bends drive pose
 correctives (elbow, knee, the shoulder raised to the side and forward, hip
-flexion; made by the bake by
-bending the joint 90 degrees with the GPU's skinning and moving the skin
-back to its rest distance from the limb's axis, bent round an arc at the
-joint, garments following; at the shoulder only the arm's share of the
+flexion; each weighted by its bone's swing from rest: the swing's angle,
+signed by the side of the corrective's plane, among its direction's
+samples, times the squared cosine between the swing's axis and its
+hinge, so a bend across a corrective's plane drives none of it and one
+between two planes shares out between them, adding up to one: the arm
+raised forward drives none of the side raise's, a diagonal raise about a
+third of it and two thirds of the forward raise's; made by the bake by
+bending the joint 45, 90 and 135 degrees (the elbow and the knee 112.5 too)
+with that skinning and moving the skin back to its rest distance from the
+limb's axis, bent round an arc at the joint, garments following; the
+elbow's and knee's arc, crease, strength and sideways spread fitted per
+sample to the sections: by the importer on each macro corner's body
+(gender, age, muscle and weight), then by each bake from the best of its
+corners' shapes and their blend in a pass over the choices (the left
+limbs; the right take their shapes), their halves stopping where they
+meet; at the shoulder only the arm's share of the
 skin, the torso round the joint keeping its own shape; the forward raise's
-fades again as the arm goes on overhead, where the side raise's takes
-over; and the armpit's hollow, driven by the arm's elevation however it
-is raised, none at the rest pose's 45 degrees and full from 105: made
+fitted alike (its axis going on into the chest as the tube's other half,
+the arm's skin stopping where it meets the chest's, the choices scored on
+the upper arm's signed sections a quarter and half way down it, so the
+chest's skin no longer folds back against the raised arm) and fading
+again as the arm goes on overhead, where the side raise's takes over;
+and the armpit's hollow, driven by the arm's elevation however it is
+raised, none at the rest pose's 45 degrees and full from 105: made
 with the arm raised to the side, the skin under the joint drawn up into
 the armpit between the pectoral fold in front and the latissimus fold
 behind, the chest and back beyond them left alone), so a bent elbow or knee keeps its sections
-across and either side of the bend within 12% of rest, and an arm raised
+either side of the bend within 10% of rest up to 112.5 degrees and the one
+across it within 0.85 to 1.25 (the halves pressing together past it:
+docs/known-issues.md), and an arm raised
 to the side, forward or overhead keeps the upper arm's sections within
 15%, the body's volume within 3%, its skin out of the torso's, and an
 armpit at least 3.5 mm deep (4 overhead) where the skinning alone leaves
@@ -879,32 +1050,12 @@ texture; tempera modelling (`KlyMaterialDesc.tempera`: the base colour's
 hue turned at the same Oklab chroma, towards green earth in the
 half-tones round the sun's terminator, towards rose in the lights and
 warm umber in the shadows, with a matte sheen and a wider wrap: soft
-gradations without grey); a painted flush across the cheeks, nose and
-lips; and the head modelled as the paintings' forms (a long smooth oval:
-the skull narrower than deep with a high rounded forehead and gently
-hollowed temples, high soft cheekbones over lean cheeks, an elegant jaw,
-a small round chin and a slender neck; a long straight nose with a fine
-bridge flowing from the brow; heavy-lidded almond eyes whose upper lid
-has a thickness and a modelled crease where it tucks under the orbit,
-the crease's depth following `eyelid` from none on a smooth lid, a
-monolid, to deep on a creased one; a small mouth with a modelled lip
-line, the vermilion's border with the cupid's bow and the philtrum's
-columns above it, the upper lip finer than the fuller lower one, closed
-at rest over the teeth, and a mentolabial fold under it). The head's
-cage has more rings where the face needs them: 16 columns spaced closer
-over the face than round the skull, rings at the chin, the mentolabial
-fold, the lips, the nose's base and tip, the eyes, the brow and the
-forehead, a crease ring round each eye between its margin and the
-orbit, and a mouth loop of 12 with a ring at the lip line (faces tagged
-`FL_VERMILION`, which the skin paints as the lips' red with a clean
-border); the lids are placed out from the eye between the margin and
-the crease (rather than projected along normals that turn too fast
-there), and the lids, the lips and the skin round them follow the eyes
-and the mouth in every target before they are fitted. With the eyes at rest looking a
+gradations without grey); and a painted flush across the cheeks, nose and
+lips. The eyes rest looking a
 little down (`KlyCharEyes.gaze`, "Resting gaze", level to lowered by 14
 degrees; 0.4 by default).
-Textures are painted on the template's atlas per texel from the template
-position (so features land on the body, not the layout), in a stylized,
+Textures are painted on the base's UV atlas (MakeHuman's islands repacked,
+with room left for caps and strips) per texel from the rest position (so features land on the body, not the layout), in a stylized,
 painterly look: the skin (1024 square by default) with soft value dabs,
 warmer cheeks, nose, ears, knuckles, elbows and knees, cooler under the
 eyes, and creases darker and richer, all shifts in L*a*b* from the tone
@@ -917,31 +1068,7 @@ an ORM map (oilier T-zone and lips, the wetline) go with it
 cornea bulge over the iris (its highlight, and the iris's depth), a soft
 limbus, an off-white sclera shaded under the upper lid and towards the
 corners, and a large, softly painted iris framed by the lids with a
-painted highlight (a spark that stays under any light). The lids'
-margins follow a heavy-lidded almond (pointed corners, the outer a
-little higher than the inner, the upper lid's arc over the iris's upper
-part, 9 degrees above the eye's centre, covering its top third, the
-lower lid just over its bottom, 37 below) on a sphere a few hundredths of the eye's radius out, the lids'
-outer surface on one about a seventh out (the margin has a thickness and
-a dark lash line, the lower one a wet lining), and the eyeball sits on
-its joint a little back in the socket, under a soft brow arch. The thumb
-grows from the hand's whole outer side, wrist to knuckles (it lies along
-it, adducted; the side's far edge is the web to the index finger's
-root), through a ring on the hand and thumb together halfway to its
-knuckle (its cones start inside the palm), its rings' corners on the
-diagonals between the back and the palm and between the web and its
-outside; with a pad and a round tip, and the template's grid relaxed at
-its root, where the fit projects onto the nearest surface rather than
-along the normal through the hand (no skin by the root folded over or
-stretched across the hand on any body); every finger and the thumb end in
-a ring close to the tip, so the cap is the tip's round dome, and each
-fingertip is as wide as its last joint, with a pad on its palm side. The
-arm's field is muscled, not a tube: a deltoid capping the shoulder that
-tapers into its V down the outside of the upper arm, biceps and triceps,
-the forearm fuller below the elbow (the flexors on the palm side, the
-extensors on the back) narrowing into the wrist, all following the muscle
-and fat parameters. The nose's tip is a soft wedge rather than a ball,
-its wings flatter and tucked back into the cheek. The clothes share one texture (the outermost
+painted highlight (a spark that stays under any light). The clothes share one texture (the outermost
 garment where layers overlap; the skirt's and coat's flares and the
 hair's tubes and bun in free strips of the atlas, their rings mapped
 round and back so they close without a seam): each garment's fabric
@@ -1028,8 +1155,19 @@ What is sculpted from it:
   2024, and Dove and Unilever's "Code My Crown", 2022) are their own forms
   on the cap: cornrows (braided tubes on the scalp along their parting
   lines, the scalp showing between them), box braids, locs and twists
-  (tubes from parted sections over the crown down to where the rig's
-  tubes hang), bantu knots (coiled knots on their sections), each with a
+  (round tubes over the crown, lying on the cap, roots close enough that
+  their tubes touch, each swept from a centre parting (the roots beside
+  it start on it) sideways and back, the front ones out towards the
+  temples, and ending at the hairline or where the rig's tubes hang: as
+  thick as those, radii of 5.2 mm for box braids, 6.8 for locs and 6.4
+  for twists at the middle clump; the hanging ones start down the head in
+  three layers, each row's roots and fall over the row below, and pair up
+  into loose clumps towards their tips; grown on the rest body, they
+  slide off what they land on top of, a shoulder, to its front or back
+  and their bends are relaxed round; each bake keeps them off the
+  colliders and in front of or behind the torso with the worn clothes
+  over it, softly, a point's push reaching its three neighbours each way,
+  so a lock bends round a shoulder instead of kinking), bantu knots (coiled knots on their sections), each with a
   relief in its geometry: box braids and braids the classic stylized
   braid's interlocking lobes (chevrons down it), twists two ropes wound
   round each other, locs rope-like with an irregular thickness; laid
@@ -1045,12 +1183,12 @@ value (each lock its own tone, a few long strokes along it, the roots
 darker), the highlight's shift (per lock) and coverage; and the strands'
 direction for its tangent. Facial hair is sculpted the same way
 (`char_beard.c`): a mass over the lower face, a height field on a
-cylindrical grid round it (each node the template's outermost skin along
+cylindrical grid round it (each node the base's outermost skin along
 its ray, the head's and neck's quads rasterized into the grid, the
 columns closer together at the mouth), over a thin shell close on the
 skin (feathered by its texture's alpha, over skin tinted where it grows).
 Its thickness is designed over the face: thin by the mouth, where it
-wraps the lips (their red, the template's vermilion faces) with a
+wraps the lips (their red, the base's vermilion faces) with a
 clearance of about 2 mm, so the lips show and no ring of skin round them,
 and under the lower lip it fills the fold to the lip's reach rather than
 stepping down into it; fuller down the cheeks
@@ -1117,7 +1255,7 @@ body, so they move (rigid parts rigidly) as a re-bake places them. A re-bake's p
 crease is discontinuous in the weights (a garment vertex flips between laid
 on its own skin and pushed off the other thigh), so no morph follows it;
 instead a weight-only update pushes the garment vertices that can sit in a
-crease (the template's creases, those pushed at rest or corrected, and two
+crease (the base's creases, those pushed at rest or corrected, and two
 rings around them) and the hair cap and facial hair out again on the body
 at the new weights, on the
 workers, and hands their places on as rest positions for the morphs at
@@ -1155,15 +1293,19 @@ it began in the world, in the simulation ticks (after the shoulder rhythm,
 put); sampled four times as often where
 held). The runtime bakes
 `KlyCharacter` components on the job system and applies results at tick
-boundaries; with workers the bakes are interactive and their
+boundaries; with workers the bakes after a character's first (a full
+one) are interactive and their
 refinement lands in the background whenever it finishes, which only
-presentation sees: it changes nothing but the mesh's live shape morph
-deltas, while everything the simulation reads (skeleton, colliders,
-strand rig, the live shapes' rig and collider deltas) is the interactive
+presentation sees: it changes nothing but the mesh's morph deltas
+(expressions, correctives, live shapes, bend correctives) and the garment
+corrective, while everything the simulation reads (skeleton, colliders,
+strand rig, the morph names and weights, the live shapes' rig and
+collider deltas) is the interactive
 bake's own, the full bake's bytes, so ticks are the same on any number of
 workers and in replays (`runtime_char_interactive_bakes_refine_without_touching_the_simulation`); `.kchar` files are assets and the base files are cooked with the
-project (without them the base generates on a job while characters show
-stand-in mannequins; a recorded session notes the tick of the switch and
+project (the base loads on a job, and is never generated at run time,
+while characters show stand-in mannequins, a capsule per bone,
+`char_proxy.c`; a recorded session notes the tick of the switch and
 replays make it there: recordings from version 3 of the replay format on;
 older recordings carry no such tick and replay as they did). The hair's simulation state is saved with the game
 and carried over from bake to bake. Gates come from the project (`content nudity=#true` in
@@ -1227,7 +1369,7 @@ A door lands in a wall-with-door-hole because the two tiles sit on different lay
 - Editing is limited to columns of the active zone and its Full neighbours, matching the rule for objects.
 - Terrain holes let interiors and caves cut through. Overhangs, arches and cliffs are custom meshes placed over the terrain; the heightfield never needs to represent them.
 - Foliage scattering is stored per zone and included in the HLOD bake.
-- **Nature art is procedural by default** (`engine/procgen`, `kly/procgen.h`): deterministic generators (the same bytes on every run and any worker count) make the painterly textures (grass blade, flower, leaf and needle sprays, bark, birch bark, stone, and the terrain layer styles grass / dirt / rock / sand with normal maps: soft patches, short hand-painted strokes, darkened edges) and the built-in foliage shapes, with two or three levels of detail each: grass clumps of 5-9 curved blade cards, flowers (stems, leaves, petal heads), bushes (leafy puffs), rocks (noise-displaced spheres, mossy on top) and tree species: an oak-like broadleaf (`tree`), a tall slender `birch` (pale bark with lenticels, an airy crown of small clumps), a small bushy `round-tree`, an open `pine` (irregular whorls of branches ending in needle pads), a dense conical `spruce` (overlapping skirts of needle sprays) and a bare `dead-tree`. Small plants have three variants, trees eight: six mature and two young (slimmer, smaller and sparser crowns, fewer tiers), each varying its proportions, crown asymmetry, lean, trunk curve, limbs and tier count. An instance's variant is a hash of its position, among a tree's young variants when its scale is in the lowest fifth of its type's range (the scatter skews trees' scales towards mature: 1 - (1 - r)^2), so renderer and HLOD bakes place the same variant; HLODs bake its last level. A crown shades as one soft painterly mass: normals of its clumps and sprays blend the clump's sphere with the crown's (an ellipsoid round a broadleaf, a cone round a conifer), occlusion darkens the inside and underside, and the lit pass adds sunlight through leaves and needles seen against the sun, strongest at the crown's rim. A conifer ends in a leader of needle sprays round a slim core (the trunk stops inside it). Cards are cut out by their alpha, dithered under TAA; leaf sprays seen edge-on thin out so none reads as a sliver against the sky. A layer's `style` tints its texture by the layer's colour (rock is projected on three axes); a foliage type's colour tints its leaves, blades or petals and its `stem-color` stems, trunks and moss. Foliage is drawn instanced per zone, type, variant and level: instances are culled in 16 m runs, each level keeps the instances in its distance band (`lod1`, `lod2`, `distance`, defaults per shape scaled by size), neighbouring levels and the far end cross-fade dithered. Plants sway in the terrain's `wind` (gusts rolling over the ground, a sway per plant from its root, fluttering tips) in every pass, so depth, shadows and colour agree, with motion vectors for TAA; wind is a pure function of presentation time and never reaches the simulation. A type may name a model asset (`mesh=`) drawn instead of its shape (its meshes placed by its nodes, simplified into levels of detail by the runtime, its materials' base colours and textures, cut out where masked); HLOD bakes place the model itself, and built-in shapes their last level.
+- **Nature art is procedural by default** (`engine/procgen`, `kly/procgen.h`): deterministic generators (the same bytes on every run and any worker count) make the painterly textures (grass blade, flower, leaf and needle sprays, bark, birch bark, stone, and the terrain layer styles grass / dirt / rock / sand with normal maps: soft patches, short hand-painted strokes, darkened edges) and the built-in foliage shapes, with two or three levels of detail each: grass clumps of 5-9 curved blade cards, flowers (stems, leaves, petal heads), reeds (`reed`: tall narrow leaves round stalks with brown seed heads, of the stem colour), bushes (leafy puffs), rocks (noise-displaced spheres, mossy on top) and tree species: an oak-like broadleaf (`tree`), a tall slender `birch` (pale bark with lenticels, an airy crown of small clumps), a small bushy `round-tree`, an open `pine` (irregular whorls of branches ending in needle pads), a dense conical `spruce` (overlapping skirts of needle sprays) and a bare `dead-tree`. Small plants have three variants, trees eight: six mature and two young (slimmer, smaller and sparser crowns, fewer tiers), each varying its proportions, crown asymmetry, lean, trunk curve, limbs and tier count. An instance's variant is a hash of its position, among a tree's young variants when its scale is in the lowest fifth of its type's range (the scatter skews trees' scales towards mature: 1 - (1 - r)^2), so renderer and HLOD bakes place the same variant; HLODs bake its last level. A crown shades as one soft painterly mass: normals of its clumps and sprays blend the clump's sphere with the crown's (an ellipsoid round a broadleaf, a cone round a conifer), occlusion darkens the inside and underside, and the lit pass adds sunlight through leaves and needles seen against the sun, strongest at the crown's rim. A conifer ends in a leader of needle sprays round a slim core (the trunk stops inside it). Cards are cut out by their alpha, dithered under TAA; leaf sprays seen edge-on thin out so none reads as a sliver against the sky. A layer's `style` tints its texture by the layer's colour (rock is projected on three axes); a foliage type's colour tints its leaves, blades or petals and its `stem-color` stems, trunks and moss. Foliage is drawn instanced per zone, type, variant and level: instances are culled in 16 m runs, each level keeps the instances in its distance band (`lod1`, `lod2`, `distance`, defaults per shape scaled by size), neighbouring levels and the far end cross-fade dithered. Plants sway in the terrain's `wind`, or the world's own wind where it has one (`wind` node, see Ocean, tides and wind) (gusts rolling over the ground, a sway per plant from its root, fluttering tips) in every pass, so depth, shadows and colour agree, with motion vectors for TAA; wind is a pure function of presentation time and never reaches the simulation. A type may name a model asset (`mesh=`) drawn instead of its shape (its meshes placed by its nodes, simplified into levels of detail by the runtime, its materials' base colours and textures, cut out where masked); HLOD bakes place the model itself, and built-in shapes their last level.
 - Splat layers drawn with shader-graph materials may move the terrain with their vertex offsets. Their static part (no time or view input) is evaluated on the CPU, and that one surface is what everything uses: the physics heightfield, foliage placement heights, the terrain's HLOD meshes, `kly_terrain_height_at` and terrain rays (picking, brushes' targets), and the drawn terrain, whose tile vertices are the sculpted heights plus those offsets (the same float sum the heightfield holds) with normals from them, so the drawn and the collided surface are the same bits. The GPU adds only the animated part on top (evaluated on the static surface), or the whole offset of a layer whose static part only the GPU can run (custom Slang code; the cook warns and physics ignores that layer's offset). The graph's cook compiles the static part into a small program of exactly rounded IEEE operations and the module's own transcendentals (see Shader graphs), and a tile's offsets are a pure function of its own samples, its column and the programs, evaluated in a fixed order: the same heights on any worker count, load order or run. Two consequences are decisions, not gaps: a heightfield moves vertically only, so the static part's x and z are dropped (drawn and collided alike, logged once per layer) because a sideways displacement of a heightfield can fold it into overhangs no heightfield collider can hold, and those belong to meshes over the terrain; and the normal input has no slope across a tile's border (central differences inside the tile) because the border samples are shared with a neighbour that may not be resident, and a one-sided difference would give the two tiles different offsets for the same sample (a crack), while using the neighbour would make a tile's heights depend on load order. A runtime reads the layer materials' programs from the cooked assets before any zone loads (a headless runtime opens the assets for them too), so bodies never depend on when a cook or compile finishes; a hot reload of a layer's graph or `.kmat` applies new offsets at the start of the next tick (bodies rebuilt in column order, stored foliage moved with the surface under it, the HLODs over the terrain rebaked). In the editor the Shader Graph panel's live edits reach the terrain at once. A runtime that doesn't cook reads what is cooked: a layer material never cooked has no data, like any uncooked asset, and its layer no offset until it is.
 
 **Play mode runs in a separate process**, so a crash in gameplay code never takes down the editor.
@@ -1341,6 +1483,114 @@ KLY_EXPORT void kly_module_unload(KlyModuleCtx *ctx);  // release non-ECS resour
 **Safety.** Debug builds of modules are compiled with AddressSanitizer and UndefinedBehaviorSanitizer. In the editor, a module's gameplay code runs only in a child process: the play-mode process, or the same kind of host when the editor previews a module's code outside play (a zone generator, say). The editor process itself only runs a module's `load()` and `unload()` to learn its types. A crash ends that process, and the editor reports it and stays open.
 
 **Scripting surface.** The C API covers entity and component access, queries, events, zone and stream hints, portals, world shifts, physics (raycasts, shapes, character controller via Jolt), audio, input actions, `kgui`, and assets. A Lua binding layer, generated from the same reflection data, is an option for later if designers need a lighter language.
+
+## Ocean, tides and wind
+
+Module `water` (`include/kly/water.h`, `water_types.h`, `water_render.h`;
+`engine/water/`), after terrain in the module order, read by the runtime,
+the physics glue, the renderer and the editor.
+
+**Wind.** One field per world, the `wind` node of its `.kworld`
+(`KlyWindDesc`): a mean speed and direction, gusts (two octaves of seeded
+lattice noise over position, advected along the mean wind) and the weather
+(seeded noise over time with period `period`: the speed varies by
+`variation`, the direction veers by up to `veer`). `kly_wind_at(desc,
+time, x, z)` is a pure function of simulated seconds and world metres.
+Readers: foliage sway (the terrain's wind uniform, `KlyTerrainView.wind`,
+replacing the terrain settings' direction and scaling their strength by
+speed / 5 m/s), hair strands (`kly_char_secondary_set_wind`, a pull along
+the wind added to gravity in the chain step), scripts (`kly_wind`), and
+the waves (the mean wind only, so the sea never jumps when the weather
+turns). A world without the node has no wind: foliage keeps the terrain's
+own sway and hair sees exactly the old forces, which keeps existing
+projects' simulation output unchanged.
+
+**Ocean.** The `ocean` node (`KlyOceanDesc`): mean level, whether it
+follows the tide, where the tide is measured, wave scale, longest wave,
+choppiness, spread, wave count, seed, density and look. Waves are a sum of
+up to 12 Gerstner waves (`kly_ocean_waves`, a pure function of the ocean
+and the mean wind): the longest from the fully developed sea of the wind
+speed (peak length 2 pi U^2 / (0.877^2 g)), each next one shorter by a
+seeded ratio, amplitudes from a Pierson-Moskowitz-like spectrum scaled so
+the significant height is 0.0257 x peak length x `wave_scale`, steepness
+from choppiness (never folding), directions fanned around the wind by
+`spread`, deep-water dispersion (omega^2 = g k), seeded phases. The surface
+at (x, z) is found by four fixed-point iterations that undo the
+horizontal displacement (`kly_waves_sample`: height, normal, orbital
+velocity, crest fold). Sea level = `level` + the celestial tide
+(`kly_runtime_tide_at` at `tide_at`, which includes `tides.mean`) + waves.
+The tide is evaluated once per world per tick (it is three celestial
+evaluations) and cached by tick; waves are evaluated per query. Time is
+`tick / hz` in double; positions are world metres in double, so the sea
+is the same far from the origin.
+
+**Volumes.** `KlyWater` is a box (`half_extents`, turned by the entity's
+yaw, scaled by its transform) whose top is a still surface: ponds, pools,
+lakes. No tide, no waves (rendered ripples only), its own look and
+density. Points inside a volume's box answer from the volume (first by
+GUID); elsewhere from the ocean.
+
+**Queries.** `kly_runtime_water_at(rt, world, p)` gives kind (none, ocean,
+volume), surface height, depth, normal, water velocity, density and the
+volume's GUID; `kly_runtime_wind_at`, `kly_runtime_sea_level`. Scripts get
+them through appended `KlyGameApi` entries (`water_at`, `wind_at`,
+`sea_level`, `add_force`) and `kly/script.h` wrappers. No state is
+stored: everything is recomputed from the tick, so saves and replays need
+nothing new.
+
+**Buoyancy.** `KlyBuoyancy` on a dynamic body. A main-thread PostUpdate
+system (`Runtime.water.buoyancy`) visits the bodies in GUID order, reads
+each body's pose and velocities from Jolt, cuts its shape's bounds into a
+grid of cells (`resolution` along the longest side, default 4; spheres,
+capsules and cylinders keep the cells inside them) and calls
+`kly_buoyancy_compute`: per cell the submerged fraction of its vertical
+extent below the surface over its centre, buoyancy rho g V along -gravity,
+drag towards the water's orbital velocity, torque about the body origin,
+plus angular damping scaled by the submerged share. The total force (at
+the origin) and torque go to `kly_physics_body_add_force_at` /
+`add_torque` and act in the PhysicsSync step that follows. All math is
+in a fixed cell order on one thread, so 1 or N workers give the same
+bits. The default volume is the collider's (bounds for hulls and meshes).
+
+**Swimming.** In `chars_push` (PostUpdate, main thread) each character's
+feet are queried: deeper than 0.65 of its height, it swims. Stateless: the
+depth decides every tick. Swimming sets
+`kly_physics_character_set_swimming` (Jolt's CharacterVirtual takes the
+desired velocity in all three axes with no gravity and no stick-to-floor)
+and the move becomes 0.6 x the player's, plus half the water's flow, with
+a vertical spring towards floating at 0.75 of the height under the
+surface. Wading (shallower) is unchanged walking, which is what keeps the
+example's pond, where Jac dies before the water is that deep, identical.
+
+**Rendering.** `KlyWaterRenderer` adds passes to a FULL view's OPAQUE hook
+stage (after opaque geometry and terrain, before fog, transparents and
+post): a copy of the HDR image and depth; the ocean as a camera-centred
+polar grid (96 rings growing geometrically from 0.5 m to 92% of the far
+distance, a skirt beyond to the horizon held just inside the far plane so
+the sea meets the sky), its vertices displaced by the same Gerstner waves
+with phases folded with the camera position and time in double on the
+CPU, each wave fading out over 40 of its lengths; volumes as 32x32 grids;
+per-pixel wave normals plus noise ripples; light absorbed along the view
+ray through the water (Beer-Lambert from clarity and the shallow colour)
+with the deep colour scattered back; screen-space refraction; reflection
+of the sky plus a 16-step screen-space march; sun glint with the cascade
+shadow; crest foam and shore foam where the water above the bottom is
+shallow; haze into the horizon. Seen from below, Snell's window. When the
+camera is under a surface a fullscreen pass fogs the view with the water's
+colour. Water writes depth. The BASIC path and the velocity pass draw no
+water (TAA treats it as static). Presentation only: time is `tick + alpha`.
+
+**Editor.** The Environment panel's **Wind** and **Ocean** sections
+(`ed_water.c`) write the nodes; world undo snapshots include them; Play
+pushes them live (`ED_MSG_WATER`, `kly_runtime_set_world_water`; unlike the
+environment this changes the simulation from the next tick). The viewport
+draws the ocean and volumes at a preview time (tide from the celestial
+start plus the preview hours). KlyWater and KlyBuoyancy are ordinary
+components in Add Component (a new KlyWater is a 10 x 10 x 2 m pool).
+
+**Component ids.** KlyWater and KlyBuoyancy register after the player
+start and camera rig, so every earlier engine id is unchanged; game
+modules' ids shift by two, which only digests taken across versions see.
 
 ## File formats and project layout
 

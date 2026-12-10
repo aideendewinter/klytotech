@@ -43,7 +43,7 @@ MyGame/
   CREDITS.md, LICENSE, NOTICE*       your credits, licence and notices, shipped with the game
   settings.default                   the game's default settings, shipped with the game
   settings.user                      settings of klyto-player runs of the project (not committed)
-  .klyto/                            generated: cooked assets, builds, editor layout
+  .klyto/                            generated: cooked assets, builds, editor layout, save slots of play mode
 ```
 
 **File > New Project...** creates `project.kproj`, `input.kdl`,
@@ -69,11 +69,12 @@ and `.klyto`; the first script you add creates `scripts/`.
 | `.kgraph` | **Graph** panel: shader graphs (**Shader Graph**), animation graphs (**Tools > New Animation Graph**) |
 | `.kmat` | **Material** panel |
 | `.kchar` | **Character** panel (*Save as preset*) |
+| `.kprefab` | **Outliner > Create Prefab...**, the Inspector's **Apply** and **Save Prefab** |
 | `.kfx` | **Effects** panel |
 | `.kui`, `.kstyle`, `.kstrings` | **UI Layout** panel |
 | `scripts/*.c`, `scripts/*.h` | You, in the **Code** panel (**Add Component > New Script...**, **File > New Script...**) |
-| `settings.user` | The game's options screen, whenever a setting changes and when the game exits |
-| `settings.default` | You: a `settings.user` copied and renamed (see [Settings and performance](ship/performance#ship-your-own-defaults)) |
+| `settings.user` | The game's options screen, whenever a setting changes and when the game exits (Play in the editor: `.klyto/settings.user`) |
+| `settings.default` | **Project Settings > Default player settings** (see [Settings and performance](ship/performance#ship-your-own-defaults)) |
 | save files, recordings | The game (`klyto-player --save`, `--record`) |
 
 ## project.kproj {#kproj}
@@ -97,7 +98,7 @@ start "w:Main/x+0000.y+0000.z+0000"
 | `pair A B mirror="prefetch"` (or `"lod"`) | Two worlds the player shifts between, kept ready for each other. Both listed before, the same cell size, no other partner. |
 | `start "w:WORLD/ZONE-ID"` | The start zone. |
 | `player character=GUID` | The character asset (`.kchar`) the player is made from. |
-| `content nudity=#false young-ages=#false` | What the character creator may offer. |
+| `content nudity=#false young-ages=#false underwear=#false` | What the character creator may offer. `underwear` dresses bodies without anatomy in briefs (and, per character, `cover_top`) instead of a smooth surface. |
 | `streaming prediction=1.5 max-loads=2 budget-full=256` | How the game streams zones (**Project Settings > Streaming**): `prediction` (look-ahead, s), `view-distance` (LOD distance, m), `hlod-error` (m), `screen-error` (px), `fade` (cross-fade, s), `max-loads` (loads at once) and `budget-full`, `budget-prefetch`, `budget-lod` (MiB). An absent or 0 value is the engine's default (2 s, 2048 m, 1 m, 2 px, 0.25 s, 4 loads, no budget); a negative `prediction` or `fade` turns look-ahead or the cross-fade off. |
 | `module NAME` | A hand-written game module in `src/NAME/` (see [Your scripts](reference/build#scripts-module)). Scripts in `scripts/` need no entry. |
 
@@ -185,8 +186,10 @@ zone "x+0000.y+0000.z+0000" name="Entrance Hall" {
 | `zone ID name= { cell X Y Z; alias ID; overlap ...; generator ... }` | A zone: its anchor's location ID, display name, the cells it covers, old IDs it answers to, per-face overlap overrides, and `generator seed= version=` when the game generates it. |
 | `edge A B level="none"|"lod"|"full"` | An override of the neighbour graph inside the world. |
 | `tileset NAME` | The tileset the Build tools use here (`tilesets/NAME.ktiles`). |
-| `generator name= new-zones= ...` | The world's zone generator ([Write a zone generator](worlds/generators)): its registered name, whether the editor bakes new zones, and its parameters as the other properties. |
+| `generator name= new-zones= ...` | One of the world's zone generators, one node each ([Write a zone generator](worlds/generators)): its registered name, whether the editor bakes new zones, and its parameters as the other properties. |
 | `environment { ... }` | Sky, fog, exposure and grade ([below](#environment)). |
+| `wind ...` | The world's wind ([below](#wind)). |
+| `ocean ... { ... }` | The world's ocean ([below](#ocean)). |
 | `terrain ... { layer ...; foliage ... }` | Terrain settings, paint layers and foliage types ([below](#terrain-settings)). |
 | `portal ...` | Portal links within the world, as in [links.klinks](#klinks). |
 
@@ -255,6 +258,58 @@ Authored years can be imported in the panel from a JSON list:
 `[{"year": 12, "days": 329, "intercalary": 32}, ...]` (`intercalary`
 may be left out: the days beyond the months).
 
+### The wind node {#wind}
+
+What the **Wind** section of the **Environment** panel edits. A world
+without it has no wind: foliage sways by the terrain's own `wind`
+setting and hair hangs still.
+
+```kdl
+wind speed=5.0 direction=30.0 gusts=0.35 gust_size=40.0 variation=0.3 veer=20.0 period=600.0 seed=1
+```
+
+| Property | Meaning |
+| --- | --- |
+| `speed` | The mean wind in m/s (default 5). |
+| `direction` | Degrees the wind blows towards, about +Y: 0 is +X, 90 is +Z (default 30). |
+| `gusts` | 0 to 1: how much stronger gusts make it (default 0.35). |
+| `gust_size` | Metres across a gust (default 40). |
+| `variation` | 0 to 1: how much the weather raises and lowers the speed (default 0.3). |
+| `veer` | Degrees the weather turns the direction either way (default 20). |
+| `period` | Seconds over which the weather changes (default 600). |
+| `seed` | Which gusts and weather. |
+
+### The ocean node {#ocean}
+
+What the **Ocean** section of the **Environment** panel edits: an endless
+sea at a level, with waves from the wind and tides from the celestial
+system (`environment { celestial ... }`).
+
+```kdl
+ocean level=0.0 tides=#true wave_scale=1.0 wave_length=0.0 choppiness=0.6 spread=45.0 waves=8 seed=1 density=1025.0 {
+    tide_at 0.0 0.0
+    look clarity=6.0 foam=0.6 shore_foam=1.2 refraction=0.5 ripples=0.5 {
+        shallow 0.1 0.42 0.42
+        deep 0.01 0.07 0.1
+    }
+}
+```
+
+| Node or property | Meaning |
+| --- | --- |
+| `off=#true` | The ocean is turned off (its settings kept). |
+| `level` | The mean sea level, world Y in metres. |
+| `tides` | The level follows the celestial tide (default on). |
+| `wave_scale` | Multiplies the wind's wave height (0: a flat sea). |
+| `wave_length` | Metres of the longest wave (0: from the wind speed). |
+| `choppiness` | 0 to 1: sharp crests and flat troughs. |
+| `spread` | Degrees the waves fan out from the wind's direction. |
+| `waves` | How many waves are summed (1 to 12, default 8). |
+| `seed` | Which waves. |
+| `density` | kg/m3 (default 1025, sea water): what floats. |
+| `tide_at X Z` | Where the tide is measured (world metres). |
+| `look ...` | `clarity` (metres light travels), `foam` (crests), `shore_foam` (metres of shallow water that foams), `refraction`, `ripples`; children `shallow R G B` and `deep R G B` (linear colours). |
+
 ### The terrain node {#terrain-settings}
 
 What the **Terrain** and **Foliage** panels edit. From the Outdoors world:
@@ -280,7 +335,9 @@ terrain resolution=65 height-min=-32.0 height-max=96.0 {
   `clearance` (metres kept free of other plants), and optionally `mesh=`
   and `material=` (asset GUIDs), `wind`, `lod1`, `lod2`, `distance`, a
   `color` and a `stem` colour.
-- `wind strength= direction=`: the world's wind, when not the default.
+- `wind strength= direction=`: foliage sway, when not the default:
+  `strength` is **Foliage sway** (how much plants sway), `direction` the
+  way they sway while the world has no `wind` in its environment.
 
 ## .kzone {#kzone}
 
@@ -315,6 +372,13 @@ entity 5352135737868780034 {
   place, so opening a project without its scripts built never loses
   data.
 - `pair "ChildOf" GUID`: a relationship, here the entity's parent.
+- `KlySibling order=N`: a child's place among its parent's children
+  (lower first), as the Outliner shows them and scripts find them. A
+  child without one takes its place in file order when the zone loads.
+  The writer leaves it out where that's the order already (every child
+  of the parent in this file, in file order), so files from before
+  sibling orders save unchanged and a zone read and written again stays
+  byte-identical; once the children are reordered, each writes its own.
 - `generator seed= version=`: the zone was made by a zone generator.
 
 ### Enum fields {#enums}
@@ -624,23 +688,252 @@ A character from the character creator: every slider and choice of the
 **Character** panel, as parameters (the mesh is baked from them).
 
 ```kdl
-kchar version=1
+kchar version=2
 character seed=4866371 shading="soft" nudity=#false cover_top=#false live_morphs=#false aligned_rest=#false {
-    shape presentation=0.0 height=1.7 age=30.0 muscle=0.4 fat=0.25 ...
+    shape presentation=0.25 height=1.65 age=30.0 muscle=0.4 fat=0.25 ...
     skin tone=0.62 freckles=0.25 undertone="warm" ...
-    hair length=0.35 coil=0.6 melanin=0.85 style="curly" facial="none" dyed=#false {
+    hair length=0.3 volume=0.35 coil=0.6 fringe=0.0 melanin=0.95 style="curly" facial="none" dyed=#false {
         dye 0.55 0.2 0.65
     }
-    eyes gaze=0.4 heterochromia=#false {
-        iris 0.36 0.24 0.12
+    eyes gaze=0.15 heterochromia=#false {
+        iris 0.36078432 0.23921569 0.12156863
+    }
+    parts {
+        - id="horns" {
+            params 0.6 0.3 0.0 0.0
+            color 0.78 0.72 0.62
+        }
+    }
+    wear {
+        - id="shirt01" {
+            tint 1.0 1.0 1.0
+        }
     }
 }
 ```
 
-Children: `shape` (body and face), `anatomy`, `skin`, `hair`, `eyes`,
-`limbs`, `accessories`, garments and `shading`, each field by name, as
-the panel labels them. Choices are written by name (`style="curly"`).
-`project.kproj`'s `player character=` names the one the player uses.
+Every setting is written, defaults included, in a fixed order, so the
+same character always gives the same file. `seed`, `shading`, `nudity`,
+`cover_top`, `live_morphs` and `aligned_rest` are on the `character`
+node; the rest are in its children, by the field names below (the
+Character panel's labels are in
+[The Character panel](look/character-panel)). Choices are written by
+name (`style="curly"`, `undertone="warm"`). `project.kproj`'s
+`player character=` names the one the player uses.
+
+| Key | Meaning |
+| --- | --- |
+| `shape ...` | The body and face sliders: `presentation`, `height` (metres), `age` (years), `frame`, `muscle`, `fat`, `posture`, the proportions (`shoulder_width` ... `foot_size`), fat distribution (`fat_abdomen` ... `fat_face`) and the face (`face_width` ... `feature_width`). |
+| `anatomy ...` | `chest_size`, `chest_shape`, `genital_size`, `genitals` (`none`, `vulva`, `penis`), `genital_variant` (0 to 2). Cleared on bodies under 18. |
+| `skin ...` | `tone`, `undertone_strength`, the skin features (`freckles` ... `stretch_marks`), body hair (`hair_arms` ... `hair_face`) and `undertone` (`cool`, `neutral`, `warm`, `olive`). |
+| `hair ... { dye R G B }` | The hair sliders (`length`, `volume`, `coil`, `clump`, `shrinkage`, `part`, `fringe`, `top`, `front`, `melanin`, `redness`, `gray`, `brows`), `style`, `facial`, `dyed`, and the dye colour. |
+| `eyes gaze= heterochromia= { iris; iris_right }` | The resting gaze and the iris colours (sRGB, 0 to 1). |
+| `limbs { - cut= prosthetic= { color } }` | Four entries: left arm, right arm, left leg, right leg. `cut` is `full`, `distal`, `middle` or `root`. |
+| `accessories glasses= hearing_aids= { glasses_color; hearing_aid_color }` | `glasses` is `none`, `round` or `rect`; `hearing_aids` is `none`, `left`, `right` or `both`. |
+| `garments { - kind= fabric= { color } }` | The garments: `kind` is `tshirt`, `longsleeve`, `shorts`, `pants`, `skirt`, `shoes`, `coat` (or the underwear `briefs` and `top`); `fabric` is `default`, `knit`, `weave`, `denim`, `leather` or `linen`. |
+| `parts { - id= { params; color } }` | Body parts from the parts library (pointed ears, horns, a tail, digitigrade legs), at most one of each. `params` are the part's own settings in the order the part declares them (up to 4, the rest 0); `color` is used by parts with their own material, such as horns. |
+| `wear { - id= { tint } }` | Clothing and hair from the wear library. `tint` multiplies the item's colours (`1.0 1.0 1.0` keeps them). |
+
+An id is lowercase letters, digits and `_` (parts up to 31 characters,
+wear up to 47). When a character is loaded, values are clamped to their
+ranges, a repeated id is dropped, and of two parts that can't be worn
+together the later one is dropped; a wear item that can't be worn with a
+part is dropped and the part stays. A part or item the game doesn't have
+is kept in the file and left out of the character.
+
+Files written before the **Ear point** slider was retired still load: an
+`ear_point` above 0 (version 1 or 2) becomes the `ears_pointed` part with
+that value as its point (or, when the file already has the part, is
+dropped). `ear_point` is no longer written and has no effect of its own.
+
+## Character base, parts and wear {#character-files}
+
+The character creator builds every body from files that ship with the
+editor in `share/klytotech/character` and are cooked into a project's
+`.klyto/cooked/character/` (so a game reads its own copy). They are
+binary, made by `klyto-charbase` when the engine is built, and never
+edited by hand.
+
+| File | Magic | What it holds |
+| --- | --- | --- |
+| `humanoid.kcbase` | `KCB2` | The base body: its mesh and UVs, the skeleton, skin weights and centres of rotation, the rings parts attach to, the body and face shape targets, the 52 expressions and their correctives, the eyes, teeth, tongue and eyelashes, and MakeHuman's vertex numbering (so MakeHuman clothes convert against it). Built from the MakeHuman base mesh and assets (CC0). |
+| `humanoid_anatomy.kcbase` | `KCA2` | The anatomy targets (the chest form). Read only when a character needs them. |
+| `humanoid_young.kcbase` | `KCY2` | The targets for ages under 11. Read only when **Allow young ages** is on and a character is that young. |
+| `parts/<id>.kpb` | `KCP2` | A body part (pointed ears, horns, a tail), compiled from a `.kpart` source and its mesh. The **Parts** list in the Character panel is these files. |
+| `wear/<id>.kwear` | `KCW1` | A clothing or hair item converted from a MakeHuman asset, with its textures beside it (`<id>_diffuse.png`, `<id>_normal.png`). The **Wear** list is these files. |
+
+Each parts and wear file names the base it was made for and isn't
+drawn on any other. The byte layouts are in
+`docs/character-formats.md` in the engine's source.
+
+A project's own parts and wear are compiled by the editor from their
+sources in the project's `assets/` folder (a folder with `part.kpart` and
+its glb; a MakeHuman `.mhclo` with its mesh and textures) into
+`.klyto/cooked/character/project/` (`parts/`, `wear/`, `licences.txt`,
+`credits.txt` and `sources.kdl`). They are listed before the installed
+ones. A game build, from the editor or `klyto-build`, compiles the ones
+that changed itself, ships them (without `sources.kdl`, which names your
+source paths) and adds their licences and credits; a source that doesn't
+compile fails the build.
+A clothing item's licence is a `licence` file beside its `.mhclo`, with
+`licence:` and `author:` lines (and optionally `label:` and `kind:`).
+
+### .kpart {#kpart}
+
+A part's source: `part.kpart` and a binary glTF mesh, in a folder named
+for the part's id (`a-z`, `0-9` and `_`). The editor compiles one
+anywhere in a project's `assets/` (see [Make a character part in
+Blender](look/blender-parts)); `klyto-charbase --parts DIR` compiles each
+folder in `DIR` into `parts/<id>.kpb` against the base. The
+engine's own parts are in `assets/character/parts/` in its source, made
+by the Blender scripts in `tools/blender/parts/`.
+
+```kdl
+kpart 1
+part "goat_legs" label="Goat legs" kind="replace" mirror=#true
+mesh "goat_legs.glb"
+follow #true
+blend 12972 12969 12979 from=0.06 to=0.18
+ring "knee_l"
+conflict "shoes02"
+conflict "shoes03"
+conflict "garment_shoes"
+joints "LeftUpLeg" "LeftLeg" "LeftFoot" "LeftToeBase"
+override "LeftFoot"
+override "LeftToeBase"
+```
+
+A part with settings and bones of its own adds, for example,
+`param "point" min=0.0 max=1.0 default=0.5` or
+`bone "Tail1" parent="Hips" chain=0`.
+
+| Node | Meaning |
+| --- | --- |
+| `part ID label= kind= mirror= material=` | `kind="replace"` takes the body's place past one or more rings; `kind="addon"` sits on the body's surface. `mirror=#true` builds the part again on the other side. `material=#true` gives the part its own colour (the Character panel's **colour**); without it the part is drawn in the skin. |
+| `mesh FILE` | The glb beside `part.kpart`. |
+| `anchor A B C` | Optional, up to 16: three body vertices whose triangle the part binds to, so it moves as one piece and keeps its shape on every body (horns on the skull). Without anchors each vertex binds to the body's nearest face. |
+| `bind "kept"` | Optional: bind only to faces the part keeps (the default, `"any"`, includes the faces a replace part removes). |
+| `follow #true` | Optional: a vertex on a vertex of the faces a replace part removes (exactly, or named by `_BODY`) stays on that vertex on every body (a part that starts with a copy of the body's own surface past the ring, so the seam shows no step). |
+| `blend A B C from= to=` | Optional, for a replace part without anchors: near its seam the part follows the body's own surface (the nearest of the faces it removes, or with `bind "kept"` of those it keeps), and from `from` to `to` metres out over the part it comes to move with the triangle of body vertices `A B C` as one piece. So the root of a tail or a leg has no ledge on any body, and the rest keeps its shape. |
+| `ring NAME` | A replace part's rings (at most 8): `neck`, `shoulder_l`, `wrist_l`, `waist`, `hip_l`, `knee_l`, `ankle_l`, `head_top`, `ear_l`, `sacrum` and the right side's `_r`. |
+| `conflict ID` | A part or wear id it can't be worn with, or one of the creator's garments as `garment_` and its id (`garment_shoes`, `garment_pants`), at most 16. Garments are also cut away over the body a replace part removes, so trousers over goat legs end at the knee. |
+| `param NAME min= max= default=` | A setting the Character panel shows as a slider (at most 4). |
+| `joints NAME...` | What the mesh's `JOINTS_0` indexes: standard joints and the part's own bones. |
+| `bone NAME parent= chain=` | A bone of the part's own (at most 16), its parent a standard joint or an earlier bone. Bones with the same `chain` swing as a chain, like long hair. |
+| `override JOINT` | A standard joint the part moves (goat legs move the foot to the fetlock and the toe to the hoof). It keeps its name, so clips still play. |
+| `color R G B` | Optional: the default of the part's own colour (sRGB, 0 to 1), for `material=#true` or the triangles from `extras.ownFrom` on. |
+| `licence NAME author=` | Optional: the part's licence and author, for a game's licences and credits (`licence "CC0 1.0" author="Your Name"`). A project's part without one compiles with a warning. |
+
+The glb holds a mesh named `part`: one indexed triangle primitive with
+`POSITION` (metres, +Y up, +Z front, the body's left at +X), optionally
+`TEXCOORD_0`, `JOINTS_0` and `WEIGHTS_0`, and a morph target per setting
+that moves the part, named in the mesh's `extras.targetNames` (its shape
+at the setting's value 1). With bones or overrides it also holds a mesh
+named `bones`: a points primitive with each bone's head and tail, then
+each override's, in the `.kpart`'s order. The mesh's `extras.ownFrom`
+(a triangle index) draws the triangles from there on in the part's own
+colour and the rest as the part is drawn: goat legs in the skin, their
+hooves dark horn.
+
+The optional `_BODY` attribute (an unsigned integer per vertex) names the
+body vertex a vertex is: its index plus one, or 0 for none. An addon,
+whose vertices are none of the body's, can instead hold a mesh named
+`fit`: a points primitive with body vertices' positions and their
+`_BODY`. The compiler moves and uniformly scales the part to fit those
+vertices onto the base's, so a base that is only moved or scaled as a
+whole needs no new source. If a vertex still misses by more than 0.5 mm,
+the base's shape has changed there, and the part must be regenerated.
+
+A replace part's open edge must lie on its rings (exactly, or named by
+`_BODY`), so the seam is the body's own edge, and the rest of the part
+must be closed. Without `TEXCOORD_0` the part takes the skin's texture
+where it lies.
+
+## .kprefab {#kprefab}
+
+A prefab: an entity and its children, saved as an asset under `assets/`
+to be placed in the editor and spawned by scripts
+([Prefabs](gameplay/prefabs)). It uses the zone file's entity syntax,
+with ids of its own (`1`, `2`, ... in file order) instead of GUIDs.
+
+```kdl
+kprefab version=1 name="lamp"
+entity 1 {
+    KlyName name="lamp"
+    KlyTransform { pos 0.0 0.0 0.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    KlyStaticMesh asset=6638510294417251953
+}
+entity 2 {
+    KlyName name="bulb"
+    KlyTransform { pos 0.0 1.6 0.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    KlyLight intensity=4.0
+    pair "ChildOf" 1
+}
+```
+
+- `kprefab version= name=`: the format version (1) and the prefab's name.
+- The first entity is the **root**, written at the origin; every other
+  entity needs a `pair "ChildOf"` to an id in the file. Children are
+  written depth first, each entity's children in their sibling order
+  (`KlySibling`), which is the order an instance's children get.
+- Components and fields are written as in a [.kzone](#kzone). Entity
+  references (`KLY_ENTITY_REF` fields, pairs) hold the prefab's ids and
+  point at the new entities of each instance; references to entities
+  outside the prefab are dropped.
+- A component whose type isn't registered (a script whose module isn't
+  built) is skipped with a warning when an instance is made.
+- Prefabs cook to the same text in canonical form and ship with the game
+  like any asset.
+
+### Prefab instances in zones {#prefab-instances}
+
+An instance placed in the editor is written into its zone file whole,
+like any entity, so a zone never needs the prefab to load. Each of its
+entities carries a `KlyPrefabLink`:
+
+```kdl
+entity 5352135737868780291 {
+    KlyName name="lamp"
+    KlyTransform { pos 3.0 0.0 7.5; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    KlyStaticMesh asset=6638510294417251953
+    KlyPrefabLink prefab=11290315826310485013 overrides="KlyStaticMesh.material\n"
+}
+```
+
+- `prefab`: the prefab asset's GUID. `node`: which of the prefab's
+  entities this is, counting from 0 (the root, left out as the default).
+- `overrides`: what the instance changed, one per line:
+  `Component.field` for a field, `+Component` for a component it added,
+  `-Component` for one it removed and, on the root, `-#n` for a child it
+  removed. When the editor loads the zone and the prefab has changed, the
+  instance takes the new values of everything else.
+
+A prefab that holds another prefab's instance stores it as a `nested`
+reference after its entities: the prefab's GUID, the entity it goes under
+(`parent`, its id in this file), its place there, and the holder's own
+overrides of the nested prefab's entities, each a `node` (its index in
+the nested prefab) with its lines and the values of the components they
+name. Nothing else of the nested prefab is copied; it is made from its
+own file and the overrides go on top:
+
+```kdl
+nested prefab=11290315826310485013 parent=1 {
+    KlyTransform { pos 0.0 1.6 0.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0 }
+    node 1 overrides="KlyLight.range\n" {
+        KlyLight color=1.0 1.0 1.0 intensity=4.0 range=7.0
+    }
+}
+```
+
+In a zone, the root of a nested instance has `nest` in its link (1 + which
+of its holder's references it is), and each of its entities lists in
+`held` the lines of its `overrides` the holder sets; the rest are the
+instance's own. The holder's root lists `-~n` for a nested instance it
+removed and `~n` for one it moved.
+
+Instances a game spawns with `kly_spawn_prefab` are linked the same way
+(nothing keeps them up to date): in a save they are entities like any
+other.
 
 ## .kfx {#kfx}
 
@@ -751,7 +1044,10 @@ sheets and rules. Properties may be children or node properties.
 
 The editor's own theme is a `.kstyle` with `theme` nodes instead
 (`engine/editor/editor_theme.kstyle`; use a copy with
-`klyto-editor --theme FILE`):
+`klyto-editor --theme FILE`, or save one from the Preferences panel).
+`fonts` sets sizes (`size`, `mono-size`, `icon-size`) and, optionally,
+font files: `ui="FILE"` and `mono="FILE"`, relative to the theme file
+(left out, the built-in Inter and JetBrains Mono).
 
 ```kdl
 kstyle version=1
@@ -761,7 +1057,7 @@ theme "Klytotech Dark" variant="dark" {
         accent "#ff8a2a"
     }
     rounding window=6.0 frame=4.0 tab=4.0
-    fonts ui="Inter" mono="JetBrains Mono" size=15.0 mono-size=14.0 icon-size=14.0
+    fonts size=15.0 mono-size=14.0 icon-size=14.0
 }
 ```
 
@@ -779,13 +1075,18 @@ every value that differs from it, sorted by key. The game writes it
 whenever a setting changes (the options screen, a script) and when it
 exits. A game build keeps it in the player's config folder; `klyto-player`
 run on the project keeps it in the project folder (not committed). Play in
-the editor neither reads nor writes it.
+the editor keeps its own, `.klyto/settings.user`, read when a session
+starts and written like a game's.
 
 ```kdl
 settings version=1 preset="high"
 render.shadows.quality "medium"
 interface.language "fr"
+audio.master_volume 60.0
 ```
+
+`audio.master_volume` is the player's master volume, 0 to 100 (%,
+default 100); no preset changes it.
 
 Choices are stored by option name, so reordering options never changes
 a saved setting.
@@ -800,8 +1101,9 @@ Play in the editor). A game build ships it in `data/`; it never ships a
 | File | What it is |
 | --- | --- |
 | Save files (`--save`, any name; `.ksave` by convention) | Binary: a `KSAV` header with the type registry's hash and the types used, then the global state, one chunk per changed zone (field-level differences from the authored zone) and a checksum. See [Saves](gameplay/saves). |
+| Save slots (`kly_save_game`, `kly_save_slot`) | `<save folder>/NAME.ksave`, a save file as above, and `NAME.kslot`, KDL: `slot meta="..." saved_at=SECONDS tick=N seconds=S` (the game's text, the date in seconds since 1970, the game's clock). The save folder is `.klyto/saves` in the project; a built game's is `saves` in the player's settings folder, beside `settings.user`. See [Saves](gameplay/saves#a-save-menu-for-your-game). |
 | `FILE` (`--record`) | The input actions of every tick. |
-| `FILE.khash` | The state digest of every tick (`KLYH` header), compared by `--replay FILE --verify`. See [Determinism rules](reference/determinism#verify). |
+| `FILE.khash` | The state digest of every tick (`KLYH` header), compared by `--replay FILE --verify`, then the session's events, each at the ticks run since recording began: streaming settles, game UI events (with listen answers), what save slot requests read and returned (the slots listed, each loaded save's bytes, each result), which a replay uses instead of the save folder, the input bindings when recording started, and debug edits made from the editor (format version 6). See [Determinism rules](reference/determinism#verify). |
 
 ## Game builds {#build-kdl}
 
@@ -818,7 +1120,7 @@ layout):
 
 | Path | What it is |
 | --- | --- |
-| `.klyto/cooked/` | Cooked assets (`<guid>-<cook key>.kc`) and the character base (`character/humanoid.kcbase`). |
+| `.klyto/cooked/` | Cooked assets (`<guid>-<cook key>.kc`) and the character base (`character/humanoid.kcbase` and its anatomy and young files, with the `parts/` and `wear/` libraries). |
 | `.klyto/bin/` | Compiled scripts and modules (`scripts.1.so`, `scripts.2.so`, ...: each build gets a new number, for hot reload). |
 | `.klyto/gen/scripts_module.c` | The generated glue that registers your scripts. |
 | `.klyto/shaders/` | Compiled custom shaders. |
@@ -828,9 +1130,9 @@ layout):
 | `.klyto/anim_editor.kdl` | The animation editor's settings. |
 | `.klyto/trash/` | The folders of worlds deleted in Project Settings, moved here when you save. |
 
-`.kcbase` files (the character creator's base: template mesh, skeleton
-and shape targets) are binary, made by `klyto-charbase`, and ship with
-the editor.
+The character base and the parts and wear libraries are cooked into
+`.klyto/cooked/character/` too: see
+[Character base, parts and wear](reference/formats#character-files).
 
 ## Next
 

@@ -107,6 +107,16 @@ int main(int argc, char **argv) {
 #else
             setenv("KLY_TEST_CHAR_BASE", argv[i] + 12, 1);
 #endif
+        } else if (strncmp(argv[i], "--mh=", 5) == 0 || strncmp(argv[i], "--faceunits=", 12) == 0 ||
+                   strncmp(argv[i], "--system=", 9) == 0) {
+            /* test_charbase: the MakeHuman packages klyto-charbase reads */
+            const char *eq = strchr(argv[i], '=');
+            const char *var = argv[i][2] == 'm' ? "KLY_TEST_MH" : argv[i][2] == 'f' ? "KLY_TEST_MH_FACEUNITS" : "KLY_TEST_MH_SYSTEM";
+#if defined(_WIN32)
+            _putenv_s(var, eq + 1);
+#else
+            setenv(var, eq + 1, 1);
+#endif
         } else if (strncmp(argv[i], "--players=", 10) == 0 || strncmp(argv[i], "--licenses=", 11) == 0) {
             /* game build suites: a player per target, the licence files (kly/gamebuild.h) */
             bool players = argv[i][2] == 'p';

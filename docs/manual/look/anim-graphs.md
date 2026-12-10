@@ -378,3 +378,4 @@ Animation features that aren't finished are listed in
   by step in the walkthrough.
 - [Reference > File formats](reference/formats#kgraph): the `.kgraph`
   file.
+- See the reference: [Anim Graphs](editor-tools/anim-graphs), [Animation and Shape Keys](editor-tools/animation).

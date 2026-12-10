@@ -1,13 +1,14 @@
 ---
 title: 3. The Meadow outdoors
-summary: Make the Outdoors world, sculpt and paint a meadow in a bowl of hills, set up its plants and scatter them, and fill a pond with shader-graph water.
+summary: Make the Outdoors world, sculpt and paint a meadow in a bowl of hills, set up its plants and scatter them, make a shader-graph water material and fill a pond with a water volume.
 time: 1 hour
 ---
 
 In this chapter you make the second world, **Outdoors**: a flat meadow in
 a bowl of rolling hills, with a dirt path, groves of trees and a reedy
 pond. You sculpt and paint the ground with brushes, describe the plants
-once and let the editor scatter them, then make the pond's water.
+once and let the editor scatter them, then make a water material and
+the pond's water.
 
 :::shot nature
 The Meadow: grass and flowers on a level meadow, birches and oaks on the slopes, hills fading into haze
@@ -74,7 +75,7 @@ which the editor scatters thousands. Plants you place by hand stay put.
    | bluebell | Flower | meadow | 0.08 | 25 | -0.1 | 0.4 | 0.45, 0.48, 0.95 |
    | spruce | Spruce | grass | 0.0006 | 30 | 8 | 11 | 0.09, 0.22, 0.13 |
    | kaykit stone | Rock | rock | 0.002 | 60 | -0.1 | 6 | 1, 1, 1 |
-   | reed | Grass | mud | 1.4 | 40 | -0.5 | 1.2 | 0.36, 0.43, 0.15 |
+   | reed | Reed | mud | 1.4 | 40 | -0.5 | 1.2 | 0.36, 0.43, 0.15 |
    | marsh marigold | Flower | mud | 0.12 | 40 | -0.2 | 0.4 | 0.98, 0.8, 0.12 |
    | birch | Birch | grass | 0.00025 | 25 | 1 | 10 | 0.36, 0.54, 0.16 |
    | hawthorn | Round tree | grass | 0.00025 | 25 | 1 | 5 | 0.25, 0.44, 0.12 |
@@ -129,11 +130,13 @@ The Terrain panel with the Paint tool picked and the meadow layer selected, the 
 caption: The Terrain panel: tools, brush settings and layers.
 :::
 
-## The pond's water
+## A water material
 
-The water is a material made from a **shader graph**, like Unity's Shader
+Start with a material made from a **shader graph**, like Unity's Shader
 Graph or Godot's visual shaders: blue-green that turns lighter towards the
-edges you see at a glancing angle, and see-through.
+edges you see at a glancing angle, and see-through. It suits a small
+water surface you model yourself, such as a trough or a fountain bowl; the
+pond itself gets a water volume in the next section.
 
 1. Open **View > Shader Graph** and click **New**. Name it `pond_water`.
    The graph opens with a **PBR Output** node and a colour parameter;
@@ -150,15 +153,28 @@ edges you see at a glancing angle, and see-through.
    Fresnel into the Remap and the Remap to **alpha**.
 6. Press `Ctrl+S`, then click **New material**. The material
    `materials/pond_water.kmat` appears in the Assets panel.
-7. Make the Meadow active. Drag `kit/pond.gltf` in, name it `pond_water`,
-   and set **Pos** `32`, `-0.18`, `52` and **Scale** `3.5`, `0.1`, `3.5`:
-   a thin sheet over the hollow.
-8. Drag `pond_water.kmat` from the Assets panel onto the sheet.
-9. Press `Ctrl+S`.
+
+## The pond's water
+
+A **Water** component fills a box with water up to its top: a still
+surface that reflects the sky, shows the bottom through it and foams
+where it meets the bank. Jac wades in it and would swim if it were deep
+enough. See [Water, waves and wind](worlds/water).
+
+1. Make the Meadow active and create an entity named `pond_water` at
+   **Pos** `32`, `-0.95`, `52`.
+2. In the Inspector click **Add Component** and pick **Water**. Set
+   **Half Extents** `7`, `0.75`, `7`: a 14 by 14 metre box whose top, the
+   water's surface, is at `-0.2`, just below the meadow. The ground round
+   the hollow hides the rest of the box.
+3. Set **Shallow Color** `0.16`, `0.24`, `0.12`, **Deep Color** `0.012`,
+   `0.03`, `0.022`, **Clarity** `1.5`, **Shore Foam** `0.12` and
+   **Ripples** `0.35`: murky pond water with a thin line of foam.
+4. Press `Ctrl+S`.
 
 :::shot pond
-The Meadow's pond from its south bank: reeds and stones on a muddy shore, shader-graph water, the portal frame beyond
-caption: The example's pond. Its water also ripples; yours is still.
+The Meadow's pond from its south bank: reeds and stones on a muddy shore, the water reflecting the sky with foam at its edge, the portal frame beyond
+caption: The example's pond.
 :::
 
 ## Check your work

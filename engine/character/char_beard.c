@@ -50,6 +50,7 @@ typedef struct BSpec {
     float groove;                  /* the grooves' depth (of the thickness) */
     float band;                    /* the soft edge at the cheek line */
     float slope;                   /* the hanging part's slant in (metres in per metre down) */
+    float under;                   /* the underside's rise from the bottom's reach to the throat */
 } BSpec;
 
 struct BeardMass {
@@ -57,13 +58,20 @@ struct BeardMass {
     float ax, az;           /* the axis */
     BNode *node;            /* BH x BW */
     float *R;               /* the mass's radius per node (0: none) */
+    float *Ro;              /* its outer surface's (past its edge: under the skin) */
+    float yb[BW], rtip[BW]; /* per column: the bottom's height and its reach there */
+    float slope;            /* the underside's rise back to the throat (metres up per metre in) */
+    const CharRest *bd;
+    const CharField *fd;
 };
+
+#define BLIFT 0.0011f /* the mass's least height over the skin */
 
 static float bhash(uint32_t h, uint32_t k) { return cm_hash_f(cm_hash_u32(h * 0x2545f491u + k * 0x9e3779b9u + 11u)); }
 
 static bool beard_spec(int kind, BSpec *sp) {
     memset(sp, 0, sizeof *sp);
-    sp->clear = 0.0022f, sp->band = 0.009f, sp->slope = 0.30f, sp->conv = 0.55f;
+    sp->clear = 0.0022f, sp->band = 0.009f, sp->slope = 0.30f, sp->conv = 0.55f, sp->under = 0.9f;
     switch (kind) {
     case KLY_CHAR_FACIAL_FULL_BEARD:
         sp->cheek = 0.0065f, sp->jaw = 0.012f, sp->chin = 0.016f, sp->front = 0.008f, sp->near = 0.0042f;
@@ -203,10 +211,41 @@ typedef struct BVert {
     int32_t out;
 } BVert;
 
+/* The beard's field (char_hairfield.c's base layer): past the height
+ * field's outer surface along the ray, or below the underside, which
+ * rises from the bottom's reach (each column's) in to the throat, so what
+ * hangs below the chin is a volume modelled from below, not a curtain;
+ * and clear of the chest. */
+static float beard_eval(const void *ctx, KlyVec3 p) {
+    const struct BeardMass *g = ctx;
+    float th = cm_atan2(p.x - g->ax, p.z - g->az);
+    float fx = col_of(g, th), fy = (p.y - g->y0) / (g->y1 - g->y0) * (float)(BH - 1);
+    int ix = (int)floorf(fx), iy = (int)floorf(fy);
+    if (ix < 0 || iy < 0 || ix >= BW - 1 || iy >= BH - 1) return 0.02f;
+    float tx = fx - (float)ix, ty = fy - (float)iy;
+    int i = iy * BW + ix;
+    if (g->node[i].r <= 0 || g->node[i + 1].r <= 0 || g->node[i + BW].r <= 0 || g->node[i + BW + 1].r <= 0) return 0.02f;
+    float R = cm_lerp(cm_lerp(g->Ro[i], g->Ro[i + 1], tx), cm_lerp(g->Ro[i + BW], g->Ro[i + BW + 1], tx), ty);
+    float rho = sqrtf((p.x - g->ax) * (p.x - g->ax) + (p.z - g->az) * (p.z - g->az));
+    float f = rho - R;
+    float yb = cm_lerp(g->yb[ix], g->yb[ix + 1], tx), rt = cm_lerp(g->rtip[ix], g->rtip[ix + 1], tx);
+    if (rt > 0) {
+        float under = yb + g->slope * cm_pos(rt - rho) - p.y, k = 0.002f;
+        /* (a smooth maximum: the bottom's edge rounded) */
+        float h = fmaxf(k - fabsf(f - under), 0.0f) / k;
+        f = fmaxf(f, under) + h * h * k * 0.25f;
+    }
+    if (p.y < g->bd->joint[J_NECK].y + 0.01f) {
+        float c = 0.002f - field_sdf(g->fd, p, GB(G_TORSO) | GB(G_CHEST));
+        f = fmaxf(f, c);
+    }
+    return f;
+}
+
 struct BeardMass *beard_mass_build(const CharBase *b, int kind, CharPart *out, Vec3Vec *roots) {
     BSpec sp;
     if (!beard_spec(kind, &sp)) return NULL;
-    const CharBody *bd = &b->body0;
+    const CharRest *bd = &b->rest0;
     KlyVec3 m = bd->land[L_MOUTH], chin = bd->land[L_CHIN], ear = bd->land[L_EAR_L];
     struct BeardMass *g = kly_calloc(1, sizeof *g);
     g->ax = 0.0f, g->az = ear.z - 0.004f;
@@ -251,6 +290,7 @@ struct BeardMass *beard_mass_build(const CharBase *b, int kind, CharPart *out, V
     int32_t *clump = kly_calloc(BW * BH, sizeof(int32_t));
     float *dmv = kly_calloc(BW * BH, sizeof(float)), *fieldv = kly_calloc(BW * BH, sizeof(float));
     float *rb = kly_calloc(BW * BH, sizeof(float)); /* the mass's base: the skin, or the lower lip's fold filled */
+    float *Ro = kly_calloc(BW * BH, sizeof(float));
     uint8_t *lim = kly_calloc(BW * BH, 1); /* what bounds it there: 0 the cheek line, 1 the mouth, 2 the bottom */
     for (int ix = 0; ix < BW; ++ix) {
         float th, yy;
@@ -327,146 +367,138 @@ struct BeardMass *beard_mass_build(const CharBase *b, int kind, CharPart *out, V
                 float hang = nd->r + (Rjaw - sp.slope * (yjaw - yy) - nd->r) * (1.0f - cm_smoothstep(0.45f, 1.05f, ath));
                 if (hang > R) R = hang, e = fmaxf(e, 0.004f), lim[i] = 2;
             }
-            /* the bottom closes over a rounded band above it */
-            float above = yy - yb;
-            if (sp.drop > 0 || sp.tip > 0) {
-                float close = sqrtf(cm_smoothstep(0.0f, 0.008f, above));
-                R = nd->r + (R - nd->r) * close;
-                if (above < e) e = above, lim[i] = 2;
-            }
+            /* (the bottom is the underside's: base_eval cuts it from below) */
             E[i] = e;
             g->R[i] = e > 0 ? R : 0.0f;
+            /* past its edge it dives under the skin */
+            Ro[i] = e > 0 ? R + BLIFT : rb[i] + BLIFT - (BLIFT + 0.002f) * cm_smoothstep(0.0f, 0.003f, -e);
             if (!neck) Rjaw = e > 0 ? R : 0.0f, yjaw = yy;
         }
+        g->yb[ix] = yb;
+    }
+    /* each column's reach at its bottom (where the underside starts) */
+    for (int ix = 0; ix < BW; ++ix) {
+        float fy = (g->yb[ix] - g->y0) / (g->y1 - g->y0) * (float)(BH - 1);
+        int iy = KLY_CLAMP((int)floorf(fy + 0.5f), 0, BH - 1);
+        float best = 0;
+        for (int d = -2; d <= 2; ++d) {
+            int y = iy + d;
+            if (y < 0 || y >= BH) continue;
+            if (g->R[y * BW + ix] > 0) best = fmaxf(best, g->R[y * BW + ix]);
+        }
+        g->rtip[ix] = best;
     }
     kly_vec_free(&lips);
-    /* triangles over the cells with every corner on the skin and one inside;
-     * the corners outside slid onto the edge along the grid */
-    uint8_t *cell = kly_calloc(BW * BH, 1);
-    for (int iy = 0; iy + 1 < BH; ++iy)
-        for (int ix = 0; ix + 1 < BW; ++ix) {
-            int c4[4] = { iy * BW + ix, iy * BW + ix + 1, (iy + 1) * BW + ix + 1, (iy + 1) * BW + ix };
-            bool ok = true, in = false;
-            for (int k = 0; k < 4; ++k) ok = ok && g->node[c4[k]].r > 0, in = in || E[c4[k]] > 0;
-            cell[iy * BW + ix] = ok && in;
-        }
-    BVert *vv = kly_calloc(BW * BH, sizeof(BVert));
-    uint32_t first = out->p.len;
-    float lift0 = 0.0011f;
+    /* the mass's field: the height field's volume (skin to Ro) cut from
+     * below by the underside, which rises from the bottom's reach back
+     * to the throat, and kept clear of the chest */
+    g->Ro = Ro;
+    g->bd = bd, g->fd = b->field0;
+    g->slope = sp.under;
+    HairField f;
+    hf_init(&f);
+    f.base = beard_eval, f.ctx = g;
+    /* columns: the nodes on the skin, out along their rays */
+    const float dz = 0.002f, z0 = -(dz + 0.0005f);
+    KlyVec3 *cs = kly_calloc(BW * BH, sizeof(KlyVec3)), *cd = kly_calloc(BW * BH, sizeof(KlyVec3));
+    uint8_t *ok = kly_calloc(BW * BH, 1);
+    int16_t *ztop = kly_calloc(BW * BH, sizeof(int16_t));
+    float hmax = 0;
+    for (int i = 0; i < BW * BH; ++i)
+        if (g->node[i].r > 0) hmax = fmaxf(hmax, Ro[i] - g->node[i].r);
+    int nz = KLY_CLAMP((int)ceilf((hmax + 2.0f * f.margin - z0) / dz) + 2, 4, 64);
     for (int iy = 0; iy < BH; ++iy)
         for (int ix = 0; ix < BW; ++ix) {
             int i = iy * BW + ix;
-            BVert *q = &vv[i];
-            q->out = -1, q->fx = (float)ix, q->fy = (float)iy, q->e = E[i];
-            bool used = false;
-            for (int cy = iy - 1; cy <= iy; ++cy)
-                for (int cx = ix - 1; cx <= ix; ++cx)
-                    if (cx >= 0 && cy >= 0 && cx < BW - 1 && cy < BH - 1 && cell[cy * BW + cx]) used = true;
-            if (!used) continue;
-            /* the node's place: inside, the mass; outside, slid onto the edge */
-            KlyVec3 s = g->node[i].s;
-            float R = g->R[i], r = rb[i];
+            /* (not over the lips' red or into the mouth: the mass has
+             * dived under the skin before it, and goes no further) */
+            if (g->node[i].r <= 0 || g->node[i].lip) continue;
             float th, yy;
             node_at(g, ix, iy, &th, &yy);
-            float alpha = 1.0f;
-            if (E[i] <= 0) {
-                float sx = 0, sy = 0;
-                int cnt = 0;
-                for (int pass = 0; pass < 2 && !cnt; ++pass)
-                    for (int dy = -1; dy <= 1; ++dy)
-                        for (int dx = -1; dx <= 1; ++dx) {
-                            bool diag = dx && dy;
-                            if ((pass == 0) == diag || (!dx && !dy)) continue;
-                            int x = ix + dx, y = iy + dy;
-                            if (x < 0 || y < 0 || x >= BW || y >= BH) continue;
-                            int o = y * BW + x;
-                            if (g->node[o].r <= 0 || E[o] <= 0) continue;
-                            float t = cm_clamp(E[i] / (E[i] - E[o]), 0.0f, 0.98f);
-                            sx += cm_lerp((float)ix, (float)x, t), sy += cm_lerp((float)iy, (float)y, t);
-                            cnt++;
-                        }
-                if (cnt) {
-                    q->fx = sx / (float)cnt, q->fy = sy / (float)cnt;
-                    /* the skin there, between the nodes */
-                    int x0 = KLY_MIN((int)floorf(q->fx), BW - 2), y0 = KLY_MIN((int)floorf(q->fy), BH - 2);
-                    float tx = q->fx - (float)x0, ty = q->fy - (float)y0;
-                    const BNode *n00 = &g->node[y0 * BW + x0], *n10 = &g->node[y0 * BW + x0 + 1], *n01 = &g->node[(y0 + 1) * BW + x0],
-                                *n11 = &g->node[(y0 + 1) * BW + x0 + 1];
-                    if (n00->r > 0 && n10->r > 0 && n01->r > 0 && n11->r > 0)
-                        r = cm_lerp(cm_lerp(rb[y0 * BW + x0], rb[y0 * BW + x0 + 1], tx), cm_lerp(rb[(y0 + 1) * BW + x0], rb[(y0 + 1) * BW + x0 + 1], tx), ty);
-                    th = col_th(g, q->fx);
-                    yy = g->y0 + (g->y1 - g->y0) * q->fy / (float)(BH - 1);
-                    KlyVec3 d = ray_dir(th);
-                    s = kly_v3(g->ax + d.x * r, yy, g->az + d.z * r);
+            ok[i] = 1, cs[i] = g->node[i].s, cd[i] = ray_dir(th);
+            /* (up to its neighbours' heights: the sides of what hangs) */
+            float h = 0;
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int dx = -1; dx <= 1; ++dx) {
+                    int x = ix + dx, y = iy + dy;
+                    if (x < 0 || y < 0 || x >= BW || y >= BH || g->node[y * BW + x].r <= 0) continue;
+                    h = fmaxf(h, Ro[y * BW + x] - g->node[i].r);
                 }
-                R = r;
-                /* the cheek line fades out; the mouth's rim and the tips don't */
-                alpha = lim[i] == 0 ? 0.0f : 1.0f;
-            } else {
-                /* coverage feathered just inside the cheek line */
-                float nz = cm_noise3(kly_v3(th * 40.0f, yy * 30.0f, 1.5f), 0xbea7du);
-                alpha = cm_smoothstep(0.0f, 1.0f, fieldv[i] / 0.004f + 0.2f * nz);
-                if (dmv[i] < 0.02f) alpha = fmaxf(alpha, cm_smoothstep(sp.clear, sp.clear + 0.002f, dmv[i]));
-            }
-            KlyVec3 d = ray_dir(th);
-            KlyVec3 p = kly_v3(g->ax + d.x * (R + lift0), yy, g->az + d.z * (R + lift0));
-            q->out = (int32_t)(out->p.len - first);
-            /* u across its clump, v down along it (decimetres) */
-            part_vertex(out, p, kly_v2(0.5f + 0.5f * sidev[i], 10.0f * (g->y0 - yy)), 0);
-            /* the root it binds by: its skin, or the jaw above it */
-            kly_vec_push(roots, g->node[i].part == G_NECK ? sj[ix] : s);
-            /* the hair shader's data: grooves and the mouth's rim darker,
-             * each clump its tone, lighter towards the tips */
-            float dn = dome[i];
-            float ao = cm_lerp(0.70f, 1.0f, cm_smoothstep(0.05f, 0.8f, dn));
-            ao *= cm_lerp(0.82f, 1.0f, cm_smoothstep(sp.clear, sp.clear + 0.008f, dmv[i]));
-            uint32_t ch = (uint32_t)(clump[i] + 2000);
-            float val = (bhash(ch, 5) - 0.5f) * 0.22f + 0.06f * cm_cos(5.0f * sidev[i] + 6.2831853f * bhash(ch, 6)) - 0.12f * (1.0f - dn) +
-                        0.10f * cm_smoothstep(m.y - 0.01f, yb_front, yy) - 0.10f * (1.0f - cm_smoothstep(0.0f, 0.012f, fieldv[i]));
-            float shift = (bhash(ch, 7) - 0.5f) * 0.7f * dn;
-            kly_vec_push(&out->col, kly_v4(cm_saturate(ao), cm_saturate(0.5f + 0.5f * val), cm_saturate(0.5f + 0.5f * shift), alpha));
-            /* the strands: down along the flow, in towards the chin */
-            float gy = 1.0f + sp.conv * cm_smoothstep(m.y + 0.02f, yb_front, yy);
-            float dgy = (1.0f + sp.conv * cm_smoothstep(m.y + 0.02f, yb_front, yy - 0.003f)) - gy;
-            float th2 = th * gy / (gy + dgy);
-            KlyVec3 d2 = ray_dir(th2);
-            KlyVec3 p2 = kly_v3(g->ax + d2.x * R, yy - 0.003f, g->az + d2.z * R);
-            KlyVec3 dir = kly_v3_sub(p2, kly_v3(g->ax + d.x * R, yy, g->az + d.z * R));
-            kly_vec_push(&out->dir, kly_v3_len2(dir) > 1e-12f ? kly_v3_norm(dir) : kly_v3(0, -1, 0));
+            ztop[i] = (int16_t)KLY_CLAMP((int)ceilf((h + f.margin - z0) / dz) + 1, 1, nz - 1);
         }
-    /* triangles, each cell along its shorter diagonal, facing out */
-    for (int iy = 0; iy + 1 < BH; ++iy)
-        for (int ix = 0; ix + 1 < BW; ++ix) {
-            if (!cell[iy * BW + ix]) continue;
-            uint32_t c[4] = { first + (uint32_t)vv[iy * BW + ix].out, first + (uint32_t)vv[iy * BW + ix + 1].out,
-                              first + (uint32_t)vv[(iy + 1) * BW + ix + 1].out, first + (uint32_t)vv[(iy + 1) * BW + ix].out };
-            KlyVec3 *P = out->p.data;
-            bool d02 = kly_v3_len2(kly_v3_sub(P[c[0]], P[c[2]])) <= kly_v3_len2(kly_v3_sub(P[c[1]], P[c[3]]));
-            uint32_t t[6] = { c[0], c[1], c[2], c[0], c[2], c[3] };
-            if (!d02) t[0] = c[0], t[1] = c[1], t[2] = c[3], t[3] = c[1], t[4] = c[2], t[5] = c[3];
-            KlyVec3 mid = kly_v3_scale(kly_v3_add(kly_v3_add(P[c[0]], P[c[1]]), kly_v3_add(P[c[2]], P[c[3]])), 0.25f);
-            KlyVec3 outw = kly_v3(mid.x - g->ax, 0, mid.z - g->az);
-            for (int k = 0; k < 6; k += 3) {
-                KlyVec3 fn = kly_v3_cross(kly_v3_sub(P[t[k + 1]], P[t[k]]), kly_v3_sub(P[t[k + 2]], P[t[k]]));
-                if (kly_v3_dot(fn, outw) < 0) part_tri(out, t[k], t[k + 2], t[k + 1]);
-                else part_tri(out, t[k], t[k + 1], t[k + 2]);
-            }
+    HfGrid grid = { BW, BH, nz, z0, dz, cs, cd, ok, ztop, 2 };
+    HfMesh mesh = { 0 };
+    hf_mesh(&f, &grid, NULL, &mesh);
+    uint32_t first = out->p.len;
+    for (uint32_t v = 0; v < mesh.p.len; ++v) {
+        KlyVec3 p = mesh.p.data[v], nrm = mesh.n.data[v];
+        float th = cm_atan2(p.x - g->ax, p.z - g->az), yy = p.y;
+        float fx = cm_clamp(col_of(g, th), 0.0f, (float)(BW - 1)), fy = cm_clamp((yy - g->y0) / (g->y1 - g->y0) * (float)(BH - 1), 0.0f, (float)(BH - 1));
+        /* the node nearest (its root, clump and bound) and the nodes' data
+         * between (found ones only) */
+        int ix = (int)floorf(fx + 0.5f), iy = (int)floorf(fy + 0.5f);
+        int ni = iy * BW + ix;
+        if (g->node[ni].r <= 0) {
+            float bd2 = 1e9f;
+            for (int dy = -2; dy <= 2; ++dy)
+                for (int dx = -2; dx <= 2; ++dx) {
+                    int x = ix + dx, y = iy + dy;
+                    if (x < 0 || y < 0 || x >= BW || y >= BH || g->node[y * BW + x].r <= 0) continue;
+                    float d2 = (float)(dx * dx + dy * dy);
+                    if (d2 < bd2) bd2 = d2, ni = y * BW + x;
+                }
+            ix = ni % BW, iy = ni / BW;
         }
-    /* its levels of detail */
-    {
-        int32_t *idx = kly_alloc(sizeof(int32_t) * BW * BH);
-        KlyVec3 *outw = kly_alloc(sizeof(KlyVec3) * BW * BH);
-        for (int i = 0; i < BW * BH; ++i) {
-            float th, yy;
-            node_at(g, i % BW, i / BW, &th, &yy);
-            idx[i] = vv[i].out, outw[i] = ray_dir(th);
+        int x0 = KLY_MIN((int)floorf(fx), BW - 2), y0 = KLY_MIN((int)floorf(fy), BH - 2);
+        float tx = fx - (float)x0, ty = fy - (float)y0, wsum = 0, dn = 0, sd = 0, dm = 0, fv = 0;
+        for (int k = 0; k < 4; ++k) {
+            int x = x0 + (k & 1), y = y0 + (k >> 1), i = y * BW + x;
+            if (g->node[i].r <= 0) continue;
+            float w = ((k & 1) ? tx : 1.0f - tx) * ((k >> 1) ? ty : 1.0f - ty) + 1e-6f;
+            wsum += w, dn += w * dome[i], sd += w * sidev[i], dm += w * dmv[i], fv += w * fieldv[i];
         }
-        grid_lod_tris(out, first, idx, cell, outw, BW, BH);
-        kly_free(idx);
-        kly_free(outw);
+        if (wsum > 0) dn /= wsum, sd /= wsum, dm /= wsum, fv /= wsum;
+        else dn = dome[ni], sd = sidev[ni], dm = dmv[ni], fv = fieldv[ni];
+        bool hanging = g->node[ni].part == G_NECK || lim[ni] == 2;
+        /* coverage feathered just inside the cheek line (the mouth's rim
+         * and what hangs are solid) */
+        float nzv = cm_noise3(kly_v3(th * 40.0f, yy * 30.0f, 1.5f), 0xbea7du);
+        float alpha = cm_smoothstep(0.0f, 1.0f, fv / 0.004f + 0.2f * nzv);
+        if (dm < 0.02f) alpha = fmaxf(alpha, cm_smoothstep(sp.clear, sp.clear + 0.002f, dm));
+        if (hanging) alpha = 1.0f;
+        /* u across its clump, v down along it (decimetres) */
+        part_vertex(out, p, kly_v2(0.5f + 0.5f * sd, 10.0f * (g->y0 - yy)), 0);
+        /* the root it binds by: its skin, or the jaw above it */
+        kly_vec_push(roots, g->node[ni].part == G_NECK ? sj[ix] : g->node[ni].s);
+        /* the hair shader's data: grooves, the mouth's rim and the
+         * underside darker (and where the field closes in), each clump its
+         * tone, lighter towards the tips */
+        float ao = cm_lerp(0.70f, 1.0f, cm_smoothstep(0.05f, 0.8f, dn));
+        ao *= cm_lerp(0.82f, 1.0f, cm_smoothstep(sp.clear, sp.clear + 0.008f, dm));
+        float occ = 0;
+        static const float dl[2] = { 0.002f, 0.005f };
+        for (int k = 0; k < 2; ++k) occ += 0.5f * cm_saturate((dl[k] - hf_eval(&f, kly_v3_add(p, kly_v3_scale(nrm, dl[k])))) / dl[k]);
+        ao *= cm_lerp(0.7f, 1.0f, 1.0f - occ) * cm_lerp(1.0f, 0.72f, cm_saturate(-nrm.y));
+        uint32_t ch = (uint32_t)(clump[ni] + 2000);
+        float val = (bhash(ch, 5) - 0.5f) * 0.22f + 0.06f * cm_cos(5.0f * sd + 6.2831853f * bhash(ch, 6)) - 0.12f * (1.0f - dn) +
+                    0.10f * cm_smoothstep(m.y - 0.01f, yb_front, yy) - 0.10f * (1.0f - cm_smoothstep(0.0f, 0.012f, fv));
+        float shift = (bhash(ch, 7) - 0.5f) * 0.7f * dn;
+        kly_vec_push(&out->col, kly_v4(cm_saturate(ao), cm_saturate(0.5f + 0.5f * val), cm_saturate(0.5f + 0.5f * shift), alpha));
+        /* the strands: down along the flow, in towards the chin */
+        float R = sqrtf((p.x - g->ax) * (p.x - g->ax) + (p.z - g->az) * (p.z - g->az));
+        float gy = 1.0f + sp.conv * cm_smoothstep(m.y + 0.02f, yb_front, yy);
+        float dgy = (1.0f + sp.conv * cm_smoothstep(m.y + 0.02f, yb_front, yy - 0.003f)) - gy;
+        float th2 = th * gy / (gy + dgy);
+        KlyVec3 d = ray_dir(th), d2 = ray_dir(th2);
+        KlyVec3 dir = kly_v3_sub(kly_v3(g->ax + d2.x * R, yy - 0.003f, g->az + d2.z * R), kly_v3(g->ax + d.x * R, yy, g->az + d.z * R));
+        kly_vec_push(&out->dir, kly_v3_len2(dir) > 1e-12f ? kly_v3_norm(dir) : kly_v3(0, -1, 0));
     }
-    kly_free(vv);
-    kly_free(cell);
+    for (uint32_t i = 0; i < mesh.tri.len; ++i) kly_vec_push(&out->tri, first + mesh.tri.data[i]);
+    for (int l = 0; l < 2; ++l)
+        for (uint32_t i = 0; i < mesh.tri_lod[l].len; ++i) kly_vec_push(&out->tri_lod[l], first + mesh.tri_lod[l].data[i]);
+    hf_mesh_free(&mesh);
+    hf_free(&f);
+    kly_free(cs), kly_free(cd), kly_free(ok), kly_free(ztop);
     kly_free(E);
     kly_free(dome);
     kly_free(sidev);
@@ -492,5 +524,6 @@ void beard_mass_free(struct BeardMass *g) {
     if (!g) return;
     kly_free(g->node);
     kly_free(g->R);
+    kly_free(g->Ro);
     kly_free(g);
 }

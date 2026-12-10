@@ -33,7 +33,15 @@ typedef struct RtSkin {
     uint32_t fp_count;
     int32_t fp_neck;
     uint8_t lod_level; /* the mesh's level of detail (last frame): 0 full, 1, 2 farthest */
+    uint8_t lod_from;  /* the level it is cross-fading from */
+    uint8_t lod_fade;  /* frames into that cross-fade (RT_LOD_FADE_FRAMES: done) */
+    bool lod_seen;     /* a level set (the first one is taken without a fade) */
 } RtSkin;
+
+/* A level of detail change cross-fades over this many frames (a quarter
+ * of a second at 60 Hz): the old level's parts dither out as the new
+ * one's dither in, so the hair's coarser levels don't pop. */
+#define RT_LOD_FADE_FRAMES 16
 
 /* Materials given for a library mesh (characters: baked materials with
  * their uploaded textures), instead of the cooked model's. */
@@ -41,7 +49,7 @@ typedef struct RtMeshMats {
     uint64_t mesh_id, rev;
     KlyMaterialDesc *mats;
     uint32_t count;
-    uint64_t textures[16];  /* renderer textures the materials sample (instances hold references; a character's: up to KLY_CHAR_MAX_TEXTURES) */
+    uint64_t textures[32];  /* renderer textures the materials sample (instances hold references; a character's: up to KLY_CHAR_MAX_TEXTURES) */
     uint32_t texture_count;
     uint64_t *kmats;        /* per material: a shader-graph material drawn instead (0 = none); NULL = none */
     uint64_t lod_hide[3];   /* rt_anim_set_material_lod: materials not drawn at each level of detail */
@@ -164,7 +172,7 @@ void rt_anim_set_materials(KlyRuntime *rt, uint64_t mesh_id, const KlyMaterialDe
     memcpy(m->mats, mats, sizeof(KlyMaterialDesc) * count);
     m->count = count;
     m->rev = ++a->mat_rev;
-    m->texture_count = texture_count < 16 ? texture_count : 16;
+    m->texture_count = texture_count < 32 ? texture_count : 32;
     for (uint32_t t = 0; t < m->texture_count; ++t) m->textures[t] = textures[t];
 }
 
@@ -200,24 +208,54 @@ void rt_anim_set_material_lod(KlyRuntime *rt, uint64_t mesh_id, const uint64_t h
     }
 }
 
-/* The materials a skinned instance leaves out this frame: its mesh's
- * level of detail by how much of the view's height `size` at its middle
- * covers (level 1 under the first threshold, 2 under the second, with a
- * margin back so it doesn't flicker there); the full level's in another
- * world than the camera's (portal views) or without a frame. */
-static uint64_t lod_hidden(RtSkin *s, const RtMeshMats *given, const RtFrame *f, const KlyWorld *world, KlyIVec3 anchor) {
-    if (!given) return s->lod_level = 0, 0;
-    if (!f || f->world != world || !(given->lod_size > 0)) return s->lod_level = 0, given->lod_hide[0];
+/* The level of detail of a skinned instance this frame: by how much of
+ * the view's height `size` at its middle covers (level 1 under the first
+ * threshold, 2 under the second, with a margin back so it doesn't
+ * flicker there); the full level in another world than the camera's
+ * (portal views) or without a frame. */
+static uint8_t lod_level_of(const RtSkin *s, const RtMeshMats *given, const RtFrame *f, const KlyWorld *world, KlyIVec3 anchor) {
+    if (!f || f->world != world || !(given->lod_size > 0)) return 0;
     KlyAabb bb = kly_skin_instance_bounds(s->inst);
-    if (!(bb.min.x <= bb.max.x)) return s->lod_level = 0, given->lod_hide[0];
+    if (!(bb.min.x <= bb.max.x)) return 0;
     KlyVec3 off = kly_render_zone_offset(anchor, f->camera_cell, f->camera_local, f->cell_size);
     float d = kly_v3_len(kly_v3_add(off, kly_aabb_center(bb)));
     float cover = given->lod_size * fabsf(f->proj.m[5]) / (2.0f * fmaxf(d, 1e-3f)); /* (Vulkan's y is flipped) */
     uint8_t lv = 0;
     for (int l = 0; l < 2; ++l)
         if (given->lod_screen[l] > 0 && cover < given->lod_screen[l] * (s->lod_level > l ? 1.15f : 1.0f)) lv = (uint8_t)(l + 1);
-    s->lod_level = lv;
-    return given->lod_hide[lv];
+    return lv;
+}
+
+/* Sets the materials a skinned instance's zone leaves out this frame
+ * (its level of detail's), cross-fading from the last level over
+ * RT_LOD_FADE_FRAMES after a change (presentation only). */
+static void lod_apply(RtSkin *s, const RtMeshMats *given, const RtFrame *f, const KlyWorld *world, KlyIVec3 anchor) {
+    KlyRenderZone *z = kly_skin_instance_zone(s->inst);
+    if (!given) {
+        s->lod_level = s->lod_from = 0, s->lod_fade = RT_LOD_FADE_FRAMES;
+        kly_renderer_zone_set_materials_hidden(z, 0);
+        kly_renderer_zone_set_materials_fade(z, 0, 0, 0);
+        return;
+    }
+    uint8_t lv = lod_level_of(s, given, f, world, anchor);
+    if (!s->lod_seen) s->lod_seen = true, s->lod_level = s->lod_from = lv, s->lod_fade = RT_LOD_FADE_FRAMES;
+    if (lv != s->lod_level) {
+        /* (a change mid-fade starts from the level that was fading in) */
+        s->lod_from = s->lod_level, s->lod_level = lv, s->lod_fade = 0;
+    }
+    uint64_t now = given->lod_hide[lv], was = given->lod_hide[s->lod_from];
+    if (s->lod_fade >= RT_LOD_FADE_FRAMES || now == was) {
+        s->lod_fade = RT_LOD_FADE_FRAMES;
+        kly_renderer_zone_set_materials_hidden(z, now);
+        kly_renderer_zone_set_materials_fade(z, 0, 0, 0);
+        return;
+    }
+    s->lod_fade++;
+    float t = (float)s->lod_fade / (float)(RT_LOD_FADE_FRAMES + 1);
+    /* drawn: what either level draws; out: the old level's parts the new
+     * one leaves out, in: the new one's the old left out */
+    kly_renderer_zone_set_materials_hidden(z, now & was);
+    kly_renderer_zone_set_materials_fade(z, now & ~was, was & ~now, t);
 }
 
 static const RtMeshMats *mesh_mats_of(const RtAnim *a, uint64_t mesh_id) {
@@ -487,7 +525,8 @@ static int32_t carries_eye(const KlyRuntime *rt, KlyEntity e) {
     uint64_t guid = kly_entity_guid(rt->ecs, e);
     if (!guid) return -1;
     for (uint32_t v = 0; v < KLY_RUNTIME_MAX_VIEWS; ++v)
-        if (rt->views[v].used && rt->views[v].focus_guid == guid && !kly_get(rt->ecs, e, KlyCamera))
+        if (rt->views[v].used && rt->views[v].focus_guid == guid && !kly_get(rt->ecs, e, KlyCamera) &&
+            !rt_ui_creator_camera(rt, v, NULL, NULL, NULL, NULL)) /* (not while the creator looks at it) */
             return (int32_t)rt->views[v].body;
     return -1;
 }
@@ -656,8 +695,10 @@ static KlySkinInstance *make_instance(KlyRuntime *rt, RtAnim *a, KlySkinGpu *g, 
     KlySceneTextureRefs mrefs = { 0 };
     mesh_kmats(rt, a, (*smi).mesh, (*smi).material, kmats, mc);
     resolve_kmats(rt, kmats, mats, mc, params, &mrefs);
-    KlySkinInstance *inst = kly_skin_instance_create(g, mesh, mats, mc,
-        (*smi).dual_quaternion ? KLY_SKINNING_DUAL_QUATERNION : KLY_SKINNING_LINEAR);
+    /* a mesh with centres of rotation (characters) skins with them */
+    KlySkinningMode mode = kly_anim_mesh_centers(mesh) ? KLY_SKINNING_CENTER_OF_ROTATION
+                           : (*smi).dual_quaternion ? KLY_SKINNING_DUAL_QUATERNION : KLY_SKINNING_LINEAR;
+    KlySkinInstance *inst = kly_skin_instance_create(g, mesh, mats, mc, mode);
     KlyRenderZone *iz = inst ? kly_skin_instance_zone(inst) : NULL;
     for (uint32_t k = 0; k < mc; ++k) {
         if (iz) kly_renderer_zone_adopt_material_params(iz, k, params[k]);
@@ -817,7 +858,7 @@ void rt_anim_draw_zones(KlyRuntime *rt, const RtFrame *f, RtDrawZoneVec *out) {
                 zp[0] = obj;
             }
             kly_skin_instance_update(s->inst, zp, w);
-            kly_renderer_zone_set_materials_hidden(kly_skin_instance_zone(s->inst), lod_hidden(s, given, f, rw->world, ref.anchor));
+            lod_apply(s, given, f, rw->world, ref.anchor);
             a->n_far += s->lod_level > 0;
             a->n_farthest += s->lod_level > 1;
             /* first person: the whole body (shadow, portals) and the headless one */

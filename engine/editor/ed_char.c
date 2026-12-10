@@ -14,7 +14,7 @@
  * Preview: the viewport draws every character entity as its real skinned
  * mesh (ed_char_scene_skin): baked through the runtime's path with live
  * shape morphs (the project's cooked base, else $KLY_CHAR_BASE_DIR, else
- * generated), with the bake's skin, eye and hair textures, lit by the
+ * the install's share/klytotech/character), with the bake's skin, eye and hair textures, lit by the
  * engine renderer, in the animation preview's pose when the entity is the
  * one being animated, the hair and leg contact simulated on that pose
  * every editor frame (kly_char_secondary_step), so edits in this panel and
@@ -23,7 +23,9 @@
  * as a second view (ed_gpu_panel_scene_texture): the viewport's GPU
  * instance of the character seen from the panel's camera, or an instance
  * of the panel's own while the viewport doesn't draw it; without a device
- * it falls back to a small software view (z-buffered, lit). */
+ * it falls back to a small software view (z-buffered, lit). Under it the
+ * Expression preview shows one expression shape at a strength on the
+ * preview and the viewport: editor-only state, never an edit or saved. */
 #include "ed_anim.h"
 #include "ed_imgui.h"
 #include "ed_internal.h"
@@ -34,7 +36,9 @@
 #include "kly/editor_undo.h"
 #include "kly/fs.h"
 #include "kly/job.h"
+#include "kly/log.h"
 #include "kly/world.h"
+#include "character/build/mh_build.h"
 
 #include <float.h>
 #include <math.h>
@@ -61,6 +65,7 @@ typedef struct EdCharView {
     KlySkeleton *skel;
     KlyMaterialDesc mats[32];
     int8_t mat_texture[32][3];
+    uint64_t lod_hide[3]; /* the hair's levels of detail: materials left out at each */
     EdSceneSkinTexture tex[KLY_CHAR_MAX_TEXTURES];
     uint32_t mat_count, tex_count;
     uint64_t gen;          /* of the mesh's GPU instance (a new mesh, or new materials) */
@@ -96,6 +101,7 @@ struct EdChar {
     bool base_failed;
     KlyCharBaker *baker;
     uint64_t baked_hash, baked_frame;
+    uint64_t raster_expr;  /* the Expression preview the software view was drawn with */
     uint8_t *px;
     uint64_t gen;
     char preset_name[64];
@@ -113,9 +119,16 @@ struct EdChar {
     uint64_t doc_guid, doc_saved;  /* the asset; the hash of its text on disk */
     char doc_path[700], doc_rel[256];
     char new_name[64];
+    KlyCharLibrary *lib;   /* installed parts and wear (loaded with the panel) */
+    /* the Expression preview: editor-only (never saved in the .kchar), an
+     * expression shape (-1 none) at a strength on the panel's character */
+    KlyEntity expr_entity;
+    int32_t expr;
+    float expr_strength;
 };
 
 static void retired_free(EdChar *c);
+const KlyCharBake *ed_char_view_bake(const KlyEditor *ed, KlyEntity e, bool *pending, double *bake_ms, double *mesh_ms);
 
 void ed_char_free(KlyEditor *ed) {
     EdChar *c = ed->chr;
@@ -145,20 +158,58 @@ void ed_char_free(KlyEditor *ed) {
     kly_char_baker_destroy(c->baker);
     kly_jobs_destroy(c->jobs);
     kly_char_base_free(c->base);
+    kly_char_library_close(c->lib);
     kly_free(c->px);
     kly_free(c);
     ed->chr = NULL;
 }
 
 static EdChar *state_of(KlyEditor *ed) {
-    if (!ed->chr) ed->chr = KLY_NEW(EdChar);
+    if (!ed->chr) {
+        ed->chr = KLY_NEW(EdChar);
+        ed->chr->expr = -1;
+        ed->chr->expr_strength = 1.0f;
+    }
     return ed->chr;
+}
+
+/* The Expression preview's weight on entity e's bake b: sets the chosen
+ * expression's morph in weights (b->morph_count entries) when e is the
+ * entity it was chosen for. */
+static void expr_preview(const EdChar *c, KlyEntity e, const KlyCharBake *b, float *weights) {
+    if (!c || c->expr < 0 || !e || e != c->expr_entity || !b) return;
+    int32_t m = kly_char_bake_find_morph(b, kly_char_expression_name((uint32_t)c->expr));
+    if (m >= 0 && (uint32_t)m < b->morph_count) weights[m] = c->expr_strength;
+}
+
+bool ed_char_set_expression_preview(KlyEditor *ed, KlyEntity e, const char *name, float strength) {
+    EdChar *c = state_of(ed);
+    int32_t i = name && name[0] ? kly_char_expression_find(name) : -1;
+    if (name && name[0] && i < 0) return false;
+    c->expr = i;
+    c->expr_entity = i >= 0 ? e : 0;
+    c->expr_strength = fminf(fmaxf(strength, 0.0f), 1.0f);
+    return true;
+}
+
+float ed_char_preview_morph_weight(const KlyEditor *ed, KlyEntity e, const char *morph) {
+    const KlyCharBake *b = ed_char_view_bake(ed, e, NULL, NULL, NULL);
+    if (!b && ed->chr && ed->chr->baker) b = kly_char_baker_result(ed->chr->baker);
+    int32_t m = b ? kly_char_bake_find_morph(b, morph) : -1;
+    if (m < 0) return NAN;
+    float *w = kly_alloc(sizeof(float) * b->morph_count);
+    kly_char_bake_morph_weights(b, w);
+    expr_preview(ed->chr, e, b, w);
+    float r = w[m];
+    kly_free(w);
+    return r;
 }
 
 static KlyCharBaker *new_baker(EdChar *c) {
     if (!c->jobs) c->jobs = kly_jobs_create(&(KlyJobSystemDesc){ .name = "editor-char-bake" });
     KlyCharBaker *bk = kly_char_baker_create(c->base);
     kly_char_baker_set_jobs(bk, c->jobs);
+    if (c->lib) kly_char_baker_set_library(bk, c->lib);
     return bk;
 }
 
@@ -168,6 +219,7 @@ static KlyCharGates gates_of(const KlyEditor *ed) {
     g.project_nudity = pc.nudity;
     g.player_nudity = pc.nudity; /* the designer sees what an opted-in player would */
     g.young_ages = pc.young_ages;
+    g.cover = pc.underwear ? KLY_CHAR_COVER_UNDERWEAR : KLY_CHAR_COVER_SMOOTH; /* as the runtime bakes it */
     return g;
 }
 
@@ -175,25 +227,24 @@ static KlyCharGates gates_of(const KlyEditor *ed) {
 
 static KlyCharBase *load_base(KlyEditor *ed, EdChar *c) {
     if (c->base || c->base_failed) return c->base;
-    char core[700], anat[700];
-    snprintf(core, sizeof core, "%s/.klyto/cooked/character/humanoid.kcbase", ed->root);
-    snprintf(anat, sizeof anat, "%s/.klyto/cooked/character/humanoid_anatomy.kcbase", ed->root);
-    const char *env = getenv("KLY_CHAR_BASE_DIR");
-    char installed[700];
-    if ((!env || !env[0]) && kly_module_install_path("share/klytotech/character", true, installed, sizeof installed))
-        env = installed; /* the editor install's generated base */
-    if (!kly_fs_exists(core) && env && env[0]) {
-        snprintf(core, sizeof core, "%s/humanoid.kcbase", env);
-        snprintf(anat, sizeof anat, "%s/humanoid_anatomy.kcbase", env);
+    char dir[1024], installed[700], path[1200];
+    const char *inst = kly_module_install_path("share/klytotech/character", true, installed, sizeof installed) ? installed : NULL;
+    if (kly_char_base_find(ed->root, inst, dir, sizeof dir)) {
+        snprintf(path, sizeof path, "%s/%s", dir, kly_char_base_file_names[0]);
+        c->base = kly_char_base_read(path);
     }
-    c->base = kly_fs_exists(core) ? kly_char_base_read(core) : NULL;
     if (c->base) {
-        size_t n = 0;
-        char *d = kly_fs_read(anat, &n);
-        if (d) kly_char_base_load_anatomy(c->base, d, n);
-        kly_free(d);
+        /* the editor shows every body the project allows: the extra files too */
+        for (int i = 1; i < 3; ++i) {
+            snprintf(path, sizeof path, "%s/%s", dir, kly_char_base_file_names[i]);
+            size_t n = 0;
+            char *d = kly_fs_read(path, &n);
+            if (d) (void)(i == 1 ? kly_char_base_load_anatomy(c->base, d, n) : kly_char_base_load_young(c->base, d, n));
+            kly_free(d);
+        }
     } else {
-        c->base = kly_char_base_generate(&(KlyCharBaseDesc){ .anatomy = true });
+        kly_log_error("editor: no character base (.klyto/cooked/character, $KLY_CHAR_BASE_DIR or the install's "
+                      "share/klytotech/character); run klyto-charbase");
     }
     c->base_failed = c->base == NULL;
     return c->base;
@@ -204,7 +255,7 @@ static float srgb_of(float l) { return l <= 0.0031308f ? l * 12.92f : 1.055f * p
 
 /* A front view of the bake: orthographic, z-buffered, lit from the front
  * left; colours from the materials (and textures at the vertices). */
-static void raster(EdChar *c, const KlyCharBake *b) {
+static void raster(EdChar *c, const KlyCharBake *b, KlyEntity e) {
     if (!c->px) c->px = kly_alloc(PREVIEW_W * PREVIEW_H * 4);
     float *zb = kly_alloc(sizeof(float) * PREVIEW_W * PREVIEW_H);
     for (uint32_t i = 0; i < PREVIEW_W * PREVIEW_H; ++i) {
@@ -216,7 +267,14 @@ static void raster(EdChar *c, const KlyCharBake *b) {
     }
     uint32_t nv = b->vertex_count;
     KlyVec3 *p = kly_alloc(sizeof(KlyVec3) * nv), *col = kly_alloc(sizeof(KlyVec3) * nv);
-    kly_char_bake_apply_morphs(b, NULL, p);
+    float *mw = NULL;
+    if (c->expr >= 0 && b->morph_count) { /* the Expression preview */
+        mw = kly_alloc(sizeof(float) * b->morph_count);
+        kly_char_bake_morph_weights(b, mw);
+        expr_preview(c, e, b, mw);
+    }
+    kly_char_bake_apply_morphs(b, mw, p);
+    kly_free(mw);
     for (uint32_t s = 0; s < b->submesh_count; ++s) {
         const KlyCharMaterial *m = &b->materials[b->submeshes[s].material];
         for (uint32_t k = b->submeshes[s].first_index; k < b->submeshes[s].first_index + b->submeshes[s].index_count; ++k) {
@@ -297,15 +355,22 @@ static void raster(EdChar *c, const KlyCharBake *b) {
     c->gen++;
 }
 
-static void update_preview(KlyEditor *ed, EdChar *c, const KlyCharacter *ch) {
+static void update_preview(KlyEditor *ed, EdChar *c, KlyEntity e, const KlyCharacter *ch) {
     KlyCharGates g = gates_of(ed);
     uint64_t h = kly_hash_combine(kly_char_hash(ch), kly_hash_bytes(&g, sizeof g, 1));
+    float ex[2] = { (float)(e == c->expr_entity ? c->expr : -1), c->expr_strength };
+    uint64_t hx = kly_hash_bytes(ex, sizeof ex, 3);
+    if (h == c->baked_hash && hx != c->raster_expr) { /* only the Expression preview changed */
+        const KlyCharBake *b = c->baker ? kly_char_baker_result(c->baker) : NULL;
+        if (b) raster(c, b, e);
+    }
+    c->raster_expr = hx;
     if (h == c->baked_hash) {
         /* an unchanged frame after an interactive bake: its refinement, in
          * the background */
         if (c->baker && c->baked_frame != ed->frame_index + 1 && kly_char_baker_refine(c->baker, false)) {
             const KlyCharBake *b = kly_char_baker_result(c->baker);
-            if (b) raster(c, b);
+            if (b) raster(c, b, e);
         }
         return;
     }
@@ -319,7 +384,7 @@ static void update_preview(KlyEditor *ed, EdChar *c, const KlyCharacter *ch) {
     kly_char_baker_update(c->baker, &tmp, &o);
     kly_char_fini(&tmp);
     const KlyCharBake *b = kly_char_baker_result(c->baker);
-    if (b) raster(c, b);
+    if (b) raster(c, b, e);
     c->baked_hash = h;
     c->baked_frame = ed->frame_index + 1;
 }
@@ -449,7 +514,7 @@ static EdCharView *view_update(KlyEditor *ed, KlyEntity e) {
                 /* the same topology (a slider, a landed refinement): the mesh
                  * is re-baked in place and its GPU instance uploads only what
                  * changed; else a new mesh (and instance) */
-                KlyAnimMesh *nm = kly_char_bake_anim_mesh_ex(b, "character", kly_hash_u64(e), rest);
+                KlyAnimMesh *nm = kly_char_bake_anim_mesh_lod(b, "character", kly_hash_u64(e), rest);
                 bool rebuilt = (dirty & (KLY_CHAR_DIRTY_MATERIALS | KLY_CHAR_DIRTY_TEXTURES)) || v->rest != v->mesh_rest;
                 if (nm && v->mesh && !rebuilt && kly_anim_mesh_assign(v->mesh, nm) != UINT32_MAX) {
                     nm = NULL;
@@ -474,6 +539,17 @@ static EdCharView *view_update(KlyEditor *ed, KlyEntity e) {
                 int32_t t3[3] = { cm->texture, cm->normal_texture, cm->orm_texture };
                 for (int k = 0; k < 3; ++k) v->mat_texture[m][k] = (int8_t)(t3[k] < KLY_CHAR_MAX_TEXTURES ? t3[k] : -1);
             }
+            /* the hair's levels of detail (kly_char_bake_anim_mesh_lod):
+             * each its material's, drawn as the runtime does */
+            uint32_t base_mats = v->mat_count;
+            for (uint32_t i = 0; i < b->lod_submesh_count && v->mat_count < 32; ++i) {
+                uint32_t src = b->lod_submeshes[i].submesh.material;
+                if (src >= base_mats) continue;
+                v->mats[v->mat_count] = v->mats[src];
+                memcpy(v->mat_texture[v->mat_count], v->mat_texture[src], sizeof v->mat_texture[0]);
+                v->mat_count++;
+            }
+            for (uint32_t l = 0; l < 3; ++l) v->lod_hide[l] = v->mat_count == base_mats + b->lod_submesh_count ? kly_char_bake_lod_hidden(b, l) : 0;
             /* the baked textures (skin, eyes, hair), uploaded with the instance */
             v->tex_count = b->texture_count < KLY_CHAR_MAX_TEXTURES ? b->texture_count : KLY_CHAR_MAX_TEXTURES;
             for (uint32_t t = 0; t < v->tex_count; ++t) {
@@ -601,7 +677,9 @@ static void push_skin(KlyEditor *ed, EdScene *s, EdCharView *v, uint64_t key, Kl
     uint32_t bc = kly_skeleton_bone_count(v->skel);
     EdSceneSkin sk = { .key = key, .mesh = v->mesh, .mesh_gen = v->gen, .first_matrix = s->skin_matrices.len,
                        .joint_count = jc, .zone = zone, .selected = selected, .mats = v->mats, .mat_count = v->mat_count,
-                       .textures = v->tex, .texture_count = v->tex_count, .mat_texture = v->mat_texture, .object = object };
+                       .textures = v->tex, .texture_count = v->tex_count, .mat_texture = v->mat_texture, .object = object,
+                       .lod_hide = { v->lod_hide[0], v->lod_hide[1], v->lod_hide[2] }, .lod_size = 0.25f,
+                       .lod_screen = { 0.05f, 0.02f } };
     uint32_t jb[KLY_CHAR_JOINT_MAX];
     KlyMat4 inv[KLY_CHAR_JOINT_MAX];
     for (uint32_t i = 0; i < bc && i < KLY_CHAR_JOINT_MAX; ++i) inv[i] = kly_skeleton_bone(v->skel, i)->rest_model_inverse;
@@ -609,11 +687,13 @@ static void push_skin(KlyEditor *ed, EdScene *s, EdCharView *v, uint64_t key, Kl
     kly_anim_mesh_bind_joints(v->mesh, v->skel, jb);
     for (uint32_t j = 0; j < jc; j++) kly_vec_push(&s->skin_matrices, kly_mat4_identity());
     kly_anim_palette(v->mesh, jb, models, inv, object, &s->skin_matrices.data[sk.first_matrix]);
-    /* the live shape weights (expressions at 0) */
+    /* the live shape weights (expressions at 0, but the panel's Expression
+     * preview on its character) */
     sk.first_weight = s->skin_weights.len;
     sk.morph_count = mc;
     for (uint32_t m = 0; m < mc; ++m) kly_vec_push(&s->skin_weights, 0.0f);
     kly_char_bake_morph_weights(b, &s->skin_weights.data[sk.first_weight]);
+    if (mc == b->morph_count) expr_preview(ed->chr, v->e, b, &s->skin_weights.data[sk.first_weight]);
     /* the pose correctives the secondary motion drives (as the runtime does) */
     if (v->sec) {
         float pw[KLY_CHAR_LEGS_PRESS_COUNT + KLY_CHAR_JOINT_BEND_COUNT];
@@ -686,6 +766,51 @@ static uint64_t panel_scene(KlyEditor *ed, EdChar *c, KlyEntity e) {
     return ed_gpu_panel_scene_texture(ed->gpu, s);
 }
 
+/* The parts and wear library: the project's own items (compiled from its
+ * assets by ed_charsrc.c), then its cooked files, then the generated ones
+ * (KLY_CHAR_BASE_DIR or the editor install's share). */
+static KlyCharLibrary *open_library(KlyEditor *ed) {
+    char project[760], cooked[700], installed[700];
+    snprintf(cooked, sizeof cooked, "%s/.klyto/cooked/character", ed->root);
+    snprintf(project, sizeof project, "%s/" KLY_CHAR_PROJECT_ITEMS_DIR, cooked);
+    const char *env = getenv("KLY_CHAR_BASE_DIR");
+    if ((!env || !env[0]) && kly_module_install_path("share/klytotech/character", true, installed, sizeof installed))
+        env = installed;
+    const char *dirs[3] = { project, cooked, env && env[0] ? env : NULL };
+    return kly_char_library_open(dirs, dirs[2] ? 3u : 2u, 0);
+}
+
+/* Every baker draws from c->lib from now on (and re-bakes: the same ids
+ * may name other files). */
+static void library_to_bakers(EdChar *c) {
+    if (c->baker) kly_char_baker_set_library(c->baker, c->lib);
+    kly_vec_foreach(EdCharView *, vp, &c->views) if ((*vp)->baker) kly_char_baker_set_library((*vp)->baker, c->lib);
+}
+
+static const KlyCharLibrary *load_library(KlyEditor *ed, EdChar *c) {
+    if (c->lib) return c->lib;
+    c->lib = open_library(ed);
+    /* the bakers made before it draw its wear from now on */
+    library_to_bakers(c);
+    return c->lib;
+}
+
+const KlyCharLibrary *ed_char_library(KlyEditor *ed) { return load_library(ed, state_of(ed)); }
+
+void ed_char_library_reload(KlyEditor *ed) {
+    EdChar *c = ed->chr;
+    if (!c || !c->lib) return; /* opened when first used */
+    KlyCharLibrary *old = c->lib;
+    c->lib = open_library(ed);
+    library_to_bakers(c); /* (stops their refinements, which read the old one) */
+    kly_char_library_close(old);
+    /* every character bakes again at its next update */
+    c->baked_hash = 0;
+    kly_vec_foreach(EdCharView *, vp, &c->views) (*vp)->hash = 0;
+}
+
+KlyCharBase *ed_char_base(KlyEditor *ed) { return load_base(ed, state_of(ed)); }
+
 /* ---- widgets ---- */
 
 static void track(EdChar *c) {
@@ -738,6 +863,8 @@ static bool draw_choice(EdChar *c, KlyCharacter *ch, uint32_t i, const KlyCharGa
 static bool toggle_shown(const KlyCharacter *ch, const KlyCharToggleInfo *in, const KlyCharGates *g) {
     if (!strcmp(in->id, "nudity")) return kly_char_is_adult(ch) && g->project_nudity && g->player_nudity;
     if (!strcmp(in->id, "live_morphs")) return true;
+    /* the underwear's top: where the project draws underwear on a body without anatomy */
+    if (!strcmp(in->id, "cover_top")) return g->cover == KLY_CHAR_COVER_UNDERWEAR && !kly_char_nudity_allowed(ch, g);
     return true;
 }
 
@@ -802,6 +929,166 @@ static bool draw_garments(EdChar *c, KlyCharacter *ch) {
         }
         igPopID();
     }
+    return changed;
+}
+
+/* What a part or wear item is: "Add-on", "Replaces ear l", "Hair". */
+static void item_kind(const KlyCharPartDesc *p, const KlyCharWearDesc *w, char *buf, size_t cap) {
+    static const char *const wk[KLY_CHAR_WEAR_KIND_COUNT] = { "Clothing", "Hair", "Eyebrows", "Eyelashes" };
+    if (w) {
+        snprintf(buf, cap, "%s", w->kind < KLY_CHAR_WEAR_KIND_COUNT ? wk[w->kind] : "Wear");
+        return;
+    }
+    if (p->kind == KLY_CHAR_PART_ADDON || !p->ring_count) {
+        snprintf(buf, cap, "Add-on");
+        return;
+    }
+    size_t n = (size_t)snprintf(buf, cap, "Replaces ");
+    for (uint32_t r = 0; r < p->ring_count && n < cap; ++r) {
+        int k = snprintf(buf + n, cap - n, "%s%s", r ? ", " : "", p->rings[r]);
+        if (k > 0) n += (size_t)k;
+    }
+    for (char *q = buf; *q; ++q)
+        if (*q == '_') *q = ' ';
+}
+
+/* What putting on the part or wear item would take off ("Takes off
+ * Horns, Boots"), or "". */
+static void part_note(const KlyCharLibrary *lib, const KlyCharacter *ch, const char *id, char *buf, size_t cap) {
+    buf[0] = 0;
+    size_t n = 0;
+    for (uint32_t pass = 0; pass < 2; ++pass) {
+        uint32_t count = pass ? ch->wear.len : ch->parts.len;
+        for (uint32_t i = 0; i < count && n < cap; ++i) {
+            const char *other = pass ? ch->wear.data[i].id : ch->parts.data[i].id;
+            if (!strcmp(other, id) || !kly_char_library_conflict(lib, id, other)) continue;
+            const char *label = other;
+            const KlyCharWearDesc *w = pass ? kly_char_library_find_wear(lib, other) : NULL;
+            const KlyCharPartDesc *p = pass ? NULL : kly_char_library_find_part(lib, other);
+            if (w && w->label[0]) label = w->label;
+            if (p && p->label[0]) label = p->label;
+            int k = snprintf(buf + n, cap - n, "%s%s", n ? ", " : "Takes off ", label);
+            if (k > 0) n += (size_t)k;
+        }
+    }
+}
+
+/* Parts: a checkbox per installed part with its kind (greyed, with the
+ * reason, while putting it on would take something off), a slider per
+ * declared parameter and its colour (parts with their own material)
+ * while it is on. */
+static bool draw_parts(EdChar *c, KlyCharacter *ch, const KlyCharLibrary *lib) {
+    bool changed = false;
+    for (uint32_t i = 0; i < kly_char_library_part_count(lib); ++i) {
+        const KlyCharPartDesc *d = kly_char_library_part(lib, i);
+        const char *label = d->label[0] ? d->label : d->id;
+        int32_t at = kly_char_find_part(ch, d->id);
+        bool on = at >= 0;
+        igPushID_Str(d->id);
+        /* greyed while it conflicts with what is on, with the reason */
+        char note[160], kind[96];
+        part_note(lib, ch, d->id, note, sizeof note);
+        item_kind(d, NULL, kind, sizeof kind);
+        bool grey = !on && note[0];
+        if (grey) igPushStyleColor_Vec4(ImGuiCol_Text, igGetStyle()->Colors[ImGuiCol_TextDisabled]);
+        if (kui_prop_bool(label, &on)) {
+            changed = true;
+            if (on) kly_char_add_part(ch, lib, d->id);
+            else kly_char_remove_part(ch, d->id);
+            at = kly_char_find_part(ch, d->id);
+        }
+        if (grey) igPopStyleColor(1);
+        track(c);
+        kui_same_line();
+        char why[300];
+        if (grey) snprintf(why, sizeof why, "%s. %s", kind, note);
+        else snprintf(why, sizeof why, "%s", kind);
+        kui_text_dim("%s", why);
+        char anchor[400];
+        snprintf(anchor, sizeof anchor, "%s: %s", label, why);
+        ed_kui_anchor(anchor);
+        for (uint32_t k = 0; at >= 0 && k < d->param_count; ++k) {
+            char row[128], id[48];
+            snprintf(row, sizeof row, "%s %s", label, d->params[k].name);
+            for (char *q = row + strlen(label); *q; ++q)
+                if (*q == '_') *q = ' ';
+            kui_prop_label(row, NULL);
+            snprintf(id, sizeof id, "##p%u", k);
+            float v = ch->parts.data[at].params[k];
+            if (igSliderFloat(id, &v, d->params[k].min, d->params[k].max, "%.2f", ImGuiSliderFlags_AlwaysClamp)) {
+                ch->parts.data[at].params[k] = fminf(fmaxf(v, d->params[k].min), d->params[k].max);
+                changed = true;
+            }
+            c->started |= igIsItemActivated();
+            c->finished |= igIsItemDeactivatedAfterEdit();
+            ed_kui_anchor(row);
+        }
+        if (at >= 0 && d->material) {
+            char row[96];
+            snprintf(row, sizeof row, "%s colour", label);
+            KlyVec3 *v = &ch->parts.data[at].color;
+            float rgba[4] = { v->x, v->y, v->z, 1 };
+            if (kui_prop_color(row, rgba, false)) {
+                *v = kly_v3(rgba[0], rgba[1], rgba[2]);
+                changed = true;
+            }
+            track(c);
+        }
+        igPopID();
+    }
+    /* parts the description names that aren't installed: kept, not drawn */
+    for (uint32_t i = 0; i < ch->parts.len; ++i)
+        if (!kly_char_library_find_part(lib, ch->parts.data[i].id)) kui_prop_readonly(ch->parts.data[i].id, "Not installed");
+    return changed;
+}
+
+/* Wear: a checkbox per installed item with its kind (greyed, with the
+ * reason, while putting it on would take a part off) and its tint while
+ * it is on. */
+static bool draw_wear(EdChar *c, KlyCharacter *ch, const KlyCharLibrary *lib) {
+    bool changed = false;
+    for (uint32_t i = 0; i < kly_char_library_wear_count(lib); ++i) {
+        const KlyCharWearDesc *d = kly_char_library_wear(lib, i);
+        const char *label = d->label[0] ? d->label : d->id;
+        int32_t at = kly_char_find_wear(ch, d->id);
+        bool on = at >= 0;
+        igPushID_Str(d->id);
+        char note[160], kind[96];
+        part_note(lib, ch, d->id, note, sizeof note);
+        item_kind(NULL, d, kind, sizeof kind);
+        bool grey = !on && note[0];
+        if (grey) igPushStyleColor_Vec4(ImGuiCol_Text, igGetStyle()->Colors[ImGuiCol_TextDisabled]);
+        if (kui_prop_bool(label, &on)) {
+            changed = true;
+            if (on) kly_char_add_wear(ch, lib, d->id);
+            else kly_char_remove_wear(ch, d->id);
+            at = kly_char_find_wear(ch, d->id);
+        }
+        if (grey) igPopStyleColor(1);
+        track(c);
+        kui_same_line();
+        char why[300];
+        if (grey) snprintf(why, sizeof why, "%s. %s", kind, note);
+        else snprintf(why, sizeof why, "%s", kind);
+        kui_text_dim("%s", why);
+        char anchor[400];
+        snprintf(anchor, sizeof anchor, "%s: %s", label, why);
+        ed_kui_anchor(anchor);
+        if (at >= 0) {
+            char row[96];
+            snprintf(row, sizeof row, "%s tint", label);
+            KlyVec3 *v = &ch->wear.data[at].tint;
+            float rgba[4] = { v->x, v->y, v->z, 1 };
+            if (kui_prop_color(row, rgba, false)) {
+                *v = kly_v3(rgba[0], rgba[1], rgba[2]);
+                changed = true;
+            }
+            track(c);
+        }
+        igPopID();
+    }
+    for (uint32_t i = 0; i < ch->wear.len; ++i)
+        if (!kly_char_library_find_wear(lib, ch->wear.data[i].id)) kui_prop_readonly(ch->wear.data[i].id, "Not installed");
     return changed;
 }
 
@@ -1048,6 +1335,27 @@ bool kly_editor_character_randomize(KlyEditor *ed) {
 
 /* ---- the panel ---- */
 
+/* The Expression preview under the preview: an expression shape and its
+ * strength on this character's preview and viewport bake. Editor-only
+ * state: not an edit, not saved in the .kchar. */
+static void expression_section(EdChar *c, KlyEntity e) {
+    if (!kui_props_begin("charexpr")) return;
+    static const char *names[KLY_CHAR_EXPRESSION_COUNT + 1];
+    static int64_t values[KLY_CHAR_EXPRESSION_COUNT + 1];
+    names[0] = "None", values[0] = -1;
+    for (uint32_t i = 0; i < KLY_CHAR_EXPRESSION_COUNT; ++i) names[i + 1] = kly_char_expression_name(i), values[i + 1] = (int64_t)i;
+    int64_t v = e == c->expr_entity ? c->expr : -1;
+    if (kui_prop_enum("Expression", &v, names, values, KLY_CHAR_EXPRESSION_COUNT + 1)) {
+        c->expr = (int32_t)v;
+        c->expr_entity = v >= 0 ? e : 0;
+    }
+    kui_prop_label("Expression strength", "How far the preview shows the expression (preview only, not saved)");
+    float s = c->expr_strength;
+    if (igSliderFloat("##exprstrength", &s, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp)) c->expr_strength = s;
+    ed_kui_anchor("Expression strength");
+    kui_props_end();
+}
+
 /* ---- retargeting ---- */
 
 uint64_t kly_editor_character_retarget(KlyEditor *ed, uint64_t model, uint32_t anim, const char *name, uint32_t options) {
@@ -1225,7 +1533,7 @@ void ed_char_panel(KlyEditor *ed, void *user) {
      * software view only without a device */
     uint64_t tex = panel_scene(ed, c, e);
     if (!tex) {
-        update_preview(ed, c, ch);
+        update_preview(ed, c, e, ch);
         tex = c->px ? ed_gpu_cpu_texture(ed->gpu, 3, c->px, PREVIEW_W, PREVIEW_H, c->gen) : 0;
     }
     if (tex) {
@@ -1236,6 +1544,7 @@ void ed_char_panel(KlyEditor *ed, void *user) {
         igDummy(ed_v2(PREVIEW_W, PREVIEW_H));
         ed_kui_anchor("Character preview");
     }
+    expression_section(c, e);
     /* the controls, a section per group; undo as the inspector does it */
     KlyCharacter before;
     kly_char_init(&before);
@@ -1281,6 +1590,29 @@ void ed_char_panel(KlyEditor *ed, void *user) {
         }
         igPopID();
     }
+    /* parts and wear from the installed library */
+    const KlyCharLibrary *lib = load_library(ed, c);
+    igPushID_Str("parts");
+    if (kui_component_header("Parts", NULL, NULL)) {
+        /* what a modeller builds a part from in Blender (tools/blender/parts) */
+        if (kui_button(KUI_ICON_FILE "  Export Part Guide...")) ed_dialog_request(ed, ED_DIALOG_PART_GUIDE);
+        ed_kui_anchor("character.export_part_guide");
+        if (!kly_char_library_part_count(lib) && !ch->parts.len) kui_text_dim("No parts installed");
+        else if (kui_props_begin("rows")) {
+            c->changed |= draw_parts(c, ch, lib);
+            kui_props_end();
+        }
+    }
+    igPopID();
+    igPushID_Str("wear");
+    if (kui_component_header("Wear", NULL, NULL)) {
+        if (!kly_char_library_wear_count(lib) && !ch->wear.len) kui_text_dim("No wear installed");
+        else if (kui_props_begin("rows")) {
+            c->changed |= draw_wear(c, ch, lib);
+            kui_props_end();
+        }
+    }
+    igPopID();
     bool capturing = kly_undo_capturing(ed->undo, e, KLY_ID(KlyCharacter));
     if (!capturing && (c->started || c->changed || c->finished)) {
         kly_undo_capture_value(ed->undo, e, KLY_ID(KlyCharacter), &before);
@@ -1291,4 +1623,39 @@ void ed_char_panel(KlyEditor *ed, void *user) {
     }
     kly_char_fini(&before);
     retarget_section(ed, c);
+}
+
+/* ---- the part guide (Character panel > Parts > Export Part Guide...) ---- */
+
+void ed_char_part_guide_path(const KlyEditor *ed, char *out, size_t cap) {
+    snprintf(out, cap, "%s/characters/part_guide.json", ed->root);
+}
+
+bool ed_char_export_part_guide(KlyEditor *ed, const char *path) {
+    if (!ed->project) return false;
+    const KlyCharBase *b = ed_char_base(ed);
+    if (!b) {
+        kly_log_error("editor: no character base, so no part guide (.klyto/cooked/character, $KLY_CHAR_BASE_DIR or the "
+                      "install's share/klytotech/character)");
+        return false;
+    }
+    char def[1024];
+    if (!path || !path[0]) {
+        ed_char_part_guide_path(ed, def, sizeof def);
+        path = def;
+    }
+    KlyStr dir = kly_path_dirname(kly_str(path));
+    char *d = kly_strndup(dir.ptr, dir.len);
+    if (d[0]) kly_fs_mkdirs(d);
+    kly_free(d);
+    KlyStrBuf text = { 0 };
+    part_guide_write((const CharBase *)b, &text);
+    bool ok = kly_fs_write(path, text.data, text.len);
+    kly_sb_free(&text);
+    if (ok)
+        kly_log_info("editor: wrote the part guide for the character base %016llx to %s (build parts from it with "
+                     "Blender and the scripts in Help > Open Blender Scripts Folder, parts/)",
+                     (unsigned long long)kly_char_base_hash(b), path);
+    else kly_log_error("editor: cannot write the part guide to %s", path);
+    return ok;
 }

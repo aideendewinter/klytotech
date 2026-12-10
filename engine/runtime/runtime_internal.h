@@ -54,6 +54,8 @@ typedef struct RtSkyCache {
     uint64_t used;            /* frame it was last used in */
 } RtSkyCache;
 
+typedef struct RtWaterWorld RtWaterWorld; /* runtime_water.h */
+
 typedef struct RtWorld {
     KlyWorld *world;
     KlyEntity entity;
@@ -80,6 +82,7 @@ typedef struct RtWorld {
      * when env_rev moves (the environment was set or reloaded) */
     KlyCelestialDesc *celestial;
     uint32_t env_rev, celestial_rev;
+    RtWaterWorld *water;      /* wind, ocean, sea level, volumes (runtime_water.c) */
 } RtWorld;
 typedef KlyVec(RtWorld *) RtWorldVec;
 
@@ -250,6 +253,9 @@ struct KlyRuntime {
     uint32_t asset_polls;    /* frame boundaries since the last hot-reload poll */
     KlyPortalSystem *portals;
     KlyShiftSystem *shifts;
+    /* where the last tick's shift update's events start in the shift
+     * system's undelivered ones (KlyGameApi.shift_event) */
+    uint32_t shift_tick_first;
     KlyCameraSystem *cams;    /* virtual cameras and brains, Camera.tick (runtime_cine.c) */
     KlyVec(RtSound) tl_sounds;  /* timeline audio: sounds by asset */
     KlyVec(RtVoice) tl_voices;  /* and the voices playing */
@@ -297,6 +303,7 @@ struct KlyRuntime {
     /* physics content */
     KlyMap phys_models;       /* model GUID -> RtModel * (mapped cooked file) */
     KlyMap asset_shapes;      /* hash(GUID, cook key, type) -> KlyShape * */
+    bool warned_no_assets;    /* rt_resolve_collider said once that asset colliders need the asset database */
     RtTileChunkVec tile_chunks; /* in creation order */
     bool tiles_dirty;
     uint64_t tile_builds;
@@ -313,6 +320,9 @@ struct KlyRuntime {
     KlyVec(KlyPortalGhostRecord) load_ghosts; /* made again in rt_physics_after_load */
     RtCharacterVec chars;     /* sorted by `sort` */
     KlyQuery *q_chars;
+    KlyQuery *q_water, *q_buoyancy; /* runtime_water.c */
+    KlyWaterView s_water;     /* the frame's water (runtime_water.c rt_water_frame) */
+    KlyVec(KlyWaterBodyView) s_water_bodies;
 
     /* game UI (NULL without desc.ui) */
     RtUi *ui;
@@ -330,6 +340,10 @@ struct KlyRuntime {
 
     /* record / replay */
     RtSession *session;
+
+    /* sounds from game code (runtime_sound.c) and save slots (runtime_slots.c) */
+    struct RtSounds *sounds;
+    struct RtSlots *slots;
 
     /* scratch (reused every tick) */
     KlyVec(KlyEntity) s_ents;
@@ -359,6 +373,12 @@ struct KlyRuntime {
     RtU32Vec s_tri_i;
     uint32_t hlod_gpu_bakes;            /* rt_hlod_gpu_bakes replacements */
     KlyVec(RtHlodMesh *) hlod_retired;  /* replaced bakes, kept until destroy (loads may read them) */
+
+    /* physics layers (project.kproj's physics-layers), read on first use */
+    KlyPhysicsLayers layers;
+    bool layers_read;
+    /* input rebinding (runtime_rebind.c) */
+    struct RtRebind *rebind;
 };
 
 /* runtime.c */
@@ -366,6 +386,10 @@ RtWorld *rt_world(const KlyRuntime *rt, const KlyWorld *w);
 /* Hot reload: re-reads the environment node of every .kworld that changed
  * on disk (runtime_frame.c). */
 void rt_poll_world_environments(KlyRuntime *rt);
+/* The water entries of the game API (runtime_water.c). */
+void rt_water_api_init(KlyGameApi *g);
+/* The frame's water and wind seen from a camera (presentation). */
+void rt_water_frame(KlyRuntime *rt, KlyWorld *w, KlyDVec3 camera, float far_m, RtFrame *f);
 RtWorld *rt_world_of_entity(const KlyRuntime *rt, KlyEntity world_entity);
 /* World and zone ref of a zone entity (real or implicit). */
 bool rt_zone_of_entity(const KlyRuntime *rt, KlyEntity zone_entity, RtWorld **rw, KlyZoneRef *ref);
@@ -510,6 +534,9 @@ void rt_cine_destroy(KlyRuntime *rt);
 void rt_cine_crossed(KlyRuntime *rt, const KlyPortalCrossing *c);
 /* Rigid transform from `from`'s zone frame into `to`'s (KlyCameraEnv.frame_xf; user = the runtime). */
 bool rt_cine_frame_xf(void *user, KlyEntity from, KlyEntity to, KlyPortalXf *out);
+/* The mixer's clip of an audio asset, mapped and made on first use and
+ * kept until the runtime goes (presentation; 0 when it can't be). */
+KlyAudioClip rt_cine_clip(KlyRuntime *rt, uint64_t asset);
 /* After a tick: plays / stops that tick's timeline audio cues (presentation). */
 void rt_cine_audio(KlyRuntime *rt);
 /* Frame boundary: the sounds of the shift cues raised from event `first`
@@ -532,6 +559,22 @@ void rt_tiles_update(KlyRuntime *rt);
 void rt_characters_release_world(KlyRuntime *rt, RtWorld *rw);
 void rt_physics_restore_content(KlyRuntime *rt, RtWorld *rw);
 void rt_characters_restored(KlyRuntime *rt, RtWorld *rw);
+/* The character controller of entity e (NULL: none). */
+KlyCharacter *rt_character_of(const KlyRuntime *rt, KlyEntity e);
+/* The project's physics layers (read once). */
+const KlyPhysicsLayers *rt_physics_layers(KlyRuntime *rt);
+
+/* runtime_rebind.c: the player's bindings */
+void rt_rebind_init(KlyRuntime *rt);
+void rt_rebind_free(KlyRuntime *rt);
+void rt_rebind_save(KlyRuntime *rt);
+bool rt_rebind_event(KlyRuntime *rt, const KlyEvent *ev);
+void rt_rebind_tick_event(KlyRuntime *rt, const char *action, float slot, const char *how, const char *text);
+void rt_rebind_api_init(KlyGameApi *g);
+/* The map's actions and bindings as KDL (a recording's start), and
+ * applying such text's bindings to the map (actions matched by name). */
+char *rt_rebind_text(const KlyRuntime *rt);
+bool rt_rebind_apply_text(KlyRuntime *rt, const char *text);
 
 /* runtime_modules.c */
 void rt_game_api_init(KlyRuntime *rt);
@@ -540,6 +583,8 @@ void rt_modules_fini(KlyRuntime *rt);
 void rt_scripts_api_init(KlyGameApi *g);
 void rt_scripts_shutdown(KlyRuntime *rt); /* no more callbacks (the runtime is going away) */
 void rt_scripts_destroy(KlyRuntime *rt);  /* after the module host */
+/* A prefab asset cooked again: the next spawn reads the new one. */
+void rt_scripts_prefab_cooked(KlyRuntime *rt, uint64_t guid);
 
 /* runtime_ui.c */
 RtUi *rt_ui_create(KlyRuntime *rt, const KlyRuntimeFont *fonts, uint32_t font_count);
@@ -555,6 +600,16 @@ void rt_ui_api_init(KlyGameApi *api);
 /* A character described as KDL (the creator's result) onto the entity with
  * that GUID. */
 bool rt_char_apply_text(KlyRuntime *rt, uint64_t guid, const char *text);
+/* A preview event of the open creator (KLY_GAME_UI_CHARACTER_PREVIEW) onto
+ * the entity with that GUID, at a tick's start. */
+void rt_char_preview(KlyRuntime *rt, uint64_t guid, const char *action, float value, const char *text);
+/* The parts and wear library when the character base is already in (no
+ * load started or waited for), else NULL. */
+const KlyCharLibrary *rt_char_library_loaded(KlyRuntime *rt);
+/* View `view`'s camera while the in-game creator aims it: the entity it
+ * previews (the camera is zone-local in its zone), the camera's place,
+ * rotation and field of view. False when it doesn't. */
+bool rt_ui_creator_camera(const KlyRuntime *rt, uint32_t view, KlyEntity *e, KlyVec3 *pos, KlyQuat *rot, float *fov_deg);
 /* Sessions (runtime_replay.c): records a tick's UI event / moves the
  * events recorded for this tick into out. */
 void rt_session_record_ui(KlyRuntime *rt, const RtUiEvent *e);
@@ -582,6 +637,44 @@ bool rt_session_recording(const KlyRuntime *rt);
 /* Replaying a session that records when the character base became
  * visible: true, with that tick in *tick (UINT64_MAX: never). */
 bool rt_session_char_base_tick(const KlyRuntime *rt, uint64_t *tick);
+/* Session clock: the ticks run since recording or replaying began
+ * (rt->tick may go back: a load), advanced where rt->tick is. Session
+ * events are stamped with it. */
+void rt_session_advance(KlyRuntime *rt);
+/* Save slot file input (runtime_slots.c): what a request read or returned
+ * (op: KlySaveOp, or 4 for a list of slots read), noted while recording;
+ * replaying, the next such note, if it is for this tick, op and slot
+ * (data and strings stay the session's). */
+typedef struct RtIoEvent {
+    uint32_t op;
+    const char *slot, *error;
+    bool ok;
+    const uint8_t *data;
+    size_t size;
+} RtIoEvent;
+void rt_session_record_io(KlyRuntime *rt, uint32_t op, const char *slot, bool ok, const char *error, const void *data,
+                          size_t size);
+bool rt_session_take_io(KlyRuntime *rt, uint32_t op, const char *slot, RtIoEvent *out);
+
+/* ---- sounds from game code (runtime_sound.c) ---- */
+typedef struct RtSounds RtSounds;
+void rt_sound_init(KlyRuntime *rt);           /* after the save exists */
+void rt_sound_fini(KlyRuntime *rt);
+void rt_sound_tick_begin(KlyRuntime *rt);     /* the last tick's events go */
+void rt_sound_tick_end(KlyRuntime *rt);       /* emitters; loops whose entity went */
+void rt_sound_after_load(KlyRuntime *rt);
+void rt_sound_present(KlyRuntime *rt);        /* after a tick: the mixer (presentation) */
+/* The "#sound" digest cell, false while the state is the default one. */
+bool rt_sound_digest(const KlyRuntime *rt, uint64_t *hash);
+void rt_sound_api_init(KlyGameApi *g);       /* the game API's sound entries */
+
+/* ---- save slots (runtime_slots.c) ---- */
+typedef struct RtSlots RtSlots;
+void rt_slots_init(KlyRuntime *rt);
+void rt_slots_fini(KlyRuntime *rt);
+void rt_slots_tick_end(KlyRuntime *rt);       /* after rt->tick moved on, before the session's digest */
+void rt_slots_note_load(KlyRuntime *rt, bool ok, const char *error);
+void rt_slots_api_init(KlyGameApi *g);       /* the game API's save slot entries */
 
 /* The project's cooked files: <project>/.klyto/cooked, or a cooked build's
  * <data>/cooked (kly/gamebuild.h). Appended to out. */

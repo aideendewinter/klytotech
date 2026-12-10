@@ -220,9 +220,8 @@ KlyEditor *kly_editor_create(const KlyEditorDesc *desc) {
     KlyEditor *ed = KLY_NEW(KlyEditor);
     ed->desc = *desc;
     snprintf(ed->config_dir, sizeof ed->config_dir, "%s", desc->config_dir);
-    if (desc->theme_path) snprintf(ed->theme_path, sizeof ed->theme_path, "%s", desc->theme_path);
     ed->desc.config_dir = ed->config_dir;
-    ed->desc.theme_path = desc->theme_path ? ed->theme_path : NULL;
+    ed->desc.theme_path = NULL; /* ed->theme_path holds the theme in use */
     copy_strings((void *)&ed->play_args, desc->play_child_args, desc->play_child_arg_count);
     copy_strings((void *)&ed->ext_dirs, desc->extension_dirs, desc->extension_dir_count);
     ed->desc.play_child_exe = desc->play_child_exe ? kly_strdup(desc->play_child_exe) : NULL;
@@ -230,29 +229,12 @@ KlyEditor *kly_editor_create(const KlyEditorDesc *desc) {
     ed->desc.host = NULL;
     if (desc->projects_dir) snprintf(ed->projects_dir, sizeof ed->projects_dir, "%s", desc->projects_dir);
     ed->desc.projects_dir = NULL;
-    ed->light = desc->light_theme;
+    ed->light = desc->light_theme && !desc->dark_theme;
+    ed->theme_forced = desc->light_theme || desc->dark_theme;
     ed->scale = desc->ui_scale > 0 ? desc->ui_scale : 1.0f;
     ed->first_frame = true;
     ed->zone_map_zoom = 1.0f;
     kly_fs_mkdirs(ed->config_dir);
-
-    /* Theme: the embedded default, overridden by a file when given. */
-    KlyStrBuf err = { 0 };
-    KlyStr text = kly_str(ed_theme_builtin_text());
-    char *file = NULL;
-    if (desc->theme_path) {
-        size_t n;
-        file = kly_fs_read(desc->theme_path, &n);
-        if (file) text = (KlyStr){ file, n };
-        else kly_log_warn("editor: theme %s not found, using the built-in theme", desc->theme_path);
-    }
-    if (!ed_theme_parse(&ed->theme_dark, text, false, &err) || !ed_theme_parse(&ed->theme_light, text, true, &err)) {
-        kly_log_warn("editor: theme: %s; using the built-in theme", kly_sb_cstr(&err));
-        ed_theme_parse(&ed->theme_dark, kly_str(ed_theme_builtin_text()), false, NULL);
-        ed_theme_parse(&ed->theme_light, kly_str(ed_theme_builtin_text()), true, NULL);
-    }
-    kly_sb_free(&err);
-    kly_free(file);
 
     igSetAllocatorFunctions(im_alloc, im_free, NULL);
     ed->imgui = igCreateContext(NULL);
@@ -263,12 +245,15 @@ KlyEditor *kly_editor_create(const KlyEditorDesc *desc) {
     io->ConfigFlags |= ImGuiConfigFlags_DockingEnable | ImGuiConfigFlags_NavEnableKeyboard;
     io->ConfigWindowsMoveFromTitleBarOnly = true;
     ed_platform_init(ed);
+    ed_recents_load(ed); /* the saved theme choice and file, before the fonts and style are built from them */
+    /* Theme: the embedded default, overridden by --theme, else by the file
+     * Preferences saved. */
+    ed_theme_load_file(ed, desc->theme_path ? desc->theme_path : ed->theme_saved_file[0] ? ed->theme_saved_file : NULL);
     ed_fonts_load(ed);
     ed_theme_apply(ed);
 
     ed->gpu = ed_gpu_create(desc->rhi);
     ed_console_init(ed);
-    ed_recents_load(ed);
 
     ed_register_panel(ed, "Viewport", KUI_ICON_CUBE, ed_viewport_panel, NULL, 0);
     ed_register_panel(ed, "Outliner", KUI_ICON_LAYERS, ed_outliner_panel, NULL, 0);
@@ -298,6 +283,8 @@ KlyEditor *kly_editor_create(const KlyEditorDesc *desc) {
     ed_register_panel(ed, "Character", KUI_ICON_HAND, ed_char_panel, NULL, 0);
     ed_register_panel(ed, "Shader Graph", KUI_ICON_BRUSH, ed_shader_panel, NULL, 0);
     ed_register_panel(ed, "Links", KUI_ICON_LINK, ed_links_panel, NULL, 0);
+    ed_register_panel(ed, "History", KUI_ICON_UNDO, ed_history_panel, NULL, 0);
+    ed_register_panel(ed, "Preferences", KUI_ICON_GEAR, ed_prefs_panel, NULL, 0);
     ed_register_panel(ed, "Effects", "\xef\x83\x90", ed_fx_panel, NULL, 0); /* wand-magic */
     ed_register_panel(ed, "Project Settings", KUI_ICON_GEAR, ed_settings_panel, NULL, 0);
     ed_register_panel(ed, "World Settings", KUI_ICON_GLOBE, ed_world_settings_panel, NULL, 0);
@@ -320,18 +307,20 @@ KlyEditor *kly_editor_create(const KlyEditorDesc *desc) {
     ed_find_panel(ed, "Graph")->open = false;
     ed_find_panel(ed, "Character")->open = false; /* opened from the View menu or kly_editor_show_panel */
     ed_find_panel(ed, "Shader Graph")->open = false;
+    ed_find_panel(ed, "History")->open = false; /* Edit > Undo History..., View > History */
     ed_find_panel(ed, "Links")->open = false;   /* opened from the View menu, Edit > Link Portals... */
     ed_find_panel(ed, "Effects")->open = false;
     ed_find_panel(ed, "Tileset")->open = false; /* the Build panel's pen, View > Tileset */
     ed_find_panel(ed, "Code")->open = false; /* opens with the first script */
     ed->open_source = ed_code_open_source;   /* kly_editor_set_source_opener replaces it */
     ed_find_panel(ed, "Build Game")->open = false; /* File > Build Game... */
+    ed_find_panel(ed, "Preferences")->open = false; /* Tools > Preferences... */
     ed_builtin_commands(ed);
 
     ed->graph_types = kly_types_create();
     ed->graphs = kly_graph_registry_create(ed->graph_types);
     kly_anim_graph_type_register(ed->graphs); /* .kgraph state machines and blend trees */
-    kly_shader_graph_register(ed->graphs);    /* .kgraph materials (ed_shader.c) */
+    ed_graph_add_reroute(kly_shader_graph_register(ed->graphs)); /* .kgraph materials (ed_shader.c); reroutes before any graph loads */
     ed->graph_view = ed_graph_view_create(ed);
     ed_shader_init(ed);
     ed->play = ed_play_create(ed);
@@ -344,6 +333,7 @@ void kly_editor_destroy(KlyEditor *ed) {
     igSetCurrentContext(ed->imgui);
     ed_current = ed;
     ed_play_destroy(ed->play);
+    ed_inspector_live_free(ed);
     ed->play = NULL;
     kly_editor_close_project(ed);
     ed_prompt_free(ed);
@@ -374,12 +364,14 @@ void kly_editor_destroy(KlyEditor *ed) {
     }
     ed_gpu_destroy(ed->gpu);
     igDestroyContext(ed->imgui);
+    ed_prefs_free(ed);
     ed_console_fini(ed);
     ed_recents_free(ed);
     kly_vec_foreach(char *, s, &ed->play_args) kly_free(*s);
     kly_vec_foreach(char *, s, &ed->ext_dirs) kly_free(*s);
     kly_vec_free(&ed->play_args);
     kly_vec_free(&ed->ext_dirs);
+    kly_fs_list_free(&ed->ext_disabled);
     kly_free((void *)ed->desc.play_child_exe);
     kly_vec_free(&ed->panels);
     kly_vec_free(&ed->commands);
@@ -395,6 +387,7 @@ void kly_editor_destroy(KlyEditor *ed) {
     kly_vec_free(&ed->scene.meshes);
     kly_vec_free(&ed->scene.skins);
     kly_vec_free(&ed->scene.lights);
+    kly_vec_free(&ed->scene.water_bodies);
     kly_vec_free(&ed->scene.probes);
     kly_vec_free(&ed->scene.portals);
     kly_vec_free(&ed->scene.skin_matrices);
@@ -438,7 +431,9 @@ void kly_editor_ui_type(KlyEditor *ed, const char *utf8) {
 }
 
 const char *kly_editor_ui_tooltip(const KlyEditor *ed) { return ed->tooltip; }
-const char *kly_editor_ui_message(const KlyEditor *ed) { return ed->message; }
+const char *kly_editor_ui_message(const KlyEditor *ed) {
+    return ed->message[0] ? ed->message : ed->toast_time > 0.0f ? ed->toast : ""; /* the prompt, else the toast shown */
+}
 
 /* ---- shell ---- */
 
@@ -687,6 +682,8 @@ static void build_default_layout(KlyEditor *ed, ImGuiID dock, float w, float h) 
     igDockBuilderDockWindow("Anim Graphs", bottom);
     igDockBuilderDockWindow("Shader Graph", right);
     igDockBuilderDockWindow("Rig Setup", right);
+    igDockBuilderDockWindow("Preferences", right);
+    igDockBuilderDockWindow("History", right); /* docked: floating, it fits the list it first shows and clips longer ones */
     igDockBuilderDockWindow("Project Settings", right);
     igDockBuilderDockWindow("Build Game", right);
     igDockBuilderDockWindow("World Settings", right);
@@ -736,9 +733,13 @@ static void draw_panels(KlyEditor *ed) {
 static void shortcuts(KlyEditor *ed) {
     ImGuiIO *io = igGetIO_Nil();
     if (io->WantTextInput || ed->code_keys) return; /* a text field or the code editor has the keys */
+    /* While the right button flies the viewport camera, W A S D E Q move
+     * it: plain letter keys don't also switch the gizmo. */
+    bool flying = igIsMouseDown_Nil(ImGuiMouseButton_Right);
     for (uint32_t i = 0; i < ed->commands.len; i++) {
         EdCommand *c = &ed->commands.data[i];
         if (!c->key) continue;
+        if (flying && !c->mods && c->key >= ImGuiKey_A && c->key <= ImGuiKey_Z) continue;
         if (igIsKeyChordPressed_Nil((ImGuiKeyChord)(c->key | (int)c->mods))) {
             char name[64];
             snprintf(name, sizeof name, "%s", c->name);
@@ -815,8 +816,10 @@ static void project_shell(KlyEditor *ed, float dt, float w, float h) {
     }
     ed_portals_frame(ed); /* the Add Portal dialog */
     ed_new_source_draw(ed);
+    ed_prefab_draw(ed);
     ed_prompt_draw(ed);
     ed_prefs_draw(ed);
+    ed_palette_draw(ed);
     toast_and_message(ed, dt, w, h);
     if (!ed_prompt_open(ed)) shortcuts(ed);
 }
@@ -836,19 +839,20 @@ bool kly_editor_frame(KlyEditor *ed, float dt, uint32_t width, uint32_t height) 
         if (ed->queued.data[i].type == KLY_EVENT_WINDOW_FOCUS_GAINED) ed_files_poll_soon(ed); /* back from another app */
         if (ed_platform_feed(ed, &ed->queued.data[i])) close_asked = true;
     }
-    kly_vec_clear(&ed->queued);
     if (close_asked && !ed_prompt_open(ed)) kly_editor_request_quit(ed); /* asks first when anything is unsaved */
     ed->tooltip[0] = 0;
     ed_code_frame_begin(ed);
 
     ed_ext_update(ed);
-    ed_play_update(ed);
+    ed_play_update(ed);          /* forwards this frame's input to the game while its viewport has the mouse */
+    kly_vec_clear(&ed->queued); /* after the play session has seen them */
     ed_modules_update(ed);
     ed_gamebuild_update(ed);
     if (ed->project) ed_gen_update(ed);
     if (ed->project) ed_zones_update(ed);
     if (ed->project && !ed_prompt_open(ed)) ed_files_update(ed);
     if (ed->project) ed_asset_db_update(ed);
+    if (ed->project) ed_prefab_update(ed);
     if (ed->project) ed_anim_update(ed, io->DeltaTime);
     ed_shader_update(ed);
     if (ed->project) ed_fx_update(ed, io->DeltaTime);

@@ -284,7 +284,10 @@ static void shot_template(Ctx *c) {
     KlyEntity p = by_name(kly_editor_ecs(e.ed), "Player");
     if (p) kly_editor_select(e.ed, p);
     else c->failed++;
-    cam_at(&e, kly_v3(64, 9, 88), kly_v3(64, 1, 66));
+    /* from the side and above the crates: the floor, the crates in their
+     * row, the player start and the Spinner box ahead of it all in frame
+     * (from straight behind the start the box sat small and far off) */
+    cam_at(&e, kly_v3(75, 6.5f, 77), kly_v3(62, 1, 64));
     editor_capture(c, &e, "start-template");
     editor_close(&e);
 }

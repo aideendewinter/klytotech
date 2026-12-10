@@ -352,23 +352,26 @@ uint32_t ed_graph_selected_node(KlyEditor *ed, KlyGraph **graph) {
     return kly_graph_node(*graph, v->sel.data[0], &n) ? v->sel.data[0] : 0;
 }
 
+/* Gives a graph type the reroute node (one "any" pin each way) that
+ * double-clicking a link inserts, once. */
+void ed_graph_add_reroute(const KlyGraphType *t) {
+    if (!t) return;
+    for (uint32_t i = 0; i < kly_graph_type_node_count(t); i++) {
+        KlyGraphNodeInfo info;
+        if (kly_graph_type_node_info(t, i, &info) && strcmp(info.name, REROUTE) == 0) return;
+    }
+    static const KlyGraphPin pins[] = { { "in", KLY_GRAPH_PIN_ANY, KLY_GRAPH_PIN_IN, false, false, UINT32_MAX },
+                                        { "out", KLY_GRAPH_PIN_ANY, KLY_GRAPH_PIN_OUT, false, false, UINT32_MAX } };
+    kly_graph_type_add_node((KlyGraphType *)t, &(KlyGraphNodeTypeDesc){ .name = REROUTE, .title = "Reroute",
+                                                                       .category = "Utility", .pins = pins, .pin_count = 2 });
+}
+
 bool kly_editor_new_graph(KlyEditor *ed, const char *type) {
     const KlyGraphType *t = kly_graph_type_find(ed->graphs, type);
     if (!t || !ed->graph_view) return false;
     EdGraphView *v = ed->graph_view;
     close_graph(v);
-    /* Every graph type gets a reroute node (one "any" pin each way). */
-    bool has = false;
-    for (uint32_t i = 0; i < kly_graph_type_node_count(t); i++) {
-        KlyGraphNodeInfo info;
-        if (kly_graph_type_node_info(t, i, &info) && strcmp(info.name, REROUTE) == 0) has = true;
-    }
-    if (!has) {
-        static const KlyGraphPin pins[] = { { "in", KLY_GRAPH_PIN_ANY, KLY_GRAPH_PIN_IN, false, false, UINT32_MAX },
-                                            { "out", KLY_GRAPH_PIN_ANY, KLY_GRAPH_PIN_OUT, false, false, UINT32_MAX } };
-        kly_graph_type_add_node((KlyGraphType *)t, &(KlyGraphNodeTypeDesc){ .name = REROUTE, .title = "Reroute",
-                                                                           .category = "Utility", .pins = pins, .pin_count = 2 });
-    }
+    ed_graph_add_reroute(t);
     v->g = kly_graph_create(t);
     snprintf(v->type, sizeof v->type, "%s", type);
     v->pan = kly_v2(40, 40);
@@ -381,6 +384,10 @@ bool kly_editor_new_graph(KlyEditor *ed, const char *type) {
     return true;
 }
 
+/* The graph whose undo stack the History panel lists (the one on the
+ * canvas), or NULL with no graph open. */
+KlyGraph *ed_graph_history(KlyEditor *ed) { return ed->graph_view ? shown(ed->graph_view) : NULL; }
+
 /* Undo / redo routed to the graph while its panel has focus. */
 bool ed_graph_undo(KlyEditor *ed, bool redo);
 bool ed_graph_undo(KlyEditor *ed, bool redo) {
@@ -391,7 +398,8 @@ bool ed_graph_undo(KlyEditor *ed, bool redo) {
 }
 
 /* A node's title: its props' `name` when it has one (a state, a layer, a
- * parameter), with its type's title in *type_title; else that title. */
+ * parameter) or its subgraph's name (an instance), with its type's title
+ * in *type_title; else that title. */
 void ed_graph_node_title(KlyEditor *ed, const KlyGraph *g, uint32_t id, char *out, size_t cap, const char **type_title) {
     KlyGraphNode n;
     *type_title = NULL;
@@ -409,6 +417,10 @@ void ed_graph_node_title(KlyEditor *ed, const KlyGraph *g, uint32_t id, char *ou
         if (f->count == 1 && f->type == KLY_TYPE_STRING && strcmp(f->name, "name") == 0)
             name = *(char *const *)((const uint8_t *)n.props + f->offset);
     }
+    /* a subgraph instance: its subgraph's name */
+    KlyGraphId sid = instance_of(g, id);
+    KlyGraph *sg = sid ? kly_graph_subgraph((KlyGraph *)kly_graph_root(g), sid) : NULL;
+    if (sg && kly_graph_subgraph_name(sg) && kly_graph_subgraph_name(sg)[0]) name = kly_graph_subgraph_name(sg);
     if (name && name[0]) {
         snprintf(out, cap, "%s", name);
         *type_title = tt;

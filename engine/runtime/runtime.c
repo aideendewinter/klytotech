@@ -2,12 +2,16 @@
  * tracking, physics worlds and rebasing, entity membership and the built-in
  * player controller. */
 #include "runtime_internal.h"
+#include "runtime_water.h"
 #include "kly/agents.h"
+#include "kly/audio.h"
 #include "kly/camera.h"
 #include "kly/char_anim.h"
 #include "kly/gamebuild.h"
 #include "kly/module.h"
 #include "kly/portal.h"
+#include "kly/prefab.h"
+#include "kly/settings.h"
 #include "kly/timeline.h"
 
 #include <math.h>
@@ -409,6 +413,11 @@ static void physics_create(KlyRuntime *rt, RtWorld *rw, KlyIVec3 origin) {
                                                     /* scripts' on_*_stay */
                                                     .report_persisted_contacts = true });
     KLY_CHECK(rw->physics);
+    /* the project's layer pairs that never collide (Project Settings) */
+    const KlyPhysicsLayers *pl = rt_physics_layers(rt);
+    for (uint32_t a = 1; a < KLY_LAYER_COUNT; ++a)
+        for (uint32_t b = a; b < KLY_LAYER_COUNT; ++b)
+            if ((pl->ignore[a] >> b) & 1u) kly_physics_world_set_layers_collide(rw->physics, a, b, false);
     rw->origin = origin;
     rw->binding = kly_physics_ecs_bind(rt->ecs, &(KlyPhysicsEcsDesc){
         .world = rw->physics, .world_entity = rw->entity, .transform = KLY_ID(KlyTransform),
@@ -914,7 +923,7 @@ static KlyEntity find_camera_rig(KlyRuntime *rt, KlyEntity start, const KlyPlaye
 static float heading_deg(KlyQuat r) {
     KlyVec3 f = kly_quat_rotate(kly_quat_norm(r), kly_v3(0, 0, -1));
     if (f.x * f.x + f.z * f.z < 1e-8f) return 0.0f;
-    return atan2f(-f.x, -f.z) / KLY_DEG2RAD;
+    return kly_datan2f(-f.x, -f.z) / KLY_DEG2RAD;
 }
 
 static KlyEntity camera_entity(KlyRuntime *rt, uint64_t guid, const char *name, KlyEntity zone, KlyVec3 pos) {
@@ -1172,6 +1181,7 @@ void kly_runtime_tick(KlyRuntime *rt) {
     /* 1. input; edited tiles get their colliders before physics runs */
     kly_input_tick(rt->input);
     rt_ui_tick_begin(rt); /* the UI events since the last tick become this tick's */
+    rt_sound_tick_begin(rt); /* the last tick's sound events have been played */
     rt_tiles_update(rt);
     /* 1a. HLOD atlases' shader-graph triangles (presentation; parents wait for them) */
     rt_hlod_gpu_bakes(rt);
@@ -1194,6 +1204,7 @@ void kly_runtime_tick(KlyRuntime *rt) {
     /* 8. world shifts (move entities once the destination is resident) */
     uint32_t shift_events = 0;
     kly_shift_events(rt->shifts, &shift_events); /* the update's own come after these */
+    rt->shift_tick_first = shift_events;
     kly_shift_update(rt->shifts, kly_runtime_time(rt));
     rt_assign_worlds(rt);
     /* 9. agents */
@@ -1201,12 +1212,18 @@ void kly_runtime_tick(KlyRuntime *rt) {
     rt_assign_worlds(rt);
     /* characters that changed this tick start baking */
     rt_char_schedule(rt);
+    /* sound emitters start and stop; loops on entities that went stop */
+    rt_sound_tick_end(rt);
     rt->tick++;
+    rt_session_advance(rt);
+    /* the tick's save slot requests (a load replaces the game here) */
+    rt_slots_tick_end(rt);
     /* 10. record / verify */
     if (rt->session) rt_session_tick(rt);
-    /* the tick's timeline and shift audio cues (presentation) */
+    /* the tick's timeline and shift audio cues and game sounds (presentation) */
     rt_cine_audio(rt);
     rt_shift_audio(rt, shift_events);
+    rt_sound_present(rt);
 }
 
 void kly_runtime_run_ticks(KlyRuntime *rt, uint64_t count) {
@@ -1268,6 +1285,7 @@ uint32_t kly_runtime_poll_assets(KlyRuntime *rt) {
     KlyAssetType chr = (KlyAssetType)kly_char_register_importer();
     KlyAssetType graph = (KlyAssetType)kly_shader_graph_register_importers();
     KlyAssetType kmat = (KlyAssetType)kly_shader_graph_material_type();
+    KlyAssetType prefab = (KlyAssetType)kly_prefab_register_importer();
     uint32_t n = 0;
     bool graphs = false;
     KlyAssetEvent ev;
@@ -1279,6 +1297,8 @@ uint32_t kly_runtime_poll_assets(KlyRuntime *rt) {
         if (ev.type == KLY_ASSET_COOKED && kly_assets_info(rt->assets, ev.ref, &info) && (info.type == graph || info.type == kmat))
             graphs = true;
         if (ev.type == KLY_ASSET_COOKED) rt_anim_asset_cooked(rt, ev.ref); /* animated models, animation graphs */
+        if (ev.type == KLY_ASSET_COOKED && kly_assets_info(rt->assets, ev.ref, &info) && info.type == prefab)
+            rt_scripts_prefab_cooked(rt, ev.ref);
     }
     /* recooked shader graphs and materials: pipelines swap and the loaded
      * zones' parameter blocks are rebuilt (zones and HLODs alike) */
@@ -1297,6 +1317,13 @@ uint32_t kly_runtime_poll_assets(KlyRuntime *rt) {
 /* Whether the project has any character assets (then its cooked folder
  * also gets the base files). */
 static bool has_character_assets(const KlyRuntime *rt) {
+    /* the project's own parts and wear (the editor compiled them there) */
+    KlyStrBuf own = { 0 };
+    rt_cooked_dir(rt, &own);
+    kly_sb_append_c(&own, "/character/" KLY_CHAR_PROJECT_ITEMS_DIR);
+    bool items = kly_fs_is_dir(kly_sb_cstr(&own));
+    kly_sb_free(&own);
+    if (items) return true;
     KlyAssetType chr = (KlyAssetType)kly_char_register_importer();
     for (uint32_t i = 0, n = kly_assets_count(rt->assets); i < n; ++i) {
         KlyAssetInfo info;
@@ -1342,6 +1369,7 @@ uint32_t kly_runtime_outage_frame(KlyRuntime *rt, double frame_dt) {
 
 void kly_runtime_feed_event(KlyRuntime *rt, const KlyEvent *ev) {
     if (rt->ui && rt_ui_event(rt->ui, ev)) return; /* the UI's (a menu is open) */
+    if (rt_rebind_event(rt, ev)) return;          /* the answer to a listen (kly_input_listen) */
     kly_input_feed(rt->input, ev);
 }
 
@@ -1508,6 +1536,7 @@ static void add_world(KlyRuntime *rt, KlyWorld *w) {
         kly_log_error("world %s: tileset \"%s\" (.ktiles) does not fit its cells: %s; tiles are not loaded",
                       kly_world_key(w), gt->name, te.msg);
     rw->terrain = kly_terrain_create(&(KlyTerrainDesc){ .world = w, .root = rt->project_path });
+    rt_water_world_load(rt, rw);
     kly_vec_push(&rt->worlds, rw);
 }
 
@@ -1535,6 +1564,12 @@ static bool load_input(KlyRuntime *rt) {
     return ok;
 }
 
+static void master_volume_changed(KlySettings *s, const char *key, double old_value, double new_value, void *user) {
+    (void)s, (void)key, (void)old_value;
+    KlyRuntime *rt = user;
+    if (rt->audio) kly_audio_bus_set_volume(rt->audio, KLY_AUDIO_MASTER, (float)(new_value / 100.0));
+}
+
 static void load_settings(KlyRuntime *rt) {
     rt->settings = kly_settings_create();
     kly_settings_register_engine_defaults(rt->settings);
@@ -1548,7 +1583,14 @@ static void load_settings(KlyRuntime *rt) {
     kly_settings_set_caps(rt->settings, caps, KLY_ARRAY_COUNT(caps));
     /* the game's own defaults (settings.default, shipped with a build),
      * then the player's choices over them */
-    if (rt->project_path) {
+    if (rt->desc.settings_default_text) {
+        const char *text = rt->desc.settings_default_text;
+        KlyStrBuf warn = { 0 };
+        if (text[0] && !kly_settings_read_kdl(rt->settings, kly_str(text), &warn))
+            kly_log_warn("runtime: the default settings are not valid KDL");
+        if (warn.len) kly_log_warn("runtime: settings: %s", kly_sb_cstr(&warn));
+        kly_sb_free(&warn);
+    } else if (rt->project_path) {
         KlyStrBuf def = { 0 };
         kly_path_join(&def, rt->project_path, KLY_SETTINGS_DEFAULT_FILE);
         if (kly_fs_exists(kly_sb_cstr(&def))) {
@@ -1584,6 +1626,7 @@ static void load_settings(KlyRuntime *rt) {
 /* The player's settings into settings.user when they changed (the options
  * screen, a script): at a frame boundary and when the game exits. */
 static void save_settings(KlyRuntime *rt) {
+    rt_rebind_save(rt); /* the player's bindings (input.user) */
     if (!rt->settings_path || kly_settings_revision(rt->settings) == rt->settings_saved) return;
     if (kly_settings_save_user(rt->settings, rt->settings_path)) rt->settings_saved = kly_settings_revision(rt->settings);
 }
@@ -1636,6 +1679,9 @@ void kly_runtime_register_components(KlyEcs *ecs) {
     kly_char_contacts_register(ecs);
     kly_agents_register_components(ecs);        /* KlyAgent (route tags are runtime-only) */
     register_start(ecs);                        /* after rt_char_create */
+    kly_water_register(ecs);                    /* rt_water_init */
+    kly_sound_register_components(ecs);         /* rt_sound_init */
+    kly_prefab_register(ecs);                   /* KlyPrefabLink */
 }
 
 KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
@@ -1719,7 +1765,9 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
                                                      .world_seed = seed, .synchronous = rt->desc.agents_synchronous });
     kly_agents_attach_save(rt->agents, rt->save);
     load_settings(rt);
+    rt->desc.settings_default_text = NULL; /* borrowed: read once, above */
     load_input(rt);
+    rt_rebind_init(rt); /* the player's bindings over the project's */
     rt->physics = kly_physics_create(&(KlyPhysicsDesc){ .jobs = rt->jobs });
     if (!rt->physics) {
         kly_log_error("runtime: physics backend unavailable (only one KlyPhysics per process)");
@@ -1734,8 +1782,9 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
         const KlyTerrainSettings *ts = (*rw)->terrain ? kly_terrain_settings((*rw)->terrain) : NULL;
         for (uint32_t l = 0; ts && l < ts->layer_count; ++l) layer_materials = layer_materials || ts->layers[l].material;
     }
-    if (rt->project_path && (rt->desc.assets || rt->desc.renderer || layer_materials)) {
+    if (rt->project_path && (rt->desc.assets || rt->desc.cook_assets || rt->desc.renderer || layer_materials)) {
         kly_char_register_importer(); /* .kchar files are assets */
+        kly_prefab_register_importer(); /* .kprefab */
         kly_shader_graph_register_importers(); /* .kgraph and .kmat */
         /* graphs in neither cache cook without SPIR-V and compile in the
          * background (runtime_shaders.c): startup never waits for slangc */
@@ -1786,6 +1835,14 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
         return NULL;
     }
     if (rt->desc.audio) rt->audio = kly_audio_create(&(KlyAudioDesc){ 0 });
+    if (rt->audio && rt->settings) {
+        /* the player's master volume: the mixer's master bus (the game's
+         * own buses, which are simulation state, sit under it) */
+        double v = 100;
+        kly_setting_applied(rt->settings, "audio.master_volume", &v);
+        master_volume_changed(rt->settings, "audio.master_volume", v, v, rt);
+        kly_settings_on_change(rt->settings, "audio.master_volume", master_volume_changed, rt);
+    }
     rt_game_api_init(rt);
     rt->modules = kly_module_host_create(&(KlyModuleHostDesc){ .ecs = rt->ecs, .first_module_id = RT_GAME_MODULE_BASE,
                                                                .user = &rt->game_api, .zone_generators = rt->zonegen });
@@ -1848,6 +1905,13 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
      * every engine component, so earlier ids stay what they were). */
     rt->char_bakes = rt_char_create(rt);
     register_start(rt->ecs); /* the player start and camera rig the editor places */
+    /* water volumes and buoyancy (after the player start, for the same reason) */
+    rt_water_init(rt);
+    /* sounds from game code: the Sound Emitter (after water, for the same
+     * reason) and the sound save chunk; save slots */
+    rt_sound_init(rt);
+    rt_slots_init(rt);
+    kly_prefab_register(rt->ecs); /* KlyPrefabLink, on instances the editor placed (after water, the same way) */
     if (rt->assets && rt->desc.cook_assets && has_character_assets(rt)) rt_char_cook_base(rt);
 
     /* Game modules register their components and systems before any zone
@@ -1889,6 +1953,7 @@ void kly_runtime_destroy(KlyRuntime *rt) {
     while (rt->implicit.len) rt_implicit_unload(rt, rt->implicit.len - 1);
     kly_vec_free(&rt->implicit);
     if (rt->ecs) rt_physics_content_fini(rt);
+    if (rt->ecs) rt_water_fini(rt);
     if (rt->portals) kly_portal_ghosts_clear(rt->portals); /* while the physics worlds live */
     kly_portal_system_destroy(rt->portals);
     rt_modules_fini(rt);
@@ -1906,6 +1971,7 @@ void kly_runtime_destroy(KlyRuntime *rt) {
         if (rw->env_file) kly_kdl_free(rw->env_file);
         kly_free(rw->env_file);
         kly_free(rw->celestial);
+        rt_water_world_free(rw);
         kly_free(rw);
     }
     kly_vec_free(&rt->worlds);
@@ -1921,6 +1987,8 @@ void kly_runtime_destroy(KlyRuntime *rt) {
     if (rt->q_env) kly_query_free(rt->ecs, rt->q_env);
     if (rt->q_lights) kly_query_free(rt->ecs, rt->q_lights);
     if (rt->q_probes) kly_query_free(rt->ecs, rt->q_probes);
+    rt_sound_fini(rt);   /* voices (audio), its query (ECS) */
+    rt_slots_fini(rt);
     rt_cine_destroy(rt); /* sphere shapes (physics), voices (audio), queries (ECS) */
     kly_physics_destroy(rt->physics);
     kly_zone_gen_registry_destroy(rt->zonegen);
@@ -1946,6 +2014,7 @@ void kly_runtime_destroy(KlyRuntime *rt) {
     }
     kly_audio_destroy(rt->audio);
     kly_settings_destroy(rt->settings);
+    rt_rebind_free(rt);
     kly_input_destroy(rt->input);
     kly_input_map_destroy(rt->input_map);
     kly_vec_foreach(RtTileset *, tp, &rt->tilesets) {

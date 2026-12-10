@@ -20,7 +20,7 @@
  * Intended differences (the walkthrough says so too): the terrain's
  * heights and paint and the scattered foliage are the reader's own; the
  * example has more furniture (and the art packs' props), a swing door, and
- * a pond shader that also ripples; asset and entity GUIDs are new.
+ * and asset and entity GUIDs are new.
  *
  * Play and Build Game run this executable again as their child process
  * (the entries "play_child_entry" and "build_child_entry"). */
@@ -900,7 +900,7 @@ static KlyFoliageType plant(const char *name, KlyFoliageShape shape, uint32_t la
     KlyFoliageType f = { .layer = lay, .density = density, .max_slope_deg = max_slope, .min_height = min_height,
                          .max_height = 96.0f, .min_scale = 0.75f, .max_scale = 1.3f, .size = size, .shape = (uint32_t)shape,
                          .color = { r, g, b, 1.0f }, .hlod = hlod,
-                         .clearance = shape == KLY_FOLIAGE_GRASS || shape == KLY_FOLIAGE_FLOWER ? 0.0f : 6.0f };
+                         .clearance = shape == KLY_FOLIAGE_GRASS || shape == KLY_FOLIAGE_FLOWER || shape == KLY_FOLIAGE_REED ? 0.0f : 6.0f };
     snprintf(f.name, sizeof f.name, "%s", name);
     return f;
 }
@@ -952,7 +952,7 @@ static void ch3_outdoors(Tut *u) {
     f[8].min_scale = 0.5f, f[8].max_scale = 1.2f;
     f[9] = plant("kaykit stone", KLY_FOLIAGE_ROCK, 2, 0.002f, 60, dry, 6.0f, 1, 1, 1, true);
     f[9].mesh = 15045886345244223577ull; /* the art pack's rock, picked in the Model field (nothing drawn without the pack) */
-    f[10] = plant("reed", KLY_FOLIAGE_GRASS, 4, 1.4f, 40, -0.5f, 1.2f, 0.36f, 0.43f, 0.15f, false);
+    f[10] = plant("reed", KLY_FOLIAGE_REED, 4, 1.4f, 40, -0.5f, 1.2f, 0.36f, 0.43f, 0.15f, false);
     f[10].max_height = -0.04f, f[10].min_scale = 0.6f;
     f[11] = plant("marsh marigold", KLY_FOLIAGE_FLOWER, 4, 0.12f, 40, -0.2f, 0.4f, 0.98f, 0.8f, 0.12f, false);
     f[11].max_height = 0.02f;
@@ -1020,11 +1020,14 @@ static void ch3_outdoors(Tut *u) {
     KLY_EXPECT(kly_editor_save(ed));
     uint64_t water = kly_editor_material_new(ed, "materials/pond_water.kmat");
     KLY_REQUIRE(water);
-    /* the pond: the kit's pond tile flattened into a sheet */
-    KlyEntity sheet = drop(u, "kit/pond.gltf", "pond_water", kly_v3(32, -0.18f, 52), 0, 1);
-    inspect(u, sheet, "KlyTransform { pos 32.0 -0.18 52.0; rot 0.0 0.0 0.0 1.0; scale 3.5 0.1 3.5; }");
-    KLY_EXPECT(kly_editor_assign_material(ed, sheet, water));
-    u->pond = guid_of(u, sheet);
+    /* the pond: a water volume whose top is at -0.2 (Add Component > Water) */
+    KlyEntity pool = kly_editor_create_entity(ed, "pond_water", kly_v3(32, -0.95f, 52));
+    KLY_REQUIRE(pool);
+    transform(u, pool, kly_v3(32, -0.95f, 52), 0, 1);
+    inspect(u, pool,
+            "KlyWater clarity=1.5 shore_foam=0.12 ripples=0.35 { half_extents 7.0 0.75 7.0; shallow_color 0.16 0.24 0.12; "
+            "deep_color 0.012 0.03 0.022; }");
+    u->pond = guid_of(u, pool);
     KLY_EXPECT(kly_editor_save(ed));
     map_asset(u, "materials/pond_water.kgraph");
     map_asset(u, "materials/pond_water.kmat");
@@ -1114,21 +1117,47 @@ static void ch6_character(Tut *u) {
     KlyUndoStack *undo = kly_editor_undo_stack(ed);
     KLY_REQUIRE(kly_undo_capture(undo, doc, KLY_ID(KlyCharacter)));
     KlyCharacter *c = kly_get_mut(u->ecs, doc, KlyCharacter);
-    c->shape.height = 1.70f;
+    c->shape.presentation = 0.25f;
+    c->shape.height = 1.65f;
     c->shape.muscle = 0.4f;
     c->shape.shoulder_width = 0.1f;
+    c->shape.hip_width = -0.3f;
+    c->shape.leg_length = 0.2f;
+    c->shape.arm_length = 0.15f;
+    c->shape.neck_length = 0.35f;
+    c->shape.neck_width = -0.2f;
+    c->shape.fat_hips = -0.2f;
+    c->shape.fat_thighs = -0.3f;
+    c->shape.fat_face = 0.3f;
+    c->shape.face_width = 0.25f;
+    c->shape.face_breadth = 0.4f;
+    c->shape.midface_projection = -0.3f;
+    c->shape.eye_size = 0.8f;
+    c->shape.eye_spacing = 0.3f;
+    c->shape.nose_width = 0.5f;
     c->shape.nose_bridge = 0.2f;
+    c->shape.mouth_width = -0.2f;
+    c->shape.lip_upper = -0.3f;
+    c->shape.lip_lower = -0.2f;
+    c->shape.chin_length = 0.2f;
+    c->shape.chin_width = 0.3f;
+    c->eyes.gaze = 0.15f;
     c->skin.tone = 0.62f;
     c->skin.undertone = KLY_CHAR_UNDERTONE_WARM;
     c->skin.freckles = 0.25f;
     c->hair.style = KLY_CHAR_HAIR_CURLY;
-    c->hair.length = 0.35f;
-    c->hair.melanin = 0.85f;
-    c->hair.redness = 0.3f;
-    c->eyes.iris = kly_v3(0.36f, 0.24f, 0.12f);
-    kly_char_add_garment(c, KLY_CHAR_GARMENT_TSHIRT, kly_v3(0.22f, 0.45f, 0.62f));
-    kly_char_add_garment(c, KLY_CHAR_GARMENT_PANTS, kly_v3(0.25f, 0.22f, 0.20f));
-    kly_char_add_garment(c, KLY_CHAR_GARMENT_SHOES, kly_v3(0.85f, 0.82f, 0.75f));
+    c->hair.length = 0.3f;
+    c->hair.volume = 0.35f;
+    c->hair.fringe = 0.0f;
+    c->hair.brows = 0.3f;
+    c->hair.melanin = 0.95f;
+    c->hair.redness = 0.1f;
+    /* colours as the Character panel shows them (0 to 255): the values
+     * the walkthrough has the reader type, exactly */
+    c->eyes.iris = kly_v3(92.0f / 255.0f, 61.0f / 255.0f, 31.0f / 255.0f);
+    kly_char_add_garment(c, KLY_CHAR_GARMENT_TSHIRT, kly_v3(56.0f / 255.0f, 115.0f / 255.0f, 158.0f / 255.0f));
+    kly_char_add_garment(c, KLY_CHAR_GARMENT_PANTS, kly_v3(64.0f / 255.0f, 56.0f / 255.0f, 51.0f / 255.0f));
+    kly_char_add_garment(c, KLY_CHAR_GARMENT_SHOES, kly_v3(217.0f / 255.0f, 209.0f / 255.0f, 191.0f / 255.0f));
     KLY_EXPECT(kly_undo_commit(undo, doc, KLY_ID(KlyCharacter), "Edit character"));
     KLY_EXPECT(kly_editor_save(ed));
     KLY_EXPECT(same_file(u, "assets/characters/jac.kchar"));

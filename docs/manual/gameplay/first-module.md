@@ -118,7 +118,7 @@ Delete the `;` at the end of the `self->base_y = ...` line and save.
 ### Read the problem
 The Code panel's header says *Build failed: 1 error*. The line is marked
 with a red squiggle and a dot in the margin; hover over it to read the
-compiler's message. The **Problems** panel lists it as
+compiler's message. The **Problems** panel opens and lists it as
 `scripts/Bobber.c:LINE: ...`; click it to jump to the line.
 
 The last version that built stays loaded, so the editor and a running game
@@ -186,3 +186,4 @@ API is in [C API](reference/api).
 - [Saves](gameplay/saves) and [Deterministic replays](gameplay/replays):
   what your fields give you.
 - [11. The gameplay module](walkthrough/gameplay): the example's own scripts.
+- See the reference: [Code](editor-tools/code), [Problems and game modules](editor-tools/modules).

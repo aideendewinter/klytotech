@@ -163,6 +163,7 @@ static uint64_t made_from(const KlyRigidBody *rb, const KlyCollider *c) {
     uint64_t h = kly_hash_combine(kly_hash_combine(rb->motion, rb->layer), c->type);
     h = kly_hash_combine(h, (uint64_t)rb->sensor | (uint64_t)rb->allow_sleeping << 1 | (uint64_t)rb->continuous << 2);
     h = kly_hash_combine(h, c->asset);
+    if (rb->mask) h = kly_hash_combine(h, rb->mask); /* (0 keeps the hash it always had) */
     return kly_hash_bytes(f, sizeof f, h);
 }
 
@@ -185,6 +186,7 @@ static void gather_body(KlyPhysicsEcs *b, KlyEcs *ecs, KlyEntity e, const KlyRig
     d.linear_velocity = rb->linear_velocity;
     d.angular_velocity = rb->angular_velocity;
     d.layer = rb->layer;
+    d.collide_mask = rb->mask;
     d.mass = rb->mass;
     d.friction = rb->friction;
     d.restitution = rb->restitution;

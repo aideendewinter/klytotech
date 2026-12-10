@@ -65,6 +65,22 @@ char *kly_fs_read(const char *path, size_t *out_size) {
     return buf;
 }
 
+char *kly_fs_read_head(const char *path, size_t max, size_t *out_size) {
+    FILE *f = open_read(path);
+    if (!f) return NULL;
+    char *buf = kly_alloc(max + 1);
+    size_t got = max ? fread(buf, 1, max, f) : 0;
+    bool err = ferror(f) != 0;
+    fclose(f);
+    if (err) {
+        kly_free(buf);
+        return NULL;
+    }
+    buf[got] = 0;
+    if (out_size) *out_size = got;
+    return buf;
+}
+
 bool kly_fs_write(const char *path, const void *data, size_t size) {
     KlyStrBuf tmp = { 0 };
     static _Atomic uint32_t counter;

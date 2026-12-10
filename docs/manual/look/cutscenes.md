@@ -68,7 +68,7 @@ track, its header naming the track, its type and what it drives:
 - `Story (signal director)`: two signals
 
 Clips are coloured bars with their ease-in and ease-out ramps shaded,
-signals are flags and keys are ticks. The end of the toolbar reads
+signals are flags and the property track's keys are diamonds. The end of the toolbar reads
 `5.00 s  150 frames`.
 
 ### Scrub and preview
@@ -110,17 +110,17 @@ With **Edit points in the viewport** ticked:
 - click a point to select it, and drag it to move it;
 - **Ctrl**+click adds a point after the selected one;
 - **Shift**+click on the curve inserts a point there;
-- **Delete** (or X) removes the selected point.
+- **Del** or **X** removes the selected point.
 
 Tick **Snap to surfaces** to drop points onto the floor, raised by the
 offset next to it (1.6 m puts the track at eye height). The point rows and
-the fields below them edit the selected point by number: **position** and
-**tilt** (the camera's roll at that point).
+the fields below them edit the selected point by number: **Position** and
+**Tilt** (the camera's roll at that point).
 
 ### Pick the curve type
-**type** is **Polyline** (straight lines), **Catmull-Rom** (a smooth curve
+**Type** is **Polyline** (straight lines), **Catmull-Rom** (a smooth curve
 through every point) or **Bezier** (smooth, with handles you drag). With
-Bezier, each point has a **handles** mode:
+Bezier, each point has a **Handles** mode:
 
 | Handles | What it does |
 | --- | --- |
@@ -128,8 +128,8 @@ Bezier, each point has a **handles** mode:
 | **Aligned** | the two handles stay in a line, each with a length of its own |
 | **Free** | each handle moves on its own, for a sharp corner |
 
-Dragging an Auto handle turns it Aligned. **closed** joins the last point
-to the first. **length** shows the curve's length in metres.
+Dragging an Auto handle turns it Aligned. **Closed** joins the last point
+to the first. **Length** shows the curve's length in metres.
 :::
 
 ## Put a camera on it
@@ -186,23 +186,23 @@ caption: A new timeline with a director that waits for a script.
 
 ### Set the length
 With nothing selected in the timeline, the inspector column on the right
-edits the timeline itself: set **duration** to 3.
+edits the timeline itself: set **Duration** to 3.
 
 ### Add the shot
 Choose **+ Track > camera**. Select `greeting_camera` in the Outliner,
 click the new track's row, and press **+ Clip**: the clip uses the
-selected camera. In the clip's inspector set **start** 0, **duration** 3,
-**ease in** 0.5 and **ease out** 0.8, both curves **Smooth**: the view
+selected camera. In the clip's inspector set **Start** 0, **Duration** 3,
+**Ease In** 0.5 and **Ease Out** 0.8, both curves **Smooth**: the view
 blends into the shot and back out to the player's camera.
 
 A camera track drives a brain. Click the track's header and type `brain`
-in its **role**. Under **Director bindings** at the bottom of the
+in its **Role**. Under **Director bindings** at the bottom of the
 inspector, `brain` now has an entity field: pick `main_camera` (press the
 picker button next to the field, then click `main_camera` in the
 Outliner).
 
 ### Move the camera along the track
-Choose **+ Track > property**. In its inspector, set **guid** to
+Choose **+ Track > property**. In its inspector, set **Guid** to
 `greeting_camera` with the picker: the track drives that entity. Open
 **+ Channel from the bound entity** and choose `KlyCamDolly.position [0]`.
 Move the cursor to 0 s and press **+ Key at cursor**; set the key's value
@@ -215,17 +215,19 @@ Choose **+ Track > animation**, give it the role `greeter`, and under
 **Director bindings** pick the greeter for it. Select the greeter, pick
 its wave clip in the **Animation** panel, then click the track and press
 **+ Clip**: the clip is the greeter's current clip, at the cursor. Set its
-**start** to 0.2, **ease in** and **ease out** to 0.3, and tick **loop**
+**Start** to 0.2, **Ease In** and **Ease Out** to 0.3, and tick **Loop**
 if the clip is shorter than the shot.
 
 ### Add a signal
 Choose **+ Track > signal**, move the cursor to 1.5 s and press
 **Signal**. In its inspector, name it `greeting_wave`. Tick
-**retroactive** on a signal that must fire even when the player skips
+**Retroactive** on a signal that must fire even when the player skips
 past it. The script below reacts to it.
 
 ### Save
-**File > Save** (Ctrl+S) writes the timeline, the spline and the zone.
+With the Timeline panel focused, press **Ctrl+S**: it writes the timeline,
+the spline and the zone with the director and the camera (from anywhere,
+**File > Save All**, Ctrl+Shift+S, does the same).
 :::
 
 :::shot look-cutscenes-timeline-inspector
@@ -239,8 +241,13 @@ caption: A clip's inspector and the director's bindings.
   its ends to trim it; the content stays where it is.
 - Drag a signal flag to retime it.
 - The magnet (**Snap to frames**) snaps to the timeline's frames.
-- **Delete** (or X) removes the selected clip, signal or track. The box at
-  the left of a track mutes it.
+- **Del** or **X** (with the Timeline focused), or the **Delete** button,
+  removes the selected clip, signal or track; it never deletes the
+  director entity. The box at the left of a track mutes it.
+- **+ Clip** adds a clip at the cursor on the selected track: on an audio
+  track the sound selected in the **Assets** panel, on a nested track the
+  timeline selected there (or an empty clip whose **Asset** you set in
+  the inspector).
 - Double-click an animation clip to open it on its entity in the **Dope
   Sheet**, at the matching time.
 - Every edit is one undo step.
@@ -250,16 +257,16 @@ What each track type does:
 | Track | What it does |
 | --- | --- |
 | **camera** | switches the bound brain to the clip's camera; overlapping clips blend between shots |
-| **animation** | plays clips on the bound character over its animation graph, with a **weight**, or **additive** |
+| **animation** | plays clips on the bound character over its animation graph, with a **Weight**, or **Additive** |
 | **property** | keys number fields of the bound entity |
-| **activation** | shows the bound entity while a clip covers the time; **post** (**Keep**, **Inactive**, **Active**) says what happens after |
-| **audio** | plays sounds, with a **volume** |
+| **activation** | shows the bound entity while a clip covers the time; **Post** (**Keep**, **Inactive**, **Active**) says what happens after |
+| **audio** | plays sounds, with a **Volume** |
 | **signal** | named markers your game code can react to |
 | **nested** | plays another timeline with the same bindings |
 
 A track is bound by a **role** (a name the director's bindings resolve, so
 one timeline can be reused with other actors), by a fixed entity
-(**guid**), or, with neither, to the director's own entity.
+(**Guid**), or, with neither, to the director's own entity.
 
 ## Start it from a script
 
@@ -373,7 +380,7 @@ is empty.
 
 **A signal never reaches the script.** Check the name's spelling and the
 director passed to `kly_signal_fired` (0 accepts any). A skipped scene
-fires only the signals marked **retroactive**.
+fires only the signals marked **Retroactive**.
 
 **The scene plays once and never again.** The trigger fires once per game
 (`fired` is saved). `kly_play` restarts a finished director from the
@@ -389,3 +396,4 @@ start.
 - The [`.ktimeline`](reference/formats#ktimeline) and
   [`.kspline`](reference/formats#kspline) file formats are in Reference >
   File formats.
+- See the reference: [Timeline](editor-tools/timeline), [Cameras](editor-tools/cameras), [Splines](editor-tools/splines).

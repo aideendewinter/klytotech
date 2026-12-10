@@ -10,6 +10,7 @@
 #include "kly_test.h"
 #include "runtime_fixtures.h"
 #include "char_base.h"
+#include "char_parts_stub.h"
 #include "character_gallery.h"
 #include "kly/anim.h"
 #include "kly/char_anim.h"
@@ -30,13 +31,12 @@ static void shared_base(void) {
 /* The shared base as the project's cooked base files (what a shipped game reads). */
 static void install_base(const char *root) {
     shared_base();
-    static const char *const names[2] = { "humanoid.kcbase", "humanoid_anatomy.kcbase" };
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < 3; ++i) {
         char src[700], dst[900];
-        snprintf(src, sizeof src, "%s/%s", g_base_dir, names[i]);
+        snprintf(src, sizeof src, "%s/%s", g_base_dir, kly_char_base_file_names[i]);
         snprintf(dst, sizeof dst, "%s/.klyto/cooked/character", root);
         kly_fs_mkdirs(dst);
-        snprintf(dst, sizeof dst, "%s/.klyto/cooked/character/%s", root, names[i]);
+        snprintf(dst, sizeof dst, "%s/.klyto/cooked/character/%s", root, kly_char_base_file_names[i]);
         size_t n = 0;
         char *d = kly_fs_read(src, &n);
         KLY_CHECK(d && kly_fs_write(dst, d, n));
@@ -44,10 +44,33 @@ static void install_base(const char *root) {
     }
 }
 
+/* The shared base as $KLY_CHAR_BASE_DIR (none cooked in the project). */
+static void base_from_env(void) {
+    shared_base();
+#ifdef _WIN32
+    _putenv_s("KLY_CHAR_BASE_DIR", g_base_dir);
+#else
+    setenv("KLY_CHAR_BASE_DIR", g_base_dir, 1);
+#endif
+}
+
+static void base_env_clear(void) {
+#ifdef _WIN32
+    _putenv_s("KLY_CHAR_BASE_DIR", "");
+#else
+    unsetenv("KLY_CHAR_BASE_DIR");
+#endif
+}
+
+/* A runtime with its character base already loaded (else it loads on a
+ * job and the first bakes are stand-ins: runtime_char_base_loads_in_the_
+ * background tests that). */
 static KlyRuntime *runtime_at(const char *root, uint32_t workers, bool assets) {
     if (!assets) install_base(root); /* with assets the runtime cooks its own (tested below) */
-    return kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = workers, .settings_path = "",
-                                                 .assets = assets, .cook_assets = assets, .agents_synchronous = true });
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = workers, .settings_path = "",
+                                                          .assets = assets, .cook_assets = assets, .agents_synchronous = true });
+    if (rt) KLY_CHECK(kly_runtime_char_base(rt) != NULL);
+    return rt;
 }
 
 static KlyEntity start(KlyRuntime *rt) {
@@ -110,7 +133,7 @@ KLY_TEST(runtime_char_bakes_land_one_tick_later) {
         KLY_EXPECT(kly_runtime_char_stats(rt).in_place >= 1);
         for (int i = 0; i < 5; ++i) kly_runtime_tick(rt);
         KlyStateDigest d = { 0 };
-        kly_runtime_digest(rt, 0, &d);
+        kly_runtime_digest(rt, KLY_DIGEST_PORTABLE | KLY_DIGEST_PHYSICS, &d);
         hashes[run] = kly_hash_combine(d.hash, kly_anim_state_hash(kly_runtime_anim(rt)));
         kly_digest_free(&d);
         kly_char_fini(&c);
@@ -160,7 +183,7 @@ KLY_TEST(runtime_char_hair_follows_in_ticks) {
         lag[run] = kly_v3_dist(kly_v3(tm.m[12], tm.m[13], tm.m[14]), kly_v3(rigid.m[12], rigid.m[13], rigid.m[14]));
         kly_runtime_run_ticks(rt, 30);
         KlyStateDigest d = { 0 };
-        kly_runtime_digest(rt, 0, &d);
+        kly_runtime_digest(rt, KLY_DIGEST_PORTABLE | KLY_DIGEST_PHYSICS, &d);
         hashes[run] = kly_hash_combine(d.hash, kly_anim_state_hash(kly_runtime_anim(rt)));
         kly_digest_free(&d);
         kly_char_fini(&c);
@@ -187,19 +210,114 @@ KLY_TEST(runtime_char_live_weights_keep_the_mesh) {
     const KlySkinnedMesh *sm = kly_get(ecs, p, KlySkinnedMesh);
     KLY_REQUIRE(sm != NULL);
     const KlyAnimMesh *mesh = kly_anim_library_mesh(kly_runtime_anim_library(rt), sm->mesh);
-    KLY_REQUIRE(kly_anim_mesh_find_morph(mesh, "fat+") >= 0);
-    kly_get_mut(ecs, p, KlyCharacter)->shape.fat = 0.9f;
+    KLY_REQUIRE(kly_anim_mesh_find_morph(mesh, "fat_thighs+") >= 0);
+    kly_get_mut(ecs, p, KlyCharacter)->shape.fat_thighs = 0.9f;
     kly_runtime_run_ticks(rt, 2);
     /* the same mesh, the weight on the rig */
     KLY_EXPECT(kly_anim_library_mesh(kly_runtime_anim_library(rt), sm->mesh) == mesh);
     const KlyRig *rig = kly_anim_rig(kly_runtime_anim(rt), p);
     KLY_REQUIRE(rig != NULL);
-    int32_t m = kly_rig_find_morph(rig, "fat+");
+    int32_t m = kly_rig_find_morph(rig, "fat_thighs+");
     KLY_REQUIRE(m >= 0);
-    float want = (0.9f - 0.25f) / (1.0f - 0.25f);
+    float want = 0.9f; /* (fat_thighs: default 0, the end at 1) */
     KLY_EXPECT_NEAR(kly_anim_pose(kly_runtime_anim(rt), p)->morphs[m], want, 0.02);
     kly_char_fini(&c);
     kly_runtime_destroy(rt);
+}
+
+/* A recipe with parts and wear (the stub library cooked into the project,
+ * as the editor reads it): the game's bake has the horn, its live length
+ * and the tinted cap, and is the bake a baker gives with the library the
+ * editor opens on the same recipe, also after a .kchar round trip; a new
+ * length moves the weight alone. Without workers the game's bakes are
+ * full ones; with two they are interactive, and once the refinement has
+ * landed the game's bake is the full one's bytes. */
+static void parts_and_wear_case(uint32_t workers, const char *name) {
+    char root[512];
+    rf_line_project(rf_dir(name, root, sizeof root));
+    KlyRuntime *rt = runtime_at(root, workers, false);
+    KLY_REQUIRE(rt != NULL);
+    char dir[700];
+    snprintf(dir, sizeof dir, "%s/.klyto/cooked/character", root);
+    KLY_REQUIRE(test_parts_stub_write(kly_runtime_char_base(rt), dir));
+    const char *dirs[1] = { dir };
+    KlyCharLibrary *lib = kly_char_library_open(dirs, 1, 0); /* as the editor opens it */
+    KLY_REQUIRE(lib && kly_char_library_find_part(lib, "test_horn") && kly_char_library_find_wear(lib, "test_cap"));
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyEntity p = start(rt);
+    KlyCharacter c;
+    gallery_character(1, &c);
+    c.live_morphs = true;
+    KLY_REQUIRE(kly_char_add_part(&c, lib, "test_horn") && kly_char_add_wear(&c, lib, "test_cap"));
+    c.parts.data[0].params[0] = 0.8f;
+    c.parts.data[0].color = kly_v3(0.55f, 0.45f, 0.35f);
+    c.wear.data[0].tint = kly_v3(0.2f, 0.4f, 0.6f);
+    set_character(rt, p, &c);
+    kly_runtime_run_ticks(rt, 3);
+    if (workers != KLY_RUNTIME_NO_THREADS) {
+        /* a skeletal slider edit (an interactive bake), then its
+         * refinement lands */
+        c.shape.hip_width = 0.2f;
+        kly_get_mut(ecs, p, KlyCharacter)->shape.hip_width = 0.2f;
+        kly_runtime_run_ticks(rt, 2);
+        for (int k = 0; k < 2000 && kly_runtime_char_stats(rt).refining; ++k) {
+            kly_thread_sleep_ms(2);
+            kly_runtime_tick(rt);
+        }
+        KLY_EXPECT_EQ_INT(kly_runtime_char_stats(rt).refining, 0);
+        KLY_EXPECT(kly_runtime_char_stats(rt).refined > 0);
+    } else {
+        KLY_EXPECT_EQ_INT(kly_runtime_char_stats(rt).refined, 0);
+    }
+    const KlyCharBake *rb = kly_runtime_char_bake(rt, p);
+    KLY_REQUIRE(rb != NULL);
+    KLY_EXPECT(kly_char_bake_find_material(rb, "part.test_horn") >= 0);
+    KLY_EXPECT(kly_char_bake_find_material(rb, "wear.test_cap") >= 0);
+    KLY_EXPECT(kly_char_bake_find_morph(rb, "part.test_horn.length") >= 0);
+    uint64_t game = kly_char_bake_hash(rb);
+    KlyCharBakeOptions o = { .texture_size = 64, .no_textures = true };
+    KLY_EXPECT(kly_runtime_char_gates(rt, &o.gates));
+    KlyCharBaker *bk = kly_char_baker_create(kly_runtime_char_base(rt));
+    kly_char_baker_set_library(bk, lib);
+    kly_char_baker_update(bk, &c, &o);
+    KLY_EXPECT_EQ_U64(kly_char_bake_hash(kly_char_baker_result(bk)), game);
+    /* the recipe saved and read again */
+    char path[800];
+    snprintf(path, sizeof path, "%s/recipe.kchar", root);
+    KLY_REQUIRE(kly_char_save(&c, path));
+    KlyCharacter back;
+    kly_char_init(&back);
+    KLY_REQUIRE(kly_char_load(&back, path, &o.gates, NULL));
+    KLY_EXPECT(kly_char_equal(&back, &c));
+    KlyCharBaker *bk2 = kly_char_baker_create(kly_runtime_char_base(rt));
+    kly_char_baker_set_library(bk2, lib);
+    kly_char_baker_update(bk2, &back, &o);
+    KLY_EXPECT_EQ_U64(kly_char_bake_hash(kly_char_baker_result(bk2)), game);
+    kly_char_baker_destroy(bk2);
+    kly_char_baker_destroy(bk);
+    kly_char_fini(&back);
+    /* a new length: the same mesh, the weight on the rig */
+    const KlySkinnedMesh *sm = kly_get(ecs, p, KlySkinnedMesh);
+    KLY_REQUIRE(sm != NULL);
+    const KlyAnimMesh *mesh = kly_anim_library_mesh(kly_runtime_anim_library(rt), sm->mesh);
+    uint64_t mesh_hash = kly_anim_mesh_hash(mesh);
+    kly_get_mut(ecs, p, KlyCharacter)->parts.data[0].params[0] = 0.5f;
+    kly_runtime_run_ticks(rt, 2);
+    KLY_EXPECT(kly_anim_library_mesh(kly_runtime_anim_library(rt), sm->mesh) == mesh);
+    KLY_EXPECT_EQ_U64(kly_anim_mesh_hash(mesh), mesh_hash);
+    const KlyRig *rig = kly_anim_rig(kly_runtime_anim(rt), p);
+    KLY_REQUIRE(rig != NULL);
+    int32_t m = kly_rig_find_morph(rig, "part.test_horn.length");
+    KLY_REQUIRE(m >= 0);
+    KLY_EXPECT_NEAR(kly_anim_pose(kly_runtime_anim(rt), p)->morphs[m], 0.5f, 0.02);
+    kly_char_fini(&c);
+    kly_runtime_destroy(rt);
+    kly_char_library_close(lib);
+}
+
+KLY_TEST(runtime_char_parts_and_wear_bake_as_in_the_editor) {
+    parts_and_wear_case(KLY_RUNTIME_NO_THREADS, "char_parts");
+    parts_and_wear_case(2, "char_parts_threads");
 }
 
 /* Live shape sliders (weights only, no re-bake of the mesh) move the
@@ -249,7 +367,7 @@ KLY_TEST(runtime_char_hair_follows_live_shapes_on_any_worker_count) {
             joints[run][j] = kly_v3(m.m[12], m.m[13], m.m[14]);
         }
         KlyStateDigest d = { 0 };
-        kly_runtime_digest(rt, 0, &d);
+        kly_runtime_digest(rt, KLY_DIGEST_PORTABLE | KLY_DIGEST_PHYSICS, &d);
         hashes[run] = kly_hash_combine(d.hash, kly_anim_state_hash(kly_runtime_anim(rt)));
         kly_digest_free(&d);
         kly_char_fini(&c);
@@ -284,7 +402,7 @@ static void creator_edits(KlyRuntime *rt, KlyEntity p, int t) {
     if (t >= 4 && t < 7) kly_char_set(ch, (uint32_t)kly_char_param_find("hip_width"), 0.1f * (float)(t - 3), &g);
     if (t == 20) ch->shape.fat_thighs = 0.8f;
     if (t == 30) kly_char_set(ch, (uint32_t)kly_char_param_find("leg_length"), 0.25f, &g);
-    if (t == 31) ch->shape.muscle = 0.9f;
+    if (t == 31) ch->shape.fat_abdomen = 0.6f;
     kly_get_mut(ecs, p, KlyTransform)->pos.x += t < 40 ? 0.02f : 0.0f;
 }
 
@@ -300,7 +418,7 @@ static void creator_character(KlyCharacter *c) {
 
 static uint64_t tick_hash(KlyRuntime *rt) {
     KlyStateDigest d = { 0 };
-    kly_runtime_digest(rt, 0, &d);
+    kly_runtime_digest(rt, KLY_DIGEST_PORTABLE | KLY_DIGEST_PHYSICS, &d);
     uint64_t h = kly_hash_combine(d.hash, kly_anim_state_hash(kly_runtime_anim(rt)));
     kly_digest_free(&d);
     return h;
@@ -463,6 +581,7 @@ KLY_TEST(runtime_char_gates_and_saves) {
 KLY_TEST(runtime_char_assets_cook_and_hot_reload) {
     char root[512];
     rf_line_project(rf_dir("char_assets", root, sizeof root));
+    base_from_env(); /* what the runtime cooks into the project */
     KlyCharacter c;
     gallery_character(2, &c);
     KlyStrBuf sb = { 0 };
@@ -483,6 +602,8 @@ KLY_TEST(runtime_char_assets_cook_and_hot_reload) {
     snprintf(p, sizeof p, "%s/.klyto/cooked/character/humanoid.kcbase", root);
     KLY_EXPECT(kly_fs_exists(p));
     snprintf(p, sizeof p, "%s/.klyto/cooked/character/humanoid_anatomy.kcbase", root);
+    KLY_EXPECT(kly_fs_exists(p));
+    snprintf(p, sizeof p, "%s/.klyto/cooked/character/humanoid_young.kcbase", root);
     KLY_EXPECT(kly_fs_exists(p));
     KlyEcs *ecs = kly_runtime_ecs(rt);
     KlyEntity e = start(rt);
@@ -524,20 +645,18 @@ KLY_TEST(runtime_char_assets_cook_and_hot_reload) {
     KLY_EXPECT_NEAR(kly_get(ecs, e, KlyCharacter)->skin.tone, 0.9, 1e-6);
     kly_char_fini(&c);
     kly_runtime_destroy(rt);
+    base_env_clear();
 }
 
 
-/* Without cooked base files the base is generated on a job: the ticks
- * that need it don't wait, the character shows a stand-in on the same
- * skeleton meanwhile, and the real bake replaces it once the base is in. */
-KLY_TEST(runtime_char_base_generates_in_the_background) {
+/* The base files (here from $KLY_CHAR_BASE_DIR, none cooked) load on a
+ * job: the ticks that need them don't wait, the character shows a
+ * stand-in on the same skeleton meanwhile, and the real bake replaces it
+ * once the base is in. */
+KLY_TEST(runtime_char_base_loads_in_the_background) {
     char root[512];
     rf_line_project(rf_dir("char_async_base", root, sizeof root));
-#ifdef _WIN32
-    _putenv_s("KLY_CHAR_BASE_DIR", "");
-#else
-    unsetenv("KLY_CHAR_BASE_DIR");
-#endif
+    base_from_env();
     KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 3, .settings_path = "",
                                                           .agents_synchronous = true });
     KLY_REQUIRE(rt != NULL);
@@ -547,12 +666,12 @@ KLY_TEST(runtime_char_base_generates_in_the_background) {
     gallery_character(1, &c);
     set_character(rt, p, &c);
     uint64_t t0 = kly_time_ns();
-    kly_runtime_tick(rt); /* asks for the base: generation starts, a stand-in is made */
+    kly_runtime_tick(rt); /* asks for the base: the load starts, a stand-in is made */
     kly_runtime_tick(rt); /* the stand-in is applied */
     double ms = (double)(kly_time_ns() - t0) / 1e6; // determinism: test timing only
     KlyRuntimeCharStats st = kly_runtime_char_stats(rt);
-    fprintf(stderr, "    note: two ticks while the base generates: %.1f ms\n", ms);
-    KLY_EXPECT(st.base_generating && !st.base_loaded);
+    fprintf(stderr, "    note: two ticks while the base loads: %.1f ms\n", ms);
+    KLY_EXPECT(!st.base_loaded);
     KLY_EXPECT_EQ_INT(st.stand_ins, 1);
     KLY_EXPECT_EQ_INT(st.bakes, 0);
     const KlySkinnedMesh *sm = kly_get(ecs, p, KlySkinnedMesh);
@@ -572,21 +691,21 @@ KLY_TEST(runtime_char_base_generates_in_the_background) {
         uint64_t a = kly_time_ns(); // determinism: test timing only
         kly_runtime_tick(rt);
         double d = (double)(kly_time_ns() - a) / 1e6; // determinism: test timing only
-        if (kly_runtime_char_stats(rt).base_generating) worst = d > worst ? d : worst;
+        if (kly_runtime_char_stats(rt).base_loading) worst = d > worst ? d : worst;
         kly_thread_sleep_ms(10);
     }
     st = kly_runtime_char_stats(rt);
-    fprintf(stderr, "    note: longest tick while generating %.1f ms\n", worst);
+    fprintf(stderr, "    note: longest tick while loading %.1f ms\n", worst);
     KLY_EXPECT(st.base_loaded && st.bakes == 1 && st.stand_ins == 0);
     KLY_EXPECT(kly_anim_mesh_find_morph(kly_anim_library_mesh(lib, kly_get(ecs, p, KlySkinnedMesh)->mesh), "jawOpen") >= 0);
+    base_env_clear();
     kly_char_fini(&c);
     kly_runtime_destroy(rt);
 }
 /* Without cooked base files the stand-ins switch to real bakes when the
- * background generation finishes; a recorded session notes that tick, and
- * replays switch at exactly that tick (one with another generation's
- * timing, one without threads), so the animation state matches tick for
- * tick. */
+ * background load finishes; a recorded session notes that tick, and
+ * replays switch at exactly that tick (one with another load's timing,
+ * one without threads), so the animation state matches tick for tick. */
 static uint32_t record_switch(const char *root, const char *path, uint64_t *hashes, uint32_t cap, uint32_t *switch_tick) {
     KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 3, .settings_path = "",
                                                           .agents_synchronous = true });
@@ -617,14 +736,9 @@ static uint32_t record_switch(const char *root, const char *path, uint64_t *hash
 KLY_TEST_SLOW(runtime_char_stand_in_switch_replays) {
     char root[512], path[700];
     rf_line_project(rf_dir("char_switch_replay", root, sizeof root));
-#ifdef _WIN32
-    _putenv_s("KLY_CHAR_BASE_DIR", "");
-#else
-    unsetenv("KLY_CHAR_BASE_DIR");
-#endif
+    base_from_env();
     snprintf(path, sizeof path, "%s/session.krec", root);
-    /* ticks recorded at most while the base generates (5 ms apart): in
-     * Debug on a busy machine generation has taken over 3600 of them */
+    /* ticks recorded at most while the base loads (5 ms apart) */
     enum { CAP = 16000 };
     uint64_t *want = kly_alloc(sizeof(uint64_t) * CAP), *got = kly_alloc(sizeof(uint64_t) * CAP);
     uint32_t switch_tick = 0, n = record_switch(root, path, want, CAP, &switch_tick);
@@ -659,6 +773,7 @@ KLY_TEST_SLOW(runtime_char_stand_in_switch_replays) {
     }
     kly_free(want);
     kly_free(got);
+    base_env_clear();
 }
 
 /* ---- on the GPU (lavapipe; skipped without a Vulkan device) ----
@@ -723,6 +838,7 @@ KLY_TEST(runtime_char_lineup_animated_on_the_gpu) {
     install_base(root);
     KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 3, .settings_path = "", .renderer = true });
     KLY_REQUIRE(rt != NULL);
+    KLY_CHECK(kly_runtime_char_base(rt) != NULL); /* (loaded now, not in the background) */
     if (!kly_runtime_renderer(rt)) {
         fprintf(stderr, "    note: no Vulkan device, GPU test skipped\n");
         kly_runtime_destroy(rt);
@@ -786,6 +902,7 @@ KLY_TEST(runtime_char_creator_ui_on_the_gpu) {
     KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 3, .settings_path = "", .ui = true,
                                                            .fonts = &font, .font_count = 1, .renderer = true });
     KLY_REQUIRE(rt != NULL);
+    KLY_CHECK(kly_runtime_char_base(rt) != NULL); /* (loaded now, not in the background) */
     if (!kly_runtime_renderer(rt)) {
         fprintf(stderr, "    note: no Vulkan device, GPU test skipped\n");
         kly_runtime_destroy(rt);
@@ -857,6 +974,7 @@ KLY_TEST(runtime_char_hair_levels_of_detail) {
     install_base(root);
     KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 3, .settings_path = "", .renderer = true });
     KLY_REQUIRE(rt != NULL);
+    KLY_CHECK(kly_runtime_char_base(rt) != NULL); /* (loaded now, not in the background) */
     if (!kly_runtime_renderer(rt)) {
         fprintf(stderr, "    note: no Vulkan device, GPU test skipped\n");
         kly_runtime_destroy(rt);
@@ -912,6 +1030,7 @@ KLY_TEST(runtime_char_first_person_body_on_the_gpu) {
     install_base(root);
     KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 3, .settings_path = "", .renderer = true });
     KLY_REQUIRE(rt != NULL);
+    KLY_CHECK(kly_runtime_char_base(rt) != NULL); /* (loaded now, not in the background) */
     if (!kly_runtime_renderer(rt)) {
         fprintf(stderr, "    note: no Vulkan device, GPU test skipped\n");
         kly_runtime_destroy(rt);
@@ -984,8 +1103,9 @@ KLY_TEST(runtime_char_first_person_body_on_the_gpu) {
     KLY_EXPECT(hair >= 0 && low_hair > 100);
     KLY_EXPECT(sl.own_headless_triangles >= st[3].own_headless_triangles + low_hair);
     /* the hanging bones are judged by the simulated pose every frame: hair
-     * blown up over the head (the body upside down: it falls towards the
-     * model's +Y) hides, falling back past the shoulders it shows again */
+     * hanging up over the head (the body upside down: it falls towards the
+     * model's +Y and stays there while the body is turned) hides, falling
+     * back past the shoulders it shows again */
     KLY_EXPECT(sl.own_headless_hanging > 0 && sl.own_headless_hanging_shown > 0);
     KLY_EXPECT(sl.own_headless_hanging_shown < sl.own_headless_hanging);
     KlyTransform keep = *kly_get(ecs, p, KlyTransform);
@@ -1010,4 +1130,126 @@ KLY_TEST(runtime_char_first_person_body_on_the_gpu) {
     kly_free(px);
     kly_char_fini(&c);
     kly_runtime_destroy(rt);
+}
+
+/* An expression set from game code (kly_runtime_char_set_expression,
+ * kly_set_expression in scripts): the named shape at its weight on the
+ * entity's mesh until set again, NaN hands it back; unknown names and
+ * entities without a character refused. The creator's preview events
+ * (KLY_GAME_UI_CHARACTER_PREVIEW) play a pose and an expression on the
+ * entity and give its own back at the end. The same bits whatever the
+ * thread count. */
+static float morph_now(KlyRuntime *rt, KlyEntity e, const char *name) {
+    KlyAnim *anim = kly_runtime_anim(rt);
+    kly_anim_present(anim, 1.0f);
+    const KlySkinnedMesh *sm = kly_get(kly_runtime_ecs(rt), e, KlySkinnedMesh);
+    const KlyAnimMesh *mesh = sm ? kly_anim_library_mesh(kly_runtime_anim_library(rt), sm->mesh) : NULL;
+    int32_t m = mesh ? kly_anim_mesh_find_morph(mesh, name) : -1;
+    uint32_t n = 0;
+    const float *w = kly_anim_morphs_of(anim, e, &n);
+    return m >= 0 && w && (uint32_t)m < n ? w[m] : NAN;
+}
+
+KLY_TEST(runtime_char_expressions_from_game_code) {
+    char root[512];
+    rf_line_project(rf_dir("char_expr", root, sizeof root));
+    uint64_t hashes[2] = { 0, 0 };
+    uint32_t workers[2] = { KLY_RUNTIME_NO_THREADS, 3 };
+    for (int run = 0; run < 2; ++run) {
+        KlyRuntime *rt = runtime_at(root, workers[run], false);
+        KLY_REQUIRE(rt != NULL);
+        KlyEcs *ecs = kly_runtime_ecs(rt);
+        KlyEntity p = start(rt);
+        KlyCharacter c;
+        gallery_character(1, &c);
+        set_character(rt, p, &c);
+        kly_runtime_run_ticks(rt, 2);
+        KLY_REQUIRE(kly_get(ecs, p, KlySkinnedMesh) != NULL);
+        const KlyGameApi *g = kly_runtime_game_api(rt);
+        KLY_EXPECT(!g->char_set_expression(rt, p, "noSuchShape", 1.0f));
+        KlyEntity bare = kly_entity_new(ecs);
+        KLY_EXPECT(!g->char_set_expression(rt, bare, "jawOpen", 1.0f));
+        KLY_EXPECT(g->char_set_expression(rt, p, "jawOpen", 0.7f));
+        kly_runtime_tick(rt);
+        KLY_EXPECT_NEAR(morph_now(rt, p, "jawOpen"), 0.7f, 1e-5);
+        KLY_EXPECT(g->char_set_expression(rt, p, "jawOpen", 3.0f)); /* clamped */
+        kly_runtime_tick(rt);
+        KLY_EXPECT_NEAR(morph_now(rt, p, "jawOpen"), 1.0f, 1e-5);
+        KLY_EXPECT(g->char_set_expression(rt, p, "jawOpen", NAN));
+        kly_runtime_tick(rt);
+        KLY_EXPECT(morph_now(rt, p, "jawOpen") < 0.05f);
+        /* the creator's preview: the smile (expression 1) at the wave (pose 2) */
+        char id[24];
+        snprintf(id, sizeof id, "%016llx", (unsigned long long)kly_entity_guid(ecs, p));
+        KlyStrBuf text = { 0 };
+        KlyCharacter look;
+        kly_char_init(&look);
+        kly_char_copy(&look, &c);
+        look.shape.height = 1.5f;
+        kly_char_write_kdl(&look, &text);
+        bool had_player = kly_get(ecs, p, KlyAnimPlayer) != NULL;
+        kly_runtime_ui_push_event(rt, KLY_GAME_UI_CHARACTER_PREVIEW, id, "character.preview", (float)(KLY_CHAR_EXPR_SMILE * 8 + KLY_CHAR_POSE_WAVE),
+                                  kly_sb_cstr(&text));
+        kly_runtime_run_ticks(rt, 3);
+        KLY_EXPECT_NEAR(kly_get(ecs, p, KlyCharacter)->shape.height, 1.5f, 1e-5);
+        const KlyAnimPlayer *ap = kly_get(ecs, p, KlyAnimPlayer);
+        KLY_REQUIRE(ap != NULL);
+        KLY_EXPECT(ap->clip == kly_char_pose_clip_id(KLY_CHAR_POSE_WAVE) && ap->playing);
+        KLY_EXPECT(morph_now(rt, p, "mouthSmileLeft") > 0.3f);
+        /* the end: its own animation and expressions back (the look stays: Done) */
+        kly_runtime_ui_push_event(rt, KLY_GAME_UI_CHARACTER_PREVIEW, id, "character.preview.end", -1.0f, "");
+        kly_runtime_run_ticks(rt, 2);
+        KLY_EXPECT((kly_get(ecs, p, KlyAnimPlayer) != NULL) == had_player);
+        KLY_EXPECT(morph_now(rt, p, "mouthSmileLeft") < 0.05f);
+        KLY_EXPECT_NEAR(kly_get(ecs, p, KlyCharacter)->shape.height, 1.5f, 1e-5);
+        kly_sb_free(&text);
+        kly_char_fini(&look);
+        KlyStateDigest d = { 0 };
+        kly_runtime_digest(rt, KLY_DIGEST_PORTABLE | KLY_DIGEST_PHYSICS, &d);
+        hashes[run] = kly_hash_combine(d.hash, kly_anim_state_hash(kly_runtime_anim(rt)));
+        kly_digest_free(&d);
+        kly_char_fini(&c);
+        kly_runtime_destroy(rt);
+    }
+    KLY_EXPECT(hashes[0] == hashes[1]);
+}
+
+/* The project's underwear option: bodies without anatomy wear the
+ * underwear (briefs, and the top where the character asks for it) under
+ * their clothes in the runtime as in the editor. */
+KLY_TEST(runtime_char_project_underwear) {
+    char root[512];
+    rf_line_project(rf_dir("char_underwear", root, sizeof root));
+    for (int on = 0; on < 2; ++on) {
+        KlyProject *proj = kly_project_create(&(KlyProjectDesc){ .name = "Line" });
+        KlyStrBuf text = { 0 };
+        char path[700];
+        snprintf(path, sizeof path, "%s/project.kproj", root);
+        size_t n;
+        char *src = kly_fs_read(path, &n);
+        KLY_REQUIRE(src && kly_project_read_kproj(proj, (KlyStr){ src, n }, "project.kproj", NULL));
+        kly_free(src);
+        kly_project_set_content(proj, (KlyProjectContent){ .underwear = on != 0 });
+        kly_project_write_kproj(proj, &text);
+        kly_fs_write(path, text.data, text.len);
+        kly_sb_free(&text);
+        kly_project_destroy(proj);
+        KlyRuntime *rt = runtime_at(root, 2, false);
+        KLY_REQUIRE(rt != NULL);
+        KlyCharGates gt;
+        KLY_EXPECT(kly_runtime_char_gates(rt, &gt));
+        KLY_EXPECT_EQ_INT(gt.cover, on ? KLY_CHAR_COVER_UNDERWEAR : KLY_CHAR_COVER_SMOOTH);
+        KlyEntity p = start(rt);
+        KlyCharacter c;
+        kly_char_init(&c);
+        c.cover_top = true;
+        set_character(rt, p, &c);
+        kly_runtime_run_ticks(rt, 2);
+        const KlyCharBake *b = kly_runtime_char_bake(rt, p);
+        KLY_REQUIRE(b != NULL);
+        KLY_EXPECT((kly_char_bake_find_material(b, "garment.briefs") >= 0) == (on != 0));
+        KLY_EXPECT((kly_char_bake_find_material(b, "garment.top") >= 0) == (on != 0));
+        kly_char_fini(&c);
+        kly_runtime_destroy(rt);
+    }
 }

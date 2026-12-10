@@ -9,17 +9,17 @@ graph type="shader" version=1 next-id=31 {
             value 0.5 0.9 3.0 1.0
         }
     }
-    node 15 "param.float" x=0 y=300 {
+    node 15 "param.float" x=0 y=360 {
         props name="pulse_rate" value=2.0 max=10.0
     }
-    node 16 "input.time" x=0 y=200
+    node 16 "input.time" x=0 y=150
     node 17 "graph.subgraph" x=200 y=220 {
         props subgraph=1
     }
-    node 20 "custom.slang" x=200 y=400 {
+    node 20 "custom.slang" x=200 y=480 {
         props inputs="float3 pos, float t" outputs="float bands" code="// bright bands climbing the frame (object-space height, metres)\nfloat f = frac(pos.y * 1.2 - t * 0.5);\nbands = smoothstep(0.0, 0.15, f) * (1.0 - smoothstep(0.4, 0.7, f));"
     }
-    node 21 "input.position" x=0 y=420 {
+    node 21 "input.position" x=0 y=520 {
         props space="object"
     }
     node 24 "math.multiply" x=450 y=300

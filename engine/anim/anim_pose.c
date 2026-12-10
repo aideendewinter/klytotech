@@ -615,7 +615,7 @@ static void rot_begin(const KlyClipBinding *b, KlyPose *p) {
         KlyQuat q = p->local[rb->bone].rot;
         if (rb->mode == KLY_ROT_AXIS_ANGLE) {
             float w = q.w > 1 ? 1 : q.w < -1 ? -1 : q.w;
-            float angle = 2.0f * acosf(w), s = sqrtf(fmaxf(0.0f, 1.0f - w * w));
+            float angle = 2.0f * kly_dacosf(w), s = sqrtf(fmaxf(0.0f, 1.0f - w * w));
             KlyVec3 axis = s > 1e-6f ? kly_v3(q.x / s, q.y / s, q.z / s) : kly_v3(0, 1, 0);
             p->local[rb->bone].rot = (KlyQuat){ angle, axis.x, axis.y, axis.z };
         } else {
@@ -928,7 +928,7 @@ static void rest_values(const KlyBone *b, uint32_t prop, uint32_t mode, float *v
     default: { /* axis-angle */
         KlyQuat q = kly_quat_norm(b->rest.rot);
         float sw = sqrtf(fmaxf(0.0f, 1.0f - q.w * q.w));
-        v[0] = 2.0f * acosf(fminf(fmaxf(q.w, -1.0f), 1.0f));
+        v[0] = 2.0f * kly_dacosf(fminf(fmaxf(q.w, -1.0f), 1.0f));
         if (sw > 1e-6f) v[1] = q.x / sw, v[2] = q.y / sw, v[3] = q.z / sw;
         else v[1] = 0, v[2] = 1, v[3] = 0;
         break;
@@ -997,7 +997,7 @@ static void convert_values(const KlyTransform *rest, uint32_t prop, uint32_t mod
         KlyQuat q = group_quat(prop, mode, in);
         q = kly_quat_norm(to_local ? kly_quat_mul(rest->rot, q) : kly_quat_mul(kly_quat_conj(rest->rot), q));
         float sw = sqrtf(fmaxf(0.0f, 1.0f - q.w * q.w));
-        out[0] = 2.0f * acosf(fminf(fmaxf(q.w, -1.0f), 1.0f));
+        out[0] = 2.0f * kly_dacosf(fminf(fmaxf(q.w, -1.0f), 1.0f));
         if (sw > 1e-6f) out[1] = q.x / sw, out[2] = q.y / sw, out[3] = q.z / sw;
         else if (prev) out[1] = prev[1], out[2] = prev[2], out[3] = prev[3];
         else out[1] = 0, out[2] = 1, out[3] = 0;

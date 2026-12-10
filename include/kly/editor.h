@@ -6,7 +6,7 @@
  * executable and the tests drive:
  *
  *  - Shell: docking layout persisted per project, Klytotech theme
- *    (editor_theme.kstyle: colours, rounding, spacing, fonts; dark and light),
+ *    (editor_theme.kstyle: colours, rounding, spacing, font sizes; dark and light),
  *    Inter / JetBrains Mono / Font Awesome embedded, and the kui_ widget
  *    layer every panel uses (kly/editor_kui.h).
  *  - Welcome screen: recent projects, Open Project, New Project (name,
@@ -110,7 +110,11 @@ typedef struct KlyEditorDesc {
     bool safe_mode;
     /* Theme file; NULL = the built-in editor_theme.kstyle. */
     const char *theme_path;
+    /* Start with the light (or dark) theme for this session. Either wins
+     * over the theme saved in editor.kdl without changing it; toggling the
+     * theme in the editor saves the new choice. */
     bool light_theme;
+    bool dark_theme;
     /* UI scale (fonts and spacing); 0 = 1. */
     float ui_scale;
     /* Executable and arguments that start a play-mode child, followed by
@@ -149,6 +153,10 @@ typedef struct KlyEditorDesc {
     /* Where New Project suggests creating projects; NULL = the user's
      * Documents folder + "/Klytotech Projects" (home if there is none). */
     const char *projects_dir;
+    /* A mixer whose device the host has opened (kly/audio.h): previews
+     * play their sounds through it (the Effects panel's cues). NULL =
+     * silent. */
+    struct KlyAudio *audio;
 } KlyEditorDesc;
 
 KlyEditor *kly_editor_create(const KlyEditorDesc *desc);
@@ -335,6 +343,29 @@ KlyEntity kly_editor_create_entity(KlyEditor *ed, const char *name, KlyVec3 loca
 void kly_editor_drag_selected(KlyEditor *ed, int axis, float distance, bool end);
 bool kly_editor_undo(KlyEditor *ed);
 bool kly_editor_redo(KlyEditor *ed);
+/* Undoes or redoes, one step at a time, until `depth` steps are applied
+ * (the History panel's click; kly_undo_depth / kly_undo_count). False when
+ * a step can't be undone or redone, or depth is past the history. */
+bool kly_editor_undo_to(KlyEditor *ed, uint32_t depth);
+/* Renames an entity as one undo step (the Outliner's rename). */
+bool kly_editor_rename_entity(KlyEditor *ed, KlyEntity e, const char *name);
+/* Makes `parent` (0: none, the top level) the entity's parent, keeping
+ * where it is in the world (its transform changes to match), as one undo
+ * step. Both must be in the active zone; false for an entity under itself
+ * or one of its own children. */
+bool kly_editor_reparent(KlyEditor *ed, KlyEntity e, KlyEntity parent);
+/* Outliner: dropping a row on another's top or bottom edge puts e just
+ * before (after: after) `sibling` among its parent's children (moving it
+ * under that parent first if needed), one undo step; the order is the
+ * children's KlySibling (kly/ecs.h), kept in the zone file. */
+bool kly_editor_reorder(KlyEditor *ed, KlyEntity e, KlyEntity sibling, bool after);
+/* Scripted gizmo scale of the selection along an axis (0..2) to `ratio`
+ * times its size when the drag began, through the same path as a mouse
+ * drag (scale snapping), one undo step when `end`. */
+void kly_editor_scale_selected(KlyEditor *ed, int axis, float ratio, bool end);
+/* The viewport camera's fly speed, m/s (the wheel with the right button
+ * held changes it). */
+float kly_editor_fly_speed(const KlyEditor *ed);
 
 /* ---- tilemap building (Build panel) ---------------------------------------------
  * Tile cells are coordinates of the world's continuous tile grid (the
@@ -370,11 +401,18 @@ typedef struct KlyEditorBuildStatus {
     uint32_t spawns_drawn;    /* tile spawn outlines the last frame drew (door boxes) */
     bool manual_mode;
     char tileset[64];         /* the active world's tileset */
+    uint32_t layer;           /* the layer Place, Remove, Eyedrop, Pin and Unpin work on (the panel's Layer) */
+    bool builtin_tileset;     /* the world builds with the built-in kit (nothing to edit in the Tileset panel) */
 } KlyEditorBuildStatus;
 
 bool kly_editor_build_apply(KlyEditor *ed, KlyEditorBuildTool tool, KlyIVec3 a, KlyIVec3 b);
 bool kly_editor_build_select_tile(KlyEditor *ed, const char *tile, uint32_t layer, uint32_t rotation, bool mirror);
 void kly_editor_build_set_manual(KlyEditor *ed, bool manual);
+/* The layer the cell tools (Place, Remove, Eyedrop, Pin, Unpin) work on, as
+ * the panel's Layer sets it; picking a tile (kly_editor_build_select_tile)
+ * sets it too. A picked tile on another layer gives way to the layer's
+ * first tile. False without a world or for a bad layer. */
+bool kly_editor_build_set_layer(KlyEditor *ed, uint32_t layer);
 /* Manual mode's Solve queued changes: solves what is queued as one undoable
  * step (undo brings the tiles and the queue back). False when nothing is
  * queued or a cell failed. */
@@ -515,12 +553,71 @@ void kly_editor_assets_wait(KlyEditor *ed);
  * zone (created on first edit), clamped to its placement limit, one undo
  * step. Returns the entity (selected) or 0. */
 KlyEntity kly_editor_place_asset(KlyEditor *ed, uint64_t guid, KlyVec3 local_pos);
+
+/* ---- Prefabs (kly/prefab.h) ----
+ * An instance placed in the editor is flattened into its zone, each of its
+ * entities carrying a KlyPrefabLink. Its overrides (fields that differ from
+ * the prefab, components added or removed, children removed) are worked
+ * out after every edit; the root's position, rotation and name are always
+ * its own. When the prefab changes, instances keep their overrides and take
+ * the rest. */
+
+/* Outliner > Create Prefab...: writes `root` and its children to path (under
+ * assets/, ".kprefab" added when missing), and links them to it as its
+ * first instance (one undo step). False when the file exists or can't be
+ * written. */
+bool kly_editor_create_prefab(KlyEditor *ed, KlyEntity root, const char *path, uint64_t *out_guid);
+/* What dropping a prefab from Assets on the viewport does: an instance with
+ * its root at a zone-local point of the active zone, one undo step.
+ * Returns the root (selected) or 0. */
+KlyEntity kly_editor_place_prefab(KlyEditor *ed, uint64_t prefab, KlyVec3 local_pos);
+/* The root of the instance entity e belongs to (0: not part of one). */
+KlyEntity kly_editor_prefab_root(KlyEditor *ed, KlyEntity e);
+/* e's overrides, one per line ("Comp.field", "+Comp" added, "-Comp"
+ * removed, "-#n" child n removed, on the root); returns how many. */
+uint32_t kly_editor_prefab_overrides(KlyEditor *ed, KlyEntity e, KlyStrBuf *out);
+/* Back to the prefab's values, one undo step: a field of a component, the
+ * whole component (field NULL), or (component NULL) all of e's overrides;
+ * on the root with component NULL, the whole instance with its removed
+ * children. True when anything changed. */
+bool kly_editor_prefab_revert(KlyEditor *ed, KlyEntity e, const char *component, const char *field);
+/* Inspector > Apply: writes the instance as the prefab; every other
+ * instance takes the change (keeping its own overrides). An entity of a
+ * nested instance applies to the outermost prefab holding it: what it
+ * overrides of the nested prefab becomes that prefab's override. */
+bool kly_editor_prefab_apply(KlyEditor *ed, KlyEntity instance);
+/* Nested prefabs: how many prefab instances e is part of (1: one placed
+ * on its own; 2: a nested instance in another prefab's...), the root of
+ * each (level 0: the outermost), and Apply to that level's prefab (the
+ * dropdown beside Apply): the nested prefab itself is written only so. */
+uint32_t kly_editor_prefab_levels(KlyEditor *ed, KlyEntity e);
+KlyEntity kly_editor_prefab_level_root(KlyEditor *ed, KlyEntity e, uint32_t level);
+bool kly_editor_prefab_apply_level(KlyEditor *ed, KlyEntity instance, uint32_t level);
+/* Inspector > Unpack: the instance's entities stay, unlinked (undoable). */
+bool kly_editor_prefab_unpack(KlyEditor *ed, KlyEntity instance);
+/* Opening a prefab (double-click in Assets): an instance placed where the
+ * view looks, to edit; Save Prefab writes it, Close Prefab removes it. */
+bool kly_editor_open_prefab(KlyEditor *ed, uint64_t prefab);
+uint64_t kly_editor_open_prefab_guid(const KlyEditor *ed); /* 0: none open */
+bool kly_editor_save_prefab(KlyEditor *ed);
+void kly_editor_close_prefab(KlyEditor *ed);
 /* Renames / moves an asset (new path relative to assets/) with its .kmeta
  * sidecar, so its GUID is kept. */
 bool kly_editor_asset_move(KlyEditor *ed, uint64_t guid, const char *new_path);
 /* Re-reads the source and settings and recooks if they changed (retries a
  * failed cook). */
 bool kly_editor_asset_reimport(KlyEditor *ed, uint64_t guid);
+/* Deletes an asset: moves the file with its .kmeta sidecar to
+ * <project>/.klyto/trash/ (under its path in assets/), as one undo step that
+ * puts it back with its GUID. A .gltf takes the .bin buffers and image
+ * files it names (relative, in its folder or below) along, unless another
+ * .gltf in its folder names them too. */
+bool kly_editor_asset_delete(KlyEditor *ed, uint64_t guid);
+/* The asset selected in the Assets panel (0 = none), and selecting one
+ * (what clicking it does; 0 clears). The Timeline's + Clip takes it for
+ * audio and nested tracks. */
+uint64_t kly_editor_asset_selected(const KlyEditor *ed);
+void kly_editor_asset_select(KlyEditor *ed, uint64_t guid);
 
 /* ---- characters (Character panel) ------------------------------------------------------
  * The panel edits the selected entity's KlyCharacter with the creator's
@@ -564,15 +661,28 @@ bool kly_editor_set_project_title(KlyEditor *ed, const char *title);
 bool kly_editor_set_project_version(KlyEditor *ed, const char *version);
 /* The zone a new game starts in (0 = none). */
 bool kly_editor_set_start_zone(KlyEditor *ed, KlyZoneKey zone);
-/* Game modules (src/<name>/ or src/ for the first one, built with zig). */
+/* Game modules (src/<name>/ or src/ for the first one, built with zig).
+ * Adding one with no sources yet creates src/<name>/<name>.c, a starter
+ * that builds (and opens it in the code editor); the file stays on undo. */
 bool kly_editor_add_module(KlyEditor *ed, const char *name);
 bool kly_editor_remove_module(KlyEditor *ed, const char *name);
 bool kly_editor_rename_module(KlyEditor *ed, const char *from, const char *to);
 /* The player's look: a .kchar asset the runtime puts on the player it
  * spawns (0 = none). */
 bool kly_editor_set_player_character(KlyEditor *ed, uint64_t kchar_guid);
-/* Content the project allows (nudity, ages below adult). */
+/* Content the project allows (nudity, ages below adult); keeps the
+ * underwear choice. */
 bool kly_editor_set_project_content(KlyEditor *ed, bool nudity, bool young_ages);
+/* Whether bodies without anatomy wear underwear instead of the smooth
+ * cover (KlyProjectContent.underwear): one undo step. */
+bool kly_editor_set_project_underwear(KlyEditor *ed, bool underwear);
+/* The project's physics layers (kly/physics.h, project.kproj's
+ * physics-layers; Project Settings > Physics Layers): names for the game
+ * layers and the layer pairs that never collide. set: one undo step;
+ * false (with the settings error) for an empty or repeated name. */
+struct KlyPhysicsLayers;
+void kly_editor_physics_layers(const KlyEditor *ed, struct KlyPhysicsLayers *out);
+bool kly_editor_set_physics_layers(KlyEditor *ed, const struct KlyPhysicsLayers *layers);
 /* How the game streams its zones (kly_project_set_streaming): one undo
  * step; false (with the settings error) when a value is out of range. */
 struct KlyProjectStreaming;
@@ -621,6 +731,15 @@ KlyEntity kly_editor_add_room_probes(KlyEditor *ed, KlyVec3 local_pos);
 void kly_editor_bake_probes(KlyEditor *ed);
 struct KlyProbeStats kly_editor_probe_stats(const KlyEditor *ed);
 bool kly_editor_environment(KlyEditor *ed, const char *world, KlyEnvironmentDesc *out);
+/* A world's `wind` and `ocean` (kly/water.h); NULL = remove the node. Each
+ * set is one undo step. kly_editor_wind and kly_editor_ocean fill out (the
+ * defaults without a node) and say whether the world has one. */
+typedef struct KlyWindDesc KlyWindDesc;
+typedef struct KlyOceanDesc KlyOceanDesc;
+bool kly_editor_set_wind(KlyEditor *ed, const char *world, const KlyWindDesc *wind);
+bool kly_editor_wind(KlyEditor *ed, const char *world, KlyWindDesc *out);
+bool kly_editor_set_ocean(KlyEditor *ed, const char *world, const KlyOceanDesc *ocean);
+bool kly_editor_ocean(KlyEditor *ed, const char *world, KlyOceanDesc *out);
 /* Play with the active zone as the start zone (the project's stays). */
 bool kly_editor_play_from_here(KlyEditor *ed);
 
@@ -637,11 +756,41 @@ bool kly_editor_input_set_action(KlyEditor *ed, uint32_t action, KlyActionKind k
 bool kly_editor_input_add_binding(KlyEditor *ed, uint32_t action, const KlyBinding *b);
 bool kly_editor_input_set_binding(KlyEditor *ed, uint32_t action, uint32_t i, const KlyBinding *b);
 bool kly_editor_input_remove_binding(KlyEditor *ed, uint32_t action, uint32_t i);
-/* Live capture: the next key, mouse button or wheel, or gamepad button or
- * axis the editor is fed becomes binding i of the action (i = its binding
- * count: a new binding), one undo step; Escape cancels. */
+/* Live capture: the next key, mouse button or wheel, gamepad button or
+ * axis, or mouse motion (100 pixels along x or y: mouse-axis x or y,
+ * scale 0.1 signed by the direction) the editor is fed becomes binding i
+ * of the action (i = its binding count: a new binding), one undo step;
+ * Escape cancels. */
 bool kly_editor_input_capture(KlyEditor *ed, uint32_t action, uint32_t i);
 bool kly_editor_input_capturing(const KlyEditor *ed);
+/* An action back to the default map's bindings, kind and clamp (move_x,
+ * move_z, move_y, jump, look_x), or to no bindings (any other action);
+ * one undo step. */
+bool kly_editor_input_reset_action(KlyEditor *ed, uint32_t action);
+
+/* ---- default player settings (Project Settings) ------------------------------------------
+ * The project's settings.default (kly/runtime.h, KLY_SETTINGS_DEFAULT_FILE):
+ * the preset and values a game starts its players on, held in a settings
+ * registry of the editor's (every capability granted), one undo step per
+ * call, written on save. A project without the file gets one at its first
+ * change. Play starts from them (unsaved ones too); a change drops the
+ * options an earlier Play kept. */
+struct KlySettings;
+/* Read only: change them through the calls below. */
+/* ---- the editor's theme (Tools > Preferences...) ----
+ * Colours by their theme key ("accent", "panel", ... as in a .kstyle's
+ * colors node) of the variant in use (light or dark), as 0xRRGGBBAA. Setting
+ * one shows at once. kly_editor_theme_save writes both variants to a .kstyle
+ * and makes it the theme the editor starts with (kept in editor.kdl). */
+uint32_t kly_editor_theme_color(const KlyEditor *ed, const char *key);
+bool kly_editor_theme_set_color(KlyEditor *ed, const char *key, uint32_t rgba);
+bool kly_editor_theme_save(KlyEditor *ed, const char *path);
+
+struct KlySettings *kly_editor_default_settings(KlyEditor *ed);
+/* value as text: a number, "true"/"false", or an option's name. */
+bool kly_editor_set_default_setting(KlyEditor *ed, const char *key, const char *value);
+bool kly_editor_set_default_preset(KlyEditor *ed, const char *preset); /* "low" ... "ultra", "custom" */
+bool kly_editor_reset_default_settings(KlyEditor *ed);
 
 /* ---- commands --------------------------------------------------------------------- */
 
@@ -685,6 +834,7 @@ typedef struct KlyEditorGameBuildStatus {
     const char *log;           /* the build log so far */
     uint32_t errors;           /* error lines in the log (the Problems panel's) */
     const char *game_dir, *executable, *zip; /* after a successful build ("" otherwise) */
+    bool cancelled;            /* FAILED because Cancel stopped it (the panel says Cancelled) */
 } KlyEditorGameBuildStatus;
 /* The panel's settings (strings valid until they change). */
 KlyEditorGameBuildSettings kly_editor_game_build_settings(KlyEditor *ed);
@@ -713,7 +863,8 @@ void kly_editor_ui_click(KlyEditor *ed, float x, float y, bool double_click);
 void kly_editor_ui_type(KlyEditor *ed, const char *utf8);
 /* Last tooltip text shown (placement blocked messages, ...); "" if none. */
 const char *kly_editor_ui_tooltip(const KlyEditor *ed);
-/* Pending modal or toast message ("Make this zone active", crash report). */
+/* Pending modal or toast message ("Make this zone active", crash report):
+ * the prompt when one is up, else the toast while it shows; "" if none. */
 const char *kly_editor_ui_message(const KlyEditor *ed);
 
 /* ---- GPU helpers ----------------------------------------------------------------
@@ -779,6 +930,14 @@ int kly_editor_play_child_main(const char *shm_name);
  * creates are generated at once. One undo step; false when the
  * parameters don't parse. */
 bool kly_editor_world_set_generator(KlyEditor *ed, const char *world_key, const char *name, const char *params, bool new_zones);
+/* A world may use several generators (each registered for the whole world
+ * or a region of cells), one `generator` node each. kly_editor_world_set_
+ * generator sets the node with that name, adding it if the world has none
+ * ("" removes them all); _at edits the index-th (index == count adds one,
+ * "" removes it). Names are unique per world. One undo step each. */
+bool kly_editor_world_set_generator_at(KlyEditor *ed, const char *world_key, uint32_t index, const char *name,
+                                       const char *params, bool new_zones);
+uint32_t kly_editor_world_generator_count(KlyEditor *ed, const char *world_key);
 /* Marks a zone of the active world as generated in the game (its
  * `generator` entry in the world file), one undo step. */
 bool kly_editor_zone_set_generated(KlyEditor *ed, KlyZoneKey zone, bool generated);
@@ -791,6 +950,11 @@ bool kly_editor_generate_busy(const KlyEditor *ed);
 /* Waits for the running generator and bakes its result; false on timeout
  * or failure. */
 bool kly_editor_generate_wait(KlyEditor *ed, uint32_t timeout_ms);
+/* Zones waiting to be baked again: when a game module that registers zone
+ * generators reloads, the loaded zones of the active world holding a bake
+ * are baked again one by one in the background (the running one not
+ * counted), each one undo step. */
+uint32_t kly_editor_generate_queued(const KlyEditor *ed);
 /* The generator child (klyto-editor --generate-child REQUEST). */
 int kly_editor_gen_child_main(const char *request_path);
 /* Modules linked into the executable, for the generator child (tests). */

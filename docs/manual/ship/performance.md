@@ -16,7 +16,7 @@ your content that cost the most.
 In the game, **Escape** (or **Start** on a gamepad) opens the options
 screen. It is built from the engine's settings: one section per category
 (Display, Anti-aliasing, Detail, Lighting, Post-process, Portals, World
-shifts), with a toggle, a slider or a list for each setting. Changes apply
+shifts, Audio), with a toggle, a slider or a list for each setting. Changes apply
 at once (**Texture quality** at the next start); the game's own controls
 are paused while the screen is open.
 
@@ -53,7 +53,10 @@ few frames and gets back fine detail (grass, fences, distant edges) that
 and world shifts. **Spatial** costs a little less and has nothing to
 settle after a fast camera turn.
 
-Settings change only what is drawn, never the game itself: a player on Low
+**Audio** holds **Master volume** (0 to 100 %), how loud everything the
+game plays is. The presets leave it alone.
+
+Settings change only what is drawn and heard, never the game itself: a player on Low
 and a player on Ultra play exactly the same game, and replays and saves
 work across them.
 
@@ -68,32 +71,31 @@ The setting names, their ranges and every preset value are in
 ## Ship your own defaults
 
 To start players on another preset, or with some settings changed (a wider
-field of view, foliage thinned out), give your project a
-`settings.default` file at its root, next to `project.kproj`. **Build
-Game** ships it with the game, and the game starts from it until the
-player changes something. **Play** in the editor starts from it too.
-
-The editor has no panel for this file. The simplest way to make one
-is to let the game write it:
+field of view, foliage thinned out), set your game's defaults in the
+editor:
 
 :::steps
-### Build and run the game
-Build the game with **File > Build Game...** and start it.
+### Open the defaults
+Choose **File > Project Settings...** and open **Default player settings**.
 
-### Pick the options
-Open the options screen and choose the preset and the settings you want,
-then quit the game.
+### Pick the preset and the settings
+Choose a **Preset**, then change any setting under its group (**Display**,
+**Lighting**, ...). Changing a setting the preset controls makes it
+**Custom**. **Reset to engine defaults** starts again from the engine's.
 
-### Copy the player's file
-The game wrote your choices to `settings.user` in its settings folder:
-`%APPDATA%\<Game>\settings.user` on Windows, `~/.config/<Game>/settings.user`
-on Linux, where `<Game>` is the game's file name (`Jacs-First-Session` for
-the example). Copy it to the root of your project and rename it
-`settings.default`.
+### Save
+Save the project (**File > Save**). Each change is one undo step.
 :::
 
-Options a player changes during **Play** in the editor aren't saved: each
-Play starts again from your project's defaults.
+The editor keeps them in `settings.default`, next to `project.kproj`.
+**Build Game** ships it with the game, and the game starts from it until
+the player changes something. **Play** in the editor starts from it too,
+unsaved changes included.
+
+Options you change during **Play** in the editor (on the game's options
+screen, or from a script) are kept for the project: the next Play starts
+from them. They stay on your machine and never ship with the game.
+Changing the defaults drops them, so the next Play shows the new defaults.
 
 ## Watch your game's cost
 
@@ -174,3 +176,4 @@ the command line, see `--workers` in
 - [Lights and shadows](look/lights): lights and their shadows.
 - [Deterministic replays](gameplay/replays): why settings and threads
   never change the game.
+- See the reference: [Project Settings](editor-tools/project-settings).

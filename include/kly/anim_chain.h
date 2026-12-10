@@ -33,6 +33,9 @@ typedef struct KlyChainParams {
     float stiffness;  /* pull towards the target pose per step, 0..1 (0 = none) */
     float radius;     /* the chain's own thickness against colliders */
     uint32_t iterations; /* constraint passes per step (0 = 4) */
+    /* the stiffness's share at each point (count of them; NULL: all 1):
+     * a chain held by its root more than by its tip */
+    const float *stiffness_along;
 } KlyChainParams;
 
 /* Signed distance from p to a collider's surface (< 0 inside), and the

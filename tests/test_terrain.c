@@ -1078,7 +1078,7 @@ KLY_TEST(terrain_foliage_species_round_trip_and_pick_variants_by_age) {
     kly_kdl_write(&doc.root, &text);
     const char *t = kly_sb_cstr(&text);
     KLY_EXPECT(strstr(t, "shape=\"birch\"") && strstr(t, "shape=\"round-tree\"") && strstr(t, "shape=\"spruce\"") &&
-               strstr(t, "shape=\"dead-tree\""));
+               strstr(t, "shape=\"dead-tree\"") && strstr(t, "shape=\"reed\""));
     KlyTerrainSettings r;
     KLY_REQUIRE(kly_terrain_settings_read(&r, doc.root.first_child, NULL));
     KLY_EXPECT_EQ_INT(r.foliage_count, KLY_FOLIAGE_SHAPE_COUNT);
@@ -1086,7 +1086,7 @@ KLY_TEST(terrain_foliage_species_round_trip_and_pick_variants_by_age) {
         KLY_EXPECT_EQ_INT(r.foliage[k].shape, k);
         KLY_EXPECT(r.foliage[k].min_scale == 0.5f && r.foliage[k].max_scale == 1.5f);
         bool tree = kly_foliage_shape_is_tree((KlyFoliageShape)k);
-        KLY_EXPECT(tree == (k == KLY_FOLIAGE_TREE || k == KLY_FOLIAGE_PINE || k >= KLY_FOLIAGE_BIRCH));
+        KLY_EXPECT(tree == (k == KLY_FOLIAGE_TREE || k == KLY_FOLIAGE_PINE || (k >= KLY_FOLIAGE_BIRCH && k <= KLY_FOLIAGE_DEAD_TREE)));
         KLY_EXPECT_EQ_INT(kly_foliage_shape_variants((KlyFoliageShape)k), tree ? KLY_FOLIAGE_VARIANTS : 3u);
         /* the HLOD mesh of every variant is closed and solid */
         KlyTerrainMesh m;

@@ -91,7 +91,7 @@ hand-placed tree gets a clearing round it. The status block counts
 | Setting | What it does |
 | --- | --- |
 | **Name** | The type's name. Plants are saved under it. |
-| **Shape** | The built-in shape: **Grass**, **Bush**, **Tree (broadleaf)**, **Rock**, **Flower**, **Pine**, **Birch**, **Round tree**, **Spruce** or **Dead tree**. |
+| **Shape** | The built-in shape: **Grass**, **Bush**, **Tree (broadleaf)**, **Rock**, **Flower**, **Pine**, **Birch**, **Round tree**, **Spruce**, **Dead tree** or **Reed** (tall narrow leaves round stalks with brown seed heads; **Stem colour** colours the heads). |
 | **Model** | A model of your own, drawn instead of the shape. |
 | **Material** | A shader-graph material for the type. |
 | **Grows on layer** | The terrain layer it grows on. The more of that layer is painted, the more plants. |
@@ -121,10 +121,13 @@ caption: Reeds and marsh marigolds kept to the pond's shallows by their height l
 
 ## Wind
 
-Wind is a world setting: **View > World Settings**, under **Terrain**,
-**Wind strength** (0 is still, 1 a breeze) and **Wind direction** (in
-degrees). Set the strength to `3` and watch the Meadow: gusts roll across
-the grass and trees. Each type's **Wind** setting scales its own sway.
+How much plants sway is a world setting: **View > World Settings**, under
+**Terrain**, **Foliage sway** (0 is still, 1 a breeze). Set it to `3` and
+watch the Meadow: gusts roll across the grass and trees. While the world
+has no **Wind** in the **Environment** panel, **Wind direction** (in
+degrees) sets where plants sway towards; once it has one, plants sway
+with that wind, and **Foliage sway** scales how much (see
+[Water](editor/water)). Each type's **Wind** setting scales its own sway.
 
 Wind is only drawn: it never moves anything your scripts or physics see.
 
@@ -174,6 +177,8 @@ changes what is drawn; the game plays the same.
 | *Can't plant there: there is no terrain* | Plants grow on terrain only. Sculpt some first. |
 | A renamed type lost its plants | Plants are saved under the type's name. Scatter again, or rename it back. |
 | Plants float or are buried | Press **Scatter foliage** after sculpting. |
+
+See the reference: [Foliage](editor/foliage) lists every control.
 
 ## Next
 

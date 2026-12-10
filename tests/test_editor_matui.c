@@ -15,6 +15,7 @@
 #include "kly/editor_ui.h"
 #include "kly/editor_undo.h"
 #include "kly/kdl.h"
+#include "kly/kgui.h"
 #include "kly/material.h"
 #include "kly/shader_graph.h"
 #include "test_editor_util.h"
@@ -481,5 +482,102 @@ KLY_TEST(editor_ui_string_tables_and_fonts) {
     f = read_rel(&t, "ui/fonts/MyFace_2.ttf");
     KLY_EXPECT(f != NULL);
     kly_free(f);
+    edt_fini(&t);
+}
+
+/* UI Layout: a widget moved under another container (the API, and Move out
+ * from the panel), refused inside itself; the custom widget in the Add
+ * palette; Del with UI Layout focused removes the widget, not the entity;
+ * an enum style property as a combo of its values. */
+KLY_TEST(editor_ui_layout_reparent_custom_delete_enums) {
+    EdT t;
+    edt_init(&t, "ui_reparent", 1400, 1600, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Hud", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KlyEntity ent = kly_editor_create_entity(t.ed, "Keeper", kly_v3(0, 1, 0));
+    kly_editor_select(t.ed, ent);
+    KLY_REQUIRE(kly_editor_ui_new_layout(t.ed, "ui/menu.kui"));
+    uint32_t root = kly_editor_layout_by_id(t.ed, "menu");
+    uint32_t a = kly_editor_layout_add(t.ed, root, "box", UINT32_MAX);
+    KLY_REQUIRE(a);
+    KLY_REQUIRE(kly_editor_layout_set(t.ed, a, "id", "\"panel_a\""));
+    uint32_t b = kly_editor_layout_add(t.ed, root, "box", UINT32_MAX);
+    KLY_REQUIRE(b);
+    KLY_REQUIRE(kly_editor_layout_set(t.ed, b, "id", "\"panel_b\""));
+    uint32_t label = kly_editor_layout_add(t.ed, kly_editor_layout_by_id(t.ed, "panel_a"), "text", UINT32_MAX);
+    KLY_REQUIRE(label);
+    KLY_REQUIRE(kly_editor_layout_set(t.ed, label, "id", "\"label\""));
+    /* the label from panel_a to panel_b: one undo step */
+    uint32_t depth = kly_undo_depth(kly_editor_undo_stack(t.ed));
+    uint32_t moved = kly_editor_layout_reparent(t.ed, kly_editor_layout_by_id(t.ed, "label"), kly_editor_layout_by_id(t.ed, "panel_b"),
+                                                UINT32_MAX);
+    KLY_REQUIRE(moved);
+    KLY_EXPECT_EQ_INT(kly_undo_depth(kly_editor_undo_stack(t.ed)), depth + 1);
+    char *text = kly_editor_ui_file_text(t.ed) ? kly_strdup(kly_editor_ui_file_text(t.ed)) : NULL;
+    KLY_REQUIRE(text);
+    char *pb = strstr(text, "panel_b"), *lb = strstr(text, "\"label\"");
+    KLY_EXPECT(pb && lb && lb > pb);
+    kly_free(text);
+    /* a container under its own child: refused */
+    KLY_EXPECT_EQ_INT(kly_editor_layout_reparent(t.ed, kly_editor_layout_by_id(t.ed, "panel_b"),
+                                                 kly_editor_layout_by_id(t.ed, "label"), UINT32_MAX),
+                      0);
+    KLY_EXPECT_EQ_INT(kly_editor_layout_reparent(t.ed, kly_editor_layout_by_id(t.ed, "menu"),
+                                                 kly_editor_layout_by_id(t.ed, "panel_b"), UINT32_MAX),
+                      0);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    text = kly_strdup(kly_editor_ui_file_text(t.ed));
+    pb = strstr(text, "panel_b"), lb = strstr(text, "\"label\"");
+    KLY_EXPECT(pb && lb && lb < pb);
+    kly_free(text);
+    /* the panel: custom in the Add palette, Move out, Del */
+    kly_editor_show_panel(t.ed, "UI Layout", true);
+    kly_editor_layout_select(t.ed, kly_editor_layout_by_id(t.ed, "label"));
+    edt_frames(&t, 4);
+    KLY_REQUIRE(edt_click(&t, "ui.add", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "ui.add.custom", NULL));
+    KLY_REQUIRE(edt_click(&t, "ui.add.custom", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT(strstr(kly_editor_ui_file_text(t.ed), "custom") != NULL);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    kly_editor_layout_select(t.ed, kly_editor_layout_by_id(t.ed, "label"));
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "ui.outdent", false));
+    edt_frames(&t, 3);
+    text = kly_strdup(kly_editor_ui_file_text(t.ed));
+    pb = strstr(text, "panel_a"), lb = strstr(text, "\"label\"");
+    KLY_EXPECT(pb && lb); /* now panel_a's sibling, after it */
+    kly_free(text);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    /* Del with the panel focused: the widget goes, the entity stays */
+    uint32_t label_node = kly_editor_layout_by_id(t.ed, "label");
+    kly_editor_layout_select(t.ed, label_node);
+    edt_frames(&t, 3);
+    char an[32];
+    snprintf(an, sizeof an, "ui.tree.%u", label_node);
+    KLY_REQUIRE(edt_click(&t, an, false));
+    edt_frames(&t, 2);
+    edt_key(&t, KLY_KEY_DELETE, 0);
+    edt_frames(&t, 3);
+    KLY_EXPECT_EQ_INT(kly_editor_layout_by_id(t.ed, "label"), 0);
+    KLY_EXPECT(kly_entity_alive(kly_editor_ecs(t.ed), ent));
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT(kly_editor_layout_by_id(t.ed, "label") != 0);
+    /* an enum property: its values, shown as a combo */
+    const char *names[16];
+    KlyGuiProp dirp;
+    KLY_REQUIRE(kly_gui_prop_from_name("direction", &dirp));
+    uint32_t nv = kly_gui_prop_values(dirp, names, 16);
+    KLY_EXPECT(nv >= 2);
+    bool has_column = false;
+    for (uint32_t i = 0; i < nv && i < 16; i++) has_column |= !strcmp(names[i], "column");
+    KLY_EXPECT(has_column);
+    KlyGuiProp widthp;
+    KLY_REQUIRE(kly_gui_prop_from_name("width", &widthp));
+    KLY_EXPECT_EQ_INT(kly_gui_prop_values(widthp, names, 16), 0); /* not an enum */
+    KLY_REQUIRE(kly_editor_layout_set(t.ed, kly_editor_layout_by_id(t.ed, "panel_a"), "direction", "\"row\""));
+    kly_editor_layout_select(t.ed, kly_editor_layout_by_id(t.ed, "panel_a"));
+    edt_frames(&t, 4);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "ui.prop.direction", NULL));
     edt_fini(&t);
 }

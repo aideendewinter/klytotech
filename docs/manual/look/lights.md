@@ -265,3 +265,4 @@ something are ignored once they've been captured.
 - [Settings and performance](ship/performance): shadow quality and
   ambient occlusion
 - [Rooms from a tileset](walkthrough/rooms), where the lamps hang
+- See the reference: [Inspector](editor/inspector), [Environment and sky](editor/environment).
