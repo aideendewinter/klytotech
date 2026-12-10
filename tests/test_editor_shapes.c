@@ -59,6 +59,7 @@ KLY_TEST(editor_add_shape_makes_grey_box_entities_with_undo) {
         KLY_EXPECT_NEAR(tr->pos.x, at.x, 1e-4);
         KLY_EXPECT_NEAR(tr->pos.y, at.y, 1e-4);
     }
+    edt_frames(&t, 16); /* the unsaved state is refreshed every 15 frames */
     KLY_EXPECT(kly_editor_dirty(t.ed));
     /* a second cube: the name is taken */
     KlyEntity c2 = kly_editor_add_shape(t.ed, KLY_BUILTIN_CUBE, kly_v3(30, 1, 30));
@@ -100,11 +101,12 @@ KLY_TEST(editor_shape_commands_menu_and_outliner_button) {
     edt_frames(&t, 2);
     expect_shape(ecs, find_named(ecs, "Ramp"), KLY_BUILTIN_RAMP);
     /* the Outliner's Shape button */
-    KLY_REQUIRE(edt_click(&t, "outliner.add_shape", false));
-    edt_frames(&t, 2);
-    KLY_REQUIRE(edt_click(&t, "outliner.shape.Cylinder", false));
+    KLY_REQUIRE_OR_GOTO(edt_click(&t, "outliner.add_shape", false), done);
+    edt_frames(&t, 3); /* the popup opens the frame after the click */
+    KLY_REQUIRE_OR_GOTO(edt_click(&t, "outliner.shape.Cylinder", false), done);
     edt_frames(&t, 2);
     expect_shape(ecs, find_named(ecs, "Cylinder"), KLY_BUILTIN_CYLINDER);
+done:
     edt_fini(&t);
 }
 
