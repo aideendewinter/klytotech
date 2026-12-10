@@ -178,6 +178,7 @@ typedef struct SetupPass {
     KlyRgTexture sun_atlas, local_atlas;
     KlyRgTexture ao;            /* -> effects[0] */
     KlyRgBuffer exposure, fog;  /* -> effects[1], effects[2] */
+    bool no_metering;           /* exposure is another view's (KlyRenderView.shared_exposure) or metered later */
     uint32_t light_count, tile_count, extra_count;
     RenderGpuLight light_data[KLY_RENDER_MAX_LIGHTS];
     RenderGpuShadowTile tile_data[LOCAL_TILES];
@@ -1110,7 +1111,11 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
     if (want_ao) setup->ao = render_ao_texture(g, w, hh);
     if (want_fog) setup->fog = render_fog_buffer(g, fog_dims);
     float adapt_dt = -1.0f;
-    if (want_ae) {
+    if (want_ae && v->shared_exposure.id) {
+        setup->exposure = v->shared_exposure; /* read as it is: no adaptation here */
+        setup->no_metering = true;
+        gv->effects[3] |= VIEW_FX_AUTO_EXPOSURE;
+    } else if (want_ae) {
         if (h && history_exposure(r, h)) {
             setup->exposure = kly_rg_import_buffer(g, "exposure", h->exposure, sizeof(RenderExposure),
                                                    h->exposure_valid ? KLY_RHI_ACCESS_COMPUTE_READ : KLY_RHI_ACCESS_NONE,
@@ -1408,6 +1413,8 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
                 kly_rg_use_buffer(g, lp, setup->cluster_indices, KLY_RHI_ACCESS_SHADER_READ);
             }
         }
+        /* metered by kly_render_add_view_metering on the composited image */
+        bool meter_later = want_ae && (v->flags & KLY_VIEW_METER_LATER) && (temporal_up || (v->flags & KLY_VIEW_LINEAR));
         RenderPostInput pin = {
             .hdr = out.hdr, .depth = out.depth, .view_buf = view_buf, .width = w, .height = hh,
             .history = want_taa && !temporal_up ? h : NULL, .taa = want_taa && !temporal_up,
@@ -1416,13 +1423,17 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
             .motion_blur = want_mb, .velocity = out.velocity,
             .exposure = exposure, .frame = frame, .time_s = v->time_s,
             .clear_background = (v->flags & KLY_VIEW_NO_SKY) != 0,
-            .exposure_buf = setup->exposure, .adapt_dt = adapt_dt,
+            .exposure_buf = setup->exposure, .adapt_dt = adapt_dt, .no_metering = setup->no_metering || meter_later,
             .linear = temporal_up || (v->flags & KLY_VIEW_LINEAR) != 0,
         };
         if (rs->depth_of_field && !reduced) pin.focus = v->focus;
         out.color = render_add_post(g, r, &pin);
         out.exposure = setup->exposure;
         out.linear = pin.linear;
+        out.fxaa = pin.fxaa && !temporal_up; /* the temporal paths sharpen instead */
+        out.sharpen = pin.taa;
+        out.meter_later = meter_later && setup->exposure.id && !setup->no_metering;
+        out.adapt_dt = adapt_dt;
         out.bloom = pin.bloom;
     }
 

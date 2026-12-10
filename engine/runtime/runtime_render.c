@@ -55,6 +55,7 @@ struct RtRender {
     KlyUiRenderer *ui;
     KlySkinGpu *skin;         /* skinned meshes (runtime_anim.c) */
     const RtFrame *frame;     /* while a frame is being built (portal scenes) */
+    KlyRgBuffer main_exposure; /* the main view's auto exposure this frame: portal views use it */
     KlyRenderSharedShadows main_shadows; /* the main view's cascades, this frame */
     KlyVec(KlyViewZone) scene_zones; /* reused per view: kly_render_add_view copies the list */
     KlyVec(RtTerrainMat) terrain_mats;
@@ -328,6 +329,10 @@ static bool portal_scene(void *user, const KlyPortalSceneRequest *req, KlyRender
                                     req->camera_cell.y * f->cell_size.y + req->camera_local.y,
                                     req->camera_cell.z * f->cell_size.z + req->camera_local.z);
     environment(r, view, f, req->world, view->camera_position);
+    /* seen through the portal by the main camera's eye: its exposure, not
+     * one measured from the portal's own picture (that snapped each frame,
+     * so the brightness through a portal pulsed with what was in it) */
+    view->shared_exposure = r->main_exposure;
     if (req->reduced) {
         view->flags |= KLY_VIEW_REDUCED;
         /* the same sun over the same world: sample the main view's cascades */
@@ -941,7 +946,7 @@ static bool ensure_readback(RtRender *r, uint64_t size) {
 }
 
 /* Camera motion since the previous frame for TAA reprojection; a jump
- * (teleport, world change) resets the history instead. */
+ * (teleport, world change) cuts the history instead (the exposure stays). */
 static void camera_motion(RtRender *r, const RtFrame *f, KlyRenderView *view) {
     KlyDVec3 pos = kly_dv3(f->camera_cell.x * f->cell_size.x + f->camera_local.x,
                            f->camera_cell.y * f->cell_size.y + f->camera_local.y,
@@ -951,7 +956,9 @@ static void camera_motion(RtRender *r, const RtFrame *f, KlyRenderView *view) {
         KlyVec3 m = kly_v3((float)(pos.x - r->prev_camera.x), (float)(pos.y - r->prev_camera.y),
                            (float)(pos.z - r->prev_camera.z));
         if (kly_v3_len(m) < 25.0f) view->camera_motion = m;
-        else kly_view_history_reset(r->history);
+        else kly_view_history_cut(r->history);
+    } else if (r->have_prev_camera) {
+        kly_view_history_cut(r->history); /* through a portal into another world */
     } else {
         kly_view_history_reset(r->history);
     }
@@ -1036,6 +1043,10 @@ static bool build_frame(RtRender *r, const RtFrame *f, KlyTexture target) {
     view.probes = frame_probes(r, f, view.camera_position);
     view.cull_flags |= KLY_CULL_HIZ; /* two-phase occlusion with the main view's history */
     view.history = r->history;
+    /* portals: composited in linear HDR, the exposure metered on the
+     * composite, so what is seen through a portal counts (it stays the same
+     * when the camera steps through) */
+    if (f->portal_count && (view.flags & KLY_VIEW_AUTO_EXPOSURE)) view.flags |= KLY_VIEW_LINEAR | KLY_VIEW_METER_LATER;
     float morph_t = f->shifting ? KLY_CLAMP(f->blend.t, 0.0f, 1.0f) : 0.0f;
     view.zone_count = scene_zones(r, f, f->world, f->camera_cell, f->camera_local, f->shifting ? 1.0f - morph_t : 0.0f, false);
     view.zones = r->scene_zones.data;
@@ -1051,6 +1062,7 @@ static bool build_frame(RtRender *r, const RtFrame *f, KlyTexture target) {
     }
     KlyViewOutputs vo = kly_render_add_view(r->graph, r->renderer, &view, "main");
     r->main_shadows = vo.sun_shadows;
+    r->main_exposure = vo.exposure;
     /* light probes: a few recaptured per frame from the main view's scene
      * (the terrain hook's geometry is not in them) */
     if (view.probes && (view.probes->grid_count || view.probes->reflection_count))
@@ -1084,10 +1096,12 @@ static bool build_frame(RtRender *r, const RtFrame *f, KlyTexture target) {
         color = kly_render_add_shift_composite(r->graph, r->renderer, &sc);
         if (vo.temporal) up.velocity = kly_render_add_shift_velocity(r->graph, r->renderer, &sc);
     }
+    kly_render_add_view_metering(r->graph, r->renderer, color, &vo);
     color = kly_render_add_view_upscale(r->graph, r->renderer, color, &up, r->history, f->width, f->height);
     KlyUiDraw ui = { 0 };
     if (f->ui && r->ui && f->ui(f->ui_user, r->ui, &ui)) kly_render_add_ui(r->graph, r->ui, &ui, 0, color, false);
     r->main_shadows = (KlyRenderSharedShadows){ 0 };
+    r->main_exposure = (KlyRgBuffer){ 0 };
     if (target.id) {
         const KlyTextureDesc *tgt = kly_rhi_texture_desc(r->rhi, target);
         KlyRgTextureDesc rd = { .format = tgt->format, .width = tgt->width, .height = tgt->height };

@@ -599,6 +599,7 @@ typedef struct RenderPostInput {
     KlyRgTexture velocity; /* moving zones' motion vectors (0 = camera motion only) */
     KlyRgBuffer exposure_buf; /* auto exposure state (0 = fixed exposure) */
     float adapt_dt;        /* seconds to adapt over; < 0 = snap to the target */
+    bool no_metering;      /* exposure_buf is read only: another view's, or metered later */
     bool linear;           /* KLY_VIEW_LINEAR: stop after the exposure (exposed linear HDR out) */
 } RenderPostInput;
 
@@ -637,9 +638,10 @@ void render_add_fog(KlyRenderGraph *g, KlyRenderer *r, const RenderFogInput *in,
 void render_add_fog_apply(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture hdr, KlyRgTexture depth, KlyRgBuffer view_buf,
                           KlyRgBuffer fog);
 /* Histogram of `hdr` and the adapted exposure into `state` (RenderExposure);
- * `depth` (0 = none) weights the pixels: the sky barely, the centre most. */
+ * `depth` (0 = none) weights the pixels: the sky barely, the centre most.
+ * `exposed`: hdr was multiplied by state's exposure already. */
 void render_add_exposure(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture hdr, KlyRgTexture depth, uint32_t width,
-                         uint32_t height, KlyRgBuffer state, float dt);
+                         uint32_t height, KlyRgBuffer state, float dt, bool exposed);
 /* Froxel grid of a view for a fog quality (1 low, 2 high). */
 void render_fog_dims(uint32_t quality, uint32_t width, uint32_t height, uint32_t dims[4]);
 bool render_effects_create(KlyRenderer *r);

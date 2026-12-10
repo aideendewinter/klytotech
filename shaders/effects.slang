@@ -323,9 +323,11 @@ void cs_exposure_adapt(uint3 id: SV_DispatchThreadID) {
         weight += take;
     }
     float avg = exp2(sum / max(weight, 1.0));
+    float4 st = asfloat(state.Load4(0));
+    // p3: the image was exposed by the current exposure (1 without one)
+    if (pc.p3 > 0.0) avg /= st.x > 0.0 ? st.x : 1.0;
     // middle grey (0.18) lands at 0.18 after the exposure, clamped to +-8 EV
     float target = clamp(0.18 / max(avg, 1e-5), 1.0 / 256.0, 256.0);
-    float4 st = asfloat(state.Load4(0));
     float e = target;
     if (pc.p0 >= 0.0 && st.w > 0.0 && st.x > 0.0) {
         float k = 1.0 - exp(-pc.p0 * (target > st.x ? pc.p1 : pc.p2));

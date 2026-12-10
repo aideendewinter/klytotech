@@ -1489,6 +1489,13 @@ void kly_view_history_reset(KlyViewHistory *h) {
     h->up_valid = false;
 }
 
+void kly_view_history_cut(KlyViewHistory *h) {
+    if (!h) return;
+    bool exposure = h->exposure_valid;
+    kly_view_history_reset(h);
+    h->exposure_valid = exposure;
+}
+
 uint32_t kly_view_history_frames(const KlyViewHistory *h) { return h ? h->frames : 0; }
 
 /* ---- Single-zone culling (tests, tools) ------------------------------------------------------ */

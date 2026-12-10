@@ -365,6 +365,9 @@ Some of the look depends on the player's graphics settings, listed in
   the scene over time, like an eye; the world's **Exposure** is added on
   top. It meters what the player looks at, the middle of the screen most,
   and barely counts the sky, so a bright sky doesn't darken the ground.
+  What is seen through a portal counts as well, so a dark room through a
+  portal in a sunlit field looks dark at first and opens up as you walk
+  in, with no jump when you step through.
   The editor's viewport uses the world's **Exposure** alone, so the game
   can look brighter or darker than the viewport.
 - **Colour grading**: Off, Basic (no LUT) or Full.

@@ -192,7 +192,7 @@ void render_add_fog_apply(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture hdr, K
 /* ---- Auto exposure ---------------------------------------------------------------------------------- */
 
 void render_add_exposure(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture hdr, KlyRgTexture depth, uint32_t width,
-                         uint32_t height, KlyRgBuffer state, float dt) {
+                         uint32_t height, KlyRgBuffer state, float dt, bool exposed) {
     KlyRgBuffer hist = kly_rg_buffer(g, "exposure histogram", &(KlyRgBufferDesc){ RENDER_EXPOSURE_BINS * 4 });
     /* every second pixel each way: 16x16 threads cover 32x32 pixels; the
      * depth weights them (the sky barely counts, the centre most) */
@@ -209,6 +209,7 @@ void render_add_exposure(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture hdr, Kl
     a.push.p0 = dt;
     a.push.p1 = 1.5f;
     a.push.p2 = 3.0f;
+    a.push.p3 = exposed ? 1.0f : 0.0f; /* the histogram is of exposed values: divide by the exposure */
     p = kly_rg_add_pass(g, "exposure adapt", KLY_QUEUE_COMPUTE, exec_fx, &a, sizeof a);
     kly_rg_use_buffer(g, p, hist, KLY_RHI_ACCESS_COMPUTE_READ);
     kly_rg_use_buffer(g, p, state, KLY_RHI_ACCESS_COMPUTE_READ | KLY_RHI_ACCESS_COMPUTE_WRITE);

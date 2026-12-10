@@ -103,7 +103,8 @@ KlyRgTexture render_add_post(KlyRenderGraph *g, KlyRenderer *r, const RenderPost
     }
 
     bool auto_exposure = in->exposure_buf.id != 0;
-    if (auto_exposure) render_add_exposure(g, r, color, in->depth, w, h, in->exposure_buf, in->adapt_dt);
+    if (auto_exposure && !in->no_metering)
+        render_add_exposure(g, r, color, in->depth, w, h, in->exposure_buf, in->adapt_dt, false);
 
     if (in->linear) { /* the view's exposure only: bloom and tonemapping follow the composites */
         KlyRgTexture ex = kly_rg_texture(g, "exposed", &(KlyRgTextureDesc){ .format = RENDER_HDR_FORMAT, .width = w, .height = h });
@@ -210,7 +211,8 @@ static KlyRgTexture temporal_upscale(KlyRenderGraph *g, KlyRenderer *r, KlyRgTex
 /* Bloom and tonemapping of a linear view's image (its exposure is applied
  * already; the grade is the view's). */
 static KlyRgTexture finish_linear(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture hdr, const KlyViewOutputs *vo) {
-    RenderFinish fin = { .view_buf = vo->view_constants, .bloom = vo->bloom, .exposure = 1.0f, .frame = vo->frame };
+    RenderFinish fin = { .view_buf = vo->view_constants, .bloom = vo->bloom, .fxaa = vo->fxaa, .sharpen = vo->sharpen,
+                         .exposure = 1.0f, .frame = vo->frame };
     return render_add_finish(g, r, hdr, &fin);
 }
 
@@ -224,6 +226,15 @@ static KlyRgTexture rcas(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture src) {
     post_pass(g, r, "rcas", r->rcas, src, (KlyRgTexture){ 0 }, (KlyRgTexture){ 0 }, (KlyRgBuffer){ 0 }, out, KLY_LOAD_DONT_CARE,
               (PostPush){ .p0 = stops });
     return out;
+}
+
+void kly_render_add_view_metering(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture exposed, const KlyViewOutputs *vo) {
+    if (!vo || !vo->meter_later || !vo->exposure.id) return;
+    const KlyRgTextureDesc *d = kly_rg_texture_desc(g, exposed);
+    if (!d) return;
+    uint32_t w = d->width, h = d->height;
+    d = NULL;
+    render_add_exposure(g, r, exposed, vo->depth, w, h, vo->exposure, vo->adapt_dt, true);
 }
 
 KlyRgTexture kly_render_add_view_upscale(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture src, const KlyViewOutputs *vo,

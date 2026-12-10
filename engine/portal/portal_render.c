@@ -264,8 +264,13 @@ static void virtual_camera(const KlyPortalRenderer *pr, Surfaces sys, const Ctx 
     KlyVec3 c = kly_v3_sub(exit->frame.pose.pos, v->cam_local);
     KlyPlane pl = kly_plane_from_point_normal(kly_v3_sub(c, kly_v3_scale(n, pr->desc.clip_offset)), n);
     KlyVec4 cv = kly_plane_to_view(pl, v->view);
-    /* Behind the exit plane (the usual case) the near plane becomes oblique. */
-    KlyMat4 proj = cv.w < 0.0f ? kly_projection_oblique(ctx->proj, cv) : ctx->proj;
+    /* Behind the exit plane (the usual case) the near plane becomes oblique,
+     * unless the camera is about to step through: an oblique plane that
+     * close to the eye degenerates the depth (shading went grainy and dark
+     * for the last frame before a crossing), and the plain projection shows
+     * what the camera will see from the other side a moment later. */
+    bool oblique = cv.w < -3.0f * KLY_MAX(ctx->near_m, 0.01f);
+    KlyMat4 proj = oblique ? kly_projection_oblique(ctx->proj, cv) : ctx->proj;
     /* Crop: parent pixel x maps to target pixel (x - origin) * scale. */
     float ax = (float)ctx->width * v->scale / (float)v->width;
     float bx = ((float)ctx->width * 0.5f - (float)v->origin[0]) * v->scale * 2.0f / (float)v->width - 1.0f;

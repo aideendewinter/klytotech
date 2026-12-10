@@ -669,6 +669,11 @@ KlyRgTexture kly_render_add_upscale(KlyRenderGraph *g, KlyRenderer *r, KlyRgText
  * (kly_portal_render, kly_render_add_shift_velocity) rather than the
  * view's own. */
 typedef struct KlyViewOutputs KlyViewOutputs;
+/* A KLY_VIEW_METER_LATER view's auto exposure, metered on `exposed`: its
+ * colour with what was composited into it (still exposed linear HDR, the
+ * view's size). The adapted exposure applies from the next frame. Nothing
+ * for other views. */
+void kly_render_add_view_metering(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture exposed, const KlyViewOutputs *vo);
 KlyRgTexture kly_render_add_view_upscale(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture src, const KlyViewOutputs *vo,
                                          KlyViewHistory *history, uint32_t width, uint32_t height);
 /* Whether views with a history are rendered for temporal upscaling now
@@ -1495,6 +1500,11 @@ enum {
      * this by themselves; set it on the views composited into one (portal
      * views, a world shift's source view) so the composite stays linear. */
     KLY_VIEW_LINEAR = 1u << 6,
+    /* With KLY_VIEW_AUTO_EXPOSURE and KLY_VIEW_LINEAR: the view doesn't
+     * meter its own image; kly_render_add_view_metering meters the image
+     * composited from it (portal views, a world shift), so the exposure
+     * follows what the camera sees through a portal too. */
+    KLY_VIEW_METER_LATER = 1u << 7,
 };
 
 typedef struct KlyRenderView {
@@ -1534,6 +1544,11 @@ typedef struct KlyRenderView {
      * rendering its own by a KLY_VIEW_REDUCED view of the same world;
      * camera_position maps between the two views' spaces. */
     const KlyRenderSharedShadows *shared_shadows;
+    /* Another view's auto exposure this frame (its KlyViewOutputs.exposure),
+     * applied instead of measuring and adapting one of its own, for a view
+     * that is part of what that view's camera sees (a portal): it is exposed
+     * as the viewer's eye is. Used when the view has KLY_VIEW_AUTO_EXPOSURE. */
+    KlyRgBuffer shared_exposure;
     /* Textures written earlier in this graph that the view's materials
      * sample through bindless indices (world-space UI panels): the lit
      * passes declare reads of them so the graph orders and transitions them. */
@@ -1579,6 +1594,7 @@ typedef struct KlyViewOutputs {
     bool temporal;              /* drawn for temporal upscaling (jittered, no TAA) */
     bool linear;                /* color is exposed linear HDR (KLY_VIEW_LINEAR; temporal upscaling) */
     bool bloom;                 /* linear views: bloom when finished (the view's settings) */
+    bool fxaa, sharpen;         /* linear views: FXAA, TAA sharpening when finished at the same size */
     uint32_t frame;             /* the view's frame (film grain when finished) */
     KlyMat4 view, proj;         /* unjittered */
     /* Last frame's unjittered view-projection in this frame's camera-relative
@@ -1586,6 +1602,10 @@ typedef struct KlyViewOutputs {
      * motion of composited views (portals). */
     KlyMat4 prev_view_proj;
     KlyRenderSharedShadows sun_shadows; /* for kly_render_add_view of reduced views */
+    /* KLY_VIEW_METER_LATER: the metering left to kly_render_add_view_metering
+     * (seconds to adapt over, < 0 = snap) */
+    bool meter_later;
+    float adapt_dt;
 } KlyViewOutputs;
 
 /* ---- Light probes ------------------------------------------------------------------
@@ -1671,8 +1691,12 @@ void kly_probe_grid_dims(KlyVec3 half_extents, float spacing, uint32_t dims[3]);
 /* Temporal state of one view. */
 KlyViewHistory *kly_view_history_create(KlyRenderer *r);
 void kly_view_history_destroy(KlyRenderer *r, KlyViewHistory *h);
-/* Forgets previous frames (camera cut, teleport). */
+/* Forgets previous frames, the adapted exposure too (a new game or view). */
 void kly_view_history_reset(KlyViewHistory *h);
+/* A camera cut (a portal crossing, a teleport): the temporal history is
+ * dropped as by kly_view_history_reset, but the adapted exposure carries
+ * over, so the eye adapts to the new place instead of snapping to it. */
+void kly_view_history_cut(KlyViewHistory *h);
 /* Frames rendered with this history since creation or reset. */
 uint32_t kly_view_history_frames(const KlyViewHistory *h);
 
