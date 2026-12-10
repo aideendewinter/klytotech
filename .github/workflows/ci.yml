@@ -109,6 +109,10 @@ jobs:
         run: |
           echo "ZIG_GLOBAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
           echo "ZIG_LOCAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
+          # Windows images ship a broken pkg-config (a Strawberry Perl
+          # stub that only prints an error); zig fails a step whose
+          # pkg-config writes to stderr, so name one that doesn't exist.
+          if [ "$RUNNER_OS" = Windows ]; then echo "PKG_CONFIG=no-pkg-config" >> "$GITHUB_ENV"; fi
           dst="$RUNNER_TEMP/zig-$ZIG_VERSION"
           cp -r "$(dirname "$(command -v zig)")" "$dst"
           if command -v cygpath > /dev/null; then dst="$(cygpath -w "$dst")"; fi
@@ -203,6 +207,10 @@ jobs:
         run: |
           echo "ZIG_GLOBAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
           echo "ZIG_LOCAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
+          # Windows images ship a broken pkg-config (a Strawberry Perl
+          # stub that only prints an error); zig fails a step whose
+          # pkg-config writes to stderr, so name one that doesn't exist.
+          if [ "$RUNNER_OS" = Windows ]; then echo "PKG_CONFIG=no-pkg-config" >> "$GITHUB_ENV"; fi
           dst="$RUNNER_TEMP/zig-$ZIG_VERSION"
           cp -r "$(dirname "$(command -v zig)")" "$dst"
           if command -v cygpath > /dev/null; then dst="$(cygpath -w "$dst")"; fi
@@ -280,6 +288,10 @@ jobs:
         run: |
           echo "ZIG_GLOBAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
           echo "ZIG_LOCAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
+          # Windows images ship a broken pkg-config (a Strawberry Perl
+          # stub that only prints an error); zig fails a step whose
+          # pkg-config writes to stderr, so name one that doesn't exist.
+          if [ "$RUNNER_OS" = Windows ]; then echo "PKG_CONFIG=no-pkg-config" >> "$GITHUB_ENV"; fi
           dst="$RUNNER_TEMP/zig-$ZIG_VERSION"
           cp -r "$(dirname "$(command -v zig)")" "$dst"
           if command -v cygpath > /dev/null; then dst="$(cygpath -w "$dst")"; fi
@@ -362,6 +374,10 @@ jobs:
         run: |
           echo "ZIG_GLOBAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
           echo "ZIG_LOCAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
+          # Windows images ship a broken pkg-config (a Strawberry Perl
+          # stub that only prints an error); zig fails a step whose
+          # pkg-config writes to stderr, so name one that doesn't exist.
+          if [ "$RUNNER_OS" = Windows ]; then echo "PKG_CONFIG=no-pkg-config" >> "$GITHUB_ENV"; fi
           dst="$RUNNER_TEMP/zig-$ZIG_VERSION"
           cp -r "$(dirname "$(command -v zig)")" "$dst"
           if command -v cygpath > /dev/null; then dst="$(cygpath -w "$dst")"; fi

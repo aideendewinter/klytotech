@@ -79,6 +79,8 @@ jobs:
         run: |
           echo "ZIG_GLOBAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
           echo "ZIG_LOCAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
+          # Windows images ship a broken pkg-config (see ci.yml)
+          if [ "$RUNNER_OS" = Windows ]; then echo "PKG_CONFIG=no-pkg-config" >> "$GITHUB_ENV"; fi
       - name: Fetch dependencies (retried)
         shell: bash
         run: for i in 1 2 3; do zig build --fetch && exit 0; sleep 20; done; exit 1
@@ -110,6 +112,8 @@ jobs:
         run: |
           echo "ZIG_GLOBAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
           echo "ZIG_LOCAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
+          # Windows images ship a broken pkg-config (see ci.yml)
+          if [ "$RUNNER_OS" = Windows ]; then echo "PKG_CONFIG=no-pkg-config" >> "$GITHUB_ENV"; fi
       - name: Tools (lavapipe, osslsigncode)
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan-dev osslsigncode desktop-file-utils
       - name: Install trees
