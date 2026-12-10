@@ -361,8 +361,8 @@ static void apply_template(KlyEditor *ed, KlyEditorTemplate tpl) {
     write_box_model(ed, "player", kly_v3(-0.4f, 0, -0.4f), kly_v3(0.4f, 1.8f, 0.4f), kly_v4(0.95f, 0.55f, 0.2f, 1),
                     ED_SHAPE_PLAYER_GUID);
     /* The floor: a 24 x 0.5 x 24 m slab, its top at y = 0.5, and a static
-     * box collider of the same size (colliders aren't scaled by the
-     * transform: half extents in metres). */
+     * box collider of the same size (half extents in the entity's own
+     * units: the transform's scale makes them 12 x 0.25 x 12 m). */
     KlyEntity floor = spawn(ed, ze, "Floor", kly_v3(64, 0.25f, 64), kly_v3(24, 0.5f, 24));
     kly_ensure(ecs, floor, KlyStaticMesh)->asset = ED_SHAPE_BOX_GUID;
     KlyRigidBody *frb = kly_ensure(ecs, floor, KlyRigidBody);
@@ -370,7 +370,7 @@ static void apply_template(KlyEditor *ed, KlyEditorTemplate tpl) {
     frb->friction = 0.8f;
     KlyCollider *col = kly_ensure(ecs, floor, KlyCollider);
     col->type = KLY_SHAPE_BOX;
-    col->half_extents = kly_v3(12, 0.25f, 12);
+    col->half_extents = kly_v3(0.5f, 0.5f, 0.5f);
     /* Where the player starts (its box stands on the floor: the player's
      * feet go where its bottom is) and the camera rig that follows it. */
     KlyEntity player = spawn(ed, ze, "Player", kly_v3(64, 1.4f, 64), kly_v3(0.8f, 1.8f, 0.8f));
