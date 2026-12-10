@@ -1,0 +1,29 @@
+# A new First Person project made through the welcome screen, an entity
+# added from the Edit menu, renamed and scaled in the Inspector, saved.
+# Run by tests/test_editor_drive.c (PROJECTS is its temporary folder).
+
+start-welcome
+expect-anchor "Create Project"
+
+# New Project: name, location (through Browse and the editor's own path
+# prompt), template.
+click "Project name"
+type "DriveTest"
+click welcome.browse_location
+wait-until prompt.path.text
+key CTRL+A
+type "${PROJECTS}"
+click prompt.path.ok
+wait-gone prompt.path
+expect-text Location "${PROJECTS}"
+click "First Person"
+click "Create Project"
+wait-until crumb.zone 120
+shot project
+
+include name_entity.steps
+
+# Save, check, quit.
+key CTRL+S
+expect-saved
+quit

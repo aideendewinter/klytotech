@@ -633,7 +633,12 @@ static bool draw_struct_fields(DrawCtx *c, const KlyTypeDesc *t, void *base) {
                 snprintf(ed_kui_revert.anchor, sizeof ed_kui_revert.anchor, "inspector.revert.%s.%s", c->comp_name, f->name);
             }
             if (ro) igBeginDisabled(true);
+            /* every widget of the field is also anchored inspector.field.<component>.<where><label> */
+            char scope[200], prev_scope[200];
+            snprintf(scope, sizeof scope, "inspector.field.%s.%s", c->comp_name, c->where);
+            ed_kui_anchor_scope(scope, prev_scope, sizeof prev_scope);
             changed |= draw_value(c, label, f, ft, (uint8_t *)fp + (size_t)stride * k);
+            ed_kui_anchor_scope(prev_scope, NULL, 0);
             if (ro) igEndDisabled();
             if (rev && ed_kui_revert.clicked) ask_revert(c->entity, c->comp_name, f->name);
             ed_kui_revert.armed = false;
@@ -1450,6 +1455,7 @@ void ed_inspector_panel(KlyEditor *ed, void *user) {
     if (locked) igBeginDisabled(true);
     bool name_changed = igInputText("##name", name, sizeof name, 0, NULL, NULL);
     ed_kui_anchor("inspector.name");
+    ed_kui_anchor_value("inspector.name", "%s", name);
     bool name_done = igIsItemDeactivatedAfterEdit();
     if (locked) igEndDisabled();
     if (ed->font_bold) igPopFont();

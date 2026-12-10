@@ -7,7 +7,8 @@ executables' PE headers) without running anything:
 Linux trees: every file the editor looks up is there, programs are
 executable ELF files that need at most glibc 2.28 (slangc: 2.34), no
 symlinks. Windows trees: the same files, the editor and the players are
-GUI-subsystem programs (no console window), klyto-build a console one,
+GUI-subsystem programs (no console window), klyto-build and klyto-drive
+console ones,
 each with an icon and version resource and a manifest. Exits 1 with the
 problems listed."""
 import os, re, struct, sys
@@ -24,7 +25,7 @@ def need(rel, kind="file"):
         problems.append(f"missing {kind}: {rel}")
     return ok
 
-for rel in [f"bin/klyto-editor{exe}", f"bin/klyto-build{exe}",
+for rel in [f"bin/klyto-editor{exe}", f"bin/klyto-build{exe}", f"bin/klyto-drive{exe}",
             "players/x86_64-linux/klyto-player", "players/x86_64-windows/klyto-player.exe",
             f"toolchain/zig/zig{exe}", "toolchain/zig/LICENSE",
             f"toolchain/slang/bin/slangc{exe}",
@@ -84,7 +85,7 @@ def check_elf(rel, floor):
 
 check_elf("players/x86_64-linux/klyto-player", (2, 28))
 if not win:
-    for rel in ["bin/klyto-editor", "bin/klyto-build"]:
+    for rel in ["bin/klyto-editor", "bin/klyto-build", "bin/klyto-drive"]:
         check_elf(rel, (2, 28))
     check_elf("toolchain/slang/bin/slangc", (2, 34))
     check_elf("toolchain/zig/zig", (2, 28))
@@ -104,7 +105,7 @@ def pe_info(path):
     rsrc_size = struct.unpack_from("<I", d, dirs + 2 * 8 + 4)[0]
     return subsystem, rsrc_size, b"activeCodePage" in d or b"a\0c\0t\0i\0v\0e\0C\0o\0d\0e\0P\0a\0g\0e" in d
 
-for rel, gui in [(f"bin/klyto-editor{exe}", True), (f"bin/klyto-build{exe}", False),
+for rel, gui in [(f"bin/klyto-editor{exe}", True), (f"bin/klyto-build{exe}", False), (f"bin/klyto-drive{exe}", False),
                  ("players/x86_64-windows/klyto-player.exe", True)]:
     if not rel.endswith(".exe"):
         continue

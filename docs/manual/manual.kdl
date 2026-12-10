@@ -126,6 +126,7 @@ section "ship" myth="Out of the Forge" plain="Shipping" {
 section "reference" myth="The Tablets" plain="Reference" {
     page "api" "C API" generated="api"
     page "cli" "Command line"
+    page "drive" "Drive the editor from a step file"
     page "formats" "File formats"
     page "shader-nodes" "Shader graph nodes"
     page "build" "Build steps"

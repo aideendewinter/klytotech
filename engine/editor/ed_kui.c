@@ -28,9 +28,42 @@ static ImVec4 tcol(EdColor c) {
 
 /* ---- anchors ---- */
 
+#define VFMT(buf, fmt)                                                                             \
+    char buf[1024];                                                                                \
+    do {                                                                                           \
+        va_list ap;                                                                                \
+        va_start(ap, fmt);                                                                         \
+        vsnprintf(buf, sizeof buf, fmt, ap);                                                       \
+        va_end(ap);                                                                                \
+    } while (0)
+
+
+static char g_scope[200];
+
 void ed_kui_begin_frame(KlyEditor *ed) {
     kly_map_clear(&ed->anchors);
     kly_vec_clear(&ed->anchor_rects);
+    kly_vec_clear(&ed->anchor_name_at);
+    kly_vec_clear(&ed->anchor_value_at);
+    kly_vec_clear(&ed->anchor_clip);
+    kly_sb_clear(&ed->anchor_text);
+    g_scope[0] = 0;
+}
+
+/* Appends a NUL-terminated string to anchor_text; its offset. */
+static uint32_t text_put(KlyEditor *ed, KlyStr s) {
+    uint32_t at = (uint32_t)ed->anchor_text.len;
+    kly_sb_append(&ed->anchor_text, s);
+    kly_sb_append_char(&ed->anchor_text, 0);
+    return at;
+}
+
+/* The visible region of the window (or child) being drawn. */
+static KlyEditorRect clip_now(void) {
+    ImGuiWindow *w = igGetCurrentWindow();
+    if (!w) return (KlyEditorRect){ 0, 0, 0, 0 };
+    ImRect c = w->ClipRect;
+    return (KlyEditorRect){ c.Min.x, c.Min.y, c.Max.x - c.Min.x, c.Max.y - c.Min.y };
 }
 
 static void anchor_put(KlyEditor *ed, KlyStr key, KlyEditorRect r) {
@@ -38,24 +71,42 @@ static void anchor_put(KlyEditor *ed, KlyStr key, KlyEditorRect r) {
     uint64_t *slot = kly_map_get_ptr(&ed->anchors, h);
     if (slot) {
         ed->anchor_rects.data[*slot] = r;
+        if (ed->anchor_names_on && *slot < ed->anchor_value_at.len) {
+            ed->anchor_value_at.data[*slot] = UINT32_MAX; /* a new widget */
+            ed->anchor_clip.data[*slot] = clip_now();
+        }
         return;
     }
     kly_vec_push(&ed->anchor_rects, r);
     kly_map_set(&ed->anchors, h, ed->anchor_rects.len - 1);
+    if (ed->anchor_names_on) {
+        kly_vec_push(&ed->anchor_name_at, text_put(ed, key));
+        kly_vec_push(&ed->anchor_value_at, UINT32_MAX);
+        kly_vec_push(&ed->anchor_clip, clip_now());
+    }
 }
 
-void ed_kui_anchor_rect(const char *label, float x, float y, float w, float h) {
-    if (!ed_current || !label) return;
-    KlyEditorRect r = { x, y, w, h };
-    anchor_put(ed_current, kly_str(label), r);
+static void anchor_put_all(KlyEditor *ed, const char *label, KlyEditorRect r) {
+    anchor_put(ed, kly_str(label), r);
     const char *hash = strstr(label, "##");
-    if (hash && hash != label) anchor_put(ed_current, (KlyStr){ label, (size_t)(hash - label) }, r);
+    if (hash && hash != label) anchor_put(ed, (KlyStr){ label, (size_t)(hash - label) }, r);
     /* Labels that start with an icon are also found by their text. */
     const unsigned char *u = (const unsigned char *)label;
     if (u[0] == 0xef && u[1] && u[2] && u[3] == ' ') {
         const char *text = label + 4;
         size_t n = hash ? (size_t)(hash - text) : strlen(text);
-        if (n) anchor_put(ed_current, (KlyStr){ text, n }, r);
+        if (n) anchor_put(ed, (KlyStr){ text, n }, r);
+    }
+}
+
+void ed_kui_anchor_rect(const char *label, float x, float y, float w, float h) {
+    if (!ed_current || !label) return;
+    KlyEditorRect r = { x, y, w, h };
+    anchor_put_all(ed_current, label, r);
+    if (g_scope[0] && strncmp(label, "inspector.", 10) != 0) {
+        char scoped[400];
+        snprintf(scoped, sizeof scoped, "%s%s", g_scope, label);
+        anchor_put_all(ed_current, scoped, r);
     }
 }
 
@@ -64,11 +115,63 @@ void ed_kui_anchor(const char *label) {
     ed_kui_anchor_rect(label, a.x, a.y, b.x - a.x, b.y - a.y);
 }
 
+static void value_put(KlyEditor *ed, KlyStr key, const char *value) {
+    uint64_t i;
+    if (!kly_map_get(&ed->anchors, kly_hash_str(key), &i) || i >= ed->anchor_value_at.len) return;
+    ed->anchor_value_at.data[i] = text_put(ed, kly_str(value));
+}
+
+static void value_put_all(KlyEditor *ed, const char *label, const char *value) {
+    value_put(ed, kly_str(label), value);
+    const char *hash = strstr(label, "##");
+    if (hash && hash != label) value_put(ed, (KlyStr){ label, (size_t)(hash - label) }, value);
+}
+
+void ed_kui_anchor_value(const char *label, const char *fmt, ...) {
+    if (!ed_current || !ed_current->anchor_names_on || !label) return;
+    VFMT(buf, fmt);
+    value_put_all(ed_current, label, buf);
+    if (g_scope[0] && strncmp(label, "inspector.", 10) != 0) {
+        char scoped[400];
+        snprintf(scoped, sizeof scoped, "%s%s", g_scope, label);
+        value_put_all(ed_current, scoped, buf);
+    }
+}
+
+void ed_kui_anchor_scope(const char *scope, char *prev, size_t prev_cap) {
+    if (prev && prev_cap) snprintf(prev, prev_cap, "%s", g_scope);
+    snprintf(g_scope, sizeof g_scope, "%s", scope ? scope : "");
+}
+
 bool kly_editor_ui_find(const KlyEditor *ed, const char *label, KlyEditorRect *out) {
     uint64_t i;
     if (!kly_map_get(&ed->anchors, kly_hash_cstr(label), &i)) return false;
     if (out) *out = ed->anchor_rects.data[i];
     return true;
+}
+
+void kly_editor_ui_record_names(KlyEditor *ed, bool on) { ed->anchor_names_on = on; }
+
+uint32_t kly_editor_ui_anchor_count(const KlyEditor *ed) { return ed->anchor_name_at.len; }
+
+const char *kly_editor_ui_anchor_at(const KlyEditor *ed, uint32_t i, KlyEditorRect *out) {
+    if (i >= ed->anchor_name_at.len || i >= ed->anchor_rects.len) return NULL;
+    if (out) *out = ed->anchor_rects.data[i];
+    return kly_sb_cstr(&ed->anchor_text) + ed->anchor_name_at.data[i];
+}
+
+bool kly_editor_ui_clip(const KlyEditor *ed, const char *label, KlyEditorRect *out) {
+    uint64_t i;
+    if (!kly_map_get(&ed->anchors, kly_hash_cstr(label), &i) || i >= ed->anchor_clip.len) return false;
+    if (out) *out = ed->anchor_clip.data[i];
+    return true;
+}
+
+const char *kly_editor_ui_value(const KlyEditor *ed, const char *label) {
+    uint64_t i;
+    if (!kly_map_get(&ed->anchors, kly_hash_cstr(label), &i)) return NULL;
+    if (i >= ed->anchor_value_at.len || ed->anchor_value_at.data[i] == UINT32_MAX) return "";
+    return kly_sb_cstr(&ed->anchor_text) + ed->anchor_value_at.data[i];
 }
 
 static void track(void) {
@@ -84,15 +187,6 @@ bool kui_item_clicked(void) { return igIsItemClicked(0); }
 bool kui_item_double_clicked(void) { return igIsItemHovered(0) && igIsMouseDoubleClicked_Nil(0); }
 
 /* ---- text ---- */
-
-#define VFMT(buf, fmt)                                                                             \
-    char buf[1024];                                                                                \
-    do {                                                                                           \
-        va_list ap;                                                                                \
-        va_start(ap, fmt);                                                                         \
-        vsnprintf(buf, sizeof buf, fmt, ap);                                                       \
-        va_end(ap);                                                                                \
-    } while (0)
 
 void kui_text(const char *fmt, ...) {
     VFMT(buf, fmt);
@@ -449,6 +543,7 @@ bool kui_prop_bool(const char *label, bool *v) {
     bool r = igCheckbox(id, v);
     track();
     if (label) ed_kui_anchor(label);
+    if (label) ed_kui_anchor_value(label, "%s", *v ? "true" : "false");
     return r;
 }
 
@@ -460,6 +555,7 @@ bool kui_prop_int(const char *label, int64_t *v, int64_t min, int64_t max, const
     bool r = igDragScalar(id, ImGuiDataType_S64, v, 0.2f, min < max ? &min : NULL, min < max ? &max : NULL, fmt, 0);
     track();
     if (label) ed_kui_anchor(label);
+    if (label) ed_kui_anchor_value(label, "%lld", (long long)*v);
     return r;
 }
 
@@ -472,6 +568,7 @@ bool kui_prop_float(const char *label, double *v, double speed, double min, doub
                           fmt, min < max ? ImGuiSliderFlags_AlwaysClamp : 0);
     track();
     if (label) ed_kui_anchor(label);
+    if (label) ed_kui_anchor_value(label, "%.3f", *v);
     return r;
 }
 
@@ -510,6 +607,7 @@ bool kui_prop_vec(const char *label, float *v, uint32_t count, float speed, floa
             char an[128];
             snprintf(an, sizeof an, "%s.%s", label, axes[i]);
             ed_kui_anchor(an);
+            ed_kui_anchor_value(an, "%.3f", v[i]);
         }
         igSameLine(0, sp);
         igSetNextItemWidth(field);
@@ -517,10 +615,25 @@ bool kui_prop_vec(const char *label, float *v, uint32_t count, float speed, floa
         snprintf(did, sizeof did, "##v%u", i);
         changed |= igDragFloat(did, &v[i], speed, min, max, fmt, min < max ? ImGuiSliderFlags_AlwaysClamp : 0);
         track();
+        if (label) {
+            /* the number itself (double-click it to type one): <label>.X.value */
+            char an[140];
+            snprintf(an, sizeof an, "%s.%s.value", label, axes[i]);
+            ed_kui_anchor(an);
+            ed_kui_anchor_value(an, "%.3f", v[i]);
+        }
     }
     igPopID();
     if (label) ed_kui_anchor_rect(label, igGetItemRectMin().x - avail + field, igGetItemRectMin().y, avail,
                                   igGetFrameHeight());
+    if (label && ed_current && ed_current->anchor_names_on) {
+        char all[160] = "";
+        for (uint32_t i = 0; i < count; i++) {
+            size_t used = strlen(all);
+            snprintf(all + used, sizeof all - used, "%s%.3f", i ? ", " : "", v[i]);
+        }
+        ed_kui_anchor_value(label, "%s", all);
+    }
     return changed;
 }
 
@@ -541,6 +654,7 @@ bool kui_prop_text(const char *label, char *buf, size_t cap) {
     bool r = igInputText(id, buf, cap, 0, NULL, NULL);
     track();
     if (label) ed_kui_anchor(label);
+    if (label) ed_kui_anchor_value(label, "%s", buf);
     return r;
 }
 
@@ -564,6 +678,7 @@ bool kui_prop_enum(const char *label, int64_t *v, const char *const *names, cons
     }
     if (changed) g_finished = true;
     if (label) ed_kui_anchor(label);
+    if (label) ed_kui_anchor_value(label, "%s", preview);
     return changed;
 }
 
@@ -598,6 +713,7 @@ bool ed_prop_enum_raw(const char *label, int64_t *v, const char *const *raw, con
     }
     if (changed) g_finished = true;
     if (label) ed_kui_anchor(label);
+    if (label) ed_kui_anchor_value(label, "%s", preview);
     return changed;
 }
 

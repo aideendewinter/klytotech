@@ -905,6 +905,7 @@ static void draw_path(KlyEditor *ed) {
     if (igIsWindowAppearing()) igSetKeyboardFocusHere(0);
     bool enter = igInputText("##path", p->path, sizeof p->path, ImGuiInputTextFlags_EnterReturnsTrue, NULL, NULL);
     ed_kui_anchor("prompt.path.text");
+    ed_kui_anchor_value("prompt.path.text", "%s", p->path);
     if (button("OK", "prompt.path.ok", true) || enter) {
         if (kly_editor_prompt_choose(ed, KLY_EDITOR_CHOICE_SAVE)) igCloseCurrentPopup();
     }

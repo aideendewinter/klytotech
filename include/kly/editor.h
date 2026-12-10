@@ -866,6 +866,23 @@ const char *kly_editor_ui_tooltip(const KlyEditor *ed);
 /* Pending modal or toast message ("Make this zone active", crash report):
  * the prompt when one is up, else the toast while it shows; "" if none. */
 const char *kly_editor_ui_message(const KlyEditor *ed);
+/* Anchor names (and the values widgets show) are kept from the next frame
+ * on while this is on (off by default: automation that lists anchors turns
+ * it on, klyto-drive). */
+void kly_editor_ui_record_names(KlyEditor *ed, bool on);
+/* The last built frame's anchors, in the order they were drawn: name of
+ * anchor i and its rectangle; NULL past the end or while names are not
+ * recorded. Names stay valid until the next frame. */
+uint32_t kly_editor_ui_anchor_count(const KlyEditor *ed);
+const char *kly_editor_ui_anchor_at(const KlyEditor *ed, uint32_t i, KlyEditorRect *out);
+/* What the widget under an anchor showed in the last frame (a text field's
+ * text, a number as drawn, a list's choice, "true"/"false"); "" when it
+ * recorded none, NULL without the anchor. Needs names recorded. */
+const char *kly_editor_ui_value(const KlyEditor *ed, const char *label);
+/* The visible region of the window (or scrolled child) the widget under an
+ * anchor was drawn in: the anchor is scrolled out of view when its centre
+ * is outside it. False without the anchor; needs names recorded. */
+bool kly_editor_ui_clip(const KlyEditor *ed, const char *label, KlyEditorRect *out);
 
 /* ---- GPU helpers ----------------------------------------------------------------
  * For hosts (and tests) that use the ECS too: kly/rhi.h can't share a

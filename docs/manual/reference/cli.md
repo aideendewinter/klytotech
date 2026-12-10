@@ -1,6 +1,6 @@
 ---
 title: Command line
-summary: Every flag of klyto-editor, klyto-build and klyto-player (and the tools of a source checkout), with defaults, exit codes and the environment variables the engine reads.
+summary: Every flag of klyto-editor, klyto-build, klyto-drive and klyto-player (and the tools of a source checkout), with defaults, exit codes and the environment variables the engine reads.
 ---
 
 You never need a terminal to make a game: the editor builds, plays and
@@ -8,7 +8,7 @@ packages it. The command-line tools are for automation (a CI job that
 builds your game every night), headless test runs and replays, and for
 working on the engine itself.
 
-An installed editor has `klyto-editor` and `klyto-build` in its `bin/`
+An installed editor has `klyto-editor`, `klyto-build` and `klyto-drive` in its `bin/`
 folder, and a `klyto-player` for each target under `players/`. A source
 checkout builds them all into `zig-out/bin/` (see
 [Build steps](reference/build)). On Windows each has the `.exe`
@@ -52,6 +52,18 @@ Where the editor keeps its files:
 | Extensions | `extensions/` next to the `bin/` folder |
 | Extension copies while loaded | `ext-cache` in the config folder |
 | A project's layout, build settings and caches | `<project>/.klyto/` (see [Generated files](reference/formats#generated)) |
+
+## klyto-drive {#klyto-drive}
+
+Runs the editor without a window and performs a step file of UI actions
+against it (clicks on named controls, typing, keys, menus), for recipes
+and automated checks. Its arguments and the step file format are in
+[Drive the editor from a step file](reference/drive).
+
+```text
+klyto-drive STEPS [--project DIR] [--out DIR] [--size WxH] [--set NAME=VALUE]... [--dry-run] [--verbose]
+klyto-drive --anchors [PREFIX] [--project DIR]
+```
 
 ## klyto-build {#klyto-build}
 

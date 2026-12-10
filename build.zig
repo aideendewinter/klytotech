@@ -77,6 +77,8 @@ const editor_module = @import("engine/editor/module.zig");
 /// Executables that link the editor library as well.
 const editor_apps = .{
     .{ "klyto-editor", .{ "apps/editor/main.c", "apps/editor/self_test.c" } },
+    // runs the editor headless through a step file of UI actions (docs/manual/reference/drive.md)
+    .{ "klyto-drive", .{ "apps/drive/main.c", "apps/drive/drive.c" } },
 };
 
 const c_flags_common = [_][]const u8{
@@ -158,8 +160,22 @@ pub fn build(b: *std.Build) void {
     }
 
     // ---- editor apps ----
+    const drive_step = b.step("drive", "Run klyto-drive: `zig build drive -- STEPS [options]` (headless; see docs/manual/reference/drive.md)");
     inline for (editor_apps) |app| {
-        b.installArtifact(addApp(b, target, opts, eng, editor, app[0], &app[1], false));
+        const exe = addApp(b, target, opts, eng, editor, app[0], &app[1], false);
+        b.installArtifact(exe);
+        if (comptime std.mem.eql(u8, app[0], "klyto-drive")) {
+            // (in the folder `zig build` runs in: relative paths in the arguments stay as typed)
+            const run = b.addRunArtifact(exe);
+            // game modules a driven project builds use this zig
+            run.setEnvironmentVariable("ZIG", b.graph.zig_exe);
+            // never a window (klyto-drive also clears these itself)
+            run.removeEnvironmentVariable("DISPLAY");
+            run.removeEnvironmentVariable("WAYLAND_DISPLAY");
+            run.addPassthruArgs();
+            run.has_side_effects = true;
+            drive_step.dependOn(&run.step);
+        }
     }
 
     // ---- screenshots: the README's (docs/images) or the manual's
@@ -688,6 +704,7 @@ fn appDescription(comptime name: []const u8) []const u8 {
     if (comptime std.mem.eql(u8, name, "klyto-editor")) return "Klytotech Editor";
     if (comptime std.mem.eql(u8, name, "klyto-player")) return "Klytotech Player";
     if (comptime std.mem.eql(u8, name, "klyto-build")) return "Klytotech game builder";
+    if (comptime std.mem.eql(u8, name, "klyto-drive")) return "Klytotech editor automation";
     return "Klytotech " ++ name;
 }
 

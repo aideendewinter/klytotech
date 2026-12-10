@@ -380,6 +380,10 @@ void kly_editor_destroy(KlyEditor *ed) {
     kly_map_free(&ed->anchors);
     kly_map_free(&ed->kgraph_types);
     kly_vec_free(&ed->anchor_rects);
+    kly_vec_free(&ed->anchor_name_at);
+    kly_vec_free(&ed->anchor_value_at);
+    kly_vec_free(&ed->anchor_clip);
+    kly_sb_free(&ed->anchor_text);
     kly_vec_free(&ed->queued);
     kly_vec_free(&ed->vp.pick);
     kly_vec_free(&ed->scene.zones);
@@ -455,6 +459,9 @@ static void menu_bar(KlyEditor *ed) {
                     char label[96];
                     snprintf(label, sizeof label, "%s  %s", p->icon, p->name);
                     if (igMenuItem_Bool(label, NULL, p->open, true)) p->open = !p->open;
+                    char an[96];
+                    snprintf(an, sizeof an, "view.panel.%s", p->name);
+                    ed_kui_anchor(an); /* the panel's toggle */
                 }
                 igSeparator();
             }
