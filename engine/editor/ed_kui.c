@@ -94,7 +94,8 @@ static void anchor_put_all(KlyEditor *ed, const char *label, KlyEditorRect r) {
     const unsigned char *u = (const unsigned char *)label;
     if (u[0] == 0xef && u[1] && u[2] && u[3] == ' ') {
         const char *text = label + 4;
-        size_t n = hash ? (size_t)(hash - text) : strlen(text);
+        while (*text == ' ') text++; /* "ICON  Build": the spaces too */
+        size_t n = hash && hash > text ? (size_t)(hash - text) : hash ? 0 : strlen(text);
         if (n) anchor_put(ed, (KlyStr){ text, n }, r);
     }
 }

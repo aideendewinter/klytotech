@@ -171,6 +171,11 @@ pub fn build(b: *std.Build) void {
             run.setEnvironmentVariable("ZIG", b.graph.zig_exe);
             // and these engine headers (the run isn't in the checkout, so they aren't found beside it)
             run.addPrefixedDirectoryArg("--include-dir=", b.path("include"));
+            // Build Game in a driven editor: this checkout's players and
+            // licences (`zig build players`), unless the environment names
+            // others (the run isn't in an install, so none are beside it)
+            run.addPrefixedDirectoryArg("--players-dir=", b.path("zig-out/players"));
+            run.addPrefixedDirectoryArg("--licenses-dir=", b.path("zig-out/share/klytotech/licenses"));
             // never a window (klyto-drive also clears these itself)
             run.removeEnvironmentVariable("DISPLAY");
             run.removeEnvironmentVariable("WAYLAND_DISPLAY");

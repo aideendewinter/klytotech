@@ -261,9 +261,12 @@ static void draw_node(KlyEditor *ed, const Tree *t, KlyEntity e, bool locked, in
     }
     if (!locked && ed->selected == e && g_out.scrolled_to != e) {
         /* a selection made elsewhere (the viewport): its row comes into view
-         * (asked again until the whole row is in the window) */
+         * (asked again until its middle is in the window: the last row can
+         * reach into the bottom padding, and asking forever would fight the
+         * mouse wheel) */
         ImVec2 a = igGetItemRectMin(), b = igGetItemRectMax(), wp = igGetWindowPos(), ws = igGetWindowSize();
-        if (a.y >= wp.y && b.y <= wp.y + ws.y) g_out.scrolled_to = e;
+        float mid = (a.y + b.y) * 0.5f;
+        if (mid >= wp.y && mid <= wp.y + ws.y) g_out.scrolled_to = e;
         else igSetScrollHereY(0.5f);
     }
     if (!locked) {
@@ -437,5 +440,6 @@ void ed_outliner_panel(KlyEditor *ed, void *user) {
             igEndDragDropTarget();
         }
     }
+    igDummy(ed_v2(0, igGetStyle()->ItemSpacing.y)); /* the last row clear of the bottom edge */
     igEndChild();
 }

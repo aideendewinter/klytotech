@@ -46,7 +46,10 @@ klyto-drive --version | --help
 In a source checkout, `zig build drive -- ARGS` builds it and runs it,
 and `tools/drive.sh ARGS` does the same from any folder with the display
 variables removed. Relative paths in the arguments are relative to the
-folder you run it in.
+folder you run it in. Run that way, **Build Game** in the driven editor
+uses the checkout's players and licences in `zig-out` (build them with
+`zig build players`) unless `KLY_PLAYERS_DIR` and `KLY_LICENSES_DIR`
+name others.
 
 Exit codes: `0` every step passed, `1` a step failed, `2` a usage error or
 an error in the step file.

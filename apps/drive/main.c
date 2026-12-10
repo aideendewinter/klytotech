@@ -89,6 +89,21 @@ int main(int argc, char **argv) {
 #endif
             continue;
         }
+        /* zig build drive: the checkout's players and licences for Build
+         * Game, unless the environment already names some */
+        if (!strncmp(a, "--players-dir=", 14) || !strncmp(a, "--licenses-dir=", 15)) {
+            const char *name = a[2] == 'p' ? "KLY_PLAYERS_DIR" : "KLY_LICENSES_DIR";
+            const char *value = strchr(a, '=') + 1;
+            const char *have = getenv(name);
+            if (!have || !*have) {
+#if defined(_WIN32)
+                _putenv_s(name, value);
+#else
+                setenv(name, value, 1);
+#endif
+            }
+            continue;
+        }
         if (!strcmp(a, "--project") && more) o.project = argv[++i];
         else if (!strcmp(a, "--out") && more) o.out_dir = argv[++i];
         else if (!strcmp(a, "--config") && more) o.config_dir = argv[++i];
