@@ -12,6 +12,7 @@
 #include <Jolt/Physics/Collision/Shape/CylinderShape.h>
 #include <Jolt/Physics/Collision/Shape/HeightFieldShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
+#include <Jolt/Physics/Collision/Shape/ScaledShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 
@@ -208,6 +209,19 @@ extern "C" KlyShape *kly_physics_shape_compound(KlyPhysics *phys, const KlyCompo
     });
 }
 
+extern "C" KlyShape *kly_physics_shape_scaled(KlyPhysics *phys, const KlyShape *shape, KlyVec3 scale) {
+    if (!shape) return nullptr;
+    const JPH::Shape *inner = shape_of(shape);
+    if (!finite_pos(scale.x) || !finite_pos(scale.y) || !finite_pos(scale.z)) return nullptr;
+    JPH::Vec3 s = to_jph(scale);
+    if (!inner->IsValidScale(s)) s = inner->MakeScaleValid(s);
+    if (s == JPH::Vec3::sReplicate(1.0f)) return kly_physics_shape_retain(const_cast<KlyShape *>(shape));
+    Hasher h(KLY_SHAPE_TYPE_COUNT); /* no type of its own */
+    h.u(inner->GetUserData());
+    h.v3(to_kly(s));
+    return cached(phys, h.h, [&]() -> ShapeRef { return ShapeRef(new JPH::ScaledShape(inner, s)); });
+}
+
 extern "C" KlyShape *kly_physics_shape_retain(KlyShape *shape) {
     if (shape) const_cast<JPH::Shape *>(shape_of(shape))->AddRef();
     return shape;
@@ -218,7 +232,9 @@ extern "C" void kly_physics_shape_release(KlyShape *shape) {
 }
 
 extern "C" KlyShapeType kly_physics_shape_type(const KlyShape *shape) {
-    switch (shape_of(shape)->GetSubType()) {
+    const JPH::Shape *s = shape_of(shape);
+    if (s->GetSubType() == JPH::EShapeSubType::Scaled) s = static_cast<const JPH::ScaledShape *>(s)->GetInnerShape();
+    switch (s->GetSubType()) {
     case JPH::EShapeSubType::Sphere: return KLY_SHAPE_SPHERE;
     case JPH::EShapeSubType::Box: return KLY_SHAPE_BOX;
     case JPH::EShapeSubType::Capsule: return KLY_SHAPE_CAPSULE;

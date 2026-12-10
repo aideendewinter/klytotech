@@ -53,15 +53,14 @@ to face it another way. The cube, plane, ramp and the cylinder's caps
 have flat normals; the sphere, the capsule and the cylinder's side are
 smooth.
 
-:::warn
-**Colliders don't follow the scale.** `KlyTransform.scale` changes how a
-shape looks, not its collider. After scaling a shape, set its
-`KlyCollider` size to match in the Inspector: a cube scaled to 4 x 1 x 4
-needs half extents 2 0.5 2 (or drag the box's face handles in the
-viewport). A ramp's convex hull is made from the unscaled model, so keep
-ramps at scale 1 and use several, or give a scaled ramp a box or a hull
-of your own model.
-:::
+The collider scales with the shape: its sizes are in the entity's own
+units, so a cube scaled to 4 x 1 x 4 keeps half extents 0.5 0.5 0.5 and
+collides as a 4 x 1 x 4 box, and a scaled ramp's hull is scaled the
+same way. A sphere's radius follows its largest scale, and a capsule's
+or cylinder's radius the larger of X and Z (their height follows Y), so a
+sphere or capsule scaled unevenly collides as the round shape that holds
+it rather than an exact squashed one. See
+[Collider sizes and scale](gameplay/physics#collider-sizes-and-scale).
 
 ## The grey-box material
 

@@ -237,8 +237,10 @@ KLY_COMPONENT(KlyStaticMesh, KLY_STATIC_MESH_FIELDS)
  * for those, a box 1 cm thick for the plane (its top 5 mm above the
  * plane), a convex hull of the model for the ramp; all zeros for
  * KLY_BUILTIN_NONE. The editor's Add Shape and kly_spawn_shape
- * (kly/script.h) use it. Colliders don't follow KlyTransform.scale: a
- * scaled shape needs these sizes scaled to match. */
+ * (kly/script.h) use it. Collider sizes are in the entity's local units,
+ * so these keep fitting when KlyTransform.scale changes (a sphere's radius
+ * follows the largest axis, a capsule's or cylinder's radius the larger of
+ * X and Z: a squashed sphere or capsule isn't matched exactly). */
 static inline KlyCollider kly_builtin_shape_collider(KlyBuiltinShape shape) {
     KlyCollider c;
     memset(&c, 0, sizeof c);

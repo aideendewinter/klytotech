@@ -1,7 +1,8 @@
 /* Built-in shapes in a game (kly/assets.h, "built-in models"): a zone
  * whose entities reference the built-in models, in a project with no
  * asset files, gets their bodies (primitive colliders, and convex hulls
- * made from the built-in ramp, static and moving) and draws them. */
+ * made from the built-in ramp, static and moving) and draws them; colliders
+ * follow the entity's scale. */
 #include "runtime_fixtures.h"
 #include "kly/render.h"
 
@@ -167,4 +168,156 @@ KLY_TEST(runtime_builtin_cube_is_drawn) {
     KLY_EXPECT(grey > n / 4);
     kly_free(with);
     kly_free(without);
+}
+
+/* ---- colliders follow the entity's scale ---- */
+
+#define SLAB_GUID 0x5a0101ull
+#define CORNER_GUID 0x5a0102ull
+#define BIG_BALL_GUID 0x5a0103ull
+#define BIG_RAMP_GUID 0x5a0104ull
+
+/* One zone: a floor box; a built-in cube scaled 4 x 1 x 4 (its collider
+ * the cube's own 0.5 m box) with a small ball (never sleeping) dropped
+ * near its corner; a ball scaled 2x (collider radius 0.5); and a moving
+ * built-in ramp hull scaled 2x. */
+static void scaled_project(const char *root) {
+    KlyProject *p = kly_project_create(&(KlyProjectDesc){ .name = "Scaled" });
+    KlyWorld *w = kly_project_world_create(p, &(KlyWorldDesc){ .key = "Main", .seed = 7 });
+    KlyIVec3 c = kly_iv3(0, 0, 0);
+    KlyZoneKey k = 0;
+    KLY_CHECK(kly_world_zone_create(w, &c, 1, "Scaled", &k));
+    kly_project_set_start_zone(p, k);
+    KLY_CHECK(kly_project_save(p, root));
+    kly_project_destroy(p);
+    char text[4096];
+    snprintf(text, sizeof text,
+             "zone \"x+0000.y+0000.z+0000\" world=\"Main\"\n"
+             "entity %llu {\n"
+             "    KlyTransform { pos 64.0 -0.5 64.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0 }\n"
+             "    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true\n"
+             "    KlyCollider type=1 { half_extents 64.0 0.5 64.0 }\n"
+             "}\n"
+             "entity %llu {\n"
+             "    KlyTransform { pos 64.0 0.5 64.0; rot 0.0 0.0 0.0 1.0; scale 4.0 1.0 4.0 }\n"
+             "    KlyStaticMesh asset=%llu mesh=0\n"
+             "    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true\n"
+             "    KlyCollider type=1 { half_extents 0.5 0.5 0.5 }\n"
+             "}\n"
+             "entity %llu {\n"
+             "    KlyTransform { pos 65.6 3.0 65.6; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0 }\n"
+             "    KlyRigidBody motion=2 friction=0.8 angular_damping=0.5 gravity_factor=1.0 allow_sleeping=#false\n"
+             "    KlyCollider type=0 radius=0.25\n"
+             "}\n"
+             "entity %llu {\n"
+             "    KlyTransform { pos 56.0 3.0 56.0; rot 0.0 0.0 0.0 1.0; scale 2.0 2.0 2.0 }\n"
+             "    KlyStaticMesh asset=%llu mesh=0\n"
+             "    KlyRigidBody motion=2 friction=0.8 angular_damping=0.5 gravity_factor=1.0 allow_sleeping=#true\n"
+             "    KlyCollider type=0 radius=0.5\n"
+             "}\n"
+             "entity %llu {\n"
+             "    KlyTransform { pos 72.0 3.0 56.0; rot 0.0 0.0 0.0 1.0; scale 2.0 2.0 2.0 }\n"
+             "    KlyStaticMesh asset=%llu mesh=0\n"
+             "    KlyRigidBody motion=2 friction=0.8 linear_damping=0.05 angular_damping=0.05 gravity_factor=1.0 allow_sleeping=#true\n"
+             "    KlyCollider type=4 asset=%llu\n"
+             "}\n",
+             (unsigned long long)FLOOR_GUID, (unsigned long long)SLAB_GUID, (unsigned long long)KLY_BUILTIN_MODEL_CUBE,
+             (unsigned long long)CORNER_GUID, (unsigned long long)BIG_BALL_GUID,
+             (unsigned long long)KLY_BUILTIN_MODEL_SPHERE, (unsigned long long)BIG_RAMP_GUID,
+             (unsigned long long)KLY_BUILTIN_MODEL_RAMP, (unsigned long long)KLY_BUILTIN_MODEL_RAMP);
+    rf_write(root, "worlds/Main/zones/x+0000.y+0000.z+0000.kzone", text);
+}
+
+static KlyRuntime *scaled_runtime(const char *name) {
+    char root[512];
+    scaled_project(rf_dir(name, root, sizeof root));
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "",
+                                                           .assets = true, .cook_assets = true });
+    if (!rt) return NULL;
+    KLY_EXPECT(kly_runtime_new_game(rt));
+    KLY_EXPECT(kly_runtime_settle(rt, 4));
+    kly_runtime_run_ticks(rt, 240);
+    return rt;
+}
+
+/* The body's shape bounds (relative to its position). */
+static KlyAabb body_bounds(KlyRuntime *rt, uint64_t guid) {
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyEntity e = kly_entity_by_guid(ecs, guid);
+    const KlyPhysicsHandle *h = e ? kly_get(ecs, e, KlyPhysicsHandle) : NULL;
+    KlyPhysicsWorld *pw = kly_runtime_physics_world(rt, kly_runtime_world(rt, "Main"));
+    const KlyShape *s = h && h->body && pw ? kly_physics_body_shape(pw, h->body) : NULL;
+    return s ? kly_physics_shape_bounds(s) : (KlyAabb){ { 0, 0, 0 }, { 0, 0, 0 } };
+}
+
+KLY_TEST(runtime_scaled_cube_holds_a_ball_at_its_corner) {
+    KlyRuntime *rt = scaled_runtime("scaled_slab");
+    KLY_REQUIRE(rt != NULL);
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KLY_EXPECT(has_body(ecs, SLAB_GUID));
+    KlyAabb b = body_bounds(rt, SLAB_GUID);
+    fprintf(stderr, "    slab %.3f..%.3f x %.3f..%.3f, ball at %.3f\n", b.min.x, b.max.x, b.min.y, b.max.y,
+            height_of(ecs, CORNER_GUID));
+    KLY_EXPECT_NEAR(b.max.x, 2.0, 0.01); /* 0.5 x 4 */
+    KLY_EXPECT_NEAR(b.max.y, 0.5, 0.01);
+    KLY_EXPECT_NEAR(b.max.z, 2.0, 0.01);
+    /* 1.6 m from the centre along X and Z: on the slab's top (1 m) */
+    KLY_EXPECT_NEAR(height_of(ecs, CORNER_GUID), 1.25, 0.05);
+    kly_runtime_destroy(rt);
+}
+
+KLY_TEST(runtime_scaled_sphere_collider_grows_with_the_entity) {
+    KlyRuntime *rt = scaled_runtime("scaled_ball");
+    KLY_REQUIRE(rt != NULL);
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KLY_EXPECT(has_body(ecs, BIG_BALL_GUID));
+    KlyAabb b = body_bounds(rt, BIG_BALL_GUID);
+    fprintf(stderr, "    ball radius %.3f, at %.3f\n", b.max.x, height_of(ecs, BIG_BALL_GUID));
+    KLY_EXPECT_NEAR(b.max.x, 1.0, 0.01);
+    KLY_EXPECT_NEAR(height_of(ecs, BIG_BALL_GUID), 1.0, 0.05); /* resting on the floor */
+    kly_runtime_destroy(rt);
+}
+
+KLY_TEST(runtime_scaled_ramp_hull_rests_at_its_scaled_size) {
+    KlyRuntime *rt = scaled_runtime("scaled_ramp");
+    KLY_REQUIRE(rt != NULL);
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KLY_EXPECT(has_body(ecs, BIG_RAMP_GUID));
+    KlyAabb b = body_bounds(rt, BIG_RAMP_GUID);
+    fprintf(stderr, "    ramp %.3f..%.3f x %.3f..%.3f, at %.3f\n", b.min.x, b.max.x, b.min.y, b.max.y,
+            height_of(ecs, BIG_RAMP_GUID));
+    KLY_EXPECT_NEAR(b.max.x - b.min.x, 2.0, 0.02);
+    KLY_EXPECT_NEAR(b.max.y - b.min.y, 2.0, 0.02);
+    KLY_EXPECT_NEAR(height_of(ecs, BIG_RAMP_GUID), 1.0, 0.1); /* its centre, 2 m tall */
+    kly_runtime_destroy(rt);
+}
+
+KLY_TEST(runtime_scale_change_makes_the_body_again) {
+    KlyRuntime *rt = scaled_runtime("scaled_change");
+    KLY_REQUIRE(rt != NULL);
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyEntity slab = kly_entity_by_guid(ecs, SLAB_GUID);
+    KLY_REQUIRE(slab);
+    KLY_REQUIRE(kly_get(ecs, slab, KlyPhysicsHandle) != NULL);
+    uint64_t made = kly_get(ecs, slab, KlyPhysicsHandle)->made_from;
+    KLY_EXPECT_NEAR(height_of(ecs, CORNER_GUID), 1.25, 0.05);
+    /* shrunk to 2 x 1 x 2: the ball's corner (1.6 m out) is off it now */
+    kly_get_mut(ecs, slab, KlyTransform)->scale = kly_v3(2, 1, 2);
+    kly_runtime_run_ticks(rt, 180);
+    KLY_EXPECT(has_body(ecs, SLAB_GUID));
+    KLY_REQUIRE(kly_get(ecs, slab, KlyPhysicsHandle) != NULL);
+    KLY_EXPECT(kly_get(ecs, slab, KlyPhysicsHandle)->made_from != made);
+    KlyAabb b = body_bounds(rt, SLAB_GUID);
+    fprintf(stderr, "    slab now %.3f wide, ball at %.3f\n", b.max.x, height_of(ecs, CORNER_GUID));
+    KLY_EXPECT_NEAR(b.max.x, 1.0, 0.01);
+    KLY_EXPECT_NEAR(height_of(ecs, CORNER_GUID), 0.25, 0.05); /* fell to the floor */
+    /* a negative or zero scale counts as its size (no mirroring), at least a tiny one */
+    kly_get_mut(ecs, slab, KlyTransform)->scale = kly_v3(-2, 1, 2);
+    kly_runtime_run_ticks(rt, 2);
+    KLY_EXPECT_NEAR(body_bounds(rt, SLAB_GUID).max.x, 1.0, 0.01);
+    kly_get_mut(ecs, slab, KlyTransform)->scale = kly_v3(2, 0, 2);
+    kly_runtime_run_ticks(rt, 2);
+    KLY_EXPECT(has_body(ecs, SLAB_GUID));
+    KLY_EXPECT(body_bounds(rt, SLAB_GUID).max.y < 0.01f);
+    kly_runtime_destroy(rt);
 }

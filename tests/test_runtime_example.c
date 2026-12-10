@@ -447,7 +447,8 @@ KLY_TEST(example_draws_moving_meshes_and_their_portal_ghosts) {
     rb.linear_velocity = kly_v3(0, 0, -1.0f);
     rb.allow_sleeping = false;
     kly_set_id(ecs, c, KLY_ID(KlyRigidBody), &rb);
-    kly_set(ecs, c, KlyCollider, { .type = KLY_SHAPE_BOX, .half_extents = { 0.2f, 0.2f, 0.2f } });
+    /* the crate's own size: the 0.4 scale makes it 0.2 m */
+    kly_set(ecs, c, KlyCollider, { .type = KLY_SHAPE_BOX, .half_extents = { 0.5f, 0.5f, 0.5f } });
     kly_set(ecs, c, KlyStaticMesh, { .asset = asset_guid("kit/crate.gltf"), .mesh = 0 });
     kly_set(ecs, c, KlyPortalTraveller, { .prev_world = 0 });
     enum { W = 96, H = 64 };
