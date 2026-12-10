@@ -1014,6 +1014,13 @@ bool ed_ui_open_path(KlyEditor *ed, const char *project_rel);
 void ed_kui_begin_frame(KlyEditor *ed);
 void ed_kui_anchor(const char *label);  /* records the last item's rect */
 void ed_kui_anchor_rect(const char *label, float x, float y, float w, float h);
+/* The value a widget shows (a text field's text, a number as drawn), kept
+ * with its anchor for kly_editor_ui_value; only while names are recorded. */
+void ed_kui_anchor_value(const char *label, const char *fmt, ...) KLY_PRINTF(2, 3);
+/* While set, every anchor is also recorded as scope + label (the
+ * Inspector's inspector.field.<component>.<label>); NULL or "" clears.
+ * Returns the scope it replaces (copied into prev, may be NULL). */
+void ed_kui_anchor_scope(const char *scope, char *prev, size_t prev_cap);
 /* A key icon drawn by the next kui_prop_label in its label column (the
  * inspector's "key this field"); state 0 not animated, 1 animated, 2 keyed
  * at the cursor. kui_prop_label disarms it and sets `clicked`. */
@@ -1201,6 +1208,13 @@ struct KlyEditor {
     /* test anchors: label hash -> index into anchor_rects */
     KlyMap anchors;
     KlyVec(KlyEditorRect) anchor_rects;
+    /* their names and shown values, while kly_editor_ui_record_names is on:
+     * offsets into anchor_text (UINT32_MAX: no value) */
+    bool anchor_names_on;
+    KlyVec(uint32_t) anchor_name_at;
+    KlyVec(uint32_t) anchor_value_at;
+    KlyVec(KlyEditorRect) anchor_clip; /* the visible region of the window each was drawn in */
+    KlyStrBuf anchor_text;
     KlyVec(KlyEvent) queued;        /* injected by kly_editor_ui_* */
 
     /* project files, prompts, dialogs (ed_files.c, ed_prompt.c) */

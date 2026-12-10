@@ -1,0 +1,15 @@
+# Adds an entity, names it Beacon and scales it 2.5 on X (the Inspector's
+# fields: a double-click on a number types into it).
+menu "Edit/Create Entity"
+wait-until inspector.name
+click inspector.name
+key CTRL+A
+type "Beacon"
+key ENTER
+expect-text inspector.name "Beacon"
+scroll-to inspector.field.KlyTransform.scale.X.value
+dclick inspector.field.KlyTransform.scale.X.value
+key CTRL+A
+type "2.5"
+key ENTER
+expect-text inspector.field.KlyTransform.scale.X.value "2.500"
