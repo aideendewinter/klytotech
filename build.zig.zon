@@ -132,6 +132,28 @@
             .hash = "N-V-__8AAFXZxwGoUZNjBVhp7yULLt21O4hOW2mGCJya5P35",
             .lazy = true,
         },
+        // MakeHuman 1.x base mesh, targets, modifiers, rig and weights;
+        // assets CC0 1.0 (LICENSE.md section C), code AGPL (not used: the
+        // importer reimplements the file formats). Read by klyto-charbase only.
+        .art_makehuman = .{
+            .url = "https://github.com/makehumancommunity/makehuman/archive/a8bc2d54ff0ac92e78ff71431b1023eda42bf482.tar.gz",
+            .hash = "N-V-__8AAIcygAieLaZOU9INOhPfk6DgdjVb3rbYPyES_g2C",
+            .lazy = true,
+        },
+        // MakeHuman community extra targets (faceunits01), CC0 1.0
+        .art_makehuman_faceunits = .{
+            .url = "https://github.com/makehumancommunity/extra-targets/archive/7eaba3453134385bb5ea9811ef0b33b85b4b556d.tar.gz",
+            .hash = "N-V-__8AAG-gIwADtf0qQKCO2ND28fTt8s0QWS904fieEJ_9",
+            .lazy = true,
+        },
+        // MakeHuman-2 asset repository, hm08 system assets (eyes, teeth,
+        // tongue, eyebrows, eyelashes, proxies, starter clothes and hair),
+        // CC0 1.0. A release asset, not a commit: the hash pins its bytes.
+        .art_makehuman_system = .{
+            .url = "https://github.com/Makehuman-2/MH2_Asset_Repository_CCO/releases/download/CC0/hm08-mh_system_CC0.zip",
+            .hash = "N-V-__8AAAJsRRmOLr03dRVvW3c3n7z30yZy6i-zWjXcENR5",
+            .lazy = true,
+        },
     },
     .paths = .{
         "build.zig",

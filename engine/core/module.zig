@@ -7,6 +7,7 @@ pub const files = [_][]const u8{
     "engine/core/log.c",
     "engine/core/rng.c",
     "engine/core/math.c",
+    "engine/core/detmath.c",
     "engine/core/fs.c",
     "engine/core/job.c",
     "engine/core/reflect.c",

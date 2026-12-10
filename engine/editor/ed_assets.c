@@ -29,8 +29,9 @@
  * into small textures, cached by GUID and cook key, see ed_gpu.c), cook
  * status badges, search (across folders) and a type filter. The selected
  * asset's details show its GUID, cook state and errors, and offer Rename,
- * Move and Reimport; renames and moves carry the sidecar along, so the GUID
- * (and every reference to it) survives. Dragging a model tile onto the
+ * Move (an undo step) and Reimport (after a confirmation); renames and
+ * moves carry the sidecar along, so the GUID (and every reference to it)
+ * survives. Dragging a model tile onto the
  * viewport places it in the active zone (clamped to the placement limit,
  * one undo step). Double-clicking an asset of an extension's asset type
  * opens it in that type's editor. */
@@ -44,6 +45,7 @@
 #include "kly/character.h"
 #include "kly/assets.h"
 #include "kly/ecs.h"
+#include "kly/prefab.h"
 #include "kly/editor_ext.h"
 #include "kly/editor_ui.h"
 #include "kly/editor_links.h"
@@ -58,6 +60,7 @@
 #include "kly/runtime.h"
 #include "kly/world.h"
 
+#include <cgltf.h>
 #include <ctype.h>
 #include <float.h>
 #include <stdio.h>
@@ -100,6 +103,10 @@ struct EdAssets {
     KlyVec(EdDrop) drops;
     char blender[512];         /* the editor's Blender preference ("" = detected) */
     char blender_run[512];     /* the one the export thread runs (copied at its start) */
+    /* character parts and wear compiled from their sources (ed_charsrc.c):
+     * looked at after a scan that saw a change */
+    EdCharSrc *charsrc;
+    bool charsrc_dirty;
     /* panel */
     char folder[256];
     char search[96];
@@ -107,6 +114,10 @@ struct EdAssets {
     uint64_t selected;
     char rename[256];
     uint64_t rename_for;
+    uint64_t reimport_ask;     /* Reimport pressed: waiting for its confirmation */
+    uint64_t delete_request;   /* Delete chosen in a tile's menu: done after the grid is drawn */
+    uint64_t open_request;     /* Open chosen in a tile's menu */
+    bool undoing_move;         /* a move run by undo / redo records no new step */
     char status[256];
 };
 
@@ -160,6 +171,7 @@ EdAssets *ed_asset_db_open(KlyEditor *ed) {
     a->jobs = kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = 2, .name = "editor-cook",
                                                     .thread_priority = KLY_THREAD_PRIORITY_LOW });
     kly_char_register_importer(); /* .kchar files are character assets */
+    kly_prefab_register_importer(); /* .kprefab files are prefabs */
     kly_shader_graph_register_importers(); /* .kgraph and .kmat */
     kly_shader_graph_set_cook_compiles(true); /* the editor's cooks compile (on cook jobs, never waited for) */
     KlyStrBuf shaders = { 0 };
@@ -181,6 +193,8 @@ EdAssets *ed_asset_db_open(KlyEditor *ed) {
     }
     a->generation = 1;
     a->list_generation = 1;
+    a->charsrc = ed_charsrc_create(ed->root);
+    a->charsrc_dirty = true; /* the sources as the project opens: compiled at the first update */
     if (a->db) blend_start(a); /* .blend files through Blender: picked up by a later poll */
     return a;
 }
@@ -189,8 +203,10 @@ void ed_asset_db_close(EdAssets *a) {
     if (!a) return;
     blend_join(a);
     kly_free(a->root);
+    ed_charsrc_finish(a->charsrc); /* its batch runs on the cook jobs */
     if (a->db) kly_assets_close(a->db); /* waits for cooks in flight */
     kly_jobs_destroy(a->jobs);
+    ed_charsrc_destroy(a->charsrc);
     kly_vec_free(&a->failed);
     kly_vec_free(&a->drops);
     kly_fs_list_free(&a->scripts);
@@ -199,6 +215,13 @@ void ed_asset_db_close(EdAssets *a) {
 }
 
 KlyAssetDb *kly_editor_assets(const KlyEditor *ed) { return ed->assets ? ed->assets->db : NULL; }
+/* The asset selected in the Assets panel (0 = none). */
+uint64_t ed_assets_selected(const KlyEditor *ed);
+uint64_t ed_assets_selected(const KlyEditor *ed) { return ed->assets ? ed->assets->selected : 0; }
+uint64_t kly_editor_asset_selected(const KlyEditor *ed) { return ed_assets_selected(ed); }
+void kly_editor_asset_select(KlyEditor *ed, uint64_t guid) {
+    if (ed->assets) ed->assets->selected = guid;
+}
 uint64_t ed_asset_generation(const KlyEditor *ed) { return ed->assets ? ed->assets->generation : 0; }
 
 static void forget_failure(EdAssets *a, uint64_t guid) {
@@ -222,6 +245,8 @@ static uint32_t drain_events(KlyEditor *ed) {
         case KLY_ASSET_COOKED:
             a->cooked_events++;
             forget_failure(a, ev.ref);
+            if (known && kly_str_eq_c(kly_path_extension(kly_str(info.path)), KLY_PREFAB_EXTENSION))
+                ed_prefab_asset_cooked(ed, ev.ref);
             if (known && (info.type == KLY_ASSET_MODEL || info.type == KLY_ASSET_IMAGE ||
                           (int)info.type == kly_shader_graph_material_type() ||
                           (int)info.type == kly_shader_graph_register_importers()))
@@ -250,7 +275,35 @@ static uint32_t drain_events(KlyEditor *ed) {
     }
     if (regen) a->generation++;
     if (n) ed->asset_scan_frame = 0; /* pickers rescan */
+    if (n) a->charsrc_dirty = true;
     return n;
+}
+
+/* The character part and wear sources: a finished batch taken, and one
+ * started when a scan saw a change (on the cook jobs). */
+static void charsrc_update(KlyEditor *ed) {
+    EdAssets *a = ed->assets;
+    if (!a->charsrc_dirty && !ed_charsrc_busy(a->charsrc)) return;
+    bool dirty = a->charsrc_dirty;
+    a->charsrc_dirty = false;
+    ed_charsrc_update(ed, a->charsrc, a->db, a->jobs, dirty);
+}
+
+EdCharSrc *ed_asset_charsrc(const KlyEditor *ed) { return ed->assets ? ed->assets->charsrc : NULL; }
+
+void ed_asset_charsrc_update(KlyEditor *ed) {
+    if (ed->assets && ed->assets->db) charsrc_update(ed);
+}
+
+void ed_asset_charsrc_wait(KlyEditor *ed) {
+    EdAssets *a = ed->assets;
+    if (!a || !a->db) return;
+    charsrc_update(ed);
+    ed_charsrc_wait(ed, a->charsrc, a->db, a->jobs);
+}
+
+void ed_asset_charsrc_finish(KlyEditor *ed) {
+    if (ed->assets) ed_charsrc_finish(ed->assets->charsrc);
 }
 
 static void place_drops(KlyEditor *ed);
@@ -268,6 +321,7 @@ void ed_asset_db_update(KlyEditor *ed) {
         kly_assets_update(a->db); /* collect finished cooks */
     }
     drain_events(ed);
+    charsrc_update(ed);
     ed_gpu_set_assets(ed->gpu, a->db, a->generation);
     place_drops(ed);
 }
@@ -278,6 +332,7 @@ uint32_t kly_editor_assets_poll(KlyEditor *ed) {
     blend_join(a); /* never scan a half-written export */
     kly_assets_poll(a->db);
     uint32_t n = drain_events(ed);
+    charsrc_update(ed);
     ed_gpu_set_assets(ed->gpu, a->db, a->generation);
     return n;
 }
@@ -288,6 +343,7 @@ void ed_asset_db_collect(KlyEditor *ed) {
     if (!a || !a->db) return;
     kly_assets_update(a->db);
     drain_events(ed);
+    charsrc_update(ed);
     ed_gpu_set_assets(ed->gpu, a->db, a->generation);
 }
 
@@ -305,6 +361,8 @@ void kly_editor_assets_wait(KlyEditor *ed) {
     kly_assets_poll(a->db);
     kly_assets_wait(a->db);
     drain_events(ed);
+    charsrc_update(ed);
+    ed_charsrc_wait(ed, a->charsrc, a->db, a->jobs); /* and the character sources compiled */
     ed_gpu_set_assets(ed->gpu, a->db, a->generation);
 }
 
@@ -466,6 +524,206 @@ static bool plan_model_files(KlyEditor *ed, const KlyAssetInfo *info, const char
     return ok;
 }
 
+/* Rename / Move as an undo step: undo moves the file back (with its
+ * sidecar and the files a .gltf carried), redo moves it again. The asset
+ * is found by its path at the time, so it works whatever its GUID. */
+typedef struct MoveCmd {
+    KlyEditor *ed;
+    char from[512], to[512];
+} MoveCmd;
+
+static void move_cmd_run(MoveCmd *c, const char *from, const char *to) {
+    EdAssets *a = c->ed->assets;
+    if (!a || !a->db) return;
+    uint64_t g = kly_assets_find(a->db, from);
+    if (!g) return;
+    a->undoing_move = true;
+    kly_editor_asset_move(c->ed, g, to);
+    a->undoing_move = false;
+}
+static void move_cmd_undo(void *d) { move_cmd_run(d, ((MoveCmd *)d)->to, ((MoveCmd *)d)->from); }
+static void move_cmd_redo(void *d) { move_cmd_run(d, ((MoveCmd *)d)->from, ((MoveCmd *)d)->to); }
+
+/* ---- delete: to the project's trash, an undo step ----
+ * The file and its .kmeta sidecar move to <project>/.klyto/trash/<path>
+ * (a number added when one of that name is there already); undo moves
+ * them back, so the GUID and every reference come back with them. A .gltf
+ * takes its companions along: the .bin buffers and image files its JSON
+ * names by relative path, except those another .gltf in the same folder
+ * also names (shared textures stay). */
+#define TRASH_MAX_FILES 32
+typedef struct TrashCmd {
+    KlyEditor *ed;
+    char rel[512];       /* under assets/ */
+    char trash[700];     /* absolute, in .klyto/trash */
+    uint32_t extra;      /* companions */
+    char extra_rel[TRASH_MAX_FILES][512], extra_trash[TRASH_MAX_FILES][700];
+} TrashCmd;
+
+static bool move_pair(const char *from, const char *to) {
+    char mf[760], mt[760];
+    snprintf(mf, sizeof mf, "%s.kmeta", from);
+    snprintf(mt, sizeof mt, "%s.kmeta", to);
+    KlyStr dir = kly_path_dirname(kly_str(to));
+    char d[700];
+    snprintf(d, sizeof d, "%.*s", KLY_STR_ARG(dir));
+    kly_fs_mkdirs(d);
+    bool meta = kly_fs_exists(mf);
+    if (meta && !kly_fs_rename(mf, mt)) return false;
+    if (!kly_fs_rename(from, to)) {
+        if (meta) kly_fs_rename(mt, mf);
+        return false;
+    }
+    return true;
+}
+
+static void trash_slot(const KlyEditor *ed, const char *rel, char *out, size_t cap) {
+    snprintf(out, cap, "%s/.klyto/trash/%s", ed->root, rel);
+    for (uint32_t n = 2; kly_fs_exists(out) && n < 10000; n++) snprintf(out, cap, "%s/.klyto/trash/%s.%u", ed->root, rel, n);
+}
+
+/* Whether another .gltf in `dir` (absolute) names `uri` (as written). */
+static bool uri_shared(const char *dir, const char *self_name, const char *uri) {
+    KlyPathList names = { 0 };
+    bool shared = false;
+    char quoted[600];
+    snprintf(quoted, sizeof quoted, "\"%s\"", uri);
+    if (kly_fs_list(dir, &names)) {
+        kly_vec_foreach(char *, n, &names) {
+            if (shared || !strcmp(*n, self_name) || !kly_str_eq_c(kly_path_extension(kly_str(*n)), "gltf")) continue;
+            KlyStrBuf p = { 0 };
+            kly_path_join(&p, dir, *n);
+            size_t len;
+            char *text = kly_fs_read(kly_sb_cstr(&p), &len);
+            if (text) {
+                char *z = kly_alloc(len + 1); /* NUL-terminated for strstr */
+                memcpy(z, text, len);
+                z[len] = 0;
+                shared = strstr(z, quoted) != NULL;
+                kly_free(z);
+                kly_free(text);
+            }
+            kly_sb_free(&p);
+        }
+    }
+    kly_fs_list_free(&names);
+    return shared;
+}
+
+/* A .gltf's companion files (relative under assets/), into c->extra_rel. */
+static void gltf_companions(KlyEditor *ed, TrashCmd *c, const char *abs) {
+    if (!kly_str_eq_c(kly_path_extension(kly_str(c->rel)), "gltf")) return;
+    cgltf_options opt = { 0 };
+    cgltf_data *d = NULL;
+    if (cgltf_parse_file(&opt, abs, &d) != cgltf_result_success) return;
+    KlyStr rdir = kly_path_dirname(kly_str(c->rel)), adir = kly_path_dirname(kly_str(abs));
+    char dir_abs[700];
+    snprintf(dir_abs, sizeof dir_abs, "%.*s", KLY_STR_ARG(adir));
+    KlyStr self = kly_path_filename(kly_str(abs));
+    char self_name[256];
+    snprintf(self_name, sizeof self_name, "%.*s", KLY_STR_ARG(self));
+    cgltf_size total = d->buffers_count + d->images_count;
+    for (cgltf_size i = 0; i < total && c->extra < TRASH_MAX_FILES; i++) {
+        const char *uri = i < d->buffers_count ? d->buffers[i].uri : d->images[i - d->buffers_count].uri;
+        if (!uri || !uri[0] || !strncmp(uri, "data:", 5) || strstr(uri, "://") || uri[0] == '/' || strstr(uri, "..") ||
+            strchr(uri, '\\') || strchr(uri, ':'))
+            continue;
+        char dec[512];
+        snprintf(dec, sizeof dec, "%s", uri);
+        cgltf_decode_uri(dec);
+        char rel[512];
+        if (rdir.len) snprintf(rel, sizeof rel, "%.*s/%s", KLY_STR_ARG(rdir), dec);
+        else snprintf(rel, sizeof rel, "%s", dec);
+        bool dup = !strcmp(rel, c->rel);
+        for (uint32_t k = 0; k < c->extra && !dup; k++) dup = !strcmp(c->extra_rel[k], rel);
+        KlyStrBuf p = { 0 };
+        asset_abs(ed, rel, &p);
+        bool there = kly_fs_exists(kly_sb_cstr(&p)) && !kly_fs_is_dir(kly_sb_cstr(&p));
+        kly_sb_free(&p);
+        if (dup || !there || uri_shared(dir_abs, self_name, uri)) continue;
+        snprintf(c->extra_rel[c->extra++], sizeof c->extra_rel[0], "%s", rel);
+    }
+    cgltf_free(d);
+}
+
+/* Moves the companions out (to the trash) or back. */
+static void move_extras(TrashCmd *c, bool to_trash) {
+    for (uint32_t k = 0; k < c->extra; k++) {
+        KlyStrBuf abs = { 0 };
+        asset_abs(c->ed, c->extra_rel[k], &abs);
+        const char *from = to_trash ? kly_sb_cstr(&abs) : c->extra_trash[k], *to = to_trash ? c->extra_trash[k] : kly_sb_cstr(&abs);
+        if (kly_fs_exists(from) && !kly_fs_exists(to)) move_pair(from, to);
+        kly_sb_free(&abs);
+    }
+}
+
+
+static void trash_rescan(KlyEditor *ed) {
+    EdAssets *a = ed->assets;
+    if (!a || !a->db) return;
+    kly_assets_scan(a->db);
+    drain_events(ed);
+}
+
+static void trash_undo(void *d) {
+    TrashCmd *c = d;
+    KlyStrBuf abs = { 0 };
+    asset_abs(c->ed, c->rel, &abs);
+    if (!kly_fs_exists(kly_sb_cstr(&abs)) && move_pair(c->trash, kly_sb_cstr(&abs))) {
+        move_extras(c, false);
+        trash_rescan(c->ed);
+    }
+    kly_sb_free(&abs);
+}
+
+static void trash_redo(void *d) {
+    TrashCmd *c = d;
+    KlyStrBuf abs = { 0 };
+    asset_abs(c->ed, c->rel, &abs);
+    if (!kly_fs_exists(c->trash) && move_pair(kly_sb_cstr(&abs), c->trash)) {
+        move_extras(c, true);
+        trash_rescan(c->ed);
+    }
+    kly_sb_free(&abs);
+}
+
+bool kly_editor_asset_delete(KlyEditor *ed, uint64_t guid) {
+    EdAssets *a = ed->assets;
+    KlyAssetInfo info;
+    if (!a || !a->db || !ed->root[0] || !kly_assets_info(a->db, guid, &info)) return false;
+    TrashCmd *c = KLY_NEW(TrashCmd);
+    c->ed = ed;
+    snprintf(c->rel, sizeof c->rel, "%s", info.path);
+    trash_slot(ed, info.path, c->trash, sizeof c->trash);
+    KlyStrBuf abs = { 0 };
+    asset_abs(ed, info.path, &abs);
+    gltf_companions(ed, c, kly_sb_cstr(&abs)); /* before it moves */
+    bool ok = move_pair(kly_sb_cstr(&abs), c->trash);
+    kly_sb_free(&abs);
+    if (ok) {
+        for (uint32_t k = 0; k < c->extra; k++) trash_slot(ed, c->extra_rel[k], c->extra_trash[k], sizeof c->extra_trash[k]);
+        move_extras(c, true);
+    }
+    if (!ok) {
+        snprintf(a->status, sizeof a->status, "Could not delete %s", c->rel);
+        ed_toast(ed, "%s", a->status);
+        kly_free(c);
+        return false;
+    }
+    if (a->selected == guid) a->selected = 0;
+    if (c->extra)
+        snprintf(a->status, sizeof a->status, "Deleted %s and %u file%s it uses (moved to .klyto/trash; Undo puts them back)", c->rel,
+                 c->extra, c->extra == 1 ? "" : "s");
+    else snprintf(a->status, sizeof a->status, "Deleted %s (moved to .klyto/trash; Undo puts it back)", c->rel);
+    ed_toast(ed, "%s", a->status);
+    trash_rescan(ed);
+    if (ed->undo)
+        kly_undo_push(ed->undo, &(KlyUndoCommandDesc){ .label = "Delete asset", .redo = trash_redo, .undo = trash_undo,
+                                                       .free = kly_free, .data = c });
+    else kly_free(c);
+    return true;
+}
+
 bool kly_editor_asset_move(KlyEditor *ed, uint64_t guid, const char *new_path) {
     EdAssets *a = ed->assets;
     KlyAssetInfo info;
@@ -519,14 +777,28 @@ bool kly_editor_asset_move(KlyEditor *ed, uint64_t guid, const char *new_path) {
     else
         snprintf(a->status, sizeof a->status, same ? "Moved %s to %s (GUID kept)" : "Moved %s to %s", old_path, new_path);
     ed_toast(ed, "%s", a->status);
+    if (ed->undo && !a->undoing_move) {
+        MoveCmd *c = KLY_NEW(MoveCmd);
+        c->ed = ed;
+        snprintf(c->from, sizeof c->from, "%s", old_path);
+        snprintf(c->to, sizeof c->to, "%s", new_path);
+        kly_undo_push(ed->undo, &(KlyUndoCommandDesc){ .label = "Rename / Move asset", .redo = move_cmd_redo,
+                                                       .undo = move_cmd_undo, .free = kly_free, .data = c });
+    }
     return same;
 }
 
 bool kly_editor_asset_reimport(KlyEditor *ed, uint64_t guid) {
     EdAssets *a = ed->assets;
     if (!a || !a->db || !kly_assets_reimport(a->db, guid)) return false;
+    KlyAssetInfo info;
+    if (kly_assets_info(a->db, guid, &info)) {
+        ed_charsrc_forget(a->charsrc, info.path); /* a part or wear source compiles again */
+        a->charsrc_dirty = true;
+    }
     kly_assets_poll(a->db);
     drain_events(ed);
+    charsrc_update(ed);
     return true;
 }
 
@@ -678,8 +950,12 @@ void ed_asset_drop_target(KlyEditor *ed) {
         bool known = ed->assets && ed->assets->db && kly_assets_info(ed->assets->db, guid, &info);
         if (known && (int)info.type == kly_shader_graph_material_type()) {
             if (!kly_editor_drop_material(ed, m.x, m.y, guid)) ed_toast(ed, "Drop materials on a mesh");
+        } else if (known && kly_str_eq_c(kly_path_extension(kly_str(info.path)), KLY_PREFAB_EXTENSION)) {
+            KlyVec3 ro, rd;
+            ed_viewport_ray(ed, m.x, m.y, &ro, &rd);
+            kly_editor_place_prefab(ed, guid, ed_surface_point(ed, ro, rd));
         } else if (known && info.type != KLY_ASSET_MODEL) {
-            ed_toast(ed, "Only models can be placed; drop %s on an Inspector field", base_name(info.path));
+            ed_toast(ed, "Only models and prefabs can be placed; drop %s on an Inspector field", base_name(info.path));
         } else {
             KlyVec3 ro, rd;
             ed_viewport_ray(ed, m.x, m.y, &ro, &rd);
@@ -780,7 +1056,9 @@ static bool passes_filter(int filter, const KlyAssetInfo *info) {
     case FILTER_MODELS: return info->type == KLY_ASSET_MODEL;
     case FILTER_IMAGES: return info->type == KLY_ASSET_IMAGE;
     case FILTER_AUDIO: return info->type == KLY_ASSET_AUDIO;
-    case FILTER_OTHER: return info->type == KLY_ASSET_UNKNOWN;
+    /* everything else: materials, characters, graphs and files of no known type */
+    case FILTER_OTHER:
+        return info->type != KLY_ASSET_MODEL && info->type != KLY_ASSET_IMAGE && info->type != KLY_ASSET_AUDIO;
     default: return true;
     }
 }
@@ -888,6 +1166,16 @@ static bool asset_tile(KlyEditor *ed, const KlyAssetInfo *info, float size, bool
                                                      : "Drop on a matching field in the Inspector");
         igEndDragDropSource();
     }
+    if (igBeginPopupContextItem("asset_menu", ImGuiPopupFlags_MouseButtonRight)) {
+        a->selected = info->ref;
+        if (igMenuItem_Bool(KUI_ICON_FOLDER_OPEN "  Open", NULL, false, true)) a->open_request = info->ref;
+        ed_kui_anchor("asset.menu.open");
+        if (igMenuItem_Bool(KUI_ICON_REDO "  Reimport...", NULL, false, true)) a->reimport_ask = info->ref;
+        ed_kui_anchor("asset.menu.reimport");
+        if (igMenuItem_Bool(KUI_ICON_TRASH "  Delete", NULL, false, true)) a->delete_request = info->ref;
+        ed_kui_anchor("asset.menu.delete");
+        igEndPopup();
+    }
     ImDrawList *dl = igGetWindowDrawList();
     ImVec2 q = ed_v2(p.x + size, p.y + size);
     ImDrawList_AddRectFilled(dl, p, q, ed_rgba(th->colors[ED_COL_PANEL_ALT]), 4, 0);
@@ -971,7 +1259,10 @@ bool ed_open_project_file(KlyEditor *ed, const char *rel) {
     kly_path_join(&abs, ed->root, rel);
     bool ok = false;
     const char *panel = NULL;
-    if (ext_is(ext, "kui") || ext_is(ext, "kstyle") || ext_is(ext, "kstrings")) {
+    if (ext_is(ext, KLY_PREFAB_EXTENSION) && guid) {
+        ok = kly_editor_open_prefab(ed, guid);
+        panel = "Inspector";
+    } else if (ext_is(ext, "kui") || ext_is(ext, "kstyle") || ext_is(ext, "kstrings")) {
         ok = kly_editor_ui_open_file(ed, rel);
         panel = "UI Layout"; /* also when it was open already */
     } else if (ext_is(ext, "kfx") && in_assets) {
@@ -985,6 +1276,15 @@ bool ed_open_project_file(KlyEditor *ed, const char *rel) {
         uint64_t id = anim_doc_of(ed, kly_sb_cstr(&abs), false);
         ok = id && kly_editor_timeline_open(ed, id);
         panel = "Timeline";
+    } else if (ext_is(ext, "kanim")) {
+        /* a clip: opened in the Animation panel and the Dope Sheet, on the
+         * selected entity (an override layer opens the clip it edits) */
+        EdAnim *an = ed_anim(ed);
+        uint64_t id = 0;
+        if (an) kly_vec_foreach(EdAnimDoc, d, &an->docs) if (d->path && same_path(d->path, kly_sb_cstr(&abs))) id = d->id;
+        ok = id && kly_editor_anim_open_clip(ed, id);
+        if (ok) kly_editor_show_panel(ed, "Animation", true);
+        panel = "Dope Sheet";
     } else if (ext_is(ext, "kmat") && guid) {
         ok = kly_editor_material_open(ed, guid);
         panel = "Material";
@@ -1050,6 +1350,34 @@ static void list_project_files(KlyEditor *ed, KlyPathList *out) {
     }
 }
 
+/* A character part or wear source (ed_charsrc.c): what it compiled to, or
+ * why it didn't. */
+static void charsrc_details(EdAssets *a, const KlyAssetInfo *info) {
+    EdCharSrcStatus st;
+    if (!ed_charsrc_status(a->charsrc, info->path, &st)) return;
+    const char *what = st.wear ? "wear" : "part";
+    if (st.compiling) kui_text_accent(KUI_ICON_ROTATE " Compiling the character %s%s%s%s...", what, st.id[0] ? " \"" : "", st.id,
+                                      st.id[0] ? "\"" : "");
+    if (st.compiling) ed_kui_anchor("asset.charsrc_compiling");
+    if (st.compiling && st.has_output) kui_text_dim("The last good compile is in use meanwhile.");
+    else if (st.compiled) kui_text_dim("Character %s \"%s\": compiled into the Character panel's %s.", what, st.id, st.wear ? "Wear" : "Parts");
+    else if (!st.error) kui_text_dim("Character %s source: not compiled yet.", what);
+    ed_kui_anchor("asset.charsrc");
+    if (st.error) {
+        kui_text_error(KUI_ICON_ERROR " This character %s doesn't compile.%s", what,
+                       st.has_output ? " The last good compile stays in use." : "");
+        igPushTextWrapPos(0);
+        kui_text_dim("%s", st.error);
+        igPopTextWrapPos();
+        ed_kui_anchor("asset.charsrc_error");
+    }
+    if (st.note) {
+        igPushTextWrapPos(0);
+        kui_text_accent(KUI_ICON_WARNING " %s", st.note);
+        igPopTextWrapPos();
+    }
+}
+
 static void details(KlyEditor *ed) {
     EdAssets *a = ed->assets;
     KlyAssetInfo info;
@@ -1077,6 +1405,7 @@ static void details(KlyEditor *ed) {
         ed_kui_anchor("asset.cook_error");
     }
     if (info.warnings) kui_text_accent(KUI_ICON_WARNING " %u importer warning(s) in the last cook", info.warnings);
+    charsrc_details(a, &info);
     if (kui_button(KUI_ICON_TAG " Rename / Move")) {
         char to[256];
         snprintf(to, sizeof to, "%s", a->rename);
@@ -1084,11 +1413,24 @@ static void details(KlyEditor *ed) {
         a->rename_for = 0;
     }
     kui_tooltip("Moves the file with its .kmeta sidecar, so its GUID and every reference to it are kept (a .gltf takes "
-                "the buffers and images it names along)");
+                "the buffers and images it names along). Undo moves it back.");
     igSameLine(0, -1);
-    if (kui_button(KUI_ICON_REDO " Reimport")) kly_editor_asset_reimport(ed, info.ref);
+    if (kui_button(KUI_ICON_REDO " Reimport")) a->reimport_ask = info.ref;
+    ed_kui_anchor("asset.reimport");
+    kui_tooltip("Reads the file and its settings again and cooks it if they changed. Not an undo step.");
     igSameLine(0, -1);
     if (kui_button(KUI_ICON_FOLDER_OPEN " Open")) open_asset(ed, &info);
+    if (a->reimport_ask == info.ref) {
+        kui_text_accent(KUI_ICON_WARNING " Cook %s again from its file? This can't be undone; if the cook fails, the "
+                        "last good cook stays in use.", base_name(info.path));
+        if (kui_button(KUI_ICON_REDO " Reimport now")) {
+            kly_editor_asset_reimport(ed, info.ref);
+            a->reimport_ask = 0;
+        }
+        ed_kui_anchor("asset.reimport_confirm");
+        igSameLine(0, -1);
+        if (kui_button("Cancel##reimport")) a->reimport_ask = 0;
+    }
     if (a->status[0]) kui_text_dim("%s", a->status);
 }
 
@@ -1269,5 +1611,15 @@ void ed_asset_browser_panel(KlyEditor *ed, void *user) {
 #undef NEXT_CELL
     if (!shown && col == 0) kui_text_dim(searching ? "No assets match." : "No assets here. Put source files under assets/.");
     igEndChild();
+    /* a tile's menu, after the grid (deleting changes the list it walks) */
+    if (a->open_request) {
+        KlyAssetInfo oi;
+        if (kly_assets_info(a->db, a->open_request, &oi)) open_asset(ed, &oi);
+        a->open_request = 0;
+    }
+    if (a->delete_request) {
+        kly_editor_asset_delete(ed, a->delete_request);
+        a->delete_request = 0;
+    }
     details(ed);
 }

@@ -416,3 +416,4 @@ world's; copy the world's fog values into the component.
   worlds' looks
 - [Reference > Formats](reference/formats#kworld): the `environment`
   block of a world file
+- See the reference: [Environment and sky](editor/environment).

@@ -54,9 +54,11 @@ The ground rises under the ring. The whole stroke is one undo step:
 **Ctrl+Z** takes it back.
 
 ### Level a terrace
-Click **Flatten**, press where the hilltop should be and drag across it.
-The stroke takes its height from where you pressed and pulls the ground
-under the brush towards it. (**Target height** shows that height.)
+Click **Flatten**, then Ctrl-click the hilltop: that sets **Target
+height** to the height there, without flattening anything. (You can also
+type the height into **Target height**.) Now drag across the hilltop: the
+stroke pulls the ground under the brush towards **Target height**, and
+every stroke uses it until you pick or type another.
 
 ### Add a ramp
 Click **Ramp**, press at the foot of the hill and drag up to the terrace
@@ -187,7 +189,7 @@ A world's terrain settings are in **View > World Settings**, under
 | --- | --- |
 | **Terrain resolution** | How many height points each piece of ground has along a side. More points mean finer detail and bigger files. With 64 m cells, `65` gives one point per metre. |
 | **Lowest terrain height**, **Highest terrain height** | The range the ground can reach, in metres. |
-| **Wind strength**, **Wind direction** | The wind foliage sways in. |
+| **Foliage sway**, **Wind direction** | How much plants sway (0 is still). **Wind direction** applies only while the world has no **Environment > Wind**; once it has one, plants sway with that wind. |
 
 Pick resolution and heights before you sculpt: once the world has any
 terrain they are fixed (*Resolution and heights are fixed once the world
@@ -225,6 +227,8 @@ for writing and adding scripts.
 | *This world's terrain settings are invalid (see the console)* | The world file's terrain settings were edited by hand and are wrong; the Console says which value. |
 | A layer doesn't show its material | The material isn't compiled yet; the layer draws its colour until it is. |
 | Plants float or are buried after sculpting | Foliage doesn't follow the ground on its own: press **Scatter foliage**. |
+
+See the reference: [Terrain](editor/terrain) lists every control.
 
 ## Next
 

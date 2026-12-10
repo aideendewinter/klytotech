@@ -5,6 +5,8 @@
 #include "kly/fs.h"
 #include "kly/editor_code.h"
 #include "kly/editor_modules.h"
+#include "kly/editor_undo.h"
+#include "kly/prefab.h"
 #include "kly/graph.h"
 #include "kly/mem.h"
 #include "kly/platform.h"
@@ -228,6 +230,9 @@ static void shot_play_running(Ctx *c) {
     fprintf(stderr, "gameplay-play-running: %s %s\n%s\n", kly_play_state_name(s), kly_editor_play_error(e.ed),
             kly_editor_play_crash_report(e.ed));
     need(c, s == KLY_PLAY_RUNNING, "play running");
+    /* the Watch list: whether the swing door plays, and the greeter's position */
+    kly_editor_play_watch_add(e.ed, 5350631499571922192ull, "KlyAnimPlayer", "playing");
+    kly_editor_play_watch_add(e.ed, 5350631499571922176ull, "KlyTransform", "pos");
     /* let the game run a while: assets stream in, the profiler fills */
     for (int i = 0; i < 1500 && s == KLY_PLAY_RUNNING && kly_editor_play_ticks(e.ed) < 300; ++i) {
         editor_frames(&e, 1);
@@ -505,6 +510,134 @@ static void shot_quest_graph_alone_entry(Ctx *c) {
     shot_quest_graph(c);
 }
 
+/* ---- prefabs (gameplay/prefabs) ---- */
+
+/* Two crates stacked in the Entrance Hall: "crate_stack" with "lid" (a
+ * smaller crate) as its child. Returns the bottom one, 0 on failure. */
+static KlyEntity crate_stack(Ctx *c, Ed *e) {
+    KlyAssetDb *db = kly_editor_assets(e->ed);
+    uint64_t crate = db ? kly_assets_find(db, "kit/crate.gltf") : 0;
+    need(c, crate != 0, "kit/crate.gltf");
+    if (!crate) return 0;
+    kly_editor_set_active_zone(e->ed, "Main", kly_iv3(0, 0, 0));
+    editor_frames(e, 3);
+    KlyEcs *ecs = kly_editor_ecs(e->ed);
+    KlyEntity base = kly_editor_place_asset(e->ed, crate, kly_v3(14.0f, 0.2f, 15.0f));
+    KlyEntity lid = kly_editor_place_asset(e->ed, crate, kly_v3(14.0f, 1.2f, 15.0f));
+    need(c, base && lid, "the crates");
+    if (!base || !lid) return 0;
+    kly_entity_set_name(ecs, base, "crate_stack");
+    kly_entity_set_name(ecs, lid, "lid");
+    kly_editor_reparent(e->ed, lid, base);
+    KlyUndoStack *u = kly_editor_undo_stack(e->ed);
+    KlyVec3 at = kly_v3(0, 0.8f, 0), size = kly_v3(0.6f, 0.6f, 0.6f);
+    KlyQuat turn = kly_quat_axis_angle(kly_v3(0, 1, 0), 0.4f);
+    kly_undo_set_field(u, lid, KLY_ID(KlyTransform), "pos", &at);
+    kly_undo_set_field(u, lid, KLY_ID(KlyTransform), "scale", &size);
+    kly_undo_set_field(u, lid, KLY_ID(KlyTransform), "rot", &turn);
+    editor_frames(e, 3);
+    return base;
+}
+
+/* Rendered frames until the placed meshes are resident. */
+static void prefab_settle(Ed *e) {
+    uint8_t *px = kly_alloc((size_t)e->w * e->h * 4);
+    for (int i = 0; i < 6; ++i) {
+        kly_editor_assets_wait(e->ed);
+        kly_editor_wait_resident(e->ed);
+        for (int k = 0; k < 4; ++k) {
+            editor_frames(e, 1);
+            kly_editor_render_offscreen(e->ed, px);
+        }
+    }
+    kly_free(px);
+}
+
+static void prefabs_cleanup(Ctx *c) {
+    char path[1200];
+    snprintf(path, sizeof path, "%s/assets/prefabs", c->example);
+    kly_fs_remove_tree(path);
+}
+
+/* Outliner > Create Prefab...: the dialog over the editor, for the crate
+ * stack, its path filled in. */
+static void shot_prefab_create(Ctx *c) {
+    static const Win wins[] = { { "Viewport", 1 }, { "Outliner", 3 }, { "Inspector", 4 }, { "Assets", 2 }, { NULL, 0 } };
+    write_layout(c, MAIN_LAYOUT, wins);
+    Ed e;
+    if (!open_with(c, &e, "gameplay-prefabs-create", NULL, false)) {
+        c->failed++;
+        editor_close(&e);
+        write_layout(c, NULL, NULL);
+        return;
+    }
+    show_only(&e, wins);
+    KlyEntity base = crate_stack(c, &e);
+    if (base) {
+        kly_editor_select(e.ed, base);
+        cam_at(&e, kly_v3(17.5f, 2.4f, 19.5f), kly_v3(13.5f, 0.8f, 15.0f));
+        editor_frames(&e, 3);
+        ed_prefab_create_dialog(e.ed, base);
+        editor_frames(&e, 4);
+        mouse(&e, 1500, 860);
+        need(c, kly_editor_ui_find(e.ed, "prefab.create", NULL), "the Create Prefab dialog");
+        prefab_settle(&e);
+        editor_capture(c, &e, "gameplay-prefabs-create");
+    }
+    editor_close(&e);
+    write_layout(c, NULL, NULL);
+    prefabs_cleanup(c);
+}
+
+/* A second instance of the crate stack, its lid turned the other way: the
+ * Inspector's prefab bar on the lid, the overridden rotation with its
+ * revert arrow; the prefab in the Assets panel below. */
+static void shot_prefab_override(Ctx *c) {
+    static const Win wins[] = { { "Viewport", 1 }, { "Outliner", 3 }, { "Inspector", 4 }, { "Assets", 2 }, { NULL, 0 } };
+    write_layout(c, MAIN_LAYOUT, wins);
+    Ed e;
+    if (!open_with(c, &e, "gameplay-prefabs-override", NULL, false)) {
+        c->failed++;
+        editor_close(&e);
+        write_layout(c, NULL, NULL);
+        return;
+    }
+    show_only(&e, wins);
+    KlyEntity base = crate_stack(c, &e);
+    uint64_t prefab = 0;
+    if (base) need(c, kly_editor_create_prefab(e.ed, base, "prefabs/crate_stack", &prefab), "Create Prefab");
+    KlyEntity inst = prefab ? kly_editor_place_prefab(e.ed, prefab, kly_v3(12.0f, 0.2f, 15.5f)) : 0;
+    need(c, inst != 0, "the second instance");
+    if (inst) {
+        KlyEcs *ecs = kly_editor_ecs(e.ed);
+        KlyEntity out[4];
+        KlyEntity lid = kly_prefab_members(ecs, inst, out, 4) > 1 ? out[1] : 0;
+        need(c, lid != 0, "the instance's lid");
+        if (lid) {
+            KlyQuat turned = kly_quat_axis_angle(kly_v3(0, 1, 0), -0.5f);
+            kly_undo_set_field(kly_editor_undo_stack(e.ed), lid, KLY_ID(KlyTransform), "rot", &turned);
+            kly_editor_select(e.ed, lid);
+        }
+        KlyEditorRect r;
+        kly_editor_assets_wait(e.ed);
+        editor_frames(&e, 70); /* the panel lists the new folder */
+        if (kly_editor_ui_find(e.ed, "assets.folder.prefabs", &r)) {
+            kly_editor_ui_click(e.ed, r.x + r.w * 0.5f, r.y + r.h * 0.5f, true);
+            editor_frames(&e, 4);
+        }
+        kly_editor_select(e.ed, lid);
+        cam_at(&e, kly_v3(17.0f, 2.4f, 19.5f), kly_v3(13.0f, 0.8f, 15.2f));
+        mouse(&e, 1500, 860);
+        editor_frames(&e, 4);
+        need(c, kly_editor_ui_find(e.ed, "inspector.revert.KlyTransform.rot", NULL), "the revert arrow");
+        prefab_settle(&e);
+        editor_capture(c, &e, "gameplay-prefabs-override");
+    }
+    editor_close(&e);
+    write_layout(c, NULL, NULL);
+    prefabs_cleanup(c);
+}
+
 const Shot docs_gameplay_shots[] = {
     { "gameplay-code-panel", shot_code_panel },
     { "gameplay-new-script", shot_new_script },
@@ -516,5 +649,7 @@ const Shot docs_gameplay_shots[] = {
     { "gameplay-play-running", shot_play_running },
     { "gameplay-new-script-dialog", shot_new_script_dialog },
     { "gameplay-replay-verified", shot_replay_verified },
+    { "gameplay-prefabs-create", shot_prefab_create },
+    { "gameplay-prefabs-override", shot_prefab_override },
     { NULL, NULL },
 };

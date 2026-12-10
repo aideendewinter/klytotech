@@ -290,7 +290,7 @@ void kly_fcurve_set_handle(KlyFCurve *c, uint32_t index, int side, KlyHandleType
         if (other == KLY_HANDLE_ALIGNED) {
             float ax = side == 0 ? k->left_time : k->right_time, ay = side == 0 ? k->left_value : k->right_value;
             float *bx = side == 0 ? &k->right_time : &k->left_time, *by = side == 0 ? &k->right_value : &k->left_value;
-            float la = hypotf(ax - k->time, ay - k->value), lb = hypotf(*bx - k->time, *by - k->value);
+            float la = kly_dhypotf(ax - k->time, ay - k->value), lb = kly_dhypotf(*bx - k->time, *by - k->value);
             if (la > 1e-5f) {
                 if (lb == 0.0f) lb = la;
                 *bx = k->time + (k->time - ax) * lb / la;
@@ -474,8 +474,8 @@ static void calc_handle(Bez *bezt, const Bez *prev, const Bez *next, bool smooth
 
     if (bezt->h1 == HD_FREE || bezt->h2 == HD_FREE) return;
 
-    len_a = hypotf(p2[0] - p2_h1[0], p2[1] - p2_h1[1]);
-    len_b = hypotf(p2[0] - p2_h2[0], p2[1] - p2_h2[1]);
+    len_a = kly_dhypotf(p2[0] - p2_h1[0], p2[1] - p2_h1[1]);
+    len_b = kly_dhypotf(p2[0] - p2_h2[0], p2[1] - p2_h2[1]);
     if (len_a == 0.0f) len_a = 1.0f;
     if (len_b == 0.0f) len_b = 1.0f;
     float len_ratio = len_a / len_b;
@@ -578,8 +578,8 @@ static void bezier_output_handle_inner(Bez *bezt, bool right, const float newval
     bezt->vec[idx][0] = newval[0];
     bezt->vec[idx][1] = newval[1];
     if (hm == HD_ALIGN) {
-        float hlen = hypotf(bezt->vec[1][0] - bezt->vec[2 - idx][0], bezt->vec[1][1] - bezt->vec[2 - idx][1]);
-        float h2len = hypotf(bezt->vec[1][0] - bezt->vec[idx][0], bezt->vec[1][1] - bezt->vec[idx][1]);
+        float hlen = kly_dhypotf(bezt->vec[1][0] - bezt->vec[2 - idx][0], bezt->vec[1][1] - bezt->vec[2 - idx][1]);
+        float h2len = kly_dhypotf(bezt->vec[1][0] - bezt->vec[idx][0], bezt->vec[1][1] - bezt->vec[idx][1]);
         float tmp[2] = { bezt->vec[1][0] - bezt->vec[idx][0], bezt->vec[1][1] - bezt->vec[idx][1] };
         bezt->vec[2 - idx][0] = bezt->vec[1][0] + tmp[0] * hlen / h2len;
         bezt->vec[2 - idx][1] = bezt->vec[1][1] + tmp[1] * hlen / h2len;
@@ -966,9 +966,9 @@ static float elastic_in(float time, float begin, float change, float duration, f
         f = elastic_blend(time, change, duration, amplitude, s, f);
         amplitude = change;
     } else {
-        s = period / TWO_PI_F * asinf(change / amplitude);
+        s = period / TWO_PI_F * kly_dasinf(change / amplitude);
     }
-    return (-f * (amplitude * powf(2, 10 * time) * sinf((time * duration - s) * TWO_PI_F / period))) + begin;
+    return (-f * (amplitude * kly_dpowf(2, 10 * time) * kly_dsinf((time * duration - s) * TWO_PI_F / period))) + begin;
 }
 
 static float elastic_out(float time, float begin, float change, float duration, float amplitude, float period) {
@@ -982,9 +982,9 @@ static float elastic_out(float time, float begin, float change, float duration, 
         f = elastic_blend(time, change, duration, amplitude, s, f);
         amplitude = change;
     } else {
-        s = period / TWO_PI_F * asinf(change / amplitude);
+        s = period / TWO_PI_F * kly_dasinf(change / amplitude);
     }
-    return (f * (amplitude * powf(2, 10 * time) * sinf((time * duration - s) * TWO_PI_F / period))) + change + begin;
+    return (f * (amplitude * kly_dpowf(2, 10 * time) * kly_dsinf((time * duration - s) * TWO_PI_F / period))) + change + begin;
 }
 
 static float elastic_in_out(float time, float begin, float change, float duration, float amplitude, float period) {
@@ -998,27 +998,27 @@ static float elastic_in_out(float time, float begin, float change, float duratio
         f = elastic_blend(time, change, duration, amplitude, s, f);
         amplitude = change;
     } else {
-        s = period / TWO_PI_F * asinf(change / amplitude);
+        s = period / TWO_PI_F * kly_dasinf(change / amplitude);
     }
     if (time < 0.0f) {
         f *= -0.5f;
-        return (f * (amplitude * powf(2, 10 * time) * sinf((time * duration - s) * TWO_PI_F / period))) + begin;
+        return (f * (amplitude * kly_dpowf(2, 10 * time) * kly_dsinf((time * duration - s) * TWO_PI_F / period))) + begin;
     }
     time = -time;
     f *= 0.5f;
-    return (f * (amplitude * powf(2, 10 * time) * sinf((time * duration - s) * TWO_PI_F / period))) + change + begin;
+    return (f * (amplitude * kly_dpowf(2, 10 * time) * kly_dsinf((time * duration - s) * TWO_PI_F / period))) + change + begin;
 }
 
-static float expo_in(float t, float b, float c, float d) { return (t == 0.0f) ? b : c * powf(2, 10 * (t / d - 1)) + b; }
+static float expo_in(float t, float b, float c, float d) { return (t == 0.0f) ? b : c * kly_dpowf(2, 10 * (t / d - 1)) + b; }
 static float expo_out(float t, float b, float c, float d) {
-    return (t == d) ? b + c : c * (-powf(2, -10 * t / d) + 1) + b;
+    return (t == d) ? b + c : c * (-kly_dpowf(2, -10 * t / d) + 1) + b;
 }
 static float expo_in_out(float t, float b, float c, float d) {
     if (t == 0.0f) return b;
     if (t == d) return b + c;
-    if ((t /= d / 2) < 1) return c / 2 * powf(2, 10 * (t - 1)) + b;
+    if ((t /= d / 2) < 1) return c / 2 * kly_dpowf(2, 10 * (t - 1)) + b;
     --t;
-    return c / 2 * (-powf(2, -10 * t) + 2) + b;
+    return c / 2 * (-kly_dpowf(2, -10 * t) + 2) + b;
 }
 static float quad_in(float t, float b, float c, float d) {
     t /= d;
@@ -1060,9 +1060,9 @@ static float quint_in_out(float t, float b, float c, float d) {
     return c / 2 * (t * t * t * t * t + 2) + b;
 }
 #define HALF_PI_F (KLY_PI * 0.5f)
-static float sine_in(float t, float b, float c, float d) { return -c * cosf(t / d * HALF_PI_F) + c + b; }
-static float sine_out(float t, float b, float c, float d) { return c * sinf(t / d * HALF_PI_F) + b; }
-static float sine_in_out(float t, float b, float c, float d) { return -c / 2 * (cosf(KLY_PI * t / d) - 1) + b; }
+static float sine_in(float t, float b, float c, float d) { return -c * kly_dcosf(t / d * HALF_PI_F) + c + b; }
+static float sine_out(float t, float b, float c, float d) { return c * kly_dsinf(t / d * HALF_PI_F) + b; }
+static float sine_in_out(float t, float b, float c, float d) { return -c / 2 * (kly_dcosf(KLY_PI * t / d) - 1) + b; }
 
 float kly_ease(KlyInterp interp, KlyEasing easing, float t, float b, float c, float d, float back, float amplitude,
                float period) {

@@ -322,3 +322,59 @@ KLY_TEST(editor_ext_stacked_panel_replacements) {
     KLY_EXPECT(ed_find_panel(ed, "Console")->draw == ed_console_panel);
     edt_fini(&t);
 }
+
+/* The Extensions panel: an extension turned off unloads (its registrations
+ * go), stays off at the next start (editor.kdl), and turns back on; Reload
+ * loads it again as a new generation. */
+KLY_TEST(editor_ext_enable_disable_and_reload) {
+    EdT t;
+    KlyEditorDesc d = { 0 };
+    edt_init_desc(&t, "ext_toggle", 1280, 800, false, &d);
+    t.ed = kly_editor_create(&d);
+    KlyEditor *ed = t.ed;
+    uint32_t id = ed_ext_load_static(ed, "stc", st_load_b, NULL);
+    KLY_REQUIRE_OR_GOTO(id, done);
+    KLY_EXPECT_EQ_INT(ed_find_panel(ed, "Console")->owner, id);
+    KLY_EXPECT(kly_editor_ext_enabled(ed, id));
+    KLY_EXPECT_EQ_INT(kly_editor_ext_info(ed, 0).generation, 1);
+    /* Reload: a new generation, the panel still replaced */
+    KLY_REQUIRE_OR_GOTO(kly_editor_ext_reload(ed, id), done);
+    KLY_EXPECT_EQ_INT(kly_editor_ext_info(ed, 0).generation, 2);
+    KLY_EXPECT_EQ_INT(ed_find_panel(ed, "Console")->owner, id);
+    /* off: unloaded, listed, kept by name */
+    KLY_REQUIRE_OR_GOTO(kly_editor_ext_set_enabled(ed, id, false), done);
+    KLY_EXPECT(!kly_editor_ext_enabled(ed, id));
+    KLY_EXPECT(!kly_editor_ext_info(ed, 0).loaded);
+    KLY_EXPECT_EQ_INT(kly_editor_ext_count(ed), 1);
+    KLY_EXPECT_EQ_INT(ed_find_panel(ed, "Console")->owner, 0);
+    KLY_EXPECT(!kly_editor_ext_reload(ed, id)); /* not while off */
+    char cfg[700];
+    snprintf(cfg, sizeof cfg, "%s/editor.kdl", d.config_dir);
+    char *text = kly_fs_read(cfg, NULL);
+    KLY_REQUIRE_OR_GOTO(text, done);
+    KLY_EXPECT(strstr(text, "extensions-disabled \"stc\"") != NULL);
+    kly_free(text);
+    /* the panel: its check box turns it back on (panels draw with a project open) */
+    KLY_REQUIRE_OR_GOTO(kly_editor_new_project(ed, "Ext", t.dir, KLY_EDITOR_TEMPLATE_EMPTY), done);
+    kly_editor_show_panel(ed, "Extensions", true);
+    edt_frames(&t, 4);
+    KLY_EXPECT(kly_editor_ui_find(ed, "ext.stc.reload", NULL));
+    KLY_REQUIRE_OR_GOTO(edt_click(&t, "ext.stc.enabled", false), done);
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_ext_enabled(ed, id));
+    KLY_EXPECT_EQ_INT(ed_find_panel(ed, "Console")->owner, id);
+    KLY_REQUIRE_OR_GOTO(edt_click(&t, "ext.stc.enabled", false), done);
+    edt_frames(&t, 3);
+    KLY_EXPECT(!kly_editor_ext_enabled(ed, id));
+    kly_editor_destroy(ed);
+    /* the next start: listed, not loaded */
+    t.ed = ed = kly_editor_create(&d);
+    id = ed_ext_load_static(ed, "stc", st_load_b, NULL);
+    KLY_REQUIRE_OR_GOTO(id, done);
+    KLY_EXPECT(!kly_editor_ext_enabled(ed, id));
+    KLY_EXPECT_EQ_INT(ed_find_panel(ed, "Console")->owner, 0);
+    KLY_REQUIRE_OR_GOTO(kly_editor_ext_set_enabled(ed, id, true), done);
+    KLY_EXPECT_EQ_INT(ed_find_panel(ed, "Console")->owner, id);
+done:
+    edt_fini(&t);
+}

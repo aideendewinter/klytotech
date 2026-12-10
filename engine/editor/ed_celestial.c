@@ -378,7 +378,10 @@ bool ed_celestial_props(KlyEditor *ed, KlyCelestialDesc *c) {
     double day = kly_calendar_day_seconds(&c->calendar);
     char when[160];
     date_text(c, c->start + ed->vp.sky_preview, when, sizeof when);
-    kui_prop_label("Preview", when);
+    kui_prop_readonly("Preview", "%s", when);
+    kui_tooltip("The date and time the viewport's sky shows (not saved)");
+    ed_kui_anchor("env.preview_date");
+    ed_kui_anchor(when); /* found by the date it shows */
     double days = floor(ed->vp.sky_preview / day), hours = (ed->vp.sky_preview - days * day) / day * 24.0;
     bool moved = kui_prop_float("Preview day", &days, 0.25, -100000.0, 100000.0, "days");
     moved |= kui_prop_float("Preview time of day", &hours, 0.05, 0.0, 24.0, "h");

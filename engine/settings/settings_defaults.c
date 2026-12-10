@@ -1,4 +1,5 @@
-/* Klytotech settings — the engine's v1 graphics settings table.
+/* Klytotech settings — the engine's v1 settings table (graphics, and the
+ * master volume).
  *
  * Defaults equal the High preset, so a fresh install reports "high".
  * Capabilities the renderer is expected to supply:
@@ -150,6 +151,12 @@ static const KlySettingDesc g_engine_settings[] = {
     { .key = "render.shift.quality", .label = "World shift effects", .category = "World shifts",
       .type = KLY_SETTING_ENUM, OPTS(shift_q), .default_value = 0, PRESETS(1, 1, 0, 0), .apply = KLY_APPLY_NEXT_FRAME,
       .description = "Full or simplified composite when shifting between worlds." },
+
+    /* ---- Audio ---- */
+    { .key = "audio.master_volume", .label = "Master volume", .category = "Audio", .type = KLY_SETTING_FLOAT,
+      .min = 0, .max = 100, .step = 1, .default_value = 100, .apply = KLY_APPLY_IMMEDIATE, .units = "%",
+      .description = "The loudness of every sound the game plays. Not part of the game's state: saves, "
+                     "replays and the simulation never see it." },
 };
 
 void kly_settings_register_engine_defaults(KlySettings *s) {

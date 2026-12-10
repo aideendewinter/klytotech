@@ -213,13 +213,48 @@ static uint64_t remap_to_guid(void *user, uint64_t e) {
     return e ? kly_entity_guid((KlyEcs *)user, e) : 0;
 }
 
-static void write_entity(KlyEcs *ecs, const KlySerialCtx *ctx, KlyKdlDoc *d, GuidEnt ge) {
+/* Whether a child's sibling order is the one a load gives it anyway: every
+ * child of its parent is in this zone, and their orders are 0, 1, 2... in
+ * GUID order, which is file order. Such orders are left out of the file, so
+ * zones from before sibling orders save unchanged and a read-then-write
+ * stays byte-identical. Otherwise every child of that parent writes its own. */
+typedef struct SibImplied {
+    KlyEntity parent;
+    bool implied;
+} SibImplied;
+typedef KlyVec(SibImplied) SibImpliedVec;
+
+static bool sibling_implied(KlyEcs *ecs, KlyEntity zone_entity, KlyEntity e, SibImpliedVec *cache) {
+    KlyEntity parent = kly_target(ecs, e, KLY_ID(ChildOf), 0);
+    if (!parent || !kly_has_id(ecs, e, KLY_ID(KlySibling))) return false;
+    kly_vec_foreach(SibImplied, c, cache) if (c->parent == parent) return c->implied;
+    uint32_t n = kly_children_of(ecs, parent, NULL, 0);
+    KlyEntity *kids = n ? kly_alloc(sizeof(KlyEntity) * n) : NULL;
+    if (n) kly_children_of(ecs, parent, kids, n);
+    bool implied = true;
+    uint64_t prev = 0;
+    for (uint32_t i = 0; i < n && implied; i++) {
+        const KlySibling *sb = kly_get_id(ecs, kids[i], KLY_ID(KlySibling));
+        uint64_t g = kly_entity_guid(ecs, kids[i]);
+        implied = sb && sb->order == i && g && (i == 0 || g > prev) &&
+                  kly_target(ecs, kids[i], KLY_ID(InZone), 0) == zone_entity;
+        prev = g;
+    }
+    kly_free(kids);
+    kly_vec_push(cache, ((SibImplied){ parent, implied }));
+    return implied;
+}
+
+static void write_entity(KlyEcs *ecs, const KlySerialCtx *ctx, KlyKdlDoc *d, GuidEnt ge, bool skip_sibling) {
     KlyKdlNode *n = kly_kdl_add(d, NULL, "entity");
     kly_kdl_arg(d, n, kly_kdl_uint(ge.guid));
     IdNameVec ids = { 0 };
     KlyId raw_id = kly_zone_raw_component(ecs, false);
     CollectCtx cc = { ecs, &ids, raw_id };
     kly_entity_each_id(ecs, ge.e, collect_id, &cc);
+    if (skip_sibling)
+        for (uint32_t i = 0; i < ids.len; i++)
+            if (ids.data[i].id == KLY_ID(KlySibling)) ids.data[i--] = ids.data[--ids.len];
     KlyKdlDoc raw;
     kly_kdl_init(&raw);
     if (raw_parse(ecs, raw_id, ge.e, &raw)) collect_raw(ecs, ge.e, &raw, &ids);
@@ -294,7 +329,9 @@ bool kly_zone_write(KlyWorld *w, KlyZoneKey key, KlyStrBuf *out) {
     KlySerialCtx ctx = kly_serial_ctx(kly_ecs_types(ecs));
     ctx.remap_entity = remap_to_guid;
     ctx.remap_user = ecs;
-    kly_vec_foreach(GuidEnt, ge, &sorted) write_entity(ecs, &ctx, &d, *ge);
+    SibImpliedVec sib = { 0 };
+    kly_vec_foreach(GuidEnt, ge, &sorted) write_entity(ecs, &ctx, &d, *ge, sibling_implied(ecs, z->entity, ge->e, &sib));
+    kly_vec_free(&sib);
     kly_vec_free(&sorted);
     write_sections(w, z, &d);
     kly_kdl_write(&d.root, out);
@@ -492,6 +529,10 @@ bool kly_zone_read(KlyWorld *w, KlyZoneKey key, KlyStr text, const char *file, K
     }
     if (lc.ok) {
         z->generator = gen;
+        /* children without a sibling order (files from before it): file order */
+        kly_vec_foreach(KlyEntity, e, &created)
+            if (kly_entity_alive(ecs, *e) && !kly_has_id(ecs, *e, KLY_ID(KlySibling)) && kly_target(ecs, *e, KLY_ID(ChildOf), 0))
+                kly_sibling_append(ecs, *e);
         kly_vec_foreach(SectionText, st, &unknown) keep_unknown_section(z, st->name, st->text);
     } else {
         /* leave nothing half-loaded */

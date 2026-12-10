@@ -110,7 +110,7 @@ KlySkeleton *kly_char_bake_skeleton(const KlyCharBake *b);
 KlySkeleton *kly_char_bake_skeleton_ex(const KlyCharBake *b, KlyCharRest rest);
 /* Bone descriptors of a bake (KLY_CHAR_JOINT_MAX entries max; names point
  * into static tables). Returns the count. */
-#define KLY_CHAR_JOINT_MAX 128u
+#define KLY_CHAR_JOINT_MAX 256u
 uint32_t kly_char_bake_bones(const KlyCharBake *b, KlyBoneDesc *out, uint32_t cap);
 uint32_t kly_char_bake_bones_ex(const KlyCharBake *b, KlyCharRest rest, KlyBoneDesc *out, uint32_t cap);
 /* A joint's rest rotation in the bake's frame (+Z forward): identity for
@@ -192,7 +192,7 @@ void kly_char_bake_morph_weights(const KlyCharBake *b, float *out);
  * transform. Bakes without strands or leg colliders skip those parts. */
 typedef struct KlyCharSecondary KlyCharSecondary;
 typedef struct KlyCharSecondaryDesc {
-    bool no_hair, no_legs;
+    bool no_hair, no_legs; /* (no_hair leaves the parts' chains, a tail, simulated) */
     bool no_shoulders; /* no shoulder girdle motion (the clip's clavicles as keyed) */
     float gravity;   /* m/s^2, 0 = 9.81 */
     float damping;   /* 0..1 per step, 0 = 0.12 */
@@ -302,8 +302,9 @@ const char *kly_char_legs_press_name(uint32_t i);
  * side, forward and back, the thigh forward and out to the side; the
  * bone below the joint against the one above, the angle about the
  * joint's hinge that the bend takes) has correctives made at a few
- * bends (45, 90 and 135 degrees for the elbow, the knee, the side raise
- * and the thigh forward; 45 and 90 for the forward raise; 45 for the arm
+ * bends (45, 90, 112.5 and 135 degrees for the elbow and the knee; 45, 90
+ * and 135 for the side raise and the thigh forward; 45 and 90 for the
+ * forward raise; 45 for the arm
  * back and the thigh out): the two either side of the pose's bend are
  * weighted by where it lies between them, so each is exact at its own
  * bend and a bend between blends two exact shapes (below the first, the
@@ -320,10 +321,11 @@ const char *kly_char_legs_press_name(uint32_t i);
  * volume as the clavicle rises with the arm (the shoulder rhythm).
  * Returns the count written (KLY_CHAR_JOINT_BEND_COUNT at most). The
  * runtime sets them every tick. */
-#define KLY_CHAR_JOINT_BEND_COUNT 36u
+#define KLY_CHAR_JOINT_BEND_COUNT 40u
 uint32_t kly_char_secondary_bend_weights(const KlyCharSecondary *s, float *out, uint32_t cap);
-/* "jointBend.L.elbow45", "jointBend.L.elbow90", "jointBend.L.elbow135",
- * "jointBend.L.knee45" .. "knee135", "jointBend.L.shoulder45" ..
+/* "jointBend.L.elbow45", "jointBend.L.elbow90", "jointBend.L.elbow112",
+ * "jointBend.L.elbow135", "jointBend.L.knee45" .. "knee112", "knee135",
+ * "jointBend.L.shoulder45" ..
  * "shoulder135", "jointBend.L.hip45" .. "hip135",
  * "jointBend.L.shoulderFront45", "jointBend.L.shoulderFront90",
  * "jointBend.L.axilla", "jointBend.L.shoulderBack45",

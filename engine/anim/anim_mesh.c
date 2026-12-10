@@ -16,7 +16,7 @@ KlyQuat kly_quat_nlerp(KlyQuat a, KlyQuat b, float t) {
 }
 
 static KlyQuat axis_q(int axis, float a) {
-    float s = sinf(a * 0.5f), c = cosf(a * 0.5f);
+    float s = kly_dsinf(a * 0.5f), c = kly_dcosf(a * 0.5f);
     KlyQuat q = { 0, 0, 0, c };
     if (axis == 0) q.x = s;
     else if (axis == 1) q.y = s;
@@ -58,13 +58,13 @@ KlyVec3 kly_quat_to_euler(KlyQuat q, KlyRotationMode order) {
     float ang[3];
     float sj = -sign * m[k][i];
     sj = sj > 1 ? 1 : sj < -1 ? -1 : sj;
-    ang[j] = asinf(sj);
+    ang[j] = kly_dasinf(sj);
     if (fabsf(sj) < 0.9999999f) {
-        ang[i] = atan2f(sign * m[k][j], m[k][k]);
-        ang[k] = atan2f(sign * m[j][i], m[i][i]);
+        ang[i] = kly_datan2f(sign * m[k][j], m[k][k]);
+        ang[k] = kly_datan2f(sign * m[j][i], m[i][i]);
     } else { /* gimbal lock: put everything into the first axis */
         ang[k] = 0.0f;
-        ang[i] = atan2f(-sign * m[j][k], m[j][j]);
+        ang[i] = kly_datan2f(-sign * m[j][k], m[j][j]);
     }
     return kly_v3(ang[0], ang[1], ang[2]);
 }
@@ -343,6 +343,12 @@ struct KlyAnimMesh {
     KlyMat4 *inverse_binds;    /* NULL = from the skeleton */
     KlyAabb *joint_bounds;     /* max(joint_count, 1), mesh space */
     KlyAabb rest_bounds;
+    /* centres of rotation (KlyAnimMeshDesc.centers), NULL if none; their
+     * bounds per joint like joint_bounds, and the farthest a rest vertex
+     * sits from its centre (kly_anim_deformed_bounds) */
+    KlyVec3 *centers;
+    KlyAabb *center_bounds;
+    float center_reach;
     uint32_t morph_count;
     KlyMorphTarget *morphs;
     uint32_t *morph_offsets;   /* vertex_count + 1 */
@@ -441,6 +447,8 @@ void kly_anim_mesh_destroy(KlyAnimMesh *m) {
     kly_free(m->joint_names);
     kly_free(m->inverse_binds);
     kly_free(m->joint_bounds);
+    kly_free(m->centers);
+    kly_free(m->center_bounds);
     for (uint32_t i = 0; i < m->morph_count; i++) {
         kly_free((void *)m->morphs[i].indices);
         kly_free((void *)m->morphs[i].positions);
@@ -485,6 +493,15 @@ KlyAnimMesh *kly_anim_mesh_create(const KlyAnimMeshDesc *desc) {
                                   sd[v].joints[k], sk->joint_count);
                     return NULL;
                 }
+    }
+    if (desc->centers) {
+        bool bad = !desc->skin;
+        for (uint32_t v = 0; v < vc && !bad; v++)
+            bad = !isfinite(desc->centers[v].x) || !isfinite(desc->centers[v].y) || !isfinite(desc->centers[v].z);
+        if (bad) {
+            kly_log_error("anim: mesh %s: centres of rotation need skin and finite values", desc->name ? desc->name : "");
+            return NULL;
+        }
     }
     for (uint32_t t = 0; t < desc->morph_count; t++) {
         const KlyMorphTargetDesc *d = &desc->morphs[t];
@@ -587,6 +604,18 @@ KlyAnimMesh *kly_anim_mesh_create(const KlyAnimMeshDesc *desc) {
             if (m->skin2 && m->skin2[v].weights[k] > 0.0f) kly_aabb_expand(&m->joint_bounds[m->skin2[v].joints[k]], m->positions[v]);
         }
     }
+    if (desc->centers) {
+        m->centers = dup_array(desc->centers, vc, sizeof(KlyVec3));
+        m->center_bounds = KLY_NEW_ARRAY(KlyAabb, jb);
+        for (uint32_t j = 0; j < jb; j++) m->center_bounds[j] = kly_aabb_empty();
+        for (uint32_t v = 0; v < vc; v++) {
+            m->center_reach = fmaxf(m->center_reach, kly_v3_len(kly_v3_sub(m->positions[v], m->centers[v])));
+            for (int k = 0; k < 4; k++) {
+                if (m->skin[v].weights[k] > 0.0f) kly_aabb_expand(&m->center_bounds[m->skin[v].joints[k]], m->centers[v]);
+                if (m->skin2 && m->skin2[v].weights[k] > 0.0f) kly_aabb_expand(&m->center_bounds[m->skin2[v].joints[k]], m->centers[v]);
+            }
+        }
+    }
     /* morphs: effective deltas (relative keys resolved), sparse, sorted */
     m->morph_count = desc->morph_count;
     m->morphs = KLY_NEW_ARRAY(KlyMorphTarget, desc->morph_count ? desc->morph_count : 1);
@@ -672,6 +701,7 @@ KlyAnimMesh *kly_anim_mesh_create(const KlyAnimMeshDesc *desc) {
     uint64_t h = kly_hash_bytes(m->indices, sizeof(uint32_t) * m->index_count, m->id);
     if (m->skin) h = kly_hash_bytes(m->skin, sizeof(KlyVertexSkin) * vc, h);
     if (m->skin2) h = kly_hash_bytes(m->skin2, sizeof(KlyVertexSkin) * vc, h);
+    if (m->centers) h = kly_hash_bytes(m->centers, sizeof(KlyVec3) * vc, h);
     if (total) h = kly_hash_bytes(m->morph_entries, sizeof(KlyMorphEntry) * total, h);
     for (uint32_t j = 0; j < m->joint_count; j++) h = kly_hash_combine(h, kly_hash_cstr(m->joint_names[j]));
     m->hash_rest = h;
@@ -699,6 +729,7 @@ uint32_t kly_anim_mesh_assign(KlyAnimMesh *m, KlyAnimMesh *src) {
                 m->submesh_count == src->submesh_count && m->joint_count == src->joint_count &&
                 (m->uvs1 != NULL) == (src->uvs1 != NULL) && (m->colors != NULL) == (src->colors != NULL) &&
                 (m->skin != NULL) == (src->skin != NULL) && (m->skin2 != NULL) == (src->skin2 != NULL) &&
+                (m->centers != NULL) == (src->centers != NULL) &&
                 same_array(m->indices, src->indices, sizeof(uint32_t) * m->index_count) &&
                 same_array(m->submeshes, src->submeshes, sizeof(KlySubmesh) * m->submesh_count);
     for (uint32_t j = 0; same && j < m->joint_count; j++) same = m->joint_names[j] == src->joint_names[j]; /* interned */
@@ -708,7 +739,8 @@ uint32_t kly_anim_mesh_assign(KlyAnimMesh *m, KlyAnimMesh *src) {
         !same_array(m->tangents, src->tangents, sizeof(KlyVec4) * vc) || !same_array(m->uvs, src->uvs, sizeof(KlyVec2) * vc) ||
         !same_array(m->uvs1, src->uvs1, sizeof(KlyVec2) * vc) || !same_array(m->colors, src->colors, sizeof(KlyVec4) * vc))
         changed |= KLY_ANIM_MESH_CHANGED_REST;
-    if (!same_array(m->skin, src->skin, sizeof(KlyVertexSkin) * vc) || !same_array(m->skin2, src->skin2, sizeof(KlyVertexSkin) * vc))
+    if (!same_array(m->skin, src->skin, sizeof(KlyVertexSkin) * vc) || !same_array(m->skin2, src->skin2, sizeof(KlyVertexSkin) * vc) ||
+        !same_array(m->centers, src->centers, sizeof(KlyVec3) * vc))
         changed |= KLY_ANIM_MESH_CHANGED_SKIN;
     if ((m->inverse_binds != NULL) != (src->inverse_binds != NULL) ||
         !same_array(m->inverse_binds, src->inverse_binds, sizeof(KlyMat4) * m->joint_count))
@@ -734,6 +766,9 @@ uint32_t kly_anim_mesh_assign(KlyAnimMesh *m, KlyAnimMesh *src) {
     SWAP_(KlyVertexSkin *, m->skin2, src->skin2);
     SWAP_(KlyMat4 *, m->inverse_binds, src->inverse_binds);
     SWAP_(KlyAabb *, m->joint_bounds, src->joint_bounds);
+    SWAP_(KlyVec3 *, m->centers, src->centers);
+    SWAP_(KlyAabb *, m->center_bounds, src->center_bounds);
+    m->center_reach = src->center_reach;
     SWAP_(KlyMorphTarget *, m->morphs, src->morphs);
     SWAP_(uint32_t *, m->morph_offsets, src->morph_offsets);
     SWAP_(KlyMorphEntry *, m->morph_entries, src->morph_entries);
@@ -773,6 +808,8 @@ bool kly_anim_mesh_set_positions(KlyAnimMesh *m, const uint32_t *indices, const 
                 if (sk[v].weights[k] > 0 && sk[v].joints[k] < m->joint_count) kly_aabb_expand(&m->joint_bounds[sk[v].joints[k]], positions[i]);
         }
         if (!m->skin && m->joint_bounds) kly_aabb_expand(&m->joint_bounds[0], positions[i]);
+        /* (the centres stay: a vertex moved from its centre turns about it) */
+        if (m->centers) m->center_reach = fmaxf(m->center_reach, kly_v3_len(kly_v3_sub(positions[i], m->centers[v])));
     }
     if (!changed) return true;
     m->hash = kly_hash_bytes(m->positions, sizeof(KlyVec3) * m->vertex_count, m->hash_rest);
@@ -789,6 +826,7 @@ KlyMeshData kly_anim_mesh_geometry(const KlyAnimMesh *m) {
 }
 const KlyVertexSkin *kly_anim_mesh_skin(const KlyAnimMesh *m) { return m->skin; }
 const KlyVertexSkin *kly_anim_mesh_skin2(const KlyAnimMesh *m) { return m->skin2; }
+const KlyVec3 *kly_anim_mesh_centers(const KlyAnimMesh *m) { return m->centers; }
 
 /* Influence k (0..7) of vertex v: joint and weight (rigid meshes: joint 0). */
 static inline float influence(const KlyAnimMesh *m, uint32_t v, int k, uint32_t *joint) {
@@ -912,6 +950,15 @@ void kly_anim_deform(const KlyAnimMesh *m, const float *weights, const KlyMat4 *
         dsc = (float *)kly_alloc(sizeof(float) * jc);
         for (uint32_t j = 0; j < jc; j++) dqs[j] = kly_dual_quat_from_mat4(palette[j]), dsc[j] = kly_mat4_uniform_scale(palette[j]);
     }
+    /* centres of rotation: each joint's rotation and uniform scale (as the
+     * dual quaternions take them); without centres, linear blending */
+    KlyQuat *cqs = NULL;
+    float *csc = NULL;
+    if (palette && mode == KLY_SKINNING_CENTER_OF_ROTATION && m->centers) {
+        cqs = (KlyQuat *)kly_alloc(sizeof(KlyQuat) * jc);
+        csc = (float *)kly_alloc(sizeof(float) * jc);
+        for (uint32_t j = 0; j < jc; j++) cqs[j] = kly_dual_quat_from_mat4(palette[j]).real, csc[j] = kly_mat4_uniform_scale(palette[j]);
+    }
     for (uint32_t v = 0; v < m->vertex_count; v++) {
         KlyVec3 p = m->positions[v], n = m->normals[v];
         KlyVec4 t4 = m->tangents[v];
@@ -946,6 +993,29 @@ void kly_anim_deform(const KlyAnimMesh *m, const float *weights, const KlyMat4 *
                 p = kly_dual_quat_transform(b, kly_v3_scale(p, sc));
                 n = kly_quat_rotate(b.real, n);
                 t = kly_quat_rotate(b.real, t);
+            } else if (cqs) {
+                /* v' = s R(q) (v - c) + (sum w M) c */
+                KlyMat4 s = { { 0 } };
+                KlyQuat b = { 0, 0, 0, 0 };
+                float sc = 0.0f;
+                KlyQuat pivot = cqs[m->skin ? m->skin[v].joints[0] : 0];
+                for (int k = 0; k < 8; k++) {
+                    uint32_t jk;
+                    float wk = influence(m, v, k, &jk);
+                    if (wk == 0.0f) continue;
+                    const KlyMat4 *pm = &palette[jk];
+                    for (int i = 0; i < 16; i++) s.m[i] += pm->m[i] * wk;
+                    sc += csc[jk] * wk;
+                    KlyQuat q = cqs[jk];
+                    if (kly_quat_dot(q, pivot) < 0.0f) wk = -wk;
+                    b.x += q.x * wk, b.y += q.y * wk, b.z += q.z * wk, b.w += q.w * wk;
+                }
+                float len = sqrtf(kly_quat_dot(b, b));
+                b = len > 0.0f ? (KlyQuat){ b.x / len, b.y / len, b.z / len, b.w / len } : kly_quat_identity();
+                KlyVec3 c = m->centers[v];
+                p = kly_v3_add(kly_quat_rotate(b, kly_v3_scale(kly_v3_sub(p, c), sc)), kly_mat4_mul_point(s, c));
+                n = kly_quat_rotate(b, n);
+                t = kly_quat_rotate(b, t);
             } else {
                 KlyMat4 s = { { 0 } };
                 for (int k = 0; k < 8; k++) {
@@ -969,6 +1039,8 @@ void kly_anim_deform(const KlyAnimMesh *m, const float *weights, const KlyMat4 *
     }
     kly_free(dqs);
     kly_free(dsc);
+    kly_free(cqs);
+    kly_free(csc);
     if (w != wbuf) kly_free(w);
 }
 
@@ -988,6 +1060,26 @@ KlyAabb kly_anim_deformed_bounds(const KlyAnimMesh *m, const float *weights, con
         KlyAabb tb = palette ? kly_aabb_transform(b, palette[j]) : b;
         kly_aabb_expand(&out, tb.min);
         kly_aabb_expand(&out, tb.max);
+    }
+    if (m->centers && palette) {
+        /* centre-of-rotation skinning: the centre's linear blend lies in
+         * the union of its joints' transformed centre boxes, and the vertex
+         * within s |v - c| of it (s the blended scale, at most the largest) */
+        KlyAabb cb = kly_aabb_empty();
+        float smax = 0.0f;
+        for (uint32_t j = 0; j < jc; j++) {
+            KlyAabb b = m->center_bounds[j];
+            if (b.min.x > b.max.x) continue;
+            KlyAabb tb = kly_aabb_transform(b, palette[j]);
+            kly_aabb_expand(&cb, tb.min);
+            kly_aabb_expand(&cb, tb.max);
+            smax = fmaxf(smax, kly_mat4_uniform_scale(palette[j]));
+        }
+        if (cb.min.x <= cb.max.x) {
+            float r = smax * (m->center_reach + grow);
+            kly_aabb_expand(&out, kly_v3_sub(cb.min, kly_v3(r, r, r)));
+            kly_aabb_expand(&out, kly_v3_add(cb.max, kly_v3(r, r, r)));
+        }
     }
     return out;
 }

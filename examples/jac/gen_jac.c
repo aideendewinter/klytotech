@@ -2596,22 +2596,22 @@ static void portal_graph(SgGen *s, KlyStrBuf *out) {
     KlyGraphId glow = sgn(s, g, "param.color", 0, 0);
     sgs(s, g, glow, "name", "glow");
     sgv(s, g, glow, "value", 0.5f, 0.9f, 3.0f, 1);
-    KlyGraphId rate = sgn(s, g, "param.float", 0, 300);
+    KlyGraphId rate = sgn(s, g, "param.float", 0, 360);
     sgs(s, g, rate, "name", "pulse_rate");
     sgf(s, g, rate, "value", 2.0f);
     sgf(s, g, rate, "max", 10);
-    KlyGraphId time = sgn(s, g, "input.time", 0, 200);
+    KlyGraphId time = sgn(s, g, "input.time", 0, 150);
     KlyGraphId inst = sgn(s, g, KLY_GRAPH_NODE_SUBGRAPH, 200, 220);
     s->ok = s->ok && kly_graph_set_props(g, inst, &(KlyGraphSubgraphRef){ sid });
     sgl(s, g, time, "time", inst, "t");
     sgl(s, g, rate, "out", inst, "rate");
-    KlyGraphId bands = sgn(s, g, "custom.slang", 200, 400);
+    KlyGraphId bands = sgn(s, g, "custom.slang", 200, 480);
     sgs(s, g, bands, "inputs", "float3 pos, float t");
     sgs(s, g, bands, "outputs", "float bands");
     sgs(s, g, bands, "code", "// bright bands climbing the frame (object-space height, metres)\n"
                              "float f = frac(pos.y * 1.2 - t * 0.5);\n"
                              "bands = smoothstep(0.0, 0.15, f) * (1.0 - smoothstep(0.4, 0.7, f));");
-    KlyGraphId pos = sgn(s, g, "input.position", 0, 420);
+    KlyGraphId pos = sgn(s, g, "input.position", 0, 520);
     sgf(s, g, pos, "space", 0); /* object */
     sgl(s, g, pos, "position", bands, "pos");
     sgl(s, g, time, "time", bands, "t");
@@ -3356,21 +3356,47 @@ static void jac_character(KlyStrBuf *out) {
     KlyCharacter c;
     kly_char_init(&c);
     c.seed = 0x4a4143;
-    c.shape.height = 1.70f;
+    c.shape.presentation = 0.25f;
+    c.shape.height = 1.65f;
     c.shape.muscle = 0.4f;
     c.shape.shoulder_width = 0.1f;
+    c.shape.hip_width = -0.3f;
+    c.shape.leg_length = 0.2f;
+    c.shape.arm_length = 0.15f;
+    c.shape.neck_length = 0.35f;
+    c.shape.neck_width = -0.2f;
+    c.shape.fat_hips = -0.2f;
+    c.shape.fat_thighs = -0.3f;
+    c.shape.fat_face = 0.3f;
+    c.shape.face_width = 0.25f;
+    c.shape.face_breadth = 0.4f;
+    c.shape.midface_projection = -0.3f;
+    c.shape.eye_size = 0.8f;
+    c.shape.eye_spacing = 0.3f;
+    c.shape.nose_width = 0.5f;
     c.shape.nose_bridge = 0.2f;
+    c.shape.mouth_width = -0.2f;
+    c.shape.lip_upper = -0.3f;
+    c.shape.lip_lower = -0.2f;
+    c.shape.chin_length = 0.2f;
+    c.shape.chin_width = 0.3f;
+    c.eyes.gaze = 0.15f;
     c.skin.tone = 0.62f;
     c.skin.undertone = KLY_CHAR_UNDERTONE_WARM;
     c.skin.freckles = 0.25f;
     c.hair.style = KLY_CHAR_HAIR_CURLY;
-    c.hair.length = 0.35f;
-    c.hair.melanin = 0.85f;
-    c.hair.redness = 0.3f;
-    c.eyes.iris = kly_v3(0.36f, 0.24f, 0.12f);
-    kly_char_add_garment(&c, KLY_CHAR_GARMENT_TSHIRT, kly_v3(0.22f, 0.45f, 0.62f));
-    kly_char_add_garment(&c, KLY_CHAR_GARMENT_PANTS, kly_v3(0.25f, 0.22f, 0.20f));
-    kly_char_add_garment(&c, KLY_CHAR_GARMENT_SHOES, kly_v3(0.85f, 0.82f, 0.75f));
+    c.hair.length = 0.3f;
+    c.hair.volume = 0.35f;
+    c.hair.fringe = 0.0f;
+    c.hair.brows = 0.3f;
+    c.hair.melanin = 0.95f;
+    c.hair.redness = 0.1f;
+    /* colours as the Character panel shows them (0 to 255): the values
+     * the walkthrough has the reader type, exactly */
+    c.eyes.iris = kly_v3(92.0f / 255.0f, 61.0f / 255.0f, 31.0f / 255.0f);
+    kly_char_add_garment(&c, KLY_CHAR_GARMENT_TSHIRT, kly_v3(56.0f / 255.0f, 115.0f / 255.0f, 158.0f / 255.0f));
+    kly_char_add_garment(&c, KLY_CHAR_GARMENT_PANTS, kly_v3(64.0f / 255.0f, 56.0f / 255.0f, 51.0f / 255.0f));
+    kly_char_add_garment(&c, KLY_CHAR_GARMENT_SHOES, kly_v3(217.0f / 255.0f, 209.0f / 255.0f, 191.0f / 255.0f));
     kly_char_write_kdl(&c, out);
     kly_char_fini(&c);
 }

@@ -42,6 +42,8 @@ bool ed_anim_key_field(KlyEditor *ed, KlyEntity e, const char *comp, const char 
 #include "kly/portal.h"
 #include "kly/fs.h"
 #include "kly/editor_modules.h"
+#include "kly/editor_play.h"
+#include "kly/serial.h"
 #include "kly/module.h"
 #include "kly/physics.h"
 #include "kly/runtime.h"
@@ -146,6 +148,10 @@ typedef struct DrawCtx {
     KlyEntity entity;
     char prefix[128];
     char where[160];       /* enclosing struct / vector / element labels ("bindings/[0]/") */
+    /* the live view (Play): the entity whose fields a right click watches,
+     * and every field read-only (the game is running) */
+    uint64_t watch_guid;
+    bool all_read_only;
 } DrawCtx;
 
 /* The field the user asked to key this frame (applied after drawing). */
@@ -154,6 +160,21 @@ static struct {
     KlyEntity e;
     char comp[64], field[160];
 } g_key_req;
+
+/* The prefab override the user asked to revert this frame (field empty:
+ * the whole component), applied after drawing. */
+static struct {
+    bool pending;
+    KlyEntity e;
+    char comp[64], field[64];
+} g_revert_req;
+
+static void ask_revert(KlyEntity e, const char *comp, const char *field) {
+    g_revert_req.pending = true;
+    g_revert_req.e = e;
+    snprintf(g_revert_req.comp, sizeof g_revert_req.comp, "%s", comp);
+    snprintf(g_revert_req.field, sizeof g_revert_req.field, "%s", field ? field : "");
+}
 
 static bool keyable(const KlyTypeRegistry *reg, const KlyFieldDesc *f) {
     if (!f || f->asset_ref || f->entity_ref || f->count > 1 || f->read_only) return false;
@@ -526,6 +547,25 @@ bool ed_ref_asset_field(KlyEditor *ed, const char *scope, const char *label, con
     return ref_field(&c, label, &f, guid, REF_ASSET);
 }
 
+/* The live view's field menu (right click on its row): Watch, in the Play
+ * panel. Opened by hand so it works on read-only (disabled) fields. */
+static void watch_menu(DrawCtx *c, const char *path) {
+    char pid[200];
+    snprintf(pid, sizeof pid, "watch.%s", path);
+    ImVec2 mn = igGetItemRectMin(), mx = igGetItemRectMax();
+    if (igIsMouseClicked_Bool(ImGuiMouseButton_Right, false) && igIsMouseHoveringRect(ed_v2(igGetWindowPos().x, mn.y), mx, true))
+        igOpenPopup_Str(pid, 0);
+    if (igBeginPopup(pid, 0)) {
+        char label[240];
+        snprintf(label, sizeof label, KUI_ICON_EYE "  Watch %s.%s", c->comp_name, path);
+        if (igMenuItem_Bool(label, NULL, false, true)) kly_editor_play_watch_add(c->ed, c->watch_guid, c->comp_name, path);
+        char an[240];
+        snprintf(an, sizeof an, "inspector.watch.%s.%s", c->comp_name, path);
+        ed_kui_anchor(an);
+        igEndPopup();
+    }
+}
+
 static bool draw_struct_fields(DrawCtx *c, const KlyTypeDesc *t, void *base) {
     bool changed = false;
     for (uint32_t i = 0; i < t->field_count; i++) {
@@ -562,7 +602,8 @@ static bool draw_struct_fields(DrawCtx *c, const KlyTypeDesc *t, void *base) {
             }
             continue;
         }
-        if (f->read_only) igBeginDisabled(true);
+        /* a struct's own fields disable themselves (and keep their menus) */
+        bool ro = f->read_only || (c->all_read_only && !(fd && fd->kind == KLY_KIND_STRUCT && n == 1));
         size_t plen = strlen(c->prefix);
         for (uint32_t k = 0; k < n; k++) {
             char label[96];
@@ -583,9 +624,22 @@ static bool draw_struct_fields(DrawCtx *c, const KlyTypeDesc *t, void *base) {
             if (n > 1) snprintf(row, sizeof row, "%s [%u]", disp, k);
             else snprintf(row, sizeof row, "%s", disp);
             ed_kui_next_display(row, f->name);
+            /* a prefab instance's overridden field: a revert arrow by its label */
+            bool rev = k == 0 && c->entity && !c->graph && !c->prefix[0] &&
+                       ed_prefab_field_overridden(c->ed, c->entity, c->comp_name, f->name);
+            if (rev) {
+                ed_kui_revert.armed = true;
+                ed_kui_revert.clicked = false;
+                snprintf(ed_kui_revert.anchor, sizeof ed_kui_revert.anchor, "inspector.revert.%s.%s", c->comp_name, f->name);
+            }
+            if (ro) igBeginDisabled(true);
             changed |= draw_value(c, label, f, ft, (uint8_t *)fp + (size_t)stride * k);
+            if (ro) igEndDisabled();
+            if (rev && ed_kui_revert.clicked) ask_revert(c->entity, c->comp_name, f->name);
+            ed_kui_revert.armed = false;
             ed_kui_next_display(NULL, NULL);
             c->prefix[plen] = 0;
+            if (c->watch_guid && k == 0 && !(fd && fd->kind == KLY_KIND_STRUCT)) watch_menu(c, path);
             if (key && ed_kui_key.clicked) {
                 g_key_req.pending = true;
                 g_key_req.e = c->entity;
@@ -594,7 +648,6 @@ static bool draw_struct_fields(DrawCtx *c, const KlyTypeDesc *t, void *base) {
             }
             ed_kui_key.armed = false;
         }
-        if (f->read_only) igEndDisabled();
     }
     return changed;
 }
@@ -610,6 +663,65 @@ bool ed_reflect_fields(KlyEditor *ed, const char *scope, uint32_t type, void *va
     c.changed = draw_struct_fields(&c, t, value);
     if (done) *done = c.finished || (c.changed && !igIsAnyItemActive());
     return c.changed;
+}
+
+/* KLY_PHYSICS_LAYER / KLY_LAYER_MASK: the project's layer names (Project
+ * Settings > Physics Layers). One layer: a list. A mask: a checkbox per
+ * layer, 0 shown as "Everything". */
+static bool layer_field(DrawCtx *c, const char *label, bool mask, KlyTypeId type, void *p) {
+    KlyPhysicsLayers layers;
+    const KlyKdlNode *n = c->ed->project ? kly_kdl_child(&kly_project_extras(c->ed->project)->root, "physics-layers") : NULL;
+    kly_physics_layers_read(&layers, n);
+    int64_t v = kly_prim_get_i64(type, p);
+    bool ch = false;
+    kui_prop_label(label, NULL);
+    char id[112], preview[160];
+    snprintf(id, sizeof id, "##%s", label);
+    igSetNextItemWidth(-FLT_MIN);
+    if (!mask) {
+        snprintf(preview, sizeof preview, "%s", v >= 0 && v < KLY_LAYER_COUNT ? layers.names[v] : "?");
+        if (igBeginCombo(id, preview, ImGuiComboFlags_HeightLarge)) {
+            for (int64_t l = 0; l < KLY_LAYER_COUNT; l++) {
+                if (igSelectable_Bool(layers.names[l], l == v, 0, ed_v2(0, 0)) && l != v) {
+                    kly_prim_set_i64(type, p, l);
+                    ch = true;
+                }
+            }
+            igEndCombo();
+        }
+    } else {
+        uint32_t m = (uint32_t)v;
+        if (!m) snprintf(preview, sizeof preview, "Everything");
+        else {
+            preview[0] = 0;
+            for (uint32_t l = 1; l < KLY_LAYER_COUNT; l++)
+                if ((m >> l) & 1u) {
+                    size_t used = strlen(preview);
+                    snprintf(preview + used, sizeof preview - used, "%s%s", used ? ", " : "", layers.names[l]);
+                }
+        }
+        if (igBeginCombo(id, preview, ImGuiComboFlags_HeightLarge)) {
+            bool all = !m;
+            if (igCheckbox("Everything", &all) && all) {
+                m = 0;
+                ch = true;
+            }
+            for (uint32_t l = 1; l < KLY_LAYER_COUNT; l++) {
+                bool on = !m || ((m >> l) & 1u);
+                if (igCheckbox(layers.names[l], &on)) {
+                    uint32_t cur = m ? m : 0xfffeu; /* "Everything" made explicit */
+                    m = on ? cur | (1u << l) : cur & ~(1u << l);
+                    if (m == 0xfffeu) m = 0;
+                    else if (!m) m = 1u; /* nothing: only Auto, which no body is on */
+                    ch = true;
+                }
+            }
+            igEndCombo();
+        }
+        if (ch) kly_prim_set_i64(type, p, (int64_t)m);
+    }
+    if (ch) c->started = c->finished = true;
+    return ch;
 }
 
 static bool draw_value(DrawCtx *c, const char *label, const KlyFieldDesc *f, KlyTypeId type, void *p) {
@@ -630,6 +742,8 @@ static bool draw_value(DrawCtx *c, const char *label, const KlyFieldDesc *f, Kly
             ch = ref_field(c, label, f, p, REF_ZONE);
         } else if (f && f->asset_ref && kly_prim_size(type) == 8) {
             ch = ref_field(c, label, f, p, REF_ASSET);
+        } else if (f && (f->physics_layer || f->layer_mask)) {
+            ch = layer_field(c, label, f->layer_mask, type, p);
         } else if (f && f->enum_names && f->enum_names[0]) {
             ch = enum_field(c, label, f->enum_names, type, p);
         } else {
@@ -849,10 +963,30 @@ static const void *added_value(KlyId id) {
         water = (KlyWater){ .half_extents = kly_v3(5, 1, 5) };
         return &water;
     }
+    /* a sound at full volume that starts with the game, heard from 1 m
+     * out to 30 m */
+    static KlySoundEmitter emitter;
+    if (id == KLY_ID(KlySoundEmitter)) {
+        emitter = (KlySoundEmitter){ .volume = 1.0f, .pitch = 1.0f, .autoplay = true, .spatial = true,
+                                     .min_distance = 1.0f, .max_distance = 30.0f };
+        return &emitter;
+    }
     return NULL;
 }
 
+/* Add Component's search: the text in a name, upper and lower case alike. */
+static bool name_matches(const char *name, const char *search) {
+    if (!search[0]) return true;
+    for (const char *h = name; *h; h++) {
+        const char *a = h, *b = search;
+        while (*a && *b && ((*a | 32) == (*b | 32))) a++, b++;
+        if (!*b) return true;
+    }
+    return false;
+}
+
 static void add_component_menu(KlyEditor *ed, KlyEntity e) {
+    static char search[64];
     bool clicked = kui_button(KUI_ICON_PLUS " Add Component");
     ed_kui_anchor("inspector.add_component");
     if (!clicked) {
@@ -865,22 +999,35 @@ static void add_component_menu(KlyEditor *ed, KlyEntity e) {
             ed->new_script_mode = false;
             kly_fs_list_free(&ed->script_names);
             if (ed->root[0]) kly_module_project_script_names(ed->root, &ed->script_names);
+            search[0] = 0;
         }
         if (new_script_menu(ed, e)) {
             igEndPopup();
             return;
         }
+        /* Search: filters both lists by the name shown or the type's name;
+         * Enter adds the first match. */
+        if (igIsWindowAppearing()) igSetKeyboardFocusHere(0);
+        igSetNextItemWidth(260);
+        bool enter = igInputTextWithHint("##add_search", KUI_ICON_SEARCH " Search components", search, sizeof search,
+                                         ImGuiInputTextFlags_EnterReturnsTrue, NULL, NULL);
+        ed_kui_anchor("inspector.add_component.search");
+        bool any_match = false;
         /* the project's scripts first */
         bool any_script = false;
         kly_vec_foreach(char *, n, &ed->script_names) {
             KlyId id = kly_component_lookup(ed->ecs, *n);
             if (!id || kly_has_id(ed->ecs, e, id)) continue;
-            if (!any_script) igSeparatorText("Scripts");
-            any_script = true;
             char label[300], shown[128];
             ed_component_display_name(*n, shown, sizeof shown);
+            if (!name_matches(shown, search) && !name_matches(*n, search)) continue;
+            if (!any_script) igSeparatorText("Scripts");
+            any_script = true;
             snprintf(label, sizeof label, KUI_ICON_CODE " %s##%s", shown, *n);
-            if (igMenuItem_Bool(label, NULL, false, true)) {
+            bool first = enter && !any_match;
+            any_match = true;
+            if (igMenuItem_Bool(label, NULL, false, true) || first) {
+                if (first) igCloseCurrentPopup();
                 kly_undo_add_component(ed->undo, e, id, NULL);
                 ed_zones_mark_dirty(ed, ed->zones.active);
             }
@@ -894,18 +1041,23 @@ static void add_component_menu(KlyEditor *ed, KlyEntity e) {
             KlyId id = kly_component_lookup(ed->ecs, t->name);
             if (!id || kly_has_id(ed->ecs, e, id)) continue;
             if (is_script_name(ed, t->name)) continue;
-            if (id == KLY_ID(KlyGuid) || id == KLY_ID(KlyName)) continue;
+            if (id == KLY_ID(KlyGuid) || id == KLY_ID(KlyName) || id == KLY_ID(KlySibling)) continue;
             if (id == kly_zone_raw_component(ed->ecs, false)) continue; /* kept zone data, not authored */
             char label[300], shown[128];
             ed_component_display_name(t->name, shown, sizeof shown);
+            if (!name_matches(shown, search) && !name_matches(t->name, search)) continue;
             snprintf(label, sizeof label, "%s##%s", shown, t->name);
-            if (igMenuItem_Bool(label, NULL, false, true)) {
+            bool first = enter && !any_match;
+            any_match = true;
+            if (igMenuItem_Bool(label, NULL, false, true) || first) {
+                if (first) igCloseCurrentPopup();
                 kly_undo_add_component(ed->undo, e, id, added_value(id));
                 ed_zones_mark_dirty(ed, ed->zones.active);
             }
             ed_kui_anchor(t->name);
             if (strcmp(shown, t->name) != 0) kui_tooltip(t->name);
         }
+        if (!any_match) kui_text_dim("No component matches \"%s\".", search);
         igEndPopup();
     }
 }
@@ -949,6 +1101,7 @@ static void draw_component(KlyEditor *ed, KlyEntity e, KlyId id, bool locked) {
     KuiHeaderAction act = KUI_HEADER_NONE;
     igPushID_Str(t->name);
     bool open = kui_component_header(t->name, NULL, locked ? NULL : &act);
+    ImVec2 head_min = igGetItemRectMin(), head_max = igGetItemRectMax();
     char src[700];
     if (script_source(ed, t->name, src, sizeof src)) {
         /* Edit Script: the source in the code editor */
@@ -963,6 +1116,23 @@ static void draw_component(KlyEditor *ed, KlyEntity e, KlyId id, bool locked) {
         snprintf(an, sizeof an, "edit_script.%s", t->name);
         ed_kui_anchor(an);
         if (igIsItemHovered(0)) igSetTooltip("Open scripts/%s.c in the code editor", t->name);
+    }
+    if (!locked && ed_prefab_field_overridden(ed, e, t->name, NULL)) {
+        /* overridden on a prefab instance: Revert (added: removes it) */
+        ImVec2 hmin = head_min, hmax = head_max;
+        const char *label = KUI_ICON_UNDO " Revert";
+        float bw = igCalcTextSize(label, NULL, false, -1).x + igGetStyle()->FramePadding.x * 2;
+        float right = 4;
+        if (script_source(ed, t->name, src, sizeof src)) /* left of Edit Script */
+            right += igCalcTextSize(KUI_ICON_CODE " Edit Script", NULL, false, -1).x + igGetStyle()->FramePadding.x * 2 + 4;
+        igSameLine(hmax.x - hmin.x - bw - right, -1);
+        igPushStyleVar_Vec2(ImGuiStyleVar_FramePadding, ed_v2(igGetStyle()->FramePadding.x, 1));
+        if (igSmallButton(label)) ask_revert(e, t->name, NULL);
+        igPopStyleVar(1);
+        char an[96];
+        snprintf(an, sizeof an, "inspector.revert.%s", t->name);
+        ed_kui_anchor(an);
+        if (igIsItemHovered(0)) igSetTooltip("Back to the prefab's %s", t->name);
     }
     if (act == KUI_HEADER_REMOVE) {
         kly_undo_remove_component(ed->undo, e, id);
@@ -1010,6 +1180,181 @@ static void draw_component(KlyEditor *ed, KlyEntity e, KlyId id, bool locked) {
         if (id == KLY_ID(KlyLightProbe)) ed_probe_inspector(ed, e, locked); /* fit, bake (ed_environment.c) */
     }
     igPopID();
+}
+
+/* ---- the live view (Play) ----
+ *
+ * While the game runs, the Inspector shows the game's components of the
+ * selected entity (kly/editor_play.h): the values the play process sent
+ * last, read-only; while it is paused, editable, each finished edit sent
+ * to the game as a debug edit (the fields that changed). Values are kept
+ * per component so an edit in progress isn't overwritten by a refresh. */
+
+typedef struct LiveVal {
+    uint64_t guid;
+    char comp[64];
+    KlyTypeId type;
+    void *value, *base;    /* as shown / edited, and as the game last sent it */
+    uint64_t text_hash;    /* of the text base was read from */
+    uint64_t hold_frame;   /* no refresh before this frame (an edit in progress) */
+} LiveVal;
+
+static struct {
+    const KlyEditor *ed;
+    KlyVec(LiveVal) vals;
+    bool scene; /* the Inspector shows the scene (editable, sent to the game) instead */
+} g_live;
+
+static void live_vals_free(void) {
+    const KlyTypeRegistry *reg = g_live.ed && g_live.ed->ecs ? kly_ecs_types(g_live.ed->ecs) : NULL;
+    kly_vec_foreach(LiveVal, v, &g_live.vals) {
+        if (reg) {
+            kly_value_fini(reg, v->type, v->value, 1);
+            kly_value_fini(reg, v->type, v->base, 1);
+        }
+        kly_free(v->value);
+        kly_free(v->base);
+    }
+    kly_vec_free(&g_live.vals);
+    g_live.ed = NULL;
+}
+
+void ed_inspector_live_free(KlyEditor *ed) {
+    if (g_live.ed == ed || !g_live.ed) live_vals_free();
+}
+
+static LiveVal *live_val(KlyEditor *ed, uint64_t guid, const KlyTypeDesc *t) {
+    if (g_live.ed != ed) live_vals_free();
+    g_live.ed = ed;
+    kly_vec_foreach(LiveVal, v, &g_live.vals) if (v->guid == guid && v->type == t->id && !strcmp(v->comp, t->name)) return v;
+    const KlyTypeRegistry *reg = kly_ecs_types(ed->ecs);
+    LiveVal v = { .guid = guid, .type = t->id };
+    snprintf(v.comp, sizeof v.comp, "%s", t->name);
+    v.value = kly_alloc(KLY_MAX(t->size, 16u));
+    v.base = kly_alloc(KLY_MAX(t->size, 16u));
+    kly_value_init(reg, t->id, v.value, 1);
+    kly_value_init(reg, t->id, v.base, 1);
+    kly_vec_push(&g_live.vals, v);
+    return &g_live.vals.data[g_live.vals.len - 1];
+}
+
+/* The game's text of a component into base and value. */
+static void live_take(KlyEditor *ed, LiveVal *v, const char *text) {
+    const KlyTypeRegistry *reg = kly_ecs_types(ed->ecs);
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    if (kly_kdl_parse(&doc, kly_str(text)) && doc.root.first_child) {
+        kly_value_fini(reg, v->type, v->base, 1);
+        kly_value_init(reg, v->type, v->base, 1);
+        KlySerialCtx sc = kly_serial_ctx(reg);
+        kly_serial_read_kdl(&sc, v->type, v->base, doc.root.first_child);
+        kly_value_copy(reg, v->type, v->value, v->base, 1);
+    }
+    kly_kdl_free(&doc);
+}
+
+static void live_component(KlyEditor *ed, uint64_t guid, const char *name, bool paused) {
+    const char *text = kly_editor_play_component_text(ed, guid, name);
+    igPushID_Str(name);
+    bool open = kui_component_header(name, KUI_ICON_EYE, NULL);
+    char an[96];
+    snprintf(an, sizeof an, "inspector.live.%s", name);
+    ed_kui_anchor(an);
+    KlyId id = kly_component_lookup(ed->ecs, name);
+    const KlyTypeDesc *t = id ? kly_component_type(ed->ecs, id) : NULL;
+    if (!open) {
+    } else if (!text) {
+        kui_text_dim("(waiting for the game)");
+    } else if (!t) {
+        kui_text_mono("%s", text); /* a type the editor doesn't have */
+    } else if (t->size) {
+        KlyTypeRegistry *reg = kly_ecs_types(ed->ecs);
+        LiveVal *lv = live_val(ed, guid, t);
+        uint64_t h = kly_hash_cstr(text);
+        if (h != lv->text_hash && ed->frame_index >= lv->hold_frame && !igIsAnyItemActive()) {
+            live_take(ed, lv, text);
+            lv->text_hash = h;
+        }
+        DrawCtx c = { .ed = ed, .reg = reg, .comp_name = t->name, .watch_guid = guid, .all_read_only = !paused };
+        if (kui_props_begin("live")) {
+            c.changed = draw_struct_fields(&c, t, lv->value);
+            kui_props_end();
+        }
+        if (c.changed || c.started) lv->hold_frame = ed->frame_index + 30;
+        if (!paused) {
+            if (!kly_value_equal(reg, t->id, lv->value, lv->base)) kly_value_copy(reg, t->id, lv->value, lv->base, 1);
+        } else if ((c.finished || (c.changed && !igIsAnyItemActive())) && !kly_value_equal(reg, t->id, lv->value, lv->base)) {
+            /* the fields that changed, as one recorded debug edit */
+            KlySerialCtx sc = kly_serial_ctx(reg);
+            KlyKdlDoc doc;
+            kly_kdl_init(&doc);
+            KlyKdlNode *n = kly_kdl_add(&doc, &doc.root, "c");
+            KlyStrBuf diff = { 0 };
+            if (kly_serial_write_kdl(&sc, t->id, lv->value, lv->base, &doc, n)) kly_kdl_write(&doc.root, &diff);
+            kly_kdl_free(&doc);
+            if (diff.len && kly_editor_play_debug_edit(ed, guid, t->name, kly_sb_cstr(&diff))) {
+                kly_value_copy(reg, t->id, lv->base, lv->value, 1);
+                lv->hold_frame = ed->frame_index + 15; /* until the game's answer is in */
+            }
+            kly_sb_free(&diff);
+        }
+    }
+    igPopID();
+}
+
+bool kly_editor_inspector_shows_game(const KlyEditor *ed) {
+    KlyPlayState st = kly_editor_play_state(ed);
+    return (st == KLY_PLAY_RUNNING || st == KLY_PLAY_PAUSED) && !g_live.scene;
+}
+
+void kly_editor_inspector_show_game(KlyEditor *ed, bool game) {
+    (void)ed;
+    g_live.scene = !game;
+}
+
+/* True when the live view drew the entity (the game is running and the
+ * Inspector shows the game's values rather than the scene's). */
+static bool live_view(KlyEditor *ed, KlyEntity e) {
+    KlyPlayState st = kly_editor_play_state(ed);
+    if (st != KLY_PLAY_RUNNING && st != KLY_PLAY_PAUSED) {
+        if (g_live.vals.len) live_vals_free();
+        return false;
+    }
+    /* which values: the game's (live) or the scene's (edits sent to the game) */
+    if (kui_radio("Game", !g_live.scene)) g_live.scene = false;
+    ed_kui_anchor("inspector.show_game");
+    kui_tooltip("The game's values of this entity, refreshed four times a second; editable while paused");
+    kui_same_line();
+    if (kui_radio("Scene", g_live.scene)) g_live.scene = true;
+    ed_kui_anchor("inspector.show_scene");
+    kui_tooltip("The scene's values: edits change the scene and reach the running game");
+    if (g_live.scene) return false;
+    bool paused = st == KLY_PLAY_PAUSED;
+    uint64_t guid = kly_entity_guid(ed->ecs, e);
+    if (paused) kui_text_accent(KUI_ICON_PAUSE " Paused: the game's values. Edits go to the game (recorded), not the scene.");
+    else kui_text_accent(KUI_ICON_PLAY " Playing: the game's values, read-only (pause to edit). Right click a field to watch it.");
+    ed_kui_anchor("inspector.live");
+    const char *names = guid ? kly_editor_play_component_text(ed, guid, "@components") : NULL;
+    if (!names) {
+        kui_text_dim("Reading the game...");
+        return true;
+    }
+    if (!strcmp(names, "(missing)")) {
+        kui_text_dim("This entity isn't in the game now (destroyed, or its zone isn't loaded).");
+        return true;
+    }
+    for (const char *n = names; *n;) {
+        const char *end = strchr(n, '\n');
+        size_t len = end ? (size_t)(end - n) : strlen(n);
+        char comp[64];
+        if (len && len < sizeof comp) {
+            memcpy(comp, n, len);
+            comp[len] = 0;
+            live_component(ed, guid, comp, paused);
+        }
+        n = end ? end + 1 : n + len;
+    }
+    return true;
 }
 
 /* The Graph panel's selected node, edited through the graph's undo stack. */
@@ -1123,6 +1468,7 @@ void ed_inspector_panel(KlyEditor *ed, void *user) {
         if (parent) kui_prop_readonly("Parent", "%s", kly_entity_name(ed->ecs, parent) ? kly_entity_name(ed->ecs, parent) : "?");
         kui_props_end();
     }
+    ed_prefab_inspector(ed, e, locked || kly_editor_inspector_shows_game(ed)); /* the game's values: read-only */
     if (locked) {
         kui_text_accent(KUI_ICON_LOCK " Locked: this entity belongs to zone %s.", zid);
         if (kui_button("Make this zone active")) {
@@ -1132,11 +1478,13 @@ void ed_inspector_panel(KlyEditor *ed, void *user) {
             return;
         }
     }
+    if (live_view(ed, e)) return; /* Play: the game's values */
     IdList ids = { 0 };
     kly_entity_each_id(ed->ecs, e, push_id, &ids);
     g_key_req.pending = false;
     kly_vec_foreach(KlyId, id, &ids.ids) {
-        if (kly_id_is_pair(*id) || *id == KLY_ID(KlyGuid) || *id == KLY_ID(KlyName)) continue;
+        if (kly_id_is_pair(*id) || *id == KLY_ID(KlyGuid) || *id == KLY_ID(KlyName) || *id == KLY_ID(KlySibling)) continue;
+        if (*id == kly_component_lookup(ed->ecs, "KlyPrefabLink")) continue; /* the prefab bar shows it */
         if (!kly_entity_alive(ed->ecs, e)) break;
         if (kly_has_id(ed->ecs, e, *id)) draw_component(ed, e, *id, locked);
     }
@@ -1144,6 +1492,11 @@ void ed_inspector_panel(KlyEditor *ed, void *user) {
     if (g_key_req.pending && kly_entity_alive(ed->ecs, g_key_req.e)) {
         g_key_req.pending = false;
         ed_anim_key_field(ed, g_key_req.e, g_key_req.comp, g_key_req.field);
+    }
+    if (g_revert_req.pending) {
+        g_revert_req.pending = false;
+        if (kly_entity_alive(ed->ecs, g_revert_req.e))
+            kly_editor_prefab_revert(ed, g_revert_req.e, g_revert_req.comp, g_revert_req.field[0] ? g_revert_req.field : NULL);
     }
     igSpacing();
     if (!locked && kly_entity_alive(ed->ecs, e)) add_component_menu(ed, e);

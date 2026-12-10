@@ -49,7 +49,7 @@ Shots the look/ pages need that are not captured yet. Each is framed in `example
 - Shows: the Character panel with a freshly added default character: the "Character asset | new character name | + New Character" row and the **Seed** field at the top, the toolbar (Randomize, preset name field, Save as preset, "Presets:" with the `jac` button), the front preview of the character, and the Body section open with its sliders; the viewport beside it showing the same character standing in the room.
 - Panels: Viewport, Outliner, Inspector, Character (open it with `kly_editor_show_panel(ed, "Character", true)`; it is closed by default).
 - World/zone/camera: examples/jac, world Main, zone `x+0000.y+0000.z+0000` (Entrance Hall), the editor camera's default view of the sitting room.
-- State: run the command `edit.create_entity` (Edit > Create Entity) so a new entity named `Entity` is created 10 m in front of the camera and selected; then click the widget labelled `Add character` in the Character panel. Wait for the character base (generated or from `KLY_CHAR_BASE_DIR`) and the bake so the preview and viewport show the real character, not the stand-in. Expand the `Body` section header if it isn't open.
+- State: run the command `edit.create_entity` (Edit > Create Entity) so a new entity named `Entity` is created 10 m in front of the camera and selected; then click the widget labelled `Add character` in the Character panel. Wait for the character base (loaded from the install or `KLY_CHAR_BASE_DIR`) and the bake so the preview and viewport show the real character, not the stand-in. Expand the `Body` section header if it isn't open.
 - Captured: docs_look.c shot_characters
 
 ## look-characters-randomized
@@ -59,6 +59,43 @@ Shots the look/ pages need that are not captured yet. Each is framed in `example
 - World/zone/camera: identical framing and panel layout to look-characters-panel, so the compare slider lines up.
 - State: from the look-characters-panel state, click the widget labelled `Randomize` once and wait for the re-bake (and its refinement) before capturing.
 - Captured: docs_look.c shot_characters
+
+## look-character-panel-face, look-character-panel-hair, look-character-panel-clothing, look-character-panel-parts
+
+- Pages: look/characters (face, hair, clothing), look/character-panel (parts).
+- Shows: the Character panel on Jac, scrolled with the mouse wheel so a section is at the top: `-face` the Face section (its five sliders) with Eyes, Brows and Nose below; `-hair` the Hair section (Length to Eyebrows, Hair style, Facial hair, Dyed hair, Dye colour); `-clothing` the Clothing section with T-shirt, Trousers and Shoes ticked and their colour and fabric rows; `-parts` the Parts section with Horns ticked (Horns length, Horns curl, Horns colour) and the Wear list below.
+- Panels: default layout, Character open (`kly_editor_show_panel`).
+- World/zone/camera: Main, zone `x+0000.y+0000.z+0000`; an entity created at (17, 0.2, 14), the viewport framing it from 3 m in front at chest height, as walkthrough-character-panel.
+- State: **Add character**, then the `jac` preset; for `-parts` the `horns` part added (`kly_char_add_part`). Scrolled until the row `Face width`, `Length`, `T-shirt` or `Parts` is just under the panel's top (`panel_section`).
+- Captured: docs_look.c panel_section
+
+## look-characters-parts
+
+- Page: look/characters.
+- Shows: four copies of Jac in the Meadow, each with one part: Pointed ears, Horns, Goat legs (hooves, trousers ending at the knee, no shoes) and a Tail (the last turned to show it from the side). Full bodies, standing (the lineup's stand clip).
+- World/zone/camera: Outdoors, zone `x+0000.y+0000.z+0000`; people at x 30.6 to 33.45, z 30, facing +z; camera at (32, 1.3, 34.4) looking at (32, 0.95, 30), 38 degree field of view. 1280 x 720.
+- Captured: docs_look.c shot_parts
+
+## look-characters-wear
+
+- Page: look/characters.
+- Shows: three copies of Jac in the Meadow in worn items: the casual suit with short hair and shoes, the sports suit with the bob and shoes, and Jac's own clothes with long hair.
+- World/zone/camera: as look-characters-parts, three people at x 31.1, 32, 32.9; camera at (32, 1.3, 33.9).
+- Captured: docs_look.c shot_wear
+
+## look-characters-expressions
+
+- Page: look/characters.
+- Shows: four copies of Jac in the rest pose, faces close up: neutral, smile, surprise, blink, with the morph weights the player creator's preview uses for its Expression buttons (`kly_anim_set_morph`).
+- World/zone/camera: Outdoors, people 0.6 m apart from x 31.1, z 30; camera at (32, 1.52, 31.55) looking at (32, 1.5, 30), 36 degrees. 1280 x 480.
+- Captured: docs_look.c shot_expressions
+
+## look-characters-game-creator
+
+- Page: look/characters.
+- Shows: the player's character creator over the game, opened as `kly_open_character_creator` opens it (`kly_runtime_char_creator` on the player), on its Body tab, with Jac in the Entrance Hall behind it.
+- World/zone: the game started in the Entrance Hall (`wt_game`), 6 s past the intro, Jac placed at (19, 0.2, 17) facing +x.
+- Captured: docs_look.c shot_game_creator
 
 ## look-blender-animated-entity
 
@@ -127,3 +164,56 @@ Shots the look/ pages need that are not captured yet. Each is framed in `example
 - Shows: the same view and tick as look-hud-before, with the HUD the guide's steps make: `ui/hud.kui` with `Tired` and `You died` warnings (bound with bind-prop `visible`) after `#deaths`, then a `meter` row (`Stamina` label, a slider bound to `player.Stamina.value` with bind-prop `value`, width 160) before `#credits`; `ui/hud.kstyle` with the four rules of the guide's table; the script `scripts/Stamina.c` from docs/manual/snippets/look-hud-stamina.c. The bar part-empty after Jac walks for 1.5 s.
 - Needs: as look-hud-example (game UI on, scripts built), on the example's copy (put back after).
 - Captured: docs_look.c shot_hud_after
+
+## look-blender-location
+
+- Page: look/blender
+- Shows: the **Blender Location** dialog over the editor: the line ".blend files in assets/ are exported through Blender. Leave the path empty to find it.", the path field (its hint the Blender found, or "not found: type its path"), **Detect**, the `Using ...` or `Blender not found` line, **Save** and **Cancel**.
+- Panels: default layout behind the dialog; examples/jac, world Main, zone x+0000.y+0000.z+0000.
+- State: run the command `tools.blender` (Tools > Blender Location...).
+- Captured: docs_look.c shot_blender_location
+
+## look-blender-imported
+
+- Page: look/blender
+- Shows: the kit's crate model placed on the floor of the Entrance Hall's sitting room and selected (its gizmo and the Inspector's Transform and Static Mesh); the Assets panel open on the `kit` folder with `crate.gltf` selected, its details (GUID, Type Model, Cook Cooked, Path, Rename / Move, Reimport, Open) showing.
+- Panels: Viewport, Outliner, Inspector, Assets.
+- State: `kly_editor_place_asset` with `kit/crate.gltf` at zone position (17, 0.2, 14); double-click the folder tile `assets.folder.kit`, click `asset.kit/crate.gltf`. Camera from (17, 1.8, 11) towards (17, 0.6, 14).
+- Captured: docs_look.c shot_blender_imported
+
+## look-blender-part
+
+- Page: look/blender-parts
+- Shows: the Character panel scrolled to its **Parts** section on a new default character: **Horns** ticked with the **Horns length** and **Horns curl** sliders and **Horns colour**, and **Pointed ears**, **Tail** and **Goat legs** listed with their kinds (`Add-on`, `Replaces ear l`, ...); the character in the viewport wearing the horns.
+- Panels: Viewport, Outliner, Inspector, Character.
+- State: as look-characters-panel (an entity at (17, 0.2, 14), **Add character**), then `kly_char_add_part(..., "horns")`; the Character panel scrolled until the Parts header is near its top. Needs the character base (the install's or `KLY_CHAR_BASE_DIR`).
+- Captured: docs_look.c shot_blender_part
+
+## look-blender-wear
+
+- Page: look/blender-clothes
+- Shows: the Character panel scrolled to its **Wear** section: **Female sportsuit 01** and **Shoes 02** ticked, each with its tint, the hair items listed as `Hair`; the character in the viewport dressed in them.
+- Panels and state: as look-blender-part, with `kly_char_add_wear` for `female_sportsuit01` and `shoes02` instead of the part, scrolled to Wear.
+- Captured: docs_look.c shot_blender_wear
+
+## look-shader-graph-editor
+
+- Page: look/shader-graphs
+- Shows: the Graph panel on `materials/portal_glow.kgraph` (the `glow` and `pulse_rate` parameters, Time, the `pulse` subgraph, the Custom Slang bands, the Multiply nodes and the PBR Output) with a swatch under each node and the minimap; the Shader Graph panel beside it with **Compile**, **Live**, the status, the preview sphere and Parameters.
+- Panels: Graph (the Viewport hidden: they share a dock), Shader Graph, Outliner, Inspector.
+- State: `kly_editor_shader_graph_open`, compiled when `KLY_SLANGC` is set, node previews waited for.
+- Captured: docs_look.c shot_shader_graph_editor
+
+## look-shader-node-menu
+
+- Page: look/shader-graphs
+- Shows: as look-shader-graph-editor, with the **Add node** search open on empty canvas (a right click left of the minimap): the search box and the first categories (Input, Constant, Parameter) with their nodes.
+- Captured: docs_look.c shot_shader_node_menu
+
+## look-shader-material-panel
+
+- Page: look/shader-graphs
+- Shows: the Material panel on `materials/portal_glow.kmat`: **New material**, the material picker, GUID, **Shader graph** (portal_glow.kgraph), **Edit graph**, the Sphere / Plane / Cube radios and the preview, and the `glow` and `pulse_rate` parameters; the viewport behind framing the portal with the frame selected.
+- Panels: Viewport, Outliner, Inspector, Material.
+- State: `kly_editor_material_open` on the material's GUID; portal_to_meadow selected; camera as look-shader-inspector-material.
+- Captured: docs_look.c shot_shader_material_panel

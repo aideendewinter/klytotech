@@ -295,7 +295,10 @@ bool kly_window_native(KlyWindow *w, KlyWindowNative *out);
 
 /* ---- Audio device ----
  * The mixer (audio module) renders interleaved float frames on request; the
- * platform owns the device and calls this from its audio thread. */
+ * platform owns the device and calls this from its audio thread. With p
+ * NULL the device stands alone, for a process with no platform of its own
+ * (the editor's play-mode child): it starts the backend's audio part only
+ * (the dummy driver under KLY_HEADLESS=1) and stops it on close. */
 typedef void (*KlyAudioDeviceFn)(void *user, float *out, uint32_t frames, uint32_t channels);
 typedef struct KlyAudioDevice KlyAudioDevice;
 KlyAudioDevice *kly_platform_audio_open(KlyPlatform *p, uint32_t sample_rate, uint32_t channels,

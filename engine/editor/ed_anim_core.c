@@ -322,8 +322,10 @@ void ed_anim_set_time(EdAnim *a, float t) {
     if (!isfinite(t) || t == a->t.time) return;
     a->t.time = t;
     a->t.revision++;
-    /* Blender: pose changes that weren't keyed are lost on a frame change. */
-    if (!a->pose_dragging && !a->ik_dragging) ed_anim_overrides_clear(a);
+    /* Pose changes that weren't keyed are held (on top of the sampled pose,
+     * at every frame) until they are keyed, discarded, or the clip or the
+     * entity changes: moving the cursor doesn't lose them. The Animation
+     * panel says how many there are (ed_anim_unkeyed_count). */
 }
 
 float ed_anim_snap_time(const EdAnim *a, float t) {
@@ -1008,6 +1010,7 @@ static void sync_entity(EdAnim *a) {
     if (want != a->clip) {
         a->clip = want;
         kly_vec_clear(&a->sel.keys);
+        ed_anim_overrides_clear(a);
         a->graph.fit_pending = true;
         a->dope.fit_pending = true;
     }
@@ -1017,6 +1020,7 @@ bool ed_anim_open(EdAnim *a, uint64_t clip) {
     if (clip && !kly_anim_library_clip_source(a->lib, clip)) return false;
     if (clip != a->clip) {
         kly_vec_clear(&a->sel.keys);
+        ed_anim_overrides_clear(a); /* held pose changes belong to the old clip */
         a->graph.fit_pending = true;
         a->dope.fit_pending = true;
     }
@@ -1100,6 +1104,7 @@ static uint64_t new_clip_for_entity(EdAnim *a, const char *name) {
         a->clip = id;
         a->clip_explicit = true;
         kly_vec_clear(&a->sel.keys);
+        ed_anim_overrides_clear(a); /* unkeyed changes belong to the clip they were made on */
         a->entity = e;
     }
     ed_anim_end(a);
@@ -1131,6 +1136,7 @@ static uint64_t make_editable(EdAnim *a) {
         a->clip = id;
         a->clip_explicit = true;
         kly_vec_clear(&a->sel.keys);
+        ed_anim_overrides_clear(a);
     }
     ed_anim_end(a);
     return id;
@@ -1381,6 +1387,29 @@ void ed_anim_overrides_clear(EdAnim *a) {
     if (o->bone_count) memset(o->bone_set, 0, o->bone_count);
     if (o->morph_count) memset(o->morph_set, 0, o->morph_count);
     o->revision++;
+}
+
+uint32_t ed_anim_unkeyed_count(const EdAnim *a) {
+    const EdAnimOverrides *o = &a->ovr;
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < o->bone_count; i++) n += o->bone_set[i] != 0;
+    for (uint32_t i = 0; i < o->morph_count; i++) n += o->morph_set[i] != 0;
+    return n;
+}
+
+bool ed_anim_key_unkeyed(EdAnim *a) {
+    EdAnimOverrides *o = &a->ovr;
+    if (!ed_anim_unkeyed_count(a)) return false;
+    EdAnimBoneVec bones = { 0 };
+    for (uint32_t i = 0; i < o->bone_count; i++)
+        if (o->bone_set[i]) kly_vec_push(&bones, i);
+    ed_anim_begin(a, "Key unkeyed pose");
+    bool ok = !bones.len || ed_anim_key_bones(a, bones.data, bones.len, 7);
+    for (uint32_t m = 0; m < o->morph_count; m++)
+        if (o->morph_set[m]) ok &= ed_anim_key_morph(a, m);
+    ed_anim_end(a);
+    kly_vec_free(&bones);
+    return ok;
 }
 
 void ed_anim_override_bone(EdAnim *a, uint32_t bone, KlyTransform local) {

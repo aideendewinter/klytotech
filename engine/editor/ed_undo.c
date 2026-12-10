@@ -615,6 +615,10 @@ const char *kly_redo_label(const KlyUndoStack *u) {
     return u->cursor < u->entries.len ? u->entries.data[u->cursor].label : NULL;
 }
 uint32_t kly_undo_depth(const KlyUndoStack *u) { return u->cursor; }
+uint32_t kly_undo_count(const KlyUndoStack *u) { return u->entries.len; }
+const char *kly_undo_entry_label(const KlyUndoStack *u, uint32_t i) {
+    return i < u->entries.len ? u->entries.data[i].label : NULL;
+}
 uint64_t kly_undo_revision(const KlyUndoStack *u) { return u->revision; }
 uint32_t kly_undo_last_entities(const KlyUndoStack *u, const KlyEntity **out) {
     if (out) *out = u->last.data;

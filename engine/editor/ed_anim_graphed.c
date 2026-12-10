@@ -23,8 +23,9 @@
  * parameter values and blend weights show on their nodes.
  *
  * New Animation Graph writes assets/anim/<name>.kgraph (an empty animation
- * graph) with its .kmeta, opens it, and gives it to the selected entity's
- * KlyAnimator when that has none yet.
+ * graph) with its .kmeta, opens it, and gives it to the selected animated
+ * entity's KlyAnimator (replacing its graph; a clip player is swapped for
+ * an animator).
  *
  * UI anchors: agraph.edit.<file>, agraph.compile, agraph.preview,
  * agraph.param.<name>, agraph.state.<layer>.<state>, agraph.fade.<layer>.<state>,
@@ -394,8 +395,9 @@ void ed_anim_graphs_panel(KlyEditor *ed, void *user) {
     igSameLine(0, 4);
     if (kui_button_primary(KUI_ICON_PLUS " New Animation Graph")) kly_editor_anim_graph_new(ed, p->new_name);
     ed_kui_anchor("agraph.new");
-    kui_tooltip("Writes assets/anim/<name>.kgraph and opens it in the Graph panel; the selected entity's KlyAnimator "
-                "gets it when it has no graph yet");
+    kui_tooltip("Writes assets/anim/<name>.kgraph and opens it in the Graph panel. A selected entity with a rig, clip "
+                "player or animator plays it: its Animator gets the new graph (replacing the one it has) and a clip "
+                "player becomes an Animator. Ctrl+Z undoes that; select nothing to only make the file");
     kui_heading("Animation graphs");
     kly_vec_foreach(char *, f, &p->files) {
         igPushID_Str(*f);

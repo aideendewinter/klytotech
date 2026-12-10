@@ -1,13 +1,18 @@
 /* Klytotech editor — theme (editor_theme.kstyle) and fonts.
  *
  * A .kstyle file holds one or more `theme` nodes (dark and light variants)
- * with named colours, rounding, spacing and fonts. The default theme is the
+ * with named colours, rounding, spacing and font sizes. The default theme is the
  * engine/editor/editor_theme.kstyle source file, embedded at build time
  * along with Inter, JetBrains Mono and Font Awesome (no runtime file
  * access, identical on every platform). Parsing is strict: unknown colour
- * names are errors with their line, so typos don't silently fall back. */
+ * names are errors with their line, so typos don't silently fall back.
+ * The faces are the embedded Inter and JetBrains Mono unless the theme's
+ * `fonts ui= mono=` name font files (relative to the theme file); a file
+ * that can't be read falls back with a warning. Preferences (below) edits
+ * the colours live and saves them as a .kstyle. */
 #include "ed_imgui.h"
 #include "ed_internal.h"
+#include "kly/fs.h"
 #include "kly/log.h"
 
 #include <stdio.h>
@@ -81,8 +86,6 @@ bool ed_theme_parse(EdTheme *out, KlyStr text, bool light, KlyStrBuf *err) {
     out->font_size = 15;
     out->mono_size = 14;
     out->icon_size = 14;
-    snprintf(out->ui_font, sizeof out->ui_font, "Inter");
-    snprintf(out->mono_font, sizeof out->mono_font, "JetBrains Mono");
     bool seen[ED_COL_COUNT] = { 0 };
     kly_kdl_foreach_child(theme, n) {
         if (strcmp(n->name, "colors") == 0) {
@@ -107,9 +110,8 @@ bool ed_theme_parse(EdTheme *out, KlyStr text, bool light, KlyStrBuf *err) {
             out->padding = prop_f(n, "window-padding", out->padding);
             out->frame_padding = prop_f(n, "frame-padding", out->frame_padding);
         } else if (strcmp(n->name, "fonts") == 0) {
-            snprintf(out->ui_font, sizeof out->ui_font, "%s", kly_kdl_as_str(kly_kdl_get_prop(n, "ui"), out->ui_font));
-            snprintf(out->mono_font, sizeof out->mono_font, "%s",
-                     kly_kdl_as_str(kly_kdl_get_prop(n, "mono"), out->mono_font));
+            snprintf(out->ui_font, sizeof out->ui_font, "%s", kly_kdl_as_str(kly_kdl_get_prop(n, "ui"), ""));
+            snprintf(out->mono_font, sizeof out->mono_font, "%s", kly_kdl_as_str(kly_kdl_get_prop(n, "mono"), ""));
             out->font_size = prop_f(n, "size", out->font_size);
             out->mono_size = prop_f(n, "mono-size", out->mono_size);
             out->icon_size = prop_f(n, "icon-size", out->icon_size);
@@ -149,11 +151,11 @@ static void write_theme(KlyKdlDoc *doc, const EdTheme *t, const char *variant) {
     kly_kdl_prop(doc, s, "window-padding", kly_kdl_float(t->padding));
     kly_kdl_prop(doc, s, "frame-padding", kly_kdl_float(t->frame_padding));
     KlyKdlNode *f = kly_kdl_add(doc, n, "fonts");
-    kly_kdl_prop(doc, f, "ui", kly_kdl_str(doc, t->ui_font));
-    kly_kdl_prop(doc, f, "mono", kly_kdl_str(doc, t->mono_font));
     kly_kdl_prop(doc, f, "size", kly_kdl_float(t->font_size));
     kly_kdl_prop(doc, f, "mono-size", kly_kdl_float(t->mono_size));
     kly_kdl_prop(doc, f, "icon-size", kly_kdl_float(t->icon_size));
+    if (t->ui_font[0]) kly_kdl_prop(doc, f, "ui", kly_kdl_str(doc, t->ui_font));
+    if (t->mono_font[0]) kly_kdl_prop(doc, f, "mono", kly_kdl_str(doc, t->mono_font));
 }
 
 void ed_theme_write(const EdTheme *dark, const EdTheme *light, KlyStrBuf *out) {
@@ -279,18 +281,221 @@ static void merge_icons(ImFontAtlas *atlas, float px) {
     ImFontConfig_destroy(cfg);
 }
 
+/* A theme's font: NULL for the built-in face ("" or its own name), else
+ * the file's bytes (kept by the editor: the atlas borrows them). A path is
+ * relative to the theme file. */
+static void *theme_font(KlyEditor *ed, const char *name, const char *builtin, size_t *size) {
+    if (!name[0] || !strcmp(name, builtin)) return NULL;
+    KlyStrBuf p = { 0 };
+    if (name[0] == '/' || (name[0] && name[1] == ':') || !ed->theme_path[0]) {
+        kly_sb_append_c(&p, name);
+    } else {
+        KlyStr dir = kly_path_dirname(kly_str(ed->theme_path));
+        kly_sb_append(&p, dir);
+        if (dir.len) kly_sb_append_c(&p, "/");
+        kly_sb_append_c(&p, name);
+    }
+    void *data = kly_fs_read(kly_sb_cstr(&p), size);
+    if (!data || *size < 64) {
+        kly_log_warn("editor: theme: font %s can't be read; using %s", kly_sb_cstr(&p), builtin);
+        kly_free(data);
+        data = NULL;
+    }
+    kly_sb_free(&p);
+    return data;
+}
+
 void ed_fonts_load(KlyEditor *ed) {
     const EdTheme *t = ed->light ? &ed->theme_light : &ed->theme_dark;
     ImGuiIO *io = igGetIO_Nil();
     ImFontAtlas *atlas = io->Fonts;
     float sc = ed->scale;
-    ed->font_ui = add_font(atlas, kly_font_inter_regular, kly_font_inter_regular_size, t->font_size * sc, "Inter");
+    for (int i = 0; i < 2; i++) {
+        kly_free(ed->font_files[i]);
+        ed->font_files[i] = NULL;
+    }
+    size_t ui_n = 0, mono_n = 0;
+    ed->font_files[0] = theme_font(ed, t->ui_font, "Inter", &ui_n);
+    ed->font_files[1] = theme_font(ed, t->mono_font, "JetBrains Mono", &mono_n);
+    const unsigned char *ui = ed->font_files[0] ? ed->font_files[0] : kly_font_inter_regular;
+    const unsigned char *bold = ed->font_files[0] ? ed->font_files[0] : kly_font_inter_semibold;
+    const unsigned char *mono = ed->font_files[1] ? ed->font_files[1] : kly_font_jetbrains_mono;
+    if (!ed->font_files[0]) ui_n = kly_font_inter_regular_size;
+    size_t bold_n = ed->font_files[0] ? ui_n : kly_font_inter_semibold_size;
+    if (!ed->font_files[1]) mono_n = kly_font_jetbrains_mono_size;
+    ed->font_ui = add_font(atlas, ui, ui_n, t->font_size * sc, ed->font_files[0] ? t->ui_font : "Inter");
     merge_icons(atlas, t->icon_size * sc);
-    ed->font_bold = add_font(atlas, kly_font_inter_semibold, kly_font_inter_semibold_size, t->font_size * sc,
-                             "Inter SemiBold");
+    ed->font_bold = add_font(atlas, bold, bold_n, t->font_size * sc, ed->font_files[0] ? t->ui_font : "Inter SemiBold");
     merge_icons(atlas, t->icon_size * sc);
-    ed->font_mono = add_font(atlas, kly_font_jetbrains_mono, kly_font_jetbrains_mono_size, t->mono_size * sc,
-                             "JetBrains Mono");
+    ed->font_mono = add_font(atlas, mono, mono_n, t->mono_size * sc, ed->font_files[1] ? t->mono_font : "JetBrains Mono");
     io->FontDefault = ed->font_ui;
     igGetStyle()->FontSizeBase = t->font_size * sc;
+}
+
+bool ed_theme_load_file(KlyEditor *ed, const char *path_in) {
+    char path_buf[512];
+    snprintf(path_buf, sizeof path_buf, "%s", path_in ? path_in : ""); /* may be ed->theme_path itself */
+    const char *path = path_in ? path_buf : NULL;
+    KlyStrBuf err = { 0 };
+    KlyStr text = kly_str(ed_theme_builtin_text());
+    char *file = NULL;
+    bool ok = true;
+    if (path && path[0]) {
+        size_t n;
+        file = kly_fs_read(path, &n);
+        if (file) text = (KlyStr){ file, n };
+        else kly_log_warn("editor: theme %s not found, using the built-in theme", path), ok = false;
+    }
+    EdTheme dark, light;
+    if (!ed_theme_parse(&dark, text, false, &err) || !ed_theme_parse(&light, text, true, &err)) {
+        kly_log_warn("editor: theme: %s; using the built-in theme", kly_sb_cstr(&err));
+        ed_theme_parse(&dark, kly_str(ed_theme_builtin_text()), false, NULL);
+        ed_theme_parse(&light, kly_str(ed_theme_builtin_text()), true, NULL);
+        ok = false;
+    }
+    ed->theme_dark = dark;
+    ed->theme_light = light;
+    snprintf(ed->theme_path, sizeof ed->theme_path, "%s", ok && path ? path : "");
+    kly_sb_free(&err);
+    kly_free(file);
+    return ok;
+}
+
+/* ---- Preferences (Tools > Preferences...) ----
+ *
+ * The theme in use (light or dark) and a colour editor over its keys: a
+ * change shows at once (ed_theme_apply), Save as writes both variants to a
+ * .kstyle and makes it the theme the editor starts with (editor.kdl's
+ * theme-file), Revert goes back to the file the session started with. The
+ * code editor and Blender preferences are shown with where to change them.
+ *
+ * UI anchors: prefs.light, prefs.dark, prefs.color.<key>, prefs.save_path,
+ * prefs.save, prefs.revert, prefs.builtin, prefs.status. */
+
+struct EdPrefs {
+    char save_path[512];
+    char status[256];
+    bool filled;
+};
+
+static struct EdPrefs *prefs(KlyEditor *ed) {
+    if (!ed->prefs) ed->prefs = KLY_NEW(struct EdPrefs);
+    return ed->prefs;
+}
+
+void ed_prefs_free(KlyEditor *ed) {
+    kly_free(ed->prefs);
+    ed->prefs = NULL;
+    for (int i = 0; i < 2; i++) {
+        kly_free(ed->font_files[i]);
+        ed->font_files[i] = NULL;
+    }
+}
+
+bool kly_editor_theme_save(KlyEditor *ed, const char *path) {
+    if (!path || !path[0]) return false;
+    KlyStrBuf out = { 0 };
+    ed_theme_write(&ed->theme_dark, &ed->theme_light, &out);
+    KlyStr dir = kly_path_dirname(kly_str(path));
+    if (dir.len) {
+        char *d = kly_strndup(dir.ptr, dir.len);
+        kly_fs_mkdirs(d);
+        kly_free(d);
+    }
+    bool ok = kly_fs_write(path, out.data, out.len);
+    kly_sb_free(&out);
+    if (ok) {
+        snprintf(ed->theme_path, sizeof ed->theme_path, "%s", path);
+        snprintf(ed->theme_saved_file, sizeof ed->theme_saved_file, "%s", path);
+        ed_recents_save(ed);
+    }
+    return ok;
+}
+
+bool kly_editor_theme_set_color(KlyEditor *ed, const char *key, uint32_t rgba) {
+    for (int i = 0; i < ED_COL_COUNT; i++) {
+        if (strcmp(g_color_names[i], key) != 0) continue;
+        (ed->light ? &ed->theme_light : &ed->theme_dark)->colors[i] = rgba;
+        ed_theme_apply(ed);
+        return true;
+    }
+    return false;
+}
+
+uint32_t kly_editor_theme_color(const KlyEditor *ed, const char *key) {
+    for (int i = 0; i < ED_COL_COUNT; i++)
+        if (!strcmp(g_color_names[i], key)) return (ed->light ? &ed->theme_light : &ed->theme_dark)->colors[i];
+    return 0;
+}
+
+void ed_prefs_panel(KlyEditor *ed, void *user) {
+    (void)user;
+    struct EdPrefs *p = prefs(ed);
+    if (!p->filled) {
+        p->filled = true;
+        if (ed->theme_path[0]) snprintf(p->save_path, sizeof p->save_path, "%s", ed->theme_path);
+        else snprintf(p->save_path, sizeof p->save_path, "%s/my_theme.kstyle", ed->config_dir);
+    }
+    kui_heading("Theme");
+    if (kui_radio("Dark", !ed->light) && ed->light) kly_editor_run_command(ed, "view.toggle_theme");
+    ed_kui_anchor("prefs.dark");
+    kui_same_line();
+    if (kui_radio("Light", ed->light) && !ed->light) kly_editor_run_command(ed, "view.toggle_theme");
+    ed_kui_anchor("prefs.light");
+    const EdTheme *t = ed->light ? &ed->theme_light : &ed->theme_dark;
+    kui_text_dim("%s, from %s", t->name, ed->theme_path[0] ? ed->theme_path : "the built-in theme");
+    kui_text_dim("Colours of the %s variant: a change shows at once.", ed->light ? "light" : "dark");
+    if (kui_props_begin("prefs_colors")) {
+        for (int i = 0; i < ED_COL_COUNT; i++) {
+            uint32_t c = t->colors[i];
+            float rgba[4] = { (float)(c >> 24) / 255.0f, (float)((c >> 16) & 0xff) / 255.0f, (float)((c >> 8) & 0xff) / 255.0f,
+                              (float)(c & 0xff) / 255.0f };
+            if (kui_prop_color(g_color_names[i], rgba, true)) {
+                uint32_t v = 0;
+                for (int k = 0; k < 4; k++) v = (v << 8) | (uint32_t)(KLY_CLAMP(rgba[k], 0.0f, 1.0f) * 255.0f + 0.5f);
+                kly_editor_theme_set_color(ed, g_color_names[i], v);
+                t = ed->light ? &ed->theme_light : &ed->theme_dark;
+            }
+            char an[64];
+            snprintf(an, sizeof an, "prefs.color.%s", g_color_names[i]);
+            ed_kui_anchor(an);
+        }
+        kui_props_end();
+    }
+    igSetNextItemWidth(-140);
+    igInputText("##themepath", p->save_path, sizeof p->save_path, 0, NULL, NULL);
+    ed_kui_anchor("prefs.save_path");
+    kui_same_line();
+    if (kui_button_primary(KUI_ICON_SAVE " Save as .kstyle")) {
+        if (kly_editor_theme_save(ed, p->save_path))
+            snprintf(p->status, sizeof p->status, "Saved %s: the editor starts with it from now on", p->save_path);
+        else
+            snprintf(p->status, sizeof p->status, "Could not write %s", p->save_path);
+    }
+    ed_kui_anchor("prefs.save");
+    kui_tooltip("Writes both variants (dark and light) to the file and starts the editor with it next time");
+    if (kui_button(KUI_ICON_UNDO " Revert")) {
+        ed_theme_load_file(ed, ed->theme_path[0] ? ed->theme_path : NULL);
+        ed_theme_apply(ed);
+        snprintf(p->status, sizeof p->status, "Reverted to %s", ed->theme_path[0] ? ed->theme_path : "the built-in theme");
+    }
+    ed_kui_anchor("prefs.revert");
+    kui_tooltip("Back to the theme file's colours (the built-in theme without one)");
+    kui_same_line();
+    if (kui_button("Use the built-in theme")) {
+        ed_theme_load_file(ed, NULL);
+        ed_theme_apply(ed);
+        ed->theme_saved_file[0] = 0;
+        ed_recents_save(ed);
+        snprintf(p->status, sizeof p->status, "The built-in theme, from now on");
+    }
+    ed_kui_anchor("prefs.builtin");
+    if (p->status[0]) kui_text_dim("%s", p->status);
+    ed_kui_anchor("prefs.status");
+    kui_text_dim("Font sizes, rounding, spacing and fonts are set in the file (a restart reads them).");
+    kui_separator();
+    kui_heading("Code editor");
+    kui_text_dim("%s (the gear in the Code panel changes it)", ed->code_external[0] ? ed->code_external : "The built-in code editor");
+    kui_heading("Blender");
+    kui_text_dim("%s (Tools > Blender Location...)", ed->blender[0] ? ed->blender : "Found on its own");
 }

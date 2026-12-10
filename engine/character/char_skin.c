@@ -74,11 +74,11 @@ static float gauss(float d2, float r) { return cm_exp(-d2 / (r * r)); }
 
 typedef struct SkinCtx {
     const CharBase *b;
-    const CharBody *bd;
+    const CharRest *bd;
     const KlyCharacter *c;
     const CharTexel *g;
     uint32_t size;
-    bool nudity, chest;
+    bool nudity, chest, worn_hair;
     uint32_t seed;
     float deep;
     KlyVec3 base, lip, palm, nail, blush, freckle, vitiligo, cafe, wine, mole, scar, stretch, hair, areola, inner, socket;
@@ -92,6 +92,11 @@ typedef struct SkinCtx {
     float scar_w[8];
     int nscars;
     PaintCoarse coarse; /* the dabs and the broad variation */
+    /* how a hand texel is told the back from the palm: 0 by its chart
+     * (KCB1's atlas: separate back and palm charts), 1 by the faces'
+     * FL_PALM tags, 2 by the side of the hand's plane (a KCB2 base without
+     * palm tags: MakeHuman's hand is one chart) */
+    int top_mode;
 } SkinCtx;
 
 static void skin_coarse(const void *ctxp, KlyVec3 p, float *out) {
@@ -106,7 +111,7 @@ static float seg_d(KlyVec3 p, KlyVec3 a, KlyVec3 b) {
     return kly_v3_dist(p, kly_v3_add(a, kly_v3_scale(ab, t)));
 }
 
-static float hairline_y(const CharBody *bd, KlyVec3 p) { return char_hairline(bd, p); }
+static float hairline_y(const CharRest *bd, KlyVec3 p) { return char_hairline(bd, p); }
 
 /* Lines across a bone at a joint: a sum of narrow grooves at the given
  * offsets along the axis (metres), within `reach` of the axis and on the
@@ -137,11 +142,45 @@ static float line_soft(float d, float w, float tx) {
     return cm_exp(-(d / we) * (d / we)) * (w / we);
 }
 
+/* How much a hand texel is on the palm (0 the back, 1 the palm): by the
+ * side of the hand's mid-plane it is on, softly (the split between them
+ * zigzags round the thumb's root), a finger by its own bones. */
+static float hand_palm(const CharRest *bd, const CharTexel *t, KlyVec3 p, bool finger) {
+    int so = p.x >= 0 ? 0 : J_SIDE_OFFSET;
+    KlyVec3 wr = bd->joint[J_HAND_L + so], hax = kly_v3_norm(kly_v3_sub(wr, bd->joint[J_FOREARM_L + so]));
+    KlyVec3 hw = kly_v3_norm(kly_v3_sub(kly_v3(0, 0, 1), kly_v3_scale(hax, hax.z)));
+    KlyVec3 hpn = kly_v3_norm(kly_v3_cross(hw, hax));
+    if (kly_v3_dot(hpn, kly_v3(p.x >= 0 ? -1.0f : 1.0f, -1.0f, 0)) < 0) hpn = kly_v3_neg(hpn);
+    KlyVec3 at = wr;
+    float own = 1; /* how far the texel goes by its finger's bones rather than the hand's plane */
+    if (finger) { /* a finger: about its own bones (they curl towards the palm) */
+        int f = t->part - (p.x >= 0 ? G_THUMB_L : G_THUMB_R);
+        int j1 = (f == 0 ? J_THUMB1_L : J_INDEX1_L + 3 * (f - 1)) + so;
+        float best = 1e9f;
+        for (int k = 0; k < 3; ++k) {
+            KlyVec3 a = bd->joint[j1 + k], b2 = bd->tail[j1 + k], ab = kly_v3_sub(b2, a);
+            float u = cm_saturate(kly_v3_dot(kly_v3_sub(p, a), ab) / fmaxf(kly_v3_len2(ab), 1e-10f));
+            KlyVec3 q = kly_v3_add(a, kly_v3_scale(ab, u));
+            float d = kly_v3_dist(p, q);
+            if (d < best) best = d, at = q;
+        }
+        /* the thumb grows from the hand's whole outer side: its root
+         * is the hand's, palm and back by the hand's plane, going over
+         * to the thumb's own from its knuckle out */
+        if (f == 0) {
+            KlyVec3 t1 = bd->joint[j1], ta = kly_v3_sub(bd->joint[j1 + 1], t1);
+            own = cm_smoothstep(0.7f, 1.2f, kly_v3_dot(kly_v3_sub(p, t1), ta) / fmaxf(kly_v3_len2(ta), 1e-10f));
+        }
+    }
+    float side = cm_lerp(kly_v3_dot(kly_v3_sub(p, wr), hpn), kly_v3_dot(kly_v3_sub(p, at), hpn), own);
+    return cm_smoothstep(-0.003f, 0.004f, side);
+}
+
 static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out) {
     const SkinCtx *s = ctxp;
     const CharTexel *t = &s->g[(size_t)y * s->size + x];
     if (!t->set) return false;
-    const CharBody *bd = s->bd;
+    const CharRest *bd = s->bd;
     const KlyCharacter *c = s->c;
     KlyVec3 p = t->p, col = s->base;
     float tx = paint_texel_size(s->g, s->size, x, y);
@@ -164,7 +203,10 @@ static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out
     bool arm = t->part == G_ARM_L || t->part == G_ARM_R, leg = t->part == G_LEG_L || t->part == G_LEG_R;
     bool hand = (t->part >= G_HAND_L && t->part <= G_PINKY_L) || (t->part >= G_HAND_R && t->part <= G_PINKY_R);
     bool finger = hand && t->part != G_HAND_L && t->part != G_HAND_R;
-    bool top = t->chart == CH_HAND_L_TOP || t->chart == CH_HAND_R_TOP;
+    float palm = hand ? hand_palm(bd, t, p, finger) : 0.0f;
+    bool top = hand && (s->top_mode == 0   ? t->chart == CH_HAND_L_TOP || t->chart == CH_HAND_R_TOP
+                        : s->top_mode == 1 ? !(t->flags & FL_PALM)
+                                           : palm < 0.5f);
     bool foot = t->part == G_FOOT_L || t->part == G_FOOT_R;
     KlyVec3 m = bd->land[L_MOUTH];
     float ax = fabsf(p.x);
@@ -228,39 +270,10 @@ static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out
     }
     /* palms and soles are lighter at every tone; nails pinker */
     if (hand) {
-        /* palm or back by the side of the hand's mid-plane the texel is on, softly
-         * (the atlas's split between them zigzags round the thumb's root) */
-        KlyVec3 wr = bd->joint[J_HAND_L + so], hax = kly_v3_norm(kly_v3_sub(wr, bd->joint[J_FOREARM_L + so]));
-        KlyVec3 hw = kly_v3_norm(kly_v3_sub(kly_v3(0, 0, 1), kly_v3_scale(hax, hax.z)));
-        KlyVec3 hpn = kly_v3_norm(kly_v3_cross(hw, hax));
-        if (kly_v3_dot(hpn, kly_v3(p.x >= 0 ? -1.0f : 1.0f, -1.0f, 0)) < 0) hpn = kly_v3_neg(hpn);
-        KlyVec3 at = wr;
-        float own = 1; /* how far the texel goes by its finger's bones rather than the hand's plane */
-        if (finger) { /* a finger: about its own bones (they curl towards the palm) */
-            int f = t->part - (p.x >= 0 ? G_THUMB_L : G_THUMB_R);
-            int j1 = (f == 0 ? J_THUMB1_L : J_INDEX1_L + 3 * (f - 1)) + so;
-            float best = 1e9f;
-            for (int k = 0; k < 3; ++k) {
-                KlyVec3 a = bd->joint[j1 + k], b2 = bd->tail[j1 + k], ab = kly_v3_sub(b2, a);
-                float u = cm_saturate(kly_v3_dot(kly_v3_sub(p, a), ab) / fmaxf(kly_v3_len2(ab), 1e-10f));
-                KlyVec3 q = kly_v3_add(a, kly_v3_scale(ab, u));
-                float d = kly_v3_dist(p, q);
-                if (d < best) best = d, at = q;
-            }
-            /* the thumb grows from the hand's whole outer side: its root
-             * is the hand's, palm and back by the hand's plane, going over
-             * to the thumb's own from its knuckle out */
-            if (f == 0) {
-                KlyVec3 t1 = bd->joint[j1], ta = kly_v3_sub(bd->joint[j1 + 1], t1);
-                own = cm_smoothstep(0.7f, 1.2f, kly_v3_dot(kly_v3_sub(p, t1), ta) / fmaxf(kly_v3_len2(ta), 1e-10f));
-            }
-        }
-        float side = cm_lerp(kly_v3_dot(kly_v3_sub(p, wr), hpn), kly_v3_dot(kly_v3_sub(p, at), hpn), own);
-        float palm = cm_smoothstep(-0.003f, 0.004f, side);
         col = mixc(col, s->palm, 0.75f * palm);
         rough = cm_lerp(rough, 0.62f, palm);
     }
-    if (foot && p.y < 0.012f) col = mixc(col, s->palm, 0.7f), rough = 0.66f;
+    if (foot && (p.y < 0.012f || (t->flags & FL_SOLE))) col = mixc(col, s->palm, 0.7f), rough = 0.66f;
     if (finger && top) {
         for (int f = 0; f < 5; ++f) {
             int j = (f == 0 ? J_THUMB3_L : J_INDEX3_L + 3 * (f - 1)) + so;
@@ -611,7 +624,16 @@ static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out
              * noise there would alias into flecks) */
             float n = 0.85f + 0.15f * cm_noise3(kly_v3_scale(p, 120.0f), s->seed ^ 3u);
             float dense = cm_smoothstep(-0.002f, 0.010f, e), fringe = cm_smoothstep(-0.010f, 0.0f, e);
-            col = mixc(col, s->hair, k * n * fmaxf(dense, 0.35f * fringe));
+            if (s->worn_hair) {
+                /* under worn hair: all hair, a shade darker (the cards'
+                 * own shade between them), well inside the hairline only
+                 * (the item's own edge is its own: no painted band on the
+                 * forehead), so where its cards part the scalp reads as
+                 * hair */
+                col = mixc(col, kly_v3_scale(s->hair, 0.7f), cm_smoothstep(0.012f, 0.03f, e));
+            } else {
+                col = mixc(col, s->hair, k * n * fmaxf(dense, 0.35f * fringe));
+            }
         }
         int fac = c->hair.facial;
         if (fac != KLY_CHAR_FACIAL_NONE) {
@@ -656,10 +678,13 @@ static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out
 }
 
 void skin_texture(const CharBase *b, const CharTexel *g, uint32_t size, const KlyCharacter *c, bool nudity, bool chest,
-                  KlyJobSystem *jobs, CharMaps *out) {
+                  bool worn_hair, KlyJobSystem *jobs, CharMaps *out) {
     SkinCtx s;
     memset(&s, 0, sizeof s);
-    s.b = b, s.bd = &b->body0, s.c = c, s.g = g, s.size = size, s.nudity = nudity, s.chest = chest;
+    s.b = b, s.bd = &b->rest0, s.c = c, s.g = g, s.size = size, s.nudity = nudity, s.chest = chest, s.worn_hair = worn_hair;
+    s.top_mode = b->chart_rect ? 2 : 0;
+    for (uint32_t f = 0; f < b->nf && s.top_mode; ++f)
+        if (b->ftag[f].flags & FL_PALM) s.top_mode = 1;
     s.seed = (uint32_t)(c->seed ^ (c->seed >> 32)) * 2654435761u + 17u;
     KlyVec3 lab = kly_char_skin_lab(c->skin.tone, (KlyCharUndertone)c->skin.undertone, c->skin.undertone_strength);
     float L = lab.x, deep = cm_saturate((70.0f - L) / 46.0f);

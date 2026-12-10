@@ -49,7 +49,7 @@ typedef struct RtMeshMats {
     uint64_t mesh_id, rev;
     KlyMaterialDesc *mats;
     uint32_t count;
-    uint64_t textures[16];  /* renderer textures the materials sample (instances hold references; a character's: up to KLY_CHAR_MAX_TEXTURES) */
+    uint64_t textures[32];  /* renderer textures the materials sample (instances hold references; a character's: up to KLY_CHAR_MAX_TEXTURES) */
     uint32_t texture_count;
     uint64_t *kmats;        /* per material: a shader-graph material drawn instead (0 = none); NULL = none */
     uint64_t lod_hide[3];   /* rt_anim_set_material_lod: materials not drawn at each level of detail */
@@ -172,7 +172,7 @@ void rt_anim_set_materials(KlyRuntime *rt, uint64_t mesh_id, const KlyMaterialDe
     memcpy(m->mats, mats, sizeof(KlyMaterialDesc) * count);
     m->count = count;
     m->rev = ++a->mat_rev;
-    m->texture_count = texture_count < 16 ? texture_count : 16;
+    m->texture_count = texture_count < 32 ? texture_count : 32;
     for (uint32_t t = 0; t < m->texture_count; ++t) m->textures[t] = textures[t];
 }
 
@@ -525,7 +525,8 @@ static int32_t carries_eye(const KlyRuntime *rt, KlyEntity e) {
     uint64_t guid = kly_entity_guid(rt->ecs, e);
     if (!guid) return -1;
     for (uint32_t v = 0; v < KLY_RUNTIME_MAX_VIEWS; ++v)
-        if (rt->views[v].used && rt->views[v].focus_guid == guid && !kly_get(rt->ecs, e, KlyCamera))
+        if (rt->views[v].used && rt->views[v].focus_guid == guid && !kly_get(rt->ecs, e, KlyCamera) &&
+            !rt_ui_creator_camera(rt, v, NULL, NULL, NULL, NULL)) /* (not while the creator looks at it) */
             return (int32_t)rt->views[v].body;
     return -1;
 }
@@ -694,8 +695,10 @@ static KlySkinInstance *make_instance(KlyRuntime *rt, RtAnim *a, KlySkinGpu *g, 
     KlySceneTextureRefs mrefs = { 0 };
     mesh_kmats(rt, a, (*smi).mesh, (*smi).material, kmats, mc);
     resolve_kmats(rt, kmats, mats, mc, params, &mrefs);
-    KlySkinInstance *inst = kly_skin_instance_create(g, mesh, mats, mc,
-        (*smi).dual_quaternion ? KLY_SKINNING_DUAL_QUATERNION : KLY_SKINNING_LINEAR);
+    /* a mesh with centres of rotation (characters) skins with them */
+    KlySkinningMode mode = kly_anim_mesh_centers(mesh) ? KLY_SKINNING_CENTER_OF_ROTATION
+                           : (*smi).dual_quaternion ? KLY_SKINNING_DUAL_QUATERNION : KLY_SKINNING_LINEAR;
+    KlySkinInstance *inst = kly_skin_instance_create(g, mesh, mats, mc, mode);
     KlyRenderZone *iz = inst ? kly_skin_instance_zone(inst) : NULL;
     for (uint32_t k = 0; k < mc; ++k) {
         if (iz) kly_renderer_zone_adopt_material_params(iz, k, params[k]);

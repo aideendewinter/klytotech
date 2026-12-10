@@ -2,8 +2,10 @@
  * the inspector, save games and hot-reload migration all share one field
  * list (character.h). Writing is deterministic. Reading starts from the
  * defaults, applies what the file has (unknown entries are skipped with a
- * warning), then sanitises: values clamped, choices validated, the age
- * gated and anatomy dropped from bodies below the adult age. */
+ * warning), migrates the retired ear point shape (ear_point -> the
+ * pointed-ears part), then
+ * sanitises: values clamped, choices validated, the age gated and anatomy
+ * dropped from bodies below the adult age. */
 #include "character_internal.h"
 #include "kly/assets.h"
 #include "kly/fs.h"
@@ -25,6 +27,20 @@ void kly_char_write_kdl(const KlyCharacter *c, KlyStrBuf *out) {
     kly_kdl_write(&doc.root, out);
     kly_kdl_free(&doc);
     kly_types_destroy(types);
+}
+
+/* The retired ear point shape (version 1 files, and version 2 files of
+ * earlier releases): a pointed ear becomes the pointed-ears part with the
+ * value as its `point` (unless the file names the part already), and the
+ * shape is cleared, so only the part points the ear. */
+static void migrate_ear_point(KlyCharacter *c) {
+    float pt = c->shape.ear_point;
+    c->shape.ear_point = 0.0f;
+    if (!(pt > 0) || kly_char_find_part(c, "ears_pointed") >= 0) return;
+    KlyCharPart p = { .color = KLY_CHAR_PART_COLOR_DEFAULT };
+    snprintf(p.id, sizeof p.id, "%s", "ears_pointed");
+    p.params[0] = pt > 1.0f ? 1.0f : pt;
+    kly_vec_push(&c->parts, p);
 }
 
 bool kly_char_read_kdl(KlyCharacter *c, KlyStr text, const KlyCharGates *g, KlyStrBuf *warnings) {
@@ -57,6 +73,7 @@ bool kly_char_read_kdl(KlyCharacter *c, KlyStr text, const KlyCharGates *g, KlyS
     bool ok = kly_serial_read_kdl(&ctx, t, c, node);
     kly_types_destroy(types);
     kly_kdl_free(&doc);
+    migrate_ear_point(c);
     /* the file's own gates never widen the caller's: only young_ages matters */
     KlyCharGates gates = kly_char_gates_default();
     if (g) gates.young_ages = g->young_ages;
@@ -111,7 +128,7 @@ static bool cook_kchar(const void *src, size_t size, const KlyKdlNode *settings,
 }
 
 int kly_char_register_importer(void) {
-    return (int)kly_assets_register_importer(&(KlyAssetImporter){ .extension = "kchar", .type_name = "character", .version = 1,
+    return (int)kly_assets_register_importer(&(KlyAssetImporter){ .extension = "kchar", .type_name = "character", .version = 2,
                                                                   .kind = KLY_COOKED_CHARACTER, .cook = cook_kchar });
 }
 

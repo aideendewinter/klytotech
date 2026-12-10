@@ -436,6 +436,46 @@ KLY_TEST(editor_keeps_components_of_a_module_that_fails_to_build) {
     edt_fini(&t);
 }
 
+/* A build whose compiler never starts reports no error lines: it still
+ * counts as an error in Problems, never as "every module built". */
+KLY_TEST(editor_counts_a_build_that_could_not_run_as_an_error) {
+    REQUIRE_ZIG();
+    char root[512];
+    rf_copy_example(rf_dir("edmod-nozig", root, sizeof root));
+    const char *had = getenv("ZIG");
+    char saved[1024] = "";
+    if (had) snprintf(saved, sizeof saved, "%s", had);
+    char bogus[600];
+    snprintf(bogus, sizeof bogus, "%s/no-such-zig", root);
+#if defined(_WIN32)
+    _putenv_s("ZIG", bogus);
+#else
+    setenv("ZIG", bogus, 1);
+#endif
+    EdT t;
+    modules_editor(&t, "edmod_nozig");
+    KLY_REQUIRE_OR_GOTO(kly_editor_open_project(t.ed, root), done);
+    KLY_REQUIRE_OR_GOTO(kly_editor_modules_wait(t.ed, MODULE_WAIT_MS), done);
+    KlyEditorModuleInfo mi = module_info(t.ed, KLY_SCRIPTS_MODULE);
+    KLY_EXPECT(!mi.loaded && mi.failed);
+    uint32_t errors = 0;
+    KLY_EXPECT(kly_editor_problem_count(t.ed, &errors) >= 1);
+    KLY_EXPECT(errors >= 1);
+    const KlyModuleDiagnostic *diags;
+    uint32_t nd = kly_editor_module_diagnostics(t.ed, module_index(t.ed, KLY_SCRIPTS_MODULE), &diags);
+    bool said = false;
+    for (uint32_t i = 0; i < nd; i++) said |= diags[i].severity == KLY_DIAG_ERROR && strstr(diags[i].message, "the build failed") != NULL;
+    KLY_EXPECT(said);
+done:
+    edt_fini(&t);
+#if defined(_WIN32)
+    _putenv_s("ZIG", saved); /* empty removes it */
+#else
+    if (saved[0]) setenv("ZIG", saved, 1);
+    else unsetenv("ZIG");
+#endif
+}
+
 /* ---- component scripts: New Script ---- */
 
 /* Add Component > New Script... on an entity: scripts/<Name>.c from the

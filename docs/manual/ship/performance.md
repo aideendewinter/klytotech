@@ -16,7 +16,7 @@ your content that cost the most.
 In the game, **Escape** (or **Start** on a gamepad) opens the options
 screen. It is built from the engine's settings: one section per category
 (Display, Anti-aliasing, Detail, Lighting, Post-process, Portals, World
-shifts), with a toggle, a slider or a list for each setting. Changes apply
+shifts, Audio), with a toggle, a slider or a list for each setting. Changes apply
 at once (**Texture quality** at the next start); the game's own controls
 are paused while the screen is open.
 
@@ -53,7 +53,10 @@ few frames and gets back fine detail (grass, fences, distant edges) that
 and world shifts. **Spatial** costs a little less and has nothing to
 settle after a fast camera turn.
 
-Settings change only what is drawn, never the game itself: a player on Low
+**Audio** holds **Master volume** (0 to 100 %), how loud everything the
+game plays is. The presets leave it alone.
+
+Settings change only what is drawn and heard, never the game itself: a player on Low
 and a player on Ultra play exactly the same game, and replays and saves
 work across them.
 
@@ -173,3 +176,4 @@ the command line, see `--workers` in
 - [Lights and shadows](look/lights): lights and their shadows.
 - [Deterministic replays](gameplay/replays): why settings and threads
   never change the game.
+- See the reference: [Project Settings](editor-tools/project-settings).

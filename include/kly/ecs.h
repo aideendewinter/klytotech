@@ -97,9 +97,41 @@ extern KlyTypeId InWorld__kly_type;  /* exclusive */
 extern KlyTypeId InZone__kly_type;   /* exclusive */
 extern KlyTypeId KlyName__kly_type;  /* char *name */
 typedef struct KlyName { char *name; } KlyName;
+/* A child's place among its parent's children (ChildOf): lower first,
+ * ties (and children without one) by GUID. Given when a child is made
+ * under its parent (zone and prefab files: file order; spawned or
+ * reparented: after the others) and when the Outliner reorders. */
+extern KlyTypeId KlySibling__kly_type;
+typedef struct KlySibling { uint32_t order; } KlySibling;
+/* parent's children in sibling order: writes up to cap, returns how many
+ * there are. */
+uint32_t kly_children_of(KlyEcs *ecs, KlyEntity parent, KlyEntity *out, uint32_t cap);
+/* Puts child after its parent's other children (its KlySibling; works
+ * deferred). */
+void kly_sibling_append(KlyEcs *ecs, KlyEntity child);
 /* Zone-local transform (KlyTransform from math.h: pos, rot, scale), relative
  * to the origin of the entity's zone. New values start at identity. */
 extern KlyTypeId KlyTransform__kly_type;
+
+/* A component script's timer (kly/script.h's kly_timer_*), one element of
+ * the hidden `timers` field every script has. A plain type (not a
+ * component), registered by every ECS after the built-in components, so
+ * script modules resolve it by name wherever they load (a game, the
+ * editor, a types-only host). Ticks are the game's (KlyScript.tick). */
+typedef struct KlyScriptTimer {
+    uint64_t id;         /* the handle: (tick it started + 1) << 12 | n */
+    uint64_t due;        /* the tick it fires in */
+    uint64_t period;     /* ticks between repeats; 0 = once */
+    uint64_t fired_tick; /* tick + 1 of its last firing (0 = never) */
+    uint32_t count;      /* times it fired */
+    uint32_t state;      /* KLY_SCRIPT_TIMER_* */
+    char *name;          /* "" or the name it was started with */
+} KlyScriptTimer;
+enum {
+    KLY_SCRIPT_TIMER_RUNNING = 0,
+    KLY_SCRIPT_TIMER_DONE = 1,      /* a one-shot that fired: gone at the next tick's timer pass */
+    KLY_SCRIPT_TIMER_CANCELLED = 2, /* gone at the next tick's timer pass */
+};
 
 /* ---- lifecycle ---- */
 
@@ -175,7 +207,9 @@ extern KlyTypeId KlyGuid__kly_type;
 typedef struct KlyGuid { uint64_t value; } KlyGuid;
 
 void kly_entity_set_guid(KlyEcs *ecs, KlyEntity e, uint64_t guid);
-uint64_t kly_entity_guid(const KlyEcs *ecs, KlyEntity e);      /* 0 if none */
+/* 0 if none; for a provisional handle (made in a deferred scope), the
+ * GUID set on it in that scope. */
+uint64_t kly_entity_guid(const KlyEcs *ecs, KlyEntity e);
 KlyEntity kly_entity_by_guid(const KlyEcs *ecs, uint64_t guid); /* NULL entity if none */
 /* Deterministic GUID for entities spawned by simulation code: derived from
  * the ECS's GUID seed and a counter (both part of saved state). */

@@ -31,7 +31,7 @@ theme "Klytotech Dark" variant="dark" {
     }
     rounding window=6.0 frame=4.0 tab=4.0
     spacing item=6.0 window-padding=8.0 frame-padding=5.0
-    fonts ui="Inter" mono="JetBrains Mono" size=15.0 mono-size=14.0 icon-size=14.0
+    fonts size=15.0 mono-size=14.0 icon-size=14.0
 }
 
 theme "Klytotech Light" variant="light" {
@@ -60,5 +60,5 @@ theme "Klytotech Light" variant="light" {
     }
     rounding window=6.0 frame=4.0 tab=4.0
     spacing item=6.0 window-padding=8.0 frame-padding=5.0
-    fonts ui="Inter" mono="JetBrains Mono" size=15.0 mono-size=14.0 icon-size=14.0
+    fonts size=15.0 mono-size=14.0 icon-size=14.0
 }

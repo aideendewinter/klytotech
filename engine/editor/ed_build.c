@@ -353,10 +353,18 @@ static EdBuildWorld *world_state(EdBuild *b, KlyWorld *w) {
     return s;
 }
 
-/* The active world's state. */
+/* The first tile on a layer, -1 when it has none. */
+static int32_t first_on_layer(const KlyTileset *ts, uint32_t layer) {
+    for (uint32_t i = 0; i < ts->tiles.len; i++)
+        if (ts->tiles.data[i].layer == layer) return (int32_t)i;
+    return -1;
+}
+
+/* The active world's state (a picked tile the tileset lacks gives way to
+ * the active layer's first). */
 static EdBuildWorld *cur(EdBuild *b) {
     EdBuildWorld *s = world_state(b, b->ed->zones.world);
-    if (s && (b->tile < 0 || (uint32_t)b->tile >= s->ets->ts.tiles.len)) b->tile = s->ets->ts.tiles.len ? 0 : -1;
+    if (s && (b->tile < 0 || (uint32_t)b->tile >= s->ets->ts.tiles.len)) b->tile = first_on_layer(&s->ets->ts, b->layer);
     return s;
 }
 
@@ -845,6 +853,19 @@ bool kly_editor_build_select_tile(KlyEditor *ed, const char *tile, uint32_t laye
     return true;
 }
 
+/* The layer Place, Remove, Eyedrop, Pin and Unpin work on (the panel's
+ * Layer). A picked tile on another layer gives way to the layer's first. */
+bool kly_editor_build_set_layer(KlyEditor *ed, uint32_t layer) {
+    EdBuild *b = ed->build;
+    EdBuildWorld *s = b ? cur(b) : NULL;
+    if (!s || layer >= KLY_TILE_LAYER_COUNT) return false;
+    b->layer = layer;
+    const KlyTileset *ts = &s->ets->ts;
+    if (b->tile < 0 || (uint32_t)b->tile >= ts->tiles.len || ts->tiles.data[b->tile].layer != layer)
+        b->tile = first_on_layer(ts, layer);
+    return true;
+}
+
 void kly_editor_build_set_manual(KlyEditor *ed, bool manual) {
     EdBuild *b = ed->build;
     if (!b) return;
@@ -923,6 +944,8 @@ KlyEditorBuildStatus kly_editor_build_status(const KlyEditor *ed) {
     s.spawns_drawn = b->spawns_drawn;
     s.manual_mode = kly_tile_build_mode(w->build) == KLY_TILE_MODE_MANUAL;
     snprintf(s.tileset, sizeof s.tileset, "%s", w->ets->ts.name ? w->ets->ts.name : "");
+    s.layer = b->layer;
+    s.builtin_tileset = w->ets->rel[0] == 0;
     return s;
 }
 
@@ -1178,10 +1201,19 @@ void ed_build_panel(KlyEditor *ed, void *user) {
     }
     ed_kui_anchor("build.tileset");
     igSameLine(0, 4);
-    if (kui_icon_button(KUI_ICON_PEN, "Edit this tileset (Tileset panel)", false) && w->ets->rel[0]) {
-        kly_editor_open_tileset(ed, ts->name);
-        kly_editor_show_panel(ed, "Tileset", true);
+    if (w->ets->rel[0]) {
+        if (kui_icon_button(KUI_ICON_PEN, "Edit this tileset (Tileset panel)", false)) {
+            kly_editor_open_tileset(ed, ts->name);
+            kly_editor_show_panel(ed, "Tileset", true);
+        }
+    } else { /* the built-in kit has no file to edit */
+        igBeginDisabled(true);
+        kui_icon_button(KUI_ICON_PEN, "The built-in kit can't be edited: Tileset > New with Interior kit makes an editable copy "
+                                      "in tilesets/",
+                        false);
+        igEndDisabled();
     }
+    ed_kui_anchor("build.edit_tileset");
     igSameLine(0, 16);
     bool manual = kly_tile_build_mode(w->build) == KLY_TILE_MODE_MANUAL;
     if (kui_radio("Auto", !manual)) kly_editor_build_set_manual(ed, false);
@@ -1203,9 +1235,23 @@ void ed_build_panel(KlyEditor *ed, void *user) {
     igSameLine(0, 8);
     igSetNextItemWidth(70);
     igDragInt("Room height", &b->room_height, 0.1f, 1, 8, "%d", 0);
+    /* The layer the cell tools act on (Place, Remove, Eyedrop, Pin, Unpin). */
+    static const char *layers[] = { "Structure", "Opening", "Trim", "Decor" };
+    igSameLine(0, 8);
+    igSetNextItemWidth(100);
+    if (igBeginCombo("Layer", layers[b->layer < KLY_TILE_LAYER_COUNT ? b->layer : 0], 0)) {
+        for (uint32_t l = 0; l < KLY_TILE_LAYER_COUNT; l++) {
+            if (igSelectable_Bool(layers[l], b->layer == l, 0, ed_v2(0, 0))) kly_editor_build_set_layer(ed, l);
+            char an[48];
+            snprintf(an, sizeof an, "build.layer.%s", layers[l]);
+            ed_kui_anchor(an);
+        }
+        igEndCombo();
+    }
+    ed_kui_anchor("build.layer");
+    kui_tooltip("The layer Place, Remove, Eyedrop, Pin and Unpin work on; picking a tile in the palette picks its layer");
     /* Tile palette for placement. */
     igBeginChild_Str("##palette", ed_v2(igGetContentRegionAvail().x * 0.45f, 0), ImGuiChildFlags_Borders, 0);
-    static const char *layers[] = { "Structure", "Opening", "Trim", "Decor" };
     for (uint32_t l = 0; l < KLY_TILE_LAYER_COUNT; l++) {
         bool any = false;
         kly_vec_foreach(KlyTileDef, d, &ts->tiles) any |= d->layer == l;
@@ -1352,7 +1398,7 @@ static void tileset_apply(EdBuild *b, EdTileset *ets, KlyTileset *def) {
         snap_free(&snaps.data[i]);
     }
     kly_vec_free(&snaps);
-    if (b->tile >= 0 && (uint32_t)b->tile >= ets->ts.tiles.len) b->tile = ets->ts.tiles.len ? 0 : -1;
+    if (b->tile >= 0 && (uint32_t)b->tile >= ets->ts.tiles.len) b->tile = first_on_layer(&ets->ts, b->layer);
 }
 
 typedef struct WorldChanges {

@@ -140,6 +140,12 @@ static void shot_build_game(Ctx *c) {
     kly_editor_set_game_build_settings(e.ed, &(KlyEditorGameBuildSettings){
         .target = kly_build_target_host(), .config = KLY_BUILD_RELEASE, .output_dir = out });
     editor_frames(&e, 2);
+    /* ship_build_env points ZIG at a link it removes below: restore the
+     * caller's afterwards, or every later shot's scripts fail to build */
+    const char *zig0 = getenv("ZIG");
+    char zig_saved[1100] = "";
+    if (zig0) snprintf(zig_saved, sizeof zig_saved, "%s", zig0);
+    bool had_players = getenv("KLY_PLAYERS_DIR") != NULL; /* set below only when unset */
 #if !defined(_WIN32)
     bool can_build = ship_build_env(c);
 #else
@@ -165,6 +171,11 @@ static void shot_build_game(Ctx *c) {
     kly_fs_remove_tree(out);
     snprintf(out, sizeof out, "%s-toolchain", c->example);
     kly_fs_remove_tree(out);
+#if !defined(_WIN32)
+    if (zig_saved[0]) setenv("ZIG", zig_saved, 1);
+    else unsetenv("ZIG");
+    if (!had_players) unsetenv("KLY_PLAYERS_DIR");
+#endif
 }
 
 const Shot docs_ship_shots[] = {

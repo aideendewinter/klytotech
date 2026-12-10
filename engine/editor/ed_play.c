@@ -37,6 +37,7 @@
 
 #define ED_PLAY_BUILD_TIMEOUT_MS 180000u
 #define ED_PLAY_START_TIMEOUT_MS 90000u
+#define ED_PLAY_KEPT_RECORDINGS 10u /* numbered recordings Record keeps beside last.krec */
 
 typedef struct FieldValue {
     uint64_t guid;
@@ -51,6 +52,18 @@ typedef struct LiveComp {
     KlyTypeId type;
     void *value;
 } LiveComp;
+
+/* A field pinned to the Play panel's Watch list. */
+typedef struct EdWatch {
+    uint64_t guid;
+    char comp[64];
+    char field[96];   /* "speed", "pos", "a.b" */
+    char label[96];   /* the entity's name when it was pinned */
+} EdWatch;
+
+/* How often the live view (the Inspector's game values, the Watch list)
+ * asks the game for its values. */
+#define ED_PLAY_LIVE_MS 250u
 
 /* One game module built before the child starts. */
 typedef struct ModuleBuild {
@@ -111,6 +124,10 @@ struct EdPlay {
      * checks each tick against it; replay_status: what the child reported */
     KlyPlayRecordMode record;
     char replay_status[256];
+    /* the live view: the selection's components and the watched fields,
+     * read from the game every ED_PLAY_LIVE_MS */
+    KlyVec(EdWatch) watches;
+    uint64_t live_read_ns;
 };
 
 const char *kly_play_state_name(KlyPlayState s) {
@@ -273,6 +290,7 @@ static void values_clear(EdPlay *p) {
 }
 
 static void live_clear(EdPlay *p);
+static void drain(EdPlay *p);
 
 static void end_session(EdPlay *p) {
     live_clear(p);
@@ -300,6 +318,7 @@ void ed_play_destroy(EdPlay *p) {
     kly_vec_free(&p->live);
     kly_vec_free(&p->live_env);
     kly_vec_free(&p->live_water);
+    kly_vec_free(&p->watches);
     kly_sb_free(&p->crash);
     kly_sb_free(&p->error);
     kly_sb_free(&p->snap);
@@ -314,6 +333,7 @@ bool ed_play_running(const KlyEditor *ed) {
 
 KlyPlayState kly_editor_play_state(const KlyEditor *ed) { return ed->play ? ed->play->state : KLY_PLAY_STOPPED; }
 uint64_t kly_editor_play_ticks(const KlyEditor *ed) { return ed->play ? ed->play->ticks : 0; }
+uint32_t kly_editor_play_process_id(const KlyEditor *ed) { return ed->play && ed->play->proc ? ed_proc_id(ed->play->proc) : 0; }
 uint64_t kly_editor_play_frames(const KlyEditor *ed) { return ed->play ? ed->play->frames_seen : 0; }
 const char *kly_editor_play_crash_report(const KlyEditor *ed) { return ed->play ? kly_sb_cstr(&ed->play->crash) : ""; }
 const char *kly_editor_play_error(const KlyEditor *ed) { return ed->play ? kly_sb_cstr(&ed->play->error) : ""; }
@@ -370,6 +390,49 @@ void ed_play_settings_path(const KlyEditor *ed, char *out, size_t cap) {
     snprintf(out, cap, "%s/.klyto/settings.user", ed->root);
 }
 
+/* Record keeps the recordings before: last.krec (and its .khash) moves to
+ * replays/<n>.krec, n one past the highest there, and only the newest
+ * ED_PLAY_KEPT_RECORDINGS numbered ones stay. last.krec is always the
+ * latest, the one Replay plays (and klyto-player --replay takes). */
+static void keep_last_recording(const char *rec) {
+    if (!kly_fs_exists(rec)) return;
+    KlyStr dir = kly_path_dirname(kly_str(rec));
+    char d[700];
+    snprintf(d, sizeof d, "%.*s", KLY_STR_ARG(dir));
+    KlyPathList all = { 0 };
+    uint64_t top = 0;
+    KlyVec(uint64_t) nums = { 0 };
+    if (kly_fs_list(d, &all)) {
+        kly_vec_foreach(char *, n, &all) {
+            char *end = NULL;
+            unsigned long long v = strtoull(*n, &end, 10);
+            if (end == *n || !end || strcmp(end, ".krec") != 0 || !v) continue;
+            kly_vec_push(&nums, (uint64_t)v);
+            top = KLY_MAX(top, (uint64_t)v);
+        }
+    }
+    kly_fs_list_free(&all);
+    char to[760], from_h[720], to_h[780];
+    snprintf(to, sizeof to, "%s/%llu.krec", d, (unsigned long long)(top + 1));
+    snprintf(from_h, sizeof from_h, "%s.khash", rec);
+    snprintf(to_h, sizeof to_h, "%s.khash", to);
+    if (!kly_fs_rename(rec, to)) {
+        kly_log_warn("play: could not keep the last recording as %s; it is replaced", to);
+    } else {
+        if (kly_fs_exists(from_h)) kly_fs_rename(from_h, to_h);
+        /* the oldest beyond the bound go */
+        kly_vec_foreach(uint64_t, v, &nums) {
+            if (*v + ED_PLAY_KEPT_RECORDINGS > top + 1) continue;
+            char old[760], old_h[780];
+            snprintf(old, sizeof old, "%s/%llu.krec", d, (unsigned long long)*v);
+            snprintf(old_h, sizeof old_h, "%s.khash", old);
+            kly_fs_remove(old);
+            kly_fs_remove(old_h);
+        }
+    }
+    kly_vec_free(&nums);
+}
+
 static bool start_with(KlyEditor *ed, KlyPlayRecordMode mode) {
     EdPlay *p = ed->play;
     if (!p || !ed->project || ed_play_running(ed)) return false;
@@ -385,6 +448,7 @@ static bool start_with(KlyEditor *ed, KlyPlayRecordMode mode) {
         char d[700];
         snprintf(d, sizeof d, "%.*s", KLY_STR_ARG(dir));
         kly_fs_mkdirs(d);
+        keep_last_recording(rec);
         kly_fs_remove(rec); /* the new one, or none: never the last one by mistake */
         char hash[720];
         snprintf(hash, sizeof hash, "%s.khash", rec);
@@ -418,9 +482,9 @@ bool kly_editor_play_start(KlyEditor *ed) {
     p->prof_count = 0;
     p->modules_ok = p->modules_failed = 0;
     /* The child's runtime reads the project and world files from disk, so
-     * structural edits (new zones, edges, names, terrain settings) and the
-     * animation clips are saved first; zone content and terrain tiles, saved
-     * or not, travel in the snapshot. */
+     * structural edits (new zones, edges, names, terrain settings), the
+     * animation clips and the tilesets are saved first; zone content and
+     * terrain tiles, saved or not, travel in the snapshot. */
     engine_include(p->include, sizeof p->include);
     kly_sb_clear(&p->snap);
     kly_sb_clear(&p->blob);
@@ -428,6 +492,7 @@ bool kly_editor_play_start(KlyEditor *ed) {
     ed_terrain_apply_settings(ed);
     ed_files_save_project(ed, NULL, NULL);   /* only the project files that changed */
     ed_anim_save(ed); /* edited clips and layers: the child's runtime loads .kanim files */
+    ed_build_tilesets_save(ed); /* edited tilesets: the child's runtime loads .ktiles files */
     ed_files_adopt_all(ed);
     /* Cooks: whatever changed since the last poll is scheduled now. */
     kly_editor_assets_poll(ed);
@@ -578,8 +643,14 @@ void kly_editor_play_stop(KlyEditor *ed) {
     }
     if (!p->sh) return;
     if (ed_play_running(ed)) ed_ring_send(&p->sh->to_child, ED_MSG_STOP, NULL, 0);
-    end_session(p); /* the child saves a recording before it exits */
-    if (strncmp(p->replay_status, "Recording (", 11) == 0)
+    /* The child saves a recording before it exits and says how it went
+     * (ED_MSG_REPLAY, "Recorded N ticks: ..."): its last messages are read
+     * before the shared memory goes. */
+    int code;
+    if (p->proc && !ed_proc_wait(p->proc, 2000, &code)) ed_proc_kill(p->proc);
+    drain(p);
+    end_session(p);
+    if (strncmp(p->replay_status, "Recording (", 11) == 0) /* no word from the child */
         snprintf(p->replay_status, sizeof p->replay_status, "%s",
                  kly_editor_play_has_recording(ed) ? "Recorded: Replay plays the session again" : "The recording was not saved");
     if (p->state != KLY_PLAY_CRASHED && p->state != KLY_PLAY_FAILED) p->state = KLY_PLAY_STOPPED;
@@ -636,14 +707,18 @@ const char *kly_editor_play_component_text(const KlyEditor *ed, uint64_t guid, c
 /* ---- per frame ---- */
 
 static void last_log_lines(KlyEditor *ed, KlyStrBuf *out, uint32_t n) {
-    uint32_t start = ed->log_count > n ? ed->log_count - n : 0;
-    for (uint32_t i = start; i < ed->log_count; i++) {
-        const EdLogLine *l = &ed->log[(ed->log_head + i) % ED_LOG_LINES];
-        if (strncmp(l->text, "[play]", 6) == 0) kly_sb_appendf(out, "%s\n", l->text);
+    uint32_t count = ed_console_count(ed);
+    uint32_t start = count > n ? count - n : 0;
+    KlyStrBuf l = { 0 };
+    for (uint32_t i = start; i < count; i++) {
+        kly_sb_clear(&l);
+        if (ed_console_line(ed, i, NULL, &l) && strncmp(kly_sb_cstr(&l), "[play]", 6) == 0) kly_sb_appendf(out, "%s\n", kly_sb_cstr(&l));
     }
+    kly_sb_free(&l);
 }
 
-static void pump(EdPlay *p) {
+/* The child's messages so far. */
+static void drain(EdPlay *p) {
     KlyEditor *ed = p->ed;
     EdPlayShared *sh = p->sh;
     static uint8_t buf[64 * 1024];
@@ -722,6 +797,11 @@ static void pump(EdPlay *p) {
         default: break;
         }
     }
+}
+
+static void pump(EdPlay *p) {
+    EdPlayShared *sh = p->sh;
+    drain(p);
     uint32_t cs = atomic_load(&sh->state);
     if (cs == ED_CHILD_RUNNING) p->state = KLY_PLAY_RUNNING;
     if (cs == ED_CHILD_PAUSED) p->state = KLY_PLAY_PAUSED;
@@ -736,7 +816,8 @@ static void pump(EdPlay *p) {
 /* ---- live edits ----
  *
  * While the game runs, what is edited in the editor reaches it: the
- * selected entity's components (the Inspector, the gizmo) as the fields
+ * selected entity's components (the Inspector: the viewport shows the
+ * game, so its gizmo and editing tools are unavailable) as the fields
  * that changed since the last frame, and each world's environment node.
  * The child applies them between ticks, so the simulation stays a pure
  * function of its inputs from there on. */
@@ -930,6 +1011,159 @@ static void live_water(EdPlay *p) {
     }
 }
 
+/* ---- the live view ----
+ *
+ * While the game runs, the selected entity's components (the Inspector
+ * shows them read-only, editable while paused) and each watched field
+ * come from the game: their values are asked for every ED_PLAY_LIVE_MS
+ * (each answer replaces the last). */
+
+static void live_read(EdPlay *p) {
+    KlyEditor *ed = p->ed;
+    if (!child_live(p, ed) || (p->state != KLY_PLAY_RUNNING && p->state != KLY_PLAY_PAUSED)) return;
+    uint64_t now = now_ns(); // determinism: editor refresh pacing only
+    if (now - p->live_read_ns < (uint64_t)ED_PLAY_LIVE_MS * 1000000u) return;
+    p->live_read_ns = now;
+    KlyEntity e = ed->selected;
+    uint64_t guid = ed->ecs && e && kly_entity_alive(ed->ecs, e) ? kly_entity_guid(ed->ecs, e) : 0;
+    if (guid) {
+        send_guid_comp(p, ED_MSG_READ, guid, "@components", NULL);
+        /* the components the game had last time */
+        const char *names = kly_editor_play_component_text(ed, guid, "@components");
+        for (const char *n = names; n && *n && strcmp(n, "(missing)") != 0;) {
+            const char *end = strchr(n, '\n');
+            size_t len = end ? (size_t)(end - n) : strlen(n);
+            char comp[64];
+            if (len && len < sizeof comp) {
+                memcpy(comp, n, len);
+                comp[len] = 0;
+                send_guid_comp(p, ED_MSG_READ, guid, comp, NULL);
+            }
+            n = end ? end + 1 : n + len;
+        }
+    }
+    for (uint32_t i = 0; i < p->watches.len; i++) {
+        const EdWatch *w = &p->watches.data[i];
+        bool asked = w->guid == guid;
+        for (uint32_t k = 0; k < i && !asked; k++)
+            asked = p->watches.data[k].guid == w->guid && strcmp(p->watches.data[k].comp, w->comp) == 0;
+        if (!asked) send_guid_comp(p, ED_MSG_READ, w->guid, w->comp, NULL);
+    }
+}
+
+void kly_editor_play_refresh_live(KlyEditor *ed) {
+    if (ed->play) ed->play->live_read_ns = 0;
+}
+
+bool kly_editor_play_watch_add(KlyEditor *ed, uint64_t guid, const char *component, const char *field) {
+    EdPlay *p = ed->play;
+    if (!p || !guid || !component || !component[0] || !field || !field[0]) return false;
+    kly_vec_foreach(EdWatch, w, &p->watches)
+        if (w->guid == guid && !strcmp(w->comp, component) && !strcmp(w->field, field)) return true;
+    EdWatch w = { .guid = guid };
+    snprintf(w.comp, sizeof w.comp, "%s", component);
+    snprintf(w.field, sizeof w.field, "%s", field);
+    KlyEntity e = ed->ecs ? kly_entity_by_guid(ed->ecs, guid) : 0;
+    const char *nm = e ? kly_entity_name(ed->ecs, e) : NULL;
+    if (nm && nm[0]) snprintf(w.label, sizeof w.label, "%s", nm);
+    else snprintf(w.label, sizeof w.label, "%016llx", (unsigned long long)guid);
+    kly_vec_push(&p->watches, w);
+    p->live_read_ns = 0; /* read it now */
+    return true;
+}
+
+bool kly_editor_play_watch_remove(KlyEditor *ed, uint32_t i) {
+    EdPlay *p = ed->play;
+    if (!p || i >= p->watches.len) return false;
+    memmove(p->watches.data + i, p->watches.data + i + 1, (p->watches.len - i - 1) * sizeof *p->watches.data);
+    p->watches.len--;
+    return true;
+}
+
+uint32_t kly_editor_play_watch_count(const KlyEditor *ed) { return ed->play ? ed->play->watches.len : 0; }
+
+/* A field's value in a component's KDL text: a property (speed=2.0) or a
+ * child's arguments (pos 1.0 2.0 3.0), down a dotted path. */
+static bool field_text(const char *kdl, const char *path, char *out, size_t cap) {
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    bool ok = kly_kdl_parse(&doc, kly_str(kdl)) && doc.root.first_child;
+    const KlyKdlNode *n = ok ? doc.root.first_child : NULL;
+    char seg[96];
+    const char *at = path;
+    ok = false;
+    while (n && *at) {
+        const char *dot = strchr(at, '.');
+        size_t len = dot ? (size_t)(dot - at) : strlen(at);
+        if (len >= sizeof seg) break;
+        memcpy(seg, at, len);
+        seg[len] = 0;
+        at = dot ? dot + 1 : at + len;
+        const KlyKdlValue *pv = !dot ? kly_kdl_get_prop(n, seg) : NULL;
+        const KlyKdlNode *child = kly_kdl_child(n, seg);
+        KlyStrBuf sb = { 0 };
+        if (pv || (child && !dot)) {
+            if (pv) {
+                KlyKdlEntry tmp = { NULL, *pv, NULL };
+                KlyKdlNode fake = { .name = "v", .entries = &tmp, .entries_tail = &tmp, .arg_count = 1 };
+                KlyKdlNode root = { .first_child = &fake, .last_child = &fake, .child_count = 1 };
+                kly_kdl_write(&root, &sb);
+            } else {
+                KlyKdlNode copy = *child;
+                copy.next = NULL;
+                copy.name = "v";
+                KlyKdlNode root = { .first_child = &copy, .last_child = &copy, .child_count = 1 };
+                kly_kdl_write(&root, &sb);
+            }
+            /* "v <value>..." -> "<value>..." on one line */
+            const char *t = sb.len > 2 ? kly_sb_cstr(&sb) + 2 : "";
+            snprintf(out, cap, "%s", t);
+            for (char *c = out; *c; c++)
+                if (*c == '\n') *c = ' ';
+            size_t l = strlen(out);
+            while (l && out[l - 1] == ' ') out[--l] = 0;
+            ok = true;
+            kly_sb_free(&sb);
+            break;
+        }
+        n = child;
+    }
+    kly_kdl_free(&doc);
+    return ok;
+}
+
+bool kly_editor_play_watch(const KlyEditor *ed, uint32_t i, const char **label, char *value, size_t cap) {
+    const EdPlay *p = ed->play;
+    if (!p || i >= p->watches.len) return false;
+    const EdWatch *w = &p->watches.data[i];
+    if (label) *label = w->label;
+    if (!value || !cap) return true;
+    const char *kdl = kly_editor_play_component_text(ed, w->guid, w->comp);
+    if (!kdl) snprintf(value, cap, "(waiting)");
+    else if (!strcmp(kdl, "(missing)")) snprintf(value, cap, "(no %s)", w->comp);
+    else if (!field_text(kdl, w->field, value, cap)) snprintf(value, cap, "(no field %s)", w->field);
+    return true;
+}
+
+bool kly_editor_play_watch_info(const KlyEditor *ed, uint32_t i, uint64_t *guid, const char **component,
+                                const char **field) {
+    const EdPlay *p = ed->play;
+    if (!p || i >= p->watches.len) return false;
+    const EdWatch *w = &p->watches.data[i];
+    if (guid) *guid = w->guid;
+    if (component) *component = w->comp;
+    if (field) *field = w->field;
+    return true;
+}
+
+bool kly_editor_play_debug_edit(KlyEditor *ed, uint64_t guid, const char *component, const char *kdl_node) {
+    EdPlay *p = ed->play;
+    if (!child_live(p, ed) || p->state != KLY_PLAY_PAUSED || !guid || !component || !kdl_node) return false;
+    send_guid_comp(p, ED_MSG_WRITE_NODE, guid, component, kdl_node);
+    send_guid_comp(p, ED_MSG_READ, guid, component, NULL); /* its new value */
+    return true;
+}
+
 static void live_edits(EdPlay *p) {
     if (p->state != KLY_PLAY_RUNNING && p->state != KLY_PLAY_PAUSED) return;
     live_components(p);
@@ -949,6 +1183,7 @@ void ed_play_update(KlyEditor *ed) {
     if (!p->sh || !p->proc) return;
     pump(p);
     if (ed_play_running(ed)) live_edits(p);
+    live_read(p);
     /* Forward input while the play viewport has the mouse. */
     if (p->forward_input)
         kly_vec_foreach(KlyEvent, e, &ed->queued) {
@@ -1100,6 +1335,17 @@ bool ed_play_viewport(KlyEditor *ed, float x, float y, float w, float h) {
     char label[96];
     snprintf(label, sizeof label, KUI_ICON_PLAY "  %s  tick %llu", kly_play_state_name(p->state), (unsigned long long)p->ticks);
     ImDrawList_AddText_Vec2(dl, ed_v2(x + 10, y + h - 24), ed_rgba(t->colors[ED_COL_SUCCESS]), label, NULL);
+    /* The viewport shows the game: its gizmo, picking and editing tools are
+     * unavailable until Stop (the Inspector still edits the selection). */
+    const char *hint = "Editing tools are unavailable while the game runs: Stop to edit";
+    ImVec2 hs = igCalcTextSize(hint, NULL, false, -1);
+    if (hs.x + 40 < w * 0.6f) {
+        igSetCursorScreenPos(ed_v2(x + w - hs.x - 10, y + h - 24));
+        igPushStyleColor_U32(ImGuiCol_Text, ed_rgba(t->colors[ED_COL_SUCCESS]));
+        igTextUnformatted(hint, NULL);
+        igPopStyleColor(1);
+        ed_kui_anchor("viewport.play.hint");
+    }
     return true;
 }
 
@@ -1120,7 +1366,7 @@ void ed_play_panel(KlyEditor *ed, void *user) {
         if (kui_button("\xef\x84\x91 Record")) kly_editor_play_record(ed); /* circle */
         ed_kui_anchor("play.record");
         kui_tooltip("Play and record the session (its input and a digest of the game's state every tick) to "
-                    ".klyto/replays/last.krec");
+                    ".klyto/replays/last.krec; the recording before is kept as .klyto/replays/<n>.krec");
         igSameLine(0, -1);
         bool can_replay = kly_editor_play_has_recording(ed);
         if (!can_replay) igBeginDisabled(true);
@@ -1153,6 +1399,12 @@ void ed_play_panel(KlyEditor *ed, void *user) {
         else kui_text_accent("%s", p->replay_status);
         ed_kui_anchor("play.replay_status");
     }
+    if (running && p->proc && ed_proc_id(p->proc)) {
+        /* for a native debugger (gdb -p, lldb -p, Visual Studio's Attach to Process) */
+        kui_text_dim("Game process %u", ed_proc_id(p->proc));
+        ed_kui_anchor("play.process");
+        kui_tooltip("The game runs in its own process: attach a native debugger to this id to break in C scripts");
+    }
     if (p->state == KLY_PLAY_FAILED) {
         igSeparator();
         kui_text_error(KUI_ICON_ERROR " Play could not start");
@@ -1180,13 +1432,38 @@ void ed_play_panel(KlyEditor *ed, void *user) {
         igPlotLines_FloatPtr("##prof", ms, (int)p->prof_count, 0, "tick ms", 0.0f, FLT_MAX, ed_v2(-1, 60), sizeof(float));
         ed_kui_anchor("play.profiler");
     }
-    /* Live inspector: the selection's components as the child sees them. */
-    if (child_live(p, ed) && ed->selected && kly_entity_alive(ed->ecs, ed->selected)) {
-        uint64_t guid = kly_entity_guid(ed->ecs, ed->selected);
-        if ((ed->frame_index % 10) == 0) kly_editor_play_request_component(ed, guid, "KlyTransform");
-        const char *txt = kly_editor_play_component_text(ed, guid, "KlyTransform");
-        kui_heading(KUI_ICON_EYE "  Live: KlyTransform");
-        kui_text_mono("%s", txt ? txt : "(waiting)");
+    /* Watch: pinned fields as the game has them (the Inspector's live
+     * view pins them: right click a field while the game runs) */
+    kui_heading(KUI_ICON_EYE "  Watch");
+    ed_kui_anchor("play.watch");
+    if (!p->watches.len) {
+        kui_text_dim(running ? "Select an entity: the Inspector shows its live values. Right click a field there to watch it."
+                             : "Fields watched while the game runs show here.");
+    } else if (igBeginTable("##watch", 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg, ed_v2(0, 0), 0)) {
+        uint32_t remove = UINT32_MAX;
+        for (uint32_t i = 0; i < p->watches.len; i++) {
+            const EdWatch *w = &p->watches.data[i];
+            char value[256];
+            kly_editor_play_watch(ed, i, NULL, value, sizeof value);
+            igPushID_Int((int)i);
+            igTableNextRow(0, 0);
+            igTableSetColumnIndex(0);
+            kui_text_dim("%s  %s.%s", w->label, w->comp, w->field);
+            igTableSetColumnIndex(1);
+            if (running) kui_text_mono("%s", value);
+            else kui_text_dim("-");
+            char an[64];
+            snprintf(an, sizeof an, "play.watch.%u", i);
+            ed_kui_anchor(an);
+            igTableSetColumnIndex(2);
+            if (igSmallButton(KUI_ICON_TRASH)) remove = i;
+            snprintf(an, sizeof an, "play.watch.%u.remove", i);
+            ed_kui_anchor(an);
+            kui_tooltip("Stop watching this field");
+            igPopID();
+        }
+        igEndTable();
+        if (remove != UINT32_MAX) kly_editor_play_watch_remove(ed, remove);
     }
 }
 

@@ -20,7 +20,7 @@ static const KlySettingCap g_full_caps[] = {
 KLY_TEST(settings_engine_table_is_complete) {
     KlySettings *s = engine_settings();
     static const char *cats[] = { "Display", "Anti-aliasing", "Detail", "Lighting", "Post-process", "Portals",
-                                  "World shifts" };
+                                  "World shifts", "Audio" };
     KLY_REQUIRE(kly_settings_category_count(s) == KLY_ARRAY_COUNT(cats));
     for (uint32_t i = 0; i < KLY_ARRAY_COUNT(cats); ++i) KLY_EXPECT_STR(kly_settings_category(s, i), cats[i]);
     static const char *keys[] = {
@@ -33,7 +33,7 @@ KLY_TEST(settings_engine_table_is_complete) {
         "render.post.depth_of_field",
         "render.post.chromatic_aberration", "render.post.film_grain", "render.post.grading", "render.portal.quality",
         "render.portal.recursion_depth", "render.portal.views_per_frame", "render.portal.resolution_scale",
-        "render.shift.quality",
+        "render.shift.quality", "audio.master_volume",
     };
     KLY_EXPECT_EQ_INT(kly_settings_count(s), KLY_ARRAY_COUNT(keys));
     for (uint32_t i = 0; i < KLY_ARRAY_COUNT(keys); ++i) {
@@ -54,6 +54,13 @@ KLY_TEST(settings_engine_table_is_complete) {
     KLY_EXPECT_STR(kly_enum_name(t, 1), "reduced");
     /* Defaults are the High preset. */
     KLY_EXPECT_EQ_INT(kly_settings_preset(s), KLY_PRESET_HIGH);
+    /* The master volume: 0-100 %, full to start with, outside the presets. */
+    KLY_EXPECT(kly_setting_get_float(s, "audio.master_volume") == 100.0);
+    KLY_REQUIRE(kly_settings_apply_preset(s, "low"));
+    KLY_EXPECT(kly_setting_get_float(s, "audio.master_volume") == 100.0);
+    KLY_REQUIRE(kly_setting_set_float(s, "audio.master_volume", 150.0));
+    KLY_EXPECT(kly_setting_get_float(s, "audio.master_volume") == 100.0); /* clamped */
+    KLY_EXPECT_EQ_INT(kly_settings_preset(s), KLY_PRESET_LOW);            /* not a preset value */
     kly_settings_destroy(s);
 }
 

@@ -131,3 +131,4 @@ type that can't hold the value; the Console has a warning naming it.
 - [Deterministic replays](gameplay/replays): record a session and check it.
 - [Editor extensions](gameplay/extensions): editor tools that reload the
   same way.
+- See the reference: [Code](editor-tools/code), [Play mode](editor/play).

@@ -637,6 +637,13 @@ void ed_terrain_world_settings(KlyEditor *ed, KlyWorld *w) {
     KlyTerrainSettings ns = *s;
     bool locked = kly_terrain_tile_count(t) || kly_terrain_file_columns(w, ed->root, NULL, 0);
     bool commit = false, live = false;
+    /* One wind: with an Environment > Wind, foliage sways along its
+     * direction by its speed, scaled by Foliage sway (the terrain renderer);
+     * the terrain's own direction is used only without one. */
+    bool has_wind = false, has_ocean;
+    KlyWindDesc wind;
+    KlyOceanDesc ocean;
+    ed_world_read_water(w, &has_wind, &wind, &has_ocean, &ocean);
     if (kui_props_begin("worldterrain")) {
         static const char *const res_names[] = { "17", "33", "65", "129", "257", "513", "1025" };
         static const int64_t res_vals[] = { 17, 33, 65, 129, 257, 513, 1025 };
@@ -656,12 +663,23 @@ void ed_terrain_world_settings(KlyEditor *ed, KlyWorld *w) {
             ed_kui_anchor("terrain.height_max");
         }
         double ws = s->wind.strength, wd = s->wind.direction_deg;
-        if (kui_prop_float("Wind strength", &ws, 0.05, 0.0, 100.0, NULL)) ns.wind.strength = (float)ws, live = true;
+        if (kui_prop_float("Foliage sway", &ws, 0.05, 0.0, 100.0, NULL)) ns.wind.strength = (float)ws, live = true;
         ed_kui_anchor("terrain.wind_strength");
-        if (kui_prop_float("Wind direction", &wd, 1.0, -360.0, 360.0, "deg")) ns.wind.direction_deg = (float)wd, live = true;
+        kui_tooltip(has_wind ? "How much foliage sways in the world's wind (Environment > Wind): 1 sways a plant as a breeze at 5 m/s "
+                               "does; 0 keeps foliage still"
+                             : "How much foliage sways: 1 is a breeze; 0 keeps foliage still");
+        if (has_wind) {
+            kui_prop_readonly("Wind direction", "%g deg, %g m/s (Environment > Wind)", (double)wind.direction, (double)wind.speed);
+            kui_tooltip("Driven by Environment > Wind, the world's one wind");
+        } else {
+            if (kui_prop_float("Wind direction", &wd, 1.0, -360.0, 360.0, "deg")) ns.wind.direction_deg = (float)wd, live = true;
+            kui_tooltip("Used while the world has no Environment > Wind; giving it one drives foliage from there");
+        }
         ed_kui_anchor("terrain.wind_direction");
         kui_props_end();
     }
+    if (has_wind) kui_text_dim("Foliage sways in the world's wind: Environment > Wind.");
+    else kui_text_dim("No Environment > Wind: foliage sways by Foliage sway and Wind direction.");
     if (locked) kui_text_dim("Resolution and heights are fixed once the world has terrain tiles.");
     if (commit) kly_editor_set_terrain_settings(ed, kly_world_key(w), &ns);
     if (live) {

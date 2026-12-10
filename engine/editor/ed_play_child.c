@@ -52,6 +52,9 @@ typedef struct Child {
     /* Record / Replay (kly_editor_play_record / _replay) */
     bool recording, replaying, replay_reported;
     char record_path[700];
+    /* game sounds (kly/sound.h): the child's own device, none with
+     * KLY_NO_AUDIO=1 or when there is none */
+    KlyAudioDevice *audio;
 } Child;
 
 /* Zero-copy when the editor offers it on the same device and driver. */
@@ -173,8 +176,10 @@ static bool start_runtime(Child *c, KlyStr text) {
     const char *defaults = sd ? kly_kdl_as_str(kly_kdl_get_arg(sd, 0), NULL) : NULL;
     atomic_store(&c->sh->stage, ED_STAGE_RUNTIME);
     uint64_t t0 = kly_time_ns(); // determinism: startup timing for the log (presentation only)
+    const char *no_audio = getenv("KLY_NO_AUDIO");
+    bool audio = !(no_audio && no_audio[0] == '1');
     c->rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = c->root, .renderer = true, .settings_path = settings,
-                                                  .build_modules = true, .hot_reload = true, .ui = true,
+                                                  .build_modules = true, .hot_reload = true, .ui = true, .audio = audio,
                                                   .engine_include = include_dir[0] ? include_dir : NULL,
                                                   .settings_default_text = defaults });
     if (!c->rt) {
@@ -183,6 +188,10 @@ static bool start_runtime(Child *c, KlyStr text) {
         return false;
     }
     kly_log_info("play: runtime ready in %.0f ms", (double)(kly_time_ns() - t0) / 1e6); // determinism: log only
+    KlyAudio *mix = kly_runtime_audio(c->rt);
+    if (mix)
+        c->audio = kly_platform_audio_open(NULL, kly_audio_sample_rate(mix), kly_audio_channels(mix),
+                                           kly_audio_device_callback, mix);
     atomic_store(&c->sh->stage, ED_STAGE_WORLD);
     c->ecs = kly_runtime_ecs(c->rt);
     ed_register_types(c->ecs); /* template components the zones may hold */
@@ -300,6 +309,11 @@ static void ui_query(Child *c, KlyStrBuf *out) {
     kly_vec_free(&depth);
 }
 
+typedef struct ChildIds {
+    KlyVec(KlyId) ids;
+} ChildIds;
+static void child_collect(KlyId id, void *user) { kly_vec_push(&((ChildIds *)user)->ids, id); }
+
 static void answer_read(Child *c, const uint8_t *buf) {
     uint64_t guid;
     memcpy(&guid, buf, 8);
@@ -307,13 +321,29 @@ static void answer_read(Child *c, const uint8_t *buf) {
     bool terrain = strncmp(comp, "@terrain ", 9) == 0, ui = strcmp(comp, "@ui") == 0;
     bool env = strncmp(comp, "@environment ", 13) == 0;
     bool settings = strcmp(comp, "@settings") == 0;
+    bool comps = strcmp(comp, "@components") == 0;
     terrain |= env | settings; /* not an entity's either */
     KlyEntity e = terrain || ui ? 0 : kly_entity_by_guid(c->ecs, guid);
     KlyId id = terrain || ui ? 0 : kly_component_lookup(c->ecs, comp);
     const void *v = e && id ? kly_get_id(c->ecs, e, id) : NULL;
     KlyStrBuf text = { 0 };
     KlyEnvironmentDesc ed;
-    if (settings) {
+    if (comps) {
+        /* the entity's components, a name a line (the Inspector's live view) */
+        KlyEntity ce = kly_entity_by_guid(c->ecs, guid);
+        if (ce) {
+            ChildIds ids = { 0 };
+            kly_entity_each_id(c->ecs, ce, child_collect, &ids);
+            kly_vec_foreach(KlyId, idp, &ids.ids) {
+                if (kly_id_is_pair(*idp) || *idp == KLY_ID(KlyGuid) || *idp == KLY_ID(KlyName)) continue;
+                const KlyTypeDesc *t = kly_component_type(c->ecs, *idp);
+                if (t && t->name) kly_sb_appendf(&text, "%s\n", t->name);
+            }
+            kly_vec_free(&ids.ids);
+        } else {
+            kly_sb_append_c(&text, "(missing)");
+        }
+    } else if (settings) {
         /* the player's settings as the game holds them (settings.user's text) */
         KlySettings *st = kly_runtime_settings(c->rt);
         if (st) kly_settings_write_kdl(st, &text);
@@ -366,22 +396,12 @@ static void apply_write(Child *c, const uint8_t *buf, bool node) {
         apply_settings(c, fields);
         return;
     }
-    KlyEntity e = kly_entity_by_guid(c->ecs, guid);
-    KlyId id = kly_component_lookup(c->ecs, comp);
-    void *v = e && id ? kly_get_mut_id(c->ecs, e, id) : NULL;
-    if (!v) return;
+    /* a debug edit: applied now and, when recording, kept for the replay */
     KlyStrBuf text = { 0 };
     if (node) kly_sb_append_c(&text, fields);
     else kly_sb_appendf(&text, "c { %s }", fields);
-    KlyKdlDoc doc;
-    kly_kdl_init(&doc);
-    if (kly_kdl_parse(&doc, kly_sb_str(&text)) && doc.root.first_child) {
-        KlySerialCtx sc = kly_serial_ctx(kly_ecs_types(c->ecs));
-        kly_serial_read_kdl(&sc, kly_component_type(c->ecs, id)->id, v, doc.root.first_child);
-    } else {
-        kly_log_warn("play: bad field edit: %s", doc.error);
-    }
-    kly_kdl_free(&doc);
+    if (!kly_runtime_debug_edit(c->rt, KLY_DEBUG_EDIT_SET, guid, comp, kly_sb_cstr(&text)) && !c->replaying)
+        kly_log_info("play: could not edit %s of %016llx", comp, (unsigned long long)guid);
     kly_sb_free(&text);
 }
 
@@ -423,26 +443,12 @@ static void apply_add(Child *c, const uint8_t *buf, bool add) {
         kly_log_warn("play: cannot %s %s: %s", add ? "add" : "remove", comp, e ? "the game has no such component" : "no such entity in the game");
         return;
     }
-    if (!add) {
-        if (kly_has_id(c->ecs, e, id)) kly_remove_id(c->ecs, e, id);
-        kly_log_info("play: removed %s (edited in the editor)", comp);
+    /* debug edits, recorded like field edits */
+    if (!kly_runtime_debug_edit(c->rt, add ? KLY_DEBUG_EDIT_ADD : KLY_DEBUG_EDIT_REMOVE, guid, comp, fields)) {
+        if (!c->replaying) kly_log_warn("play: could not %s %s", add ? "add" : "remove", comp);
         return;
     }
-    const KlyTypeDesc *t = kly_component_type(c->ecs, id);
-    void *v = t && t->size ? kly_ensure_id(c->ecs, e, id) : NULL;
-    if (t && !t->size && !kly_has_id(c->ecs, e, id)) kly_add_id(c->ecs, e, id);
-    if (v && fields[0]) {
-        KlyKdlDoc doc;
-        kly_kdl_init(&doc);
-        if (kly_kdl_parse(&doc, kly_str(fields)) && doc.root.first_child) {
-            KlySerialCtx sc = kly_serial_ctx(kly_ecs_types(c->ecs));
-            kly_serial_read_kdl(&sc, t->id, v, doc.root.first_child);
-        } else {
-            kly_log_warn("play: bad component: %s", doc.error);
-        }
-        kly_kdl_free(&doc);
-    }
-    kly_log_info("play: added %s (edited in the editor)", comp);
+    kly_log_info("play: %s %s (edited in the editor)", add ? "added" : "removed", comp);
 }
 
 /* A world's environment edited in the editor (presentation only). */
@@ -633,6 +639,7 @@ int kly_editor_play_child_main(const char *shm_name) {
     }
     if (kly_runtime_rhi(c.rt)) kly_rhi_wait_idle(kly_runtime_rhi(c.rt));
     for (uint32_t b = 0; b < 2; b++) ext_release(&c, b);
+    kly_platform_audio_close(c.audio); /* before the mixer goes */
     kly_runtime_destroy(c.rt);
     atomic_store(&sh->state, ED_CHILD_EXITED);
     kly_log_remove_sink(sink);

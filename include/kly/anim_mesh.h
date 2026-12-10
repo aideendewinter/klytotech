@@ -181,10 +181,15 @@ typedef struct KlyAnimMeshDesc {
     uint32_t morph_count;
     /* Influences five to eight (vertex_count entries, or NULL): needs skin. */
     const KlyVertexSkin *skin2;
+    /* Rest centre of rotation per vertex (vertex_count entries, or NULL):
+     * used by KLY_SKINNING_CENTER_OF_ROTATION; needs skin, every entry
+     * finite (else the mesh is rejected). kly_anim_compute_centers makes
+     * them; a vertex on one joint has its own position. */
+    const KlyVec3 *centers;
 } KlyAnimMeshDesc;
 
 #define KLY_ANIM_MAX_JOINTS 1024u
-#define KLY_ANIM_MAX_MORPHS 1024u
+#define KLY_ANIM_MAX_MORPHS 4096u
 
 /* One morph target's effective deltas (after resolving relative keys), as
  * a sparse list sorted by vertex. */
@@ -222,6 +227,7 @@ const char *kly_anim_mesh_name(const KlyAnimMesh *m);
 KlyMeshData kly_anim_mesh_geometry(const KlyAnimMesh *m);
 const KlyVertexSkin *kly_anim_mesh_skin(const KlyAnimMesh *m); /* NULL if rigid */
 const KlyVertexSkin *kly_anim_mesh_skin2(const KlyAnimMesh *m); /* influences 5-8, NULL if none */
+const KlyVec3 *kly_anim_mesh_centers(const KlyAnimMesh *m);     /* NULL if none */
 uint32_t kly_anim_mesh_joint_count(const KlyAnimMesh *m);
 const char *kly_anim_mesh_joint_name(const KlyAnimMesh *m, uint32_t joint);
 const KlyMat4 *kly_anim_mesh_inverse_binds(const KlyAnimMesh *m); /* NULL = from the skeleton */
@@ -248,7 +254,7 @@ uint64_t kly_anim_mesh_hash(const KlyAnimMesh *m);
  * make a new mesh). Not while another thread reads m. */
 enum {
     KLY_ANIM_MESH_CHANGED_REST = 1u << 0,   /* positions, normals, tangents, uvs, colours */
-    KLY_ANIM_MESH_CHANGED_SKIN = 1u << 1,   /* joints and weights */
+    KLY_ANIM_MESH_CHANGED_SKIN = 1u << 1,   /* joints and weights, centres of rotation */
     KLY_ANIM_MESH_CHANGED_BINDS = 1u << 2,  /* inverse binds */
     KLY_ANIM_MESH_CHANGED_MORPHS = 1u << 3, /* targets: deltas, names, ranges or drivers */
 };
@@ -266,6 +272,25 @@ KlyAnimMeshRevision kly_anim_mesh_revision(const KlyAnimMesh *m);
  * reads m. */
 bool kly_anim_mesh_set_positions(KlyAnimMesh *m, const uint32_t *indices, const KlyVec3 *positions, uint32_t count);
 
+/* Rest centres of rotation (Le and Hodgins 2016, "Real-time Skeletal
+ * Skinning with Optimized Centers of Rotation") for
+ * KlyAnimMeshDesc.centers: for each vertex with two or more influences,
+ * the area-weighted mean of the triangle centroids, each triangle weighted
+ * by the similarity of its skin (its corners' mean weights) to the
+ * vertex's:
+ *   s(a, b) = sum over joint pairs j < k of
+ *             a_j a_k b_j b_k exp(-(a_j b_k - a_k b_j)^2 / sigma^2)
+ * Other vertices (one influence, or no triangle sharing two of their
+ * joints) get their own position. skin2 (influences 5-8) may be NULL;
+ * weights are normalised as kly_anim_mesh_create does. sigma <= 0 means
+ * KLY_ANIM_CENTERS_SIGMA (the paper's). Deterministic: the same bytes on
+ * every platform (fixed summation order, no libm transcendental). False
+ * (out untouched) for missing arrays or an index out of range. Any mesh
+ * may use it (imported, procedural, characters). */
+#define KLY_ANIM_CENTERS_SIGMA 0.1f
+bool kly_anim_compute_centers(const KlyVec3 *positions, uint32_t vertex_count, const uint32_t *indices, uint32_t index_count,
+                              const KlyVertexSkin *skin, const KlyVertexSkin *skin2, float sigma, KlyVec3 *out);
+
 /* Joint -> bone index for a skeleton (bound by name; missing bones -> 0).
  * Returns the number of joints that didn't resolve. */
 uint32_t kly_anim_mesh_bind_joints(const KlyAnimMesh *m, const KlySkeleton *s, uint32_t *joint_bones);
@@ -278,6 +303,19 @@ typedef enum KlySkinningMode {
      * uniform scale (kly_mat4_uniform_scale) blended linearly and applied
      * first (shear and non-uniform scale are dropped) */
     KLY_SKINNING_DUAL_QUATERNION,
+    /* optimized centres of rotation (Le and Hodgins 2016): the vertex
+     * turns by the blended joint rotation about its rest centre c
+     * (KlyAnimMeshDesc.centers), which moves with the linear blend:
+     *   v' = s * R(q) (v - c) + sum_j w_j M_j c
+     * q is the joints' rotations (as in dual-quaternion mode: of the
+     * orthonormalised palette basis) blended with signs aligned to the
+     * first influence's, normalised; s each joint's uniform scale
+     * (kly_mat4_uniform_scale) blended linearly. Normals and tangents turn
+     * by R(q). Morphs apply first (c stays at rest). Exact for rigid
+     * parts (every influence the same transform) and equal to linear
+     * blending for vertices whose centre is their own position (one
+     * influence). Meshes without centres skin linearly. */
+    KLY_SKINNING_CENTER_OF_ROTATION,
 } KlySkinningMode;
 
 /* Skinning palette: one matrix per joint, from mesh space to the output
@@ -302,7 +340,12 @@ void kly_anim_deform(const KlyAnimMesh *m, const float *weights, const KlyMat4 *
  * target's from its drivers. kly_anim_deform, kly_anim_deformed_bounds and
  * the GPU skinning instances resolve their weights this way. */
 void kly_anim_mesh_resolve_weights(const KlyAnimMesh *m, const float *weights, float *out);
-/* Conservative bounds of the deformed mesh for a palette and weights. */
+/* Conservative bounds of the deformed mesh for a palette and weights, for
+ * linear blending and, on a mesh with centres of rotation, for
+ * KLY_SKINNING_CENTER_OF_ROTATION (the centres' linearly blended
+ * placements, grown by the farthest a vertex (morphed) sits from its
+ * centre times the largest joint scale). Dual quaternions may stray
+ * further (anim_gpu.c pads for them). */
 KlyAabb kly_anim_deformed_bounds(const KlyAnimMesh *m, const float *weights, const KlyMat4 *palette);
 
 /* ---- dual quaternions -------------------------------------------------------- */

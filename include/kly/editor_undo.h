@@ -87,6 +87,11 @@ bool kly_undo_can_redo(const KlyUndoStack *u);
 const char *kly_undo_label(const KlyUndoStack *u);   /* next undo, NULL if none */
 const char *kly_redo_label(const KlyUndoStack *u);
 uint32_t kly_undo_depth(const KlyUndoStack *u);       /* undoable entries */
+/* The whole history, oldest first: entries [0, depth) are applied (undo
+ * takes back depth - 1 first), [depth, count) were undone (redo puts back
+ * depth first). NULL label past the end. */
+uint32_t kly_undo_count(const KlyUndoStack *u);
+const char *kly_undo_entry_label(const KlyUndoStack *u, uint32_t i);
 /* Incremented on every change, undo and redo (dirty tracking). */
 uint64_t kly_undo_revision(const KlyUndoStack *u);
 /* Entities touched by the last applied entry (undo, redo or record). */

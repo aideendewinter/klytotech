@@ -594,7 +594,7 @@ KLY_TEST(runtime_ui_character_creator_and_look) {
     kly_char_copy(kly_ensure(ecs, b, KlyCharacter), &c);
     const KlyGameApi *g = kly_runtime_game_api(rt);
     KLY_EXPECT(g->char_copy_look(rt, a, b));
-    KLY_EXPECT(kly_char_equal(kly_get(ecs, a, KlyCharacter), &c));
+    KLY_EXPECT(kly_get(ecs, a, KlyCharacter) != NULL && kly_char_equal(kly_get(ecs, a, KlyCharacter), &c));
     KLY_EXPECT(!g->char_set_look(rt, a, 0));
     /* the creator */
     KLY_REQUIRE(g->char_creator(rt, b));
@@ -615,13 +615,60 @@ KLY_TEST(runtime_ui_character_creator_and_look) {
     key(rt, KLY_KEY_RETURN, false);
     kly_runtime_ui_update(rt, 1.0f / 60, 0, 0);
     KLY_EXPECT(!kly_runtime_char_creator_open(rt));
-    KLY_EXPECT(kly_char_equal(kly_get(ecs, b, KlyCharacter), &c)); /* not before a tick */
+    KLY_EXPECT(kly_get(ecs, b, KlyCharacter) != NULL && kly_char_equal(kly_get(ecs, b, KlyCharacter), &c)); /* not before a tick */
     kly_runtime_tick(rt);
+    /* the tick sees the preview (the look shown while editing), its end,
+     * then the result */
     KlyGameUiEvent ev;
-    KLY_REQUIRE(g->ui_event(rt, 0, &ev));
-    KLY_EXPECT_EQ_INT(ev.type, KLY_GAME_UI_CHARACTER);
-    KLY_EXPECT(ev.value == 1.0f);
-    KLY_EXPECT(!kly_char_equal(kly_get(ecs, b, KlyCharacter), &c)); /* randomized, then Done */
+    int32_t preview = -1, end = -1, result = -1;
+    for (uint32_t i = 0; g->ui_event(rt, i, &ev); i++) {
+        if (ev.type == KLY_GAME_UI_CHARACTER_PREVIEW && !strcmp(ev.action, "character.preview") && preview < 0) preview = (int32_t)i;
+        if (ev.type == KLY_GAME_UI_CHARACTER_PREVIEW && !strcmp(ev.action, "character.preview.end")) end = (int32_t)i;
+        if (ev.type == KLY_GAME_UI_CHARACTER) {
+            result = (int32_t)i;
+            KLY_EXPECT(ev.value == 1.0f);
+        }
+    }
+    KLY_EXPECT(preview >= 0 && end > preview && result > end);
+    KLY_EXPECT(kly_get(ecs, b, KlyCharacter) != NULL && !kly_char_equal(kly_get(ecs, b, KlyCharacter), &c)); /* randomized, then Done */
+    /* while it is open the entity shows the look being edited, a tick at
+     * a time; Cancel gives it its own look back */
+    KlyCharacter before;
+    kly_char_init(&before);
+    kly_char_copy(&before, kly_get(ecs, b, KlyCharacter));
+    KLY_REQUIRE(g->char_creator(rt, b));
+    kly_runtime_ui_update(rt, 1.0f / 60, 0, 0);
+    rnd = find_any(gui, "cc-random");
+    KLY_REQUIRE(rnd);
+    kly_gui_focus(gui, rnd);
+    key(rt, KLY_KEY_RETURN, true);
+    key(rt, KLY_KEY_RETURN, false);
+    kly_runtime_ui_update(rt, 1.0f / 60, 0, 0);
+    kly_runtime_tick(rt);
+    KLY_EXPECT(kly_get(ecs, b, KlyCharacter) != NULL && !kly_char_equal(kly_get(ecs, b, KlyCharacter), &before)); /* the preview */
+    KlyEntity cancel = find_any(gui, "cc-cancel");
+    KLY_REQUIRE(cancel);
+    kly_gui_focus(gui, cancel);
+    key(rt, KLY_KEY_RETURN, true);
+    key(rt, KLY_KEY_RETURN, false);
+    kly_runtime_ui_update(rt, 1.0f / 60, 0, 0);
+    KLY_EXPECT(!kly_runtime_char_creator_open(rt));
+    kly_runtime_tick(rt);
+    KLY_EXPECT(kly_get(ecs, b, KlyCharacter) != NULL && kly_char_equal(kly_get(ecs, b, KlyCharacter), &before));
+    kly_char_fini(&before);
+    /* an entity without a character: the preview's stand-in look goes again */
+    KlyEntity d = kly_entity_new(ecs);
+    kly_entity_set_guid(ecs, d, 0xd0d);
+    KLY_REQUIRE(g->char_creator(rt, d));
+    kly_runtime_ui_update(rt, 1.0f / 60, 0, 0);
+    kly_runtime_tick(rt);
+    KLY_EXPECT(kly_get(ecs, d, KlyCharacter) != NULL);
+    kly_gui_focus(gui, find_any(gui, "cc-cancel"));
+    key(rt, KLY_KEY_RETURN, true);
+    key(rt, KLY_KEY_RETURN, false);
+    kly_runtime_ui_update(rt, 1.0f / 60, 0, 0);
+    kly_runtime_tick(rt);
+    KLY_EXPECT(kly_get(ecs, d, KlyCharacter) == NULL);
     kly_char_fini(&c);
     kly_runtime_destroy(rt);
 }

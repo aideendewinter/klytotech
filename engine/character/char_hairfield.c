@@ -430,12 +430,11 @@ static int lodkey_cmp(const void *a, const void *b) {
  * blocks of 2 (level 1) or 4 (level 2) cells a side, each cluster drawn at
  * its member nearest the members' mean (vertex clustering: no cracks, the
  * same vertices). */
-static void dc_lods(HfMesh *m) {
+static void dc_lod(HfMesh *m, int l) {
     uint32_t nv = m->p.len;
-    if (!nv) return;
     LodKey *ks = kly_alloc(sizeof(LodKey) * nv);
     uint32_t *rep = kly_alloc(sizeof(uint32_t) * nv);
-    for (int l = 0; l < 2; ++l) {
+    {
         int sh = l + 1;
         for (uint32_t v = 0; v < nv; ++v) {
             const uint16_t *c = m->cell.data[v].c;
@@ -487,6 +486,103 @@ static void dc_lods(HfMesh *m) {
     kly_free(ks);
 }
 
+static void dc_lod_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    KLY_UNUSED(chunk);
+    for (uint32_t l = begin; l < end; ++l) dc_lod(ctx, (int)l);
+}
+
+/* (the two levels apart, each on a worker: each writes its own list) */
+static void dc_lods(HfMesh *m, KlyJobSystem *jobs) {
+    if (!m->p.len) return;
+    kly_job_parallel_for(jobs, 2, 1, dc_lod_chunk, m);
+}
+
+/* The crossed edges and the cells with a vertex, row by row on the
+ * workers: each row's counted, then numbered from the rows' running
+ * total, so they are numbered in node order whatever the workers. */
+typedef struct ScanJob {
+    DcCtx *c;
+    int32_t *eidx, *cvert;
+    uint32_t *row_n, *row_first; /* per row: its count, the rows' before it */
+    uint32_t *edges;             /* (numbering) node << 2 | axis */
+    uint32_t *vcell;             /* (numbering) the cells' least nodes */
+    bool number;
+} ScanJob;
+
+static void scan_edges(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    KLY_UNUSED(chunk);
+    ScanJob *j = ctx;
+    const HfGrid *g = j->c->g;
+    const float *val = j->c->val;
+    for (uint32_t yy = begin; yy < end; ++yy) {
+        int y = (int)yy;
+        uint32_t n = j->number ? j->row_first[y] : 0;
+        for (int x = 0; x < g->nx; ++x) {
+            if (!col_ok(g, x, y)) {
+                if (!j->number)
+                    for (int z = 0; z < g->nz; ++z)
+                        for (int ax = 0; ax < 3; ++ax) j->eidx[3 * node_id(g, x, y, z) + (uint32_t)ax] = -1;
+                continue;
+            }
+            for (int z = 0; z < g->nz; ++z) {
+                uint32_t a = node_id(g, x, y, z);
+                for (int ax = 0; ax < 3; ++ax) {
+                    if (j->number) {
+                        if (j->eidx[3 * a + (uint32_t)ax] < 0) continue;
+                        j->eidx[3 * a + (uint32_t)ax] = (int32_t)n;
+                        j->edges[n++] = a << 2 | (uint32_t)ax;
+                        continue;
+                    }
+                    j->eidx[3 * a + (uint32_t)ax] = -1;
+                    int bx = x + AX[ax][0], by = y + AX[ax][1], bz = z + AX[ax][2];
+                    if (bz >= g->nz || !col_ok(g, bx, by)) continue;
+                    if (KLY_MAX(z, bz) < g->keep_z) continue;
+                    uint32_t b = node_id(g, bx, by, bz);
+                    if ((val[a] < 0) == (val[b] < 0)) continue;
+                    j->eidx[3 * a + (uint32_t)ax] = 0;
+                    n++;
+                }
+            }
+        }
+        if (!j->number) j->row_n[y] = n;
+    }
+}
+
+static void scan_cells(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    KLY_UNUSED(chunk);
+    ScanJob *j = ctx;
+    const HfGrid *g = j->c->g;
+    for (uint32_t yy = begin; yy < end; ++yy) {
+        int y = (int)yy;
+        uint32_t n = j->number ? j->row_first[y] : 0;
+        for (int x = 0; x < g->nx; ++x)
+            for (int z = 0; z < g->nz; ++z) {
+                uint32_t id = node_id(g, x, y, z);
+                if (j->number) {
+                    if (j->cvert[id] < 0) continue;
+                    j->cvert[id] = (int32_t)n;
+                    j->vcell[n++] = id;
+                    continue;
+                }
+                j->cvert[id] = -1;
+                if (x + 1 >= g->nx || y + 1 >= g->ny || z + 1 >= g->nz) continue;
+                if (!col_ok(g, x, y) || !col_ok(g, x + 1, y) || !col_ok(g, x, y + 1) || !col_ok(g, x + 1, y + 1)) continue;
+                int32_t es[12];
+                if (!cell_edges(j->c, x, y, z, es)) continue;
+                j->cvert[id] = 0;
+                n++;
+            }
+        if (!j->number) j->row_n[y] = n;
+    }
+}
+
+/* The rows' running totals (row_first), and the whole count. */
+static uint32_t scan_total(ScanJob *j, int ny) {
+    uint32_t t = 0;
+    for (int y = 0; y < ny; ++y) j->row_first[y] = t, t += j->row_n[y];
+    return t;
+}
+
 void hf_mesh(const HairField *f, const HfGrid *g, KlyJobSystem *jobs, HfMesh *out) {
     hf_mesh_free(out);
     uint32_t ncol = (uint32_t)(g->nx * g->ny), nn = ncol * (uint32_t)g->nz;
@@ -498,27 +594,12 @@ void hf_mesh(const HairField *f, const HfGrid *g, KlyJobSystem *jobs, HfMesh *ou
      * ends lies at keep_z or above: what lies deeper is under the skin) */
     int32_t *eidx = kly_alloc(sizeof(int32_t) * 3 * nn);
     U32Vec edges = { 0 };
-    for (int y = 0; y < g->ny; ++y)
-        for (int x = 0; x < g->nx; ++x) {
-            if (!col_ok(g, x, y)) {
-                for (int z = 0; z < g->nz; ++z)
-                    for (int ax = 0; ax < 3; ++ax) eidx[3 * node_id(g, x, y, z) + (uint32_t)ax] = -1;
-                continue;
-            }
-            for (int z = 0; z < g->nz; ++z) {
-                uint32_t a = node_id(g, x, y, z);
-                for (int ax = 0; ax < 3; ++ax) {
-                    eidx[3 * a + (uint32_t)ax] = -1;
-                    int bx = x + AX[ax][0], by = y + AX[ax][1], bz = z + AX[ax][2];
-                    if (bz >= g->nz || !col_ok(g, bx, by)) continue;
-                    if (KLY_MAX(z, bz) < g->keep_z) continue;
-                    uint32_t b = node_id(g, bx, by, bz);
-                    if ((c.val[a] < 0) == (c.val[b] < 0)) continue;
-                    eidx[3 * a + (uint32_t)ax] = (int32_t)edges.len;
-                    kly_vec_push(&edges, a << 2 | (uint32_t)ax);
-                }
-            }
-        }
+    ScanJob sj = { &c, eidx, NULL, kly_alloc(sizeof(uint32_t) * (size_t)(g->ny ? g->ny : 1)),
+                   kly_alloc(sizeof(uint32_t) * (size_t)(g->ny ? g->ny : 1)), NULL, NULL, false };
+    kly_job_parallel_for(jobs, (uint32_t)g->ny, 4, scan_edges, &sj);
+    kly_vec_resize(&edges, scan_total(&sj, g->ny));
+    sj.edges = edges.data, sj.number = true;
+    kly_job_parallel_for(jobs, (uint32_t)g->ny, 4, scan_edges, &sj);
     c.eidx = eidx;
     c.edge = edges.data;
     c.ep = kly_alloc(sizeof(KlyVec3) * (edges.len ? edges.len : 1));
@@ -527,18 +608,13 @@ void hf_mesh(const HairField *f, const HfGrid *g, KlyJobSystem *jobs, HfMesh *ou
     /* a vertex in every cell (its four columns there) with a crossed edge */
     int32_t *cvert = kly_alloc(sizeof(int32_t) * nn);
     U32Vec vcell = { 0 };
-    for (int y = 0; y < g->ny; ++y)
-        for (int x = 0; x < g->nx; ++x)
-            for (int z = 0; z < g->nz; ++z) {
-                uint32_t id = node_id(g, x, y, z);
-                cvert[id] = -1;
-                if (x + 1 >= g->nx || y + 1 >= g->ny || z + 1 >= g->nz) continue;
-                if (!col_ok(g, x, y) || !col_ok(g, x + 1, y) || !col_ok(g, x, y + 1) || !col_ok(g, x + 1, y + 1)) continue;
-                int32_t es[12];
-                if (!cell_edges(&c, x, y, z, es)) continue;
-                cvert[id] = (int32_t)vcell.len;
-                kly_vec_push(&vcell, id);
-            }
+    sj.cvert = cvert, sj.number = false;
+    kly_job_parallel_for(jobs, (uint32_t)g->ny, 4, scan_cells, &sj);
+    kly_vec_resize(&vcell, scan_total(&sj, g->ny));
+    sj.vcell = vcell.data, sj.number = true;
+    kly_job_parallel_for(jobs, (uint32_t)g->ny, 4, scan_cells, &sj);
+    kly_free(sj.row_n);
+    kly_free(sj.row_first);
     c.vcell = vcell.data;
     kly_vec_resize(&out->p, vcell.len);
     kly_vec_resize(&out->n, vcell.len);
@@ -585,7 +661,7 @@ void hf_mesh(const HairField *f, const HfGrid *g, KlyJobSystem *jobs, HfMesh *ou
             kly_vec_push(&out->tri, flip ? t[k + 1] : t[k + 2]);
         }
     }
-    dc_lods(out);
+    dc_lods(out, jobs);
     kly_free(cvert);
     kly_vec_free(&vcell);
     kly_free(c.ep);

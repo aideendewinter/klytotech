@@ -63,7 +63,16 @@ void ed_recents_load(KlyEditor *ed) {
                 kly_vec_push(&ed->recents, r);
                 ed->recent_stamp = KLY_MAX(ed->recent_stamp, r.opened);
             } else if (strcmp(n->name, "theme") == 0) {
-                ed->light = strcmp(kly_kdl_as_str(kly_kdl_get_arg(n, 0), "dark"), "light") == 0;
+                ed->theme_saved_light = strcmp(kly_kdl_as_str(kly_kdl_get_arg(n, 0), "dark"), "light") == 0;
+                if (!ed->theme_forced) ed->light = ed->theme_saved_light;
+            } else if (strcmp(n->name, "extensions-disabled") == 0) {
+                kly_fs_list_free(&ed->ext_disabled);
+                for (uint32_t a = 0; a < n->arg_count; a++)
+                    kly_vec_push(&ed->ext_disabled, kly_strdup(kly_kdl_as_str(kly_kdl_get_arg(n, a), "")));
+            } else if (strcmp(n->name, "console-lines") == 0) {
+                ed->console_history = (uint32_t)kly_kdl_as_uint(kly_kdl_get_arg(n, 0), 0);
+            } else if (strcmp(n->name, "theme-file") == 0) {
+                snprintf(ed->theme_saved_file, sizeof ed->theme_saved_file, "%s", kly_kdl_as_str(kly_kdl_get_arg(n, 0), ""));
             } else if (strcmp(n->name, "blender") == 0) {
                 snprintf(ed->blender, sizeof ed->blender, "%s", kly_kdl_as_str(kly_kdl_get_arg(n, 0), ""));
             } else if (strcmp(n->name, "code-editor") == 0) {
@@ -71,6 +80,7 @@ void ed_recents_load(KlyEditor *ed) {
                 bool ext = strcmp(kly_kdl_as_str(kly_kdl_get_arg(n, 0), "built-in"), "external") == 0;
                 snprintf(ed->code_external, sizeof ed->code_external, "%s",
                          ext ? kly_kdl_as_str(kly_kdl_get_prop(n, "command"), "") : "");
+                ed->code_wrap = kly_kdl_as_bool(kly_kdl_get_prop(n, "wrap"), false);
             }
         }
     }
@@ -95,10 +105,19 @@ void ed_recents_save(KlyEditor *ed) {
         kly_kdl_prop(&doc, n, "opened", kly_kdl_uint(r->opened));
     }
     KlyKdlNode *t = kly_kdl_add(&doc, &doc.root, "theme");
-    kly_kdl_arg(&doc, t, kly_kdl_str(&doc, ed->light ? "light" : "dark"));
+    kly_kdl_arg(&doc, t, kly_kdl_str(&doc, ed->theme_saved_light ? "light" : "dark"));
+    if (ed->ext_disabled.len) {
+        KlyKdlNode *xd = kly_kdl_add(&doc, &doc.root, "extensions-disabled");
+        kly_vec_foreach(char *, nm, &ed->ext_disabled) kly_kdl_arg(&doc, xd, kly_kdl_str(&doc, *nm));
+    }
+    if (ed->console_history && ed->console_history != ED_LOG_LINES_DEFAULT)
+        kly_kdl_arg(&doc, kly_kdl_add(&doc, &doc.root, "console-lines"), kly_kdl_uint(ed->console_history));
+    if (ed->theme_saved_file[0])
+        kly_kdl_arg(&doc, kly_kdl_add(&doc, &doc.root, "theme-file"), kly_kdl_str(&doc, ed->theme_saved_file));
     KlyKdlNode *ce = kly_kdl_add(&doc, &doc.root, "code-editor");
     kly_kdl_arg(&doc, ce, kly_kdl_str(&doc, ed->code_external[0] ? "external" : "built-in"));
     if (ed->code_external[0]) kly_kdl_prop(&doc, ce, "command", kly_kdl_str(&doc, ed->code_external));
+    if (ed->code_wrap) kly_kdl_prop(&doc, ce, "wrap", kly_kdl_bool(true));
     if (ed->blender[0]) kly_kdl_arg(&doc, kly_kdl_add(&doc, &doc.root, "blender"), kly_kdl_str(&doc, ed->blender));
     KlyStrBuf p = { 0 };
     recents_path(ed, &p);
@@ -603,6 +622,7 @@ void kly_editor_close_project(KlyEditor *ed) {
     ed_files_close(ed);
     ed_gamebuild_free(ed); /* stops a game build in flight */
     ed_gen_free(ed);       /* and a generator */
+    ed_asset_charsrc_finish(ed); /* character sources compiling against the base (freed below) */
     ed_modules_destroy(ed->modules); /* joins a build in flight */
     ed->modules = NULL;
     ed_build_destroy(ed->build);
@@ -616,6 +636,7 @@ void kly_editor_close_project(KlyEditor *ed) {
     ed->terrain = NULL;
     ed_char_free(ed);
     ed_portals_free(ed);
+    ed_prefab_free(ed);
     ed_fields_free(ed);
     ed_fx_free(ed);
     ed_tileset_free(ed);

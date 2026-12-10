@@ -1062,6 +1062,10 @@ float kly_world_zone_overlap(const KlyWorld *w, KlyZoneKey key, KlyFace face) {
     if (!z || (unsigned)face >= KLY_FACE_COUNT) return w->overlap;
     return (z->overlap_set & KLY_FACE_BIT(face)) ? z->overlap[face] : w->overlap;
 }
+bool kly_world_zone_overlap_overridden(const KlyWorld *w, KlyZoneKey key, KlyFace face) {
+    Zone *z = world_zone(w, key);
+    return z && (unsigned)face < KLY_FACE_COUNT && (z->overlap_set & KLY_FACE_BIT(face));
+}
 static bool zone_set_overlap_unlocked(KlyWorld *w, KlyZoneKey key, KlyFace face, float ov) {
     Zone *z = world_zone(w, key);
     if (!z || (unsigned)face >= KLY_FACE_COUNT) return false;

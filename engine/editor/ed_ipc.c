@@ -263,6 +263,8 @@ void ed_proc_kill(EdProc *p) {
     if (!p->done) TerminateProcess(p->pi.hProcess, 9);
 }
 
+uint32_t ed_proc_id(const EdProc *p) { return p && !p->done ? (uint32_t)p->pi.dwProcessId : 0; }
+
 void ed_proc_free(EdProc *p) {
     if (!p) return;
     CloseHandle(p->pi.hProcess);
@@ -350,6 +352,8 @@ bool ed_proc_wait(EdProc *p, uint32_t timeout_ms, int *exit_code) {
 void ed_proc_kill(EdProc *p) {
     if (!p->done) kill(p->pid, SIGKILL);
 }
+
+uint32_t ed_proc_id(const EdProc *p) { return p && !p->done ? (uint32_t)p->pid : 0; }
 
 void ed_proc_free(EdProc *p) {
     if (!p) return;

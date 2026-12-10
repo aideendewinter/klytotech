@@ -1,74 +1,65 @@
-/* The generated character base for test suites, made once per build: `zig
- * build test` runs klyto-charbase before the suites listed in build.zig's
- * `char_base_suites` and passes them its output directory (--char-base=<dir>;
- * tests/test_main.c sets KLY_TEST_CHAR_BASE), so they read the base files
- * instead of each generating the base again (tens of seconds in Debug).
- * Without it (tools/sanitize.sh, executables run by hand) a suite generates
- * the base once for the process. test_character still generates bases
- * itself and checks them against this one. */
+/* The character base for test suites: `zig build test` runs klyto-charbase
+ * (on the MakeHuman packages) before the suites listed in build.zig's
+ * `char_base_suites` and passes them its output directory
+ * (--char-base=<dir>; tests/test_main.c sets KLY_TEST_CHAR_BASE). Run by
+ * hand (or by tools/sanitize.sh), a suite reads $KLY_TEST_CHAR_BASE, else
+ * $KLY_CHAR_BASE_DIR; the engine no longer generates a base, so without
+ * either the suites that need one fail. */
 #ifndef KLY_TEST_CHAR_BASE_H
 #define KLY_TEST_CHAR_BASE_H
 
 #include "kly_test.h"
 #include "kly/character.h"
 #include "kly/fs.h"
+#include "kly/log.h"
 #include "kly/mem.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 
-/* The build's base files ($KLY_TEST_CHAR_BASE/humanoid.kcbase and
- * humanoid_anatomy.kcbase), or NULL when there are none. */
+/* The base files' directory (humanoid.kcbase and its anatomy and young
+ * files: what a shipped game reads), or NULL when there are none. */
 static inline const char *test_char_base_prebuilt(void) {
-    const char *dir = getenv("KLY_TEST_CHAR_BASE");
-    if (!dir || !dir[0]) return NULL;
-    char core[700], anat[700];
-    snprintf(core, sizeof core, "%s/humanoid.kcbase", dir);
-    snprintf(anat, sizeof anat, "%s/humanoid_anatomy.kcbase", dir);
-    return kly_fs_exists(core) && kly_fs_exists(anat) ? dir : NULL;
+    static const char *const vars[2] = { "KLY_TEST_CHAR_BASE", "KLY_CHAR_BASE_DIR" };
+    for (int i = 0; i < 2; ++i) {
+        const char *dir = getenv(vars[i]);
+        if (!dir || !dir[0]) continue;
+        bool all = true;
+        for (int f = 0; f < 3; ++f) {
+            char p[700];
+            snprintf(p, sizeof p, "%s/%s", dir, kly_char_base_file_names[f]);
+            all = all && kly_fs_exists(p);
+        }
+        if (all) return dir;
+    }
+    return NULL;
 }
 
-/* A directory holding humanoid.kcbase and humanoid_anatomy.kcbase (the
- * cooked base files a shipped game reads): the build's, else generated
- * into the test's temporary directory once. Treat it as read-only. */
+/* The base files' directory. Treat it as read-only. */
 static inline const char *test_char_base_dir(void) {
-    static char dir[512];
-    if (dir[0]) return dir;
-    const char *pre = test_char_base_prebuilt();
-    if (pre) {
-        snprintf(dir, sizeof dir, "%s", pre);
-        return dir;
-    }
-    kly_test_allow_leaks();
-    snprintf(dir, sizeof dir, "%s/test_char_base", kly_test_tmpdir());
-    kly_fs_mkdirs(dir);
-    char core[700], anat[700];
-    snprintf(core, sizeof core, "%s/humanoid.kcbase", dir);
-    snprintf(anat, sizeof anat, "%s/humanoid_anatomy.kcbase", dir);
-    KlyCharBase *b = kly_char_base_generate(&(KlyCharBaseDesc){ .anatomy = true });
-    KLY_CHECK(b && kly_char_base_write(b, core, anat));
-    kly_char_base_free(b);
+    const char *dir = test_char_base_prebuilt();
+    if (!dir) kly_log_error("test: no character base ($KLY_TEST_CHAR_BASE or $KLY_CHAR_BASE_DIR; run klyto-charbase)");
+    KLY_CHECK(dir != NULL);
     return dir;
 }
 
-/* The default base with anatomy, for the process (never freed). */
+/* The base with its anatomy and young files, for the process (never
+ * freed). */
 static inline const KlyCharBase *test_char_base(void) {
     static KlyCharBase *base;
     kly_test_allow_leaks();
     if (base) return base;
-    const char *pre = test_char_base_prebuilt();
-    if (pre) {
-        char core[700], anat[700];
-        snprintf(core, sizeof core, "%s/humanoid.kcbase", pre);
-        snprintf(anat, sizeof anat, "%s/humanoid_anatomy.kcbase", pre);
-        base = kly_char_base_read(core);
+    const char *dir = test_char_base_dir();
+    char p[700];
+    snprintf(p, sizeof p, "%s/%s", dir, kly_char_base_file_names[0]);
+    base = kly_char_base_read(p);
+    KLY_CHECK(base != NULL);
+    for (int f = 1; f < 3; ++f) {
+        snprintf(p, sizeof p, "%s/%s", dir, kly_char_base_file_names[f]);
         size_t n = 0;
-        char *d = base ? kly_fs_read(anat, &n) : NULL;
-        KLY_CHECK(base && d && kly_char_base_load_anatomy(base, d, n));
+        char *d = kly_fs_read(p, &n);
+        KLY_CHECK(d && (f == 1 ? kly_char_base_load_anatomy(base, d, n) : kly_char_base_load_young(base, d, n)));
         kly_free(d);
-    } else {
-        base = kly_char_base_generate(&(KlyCharBaseDesc){ .anatomy = true });
-        KLY_CHECK(base != NULL);
     }
     return base;
 }

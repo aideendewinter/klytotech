@@ -197,11 +197,25 @@ static void write_elements(const KlySerialCtx *ctx, const KlyTypeDesc *d, const 
     }
 }
 
+static bool is_text(const KlyFieldDesc *f) {
+    return f->text && f->count > 1 && f->type_desc && (f->type_desc->id == KLY_TYPE_U8 || f->type_desc->id == KLY_TYPE_I8);
+}
+
 static uint32_t write_field(const KlySerialCtx *ctx, const KlyFieldDesc *f, const void *p, const void *base,
                             KlyKdlDoc *doc, KlyKdlNode *node) {
     const KlyTypeDesc *d = f->type_desc;
     uint32_t n;
     KlyTypeId comp;
+    if (is_text(f)) {
+        char *s = kly_alloc(f->count + 1);
+        size_t len = 0;
+        while (len < f->count && ((const char *)p)[len]) len++;
+        memcpy(s, p, len);
+        s[len] = 0;
+        kly_kdl_prop(doc, node, f->name, kly_kdl_str(doc, s));
+        kly_free(s);
+        return 1;
+    }
     if (f->count == 1 && is_scalar(d)) {
         kly_kdl_prop(doc, node, f->name, scalar_to_kdl(ctx, doc, d, p));
         return 1;
@@ -232,6 +246,10 @@ static uint32_t write_into(const KlySerialCtx *ctx, const KlyTypeDesc *d, const 
             const void *fp = (const unsigned char *)p + f->offset;
             const void *fb = base ? (const unsigned char *)base + f->offset : NULL;
             if (fb && values_equal(ctx, f->type_desc, fp, fb, f->count)) continue;
+            /* a hidden vector left empty (a script's timers) reads back
+             * empty without being written: files stay as they were */
+            if (!fb && f->hidden && f->count == 1 && f->type_desc->kind == KLY_KIND_VECTOR && !((const KlyVecRaw *)fp)->len)
+                continue;
             written += write_field(ctx, f, fp, fb, doc, node);
         }
         return written;
@@ -293,6 +311,22 @@ static bool read_field(const KlySerialCtx *ctx, const KlyFieldDesc *f, void *p, 
     const KlyTypeDesc *d = f->type_desc;
     char sub[256];
     snprintf(sub, sizeof sub, "%s.%s", path, f->name);
+    if (is_text(f)) {
+        const KlyKdlValue *v = kly_kdl_get_prop(node, f->name);
+        if (!v) return true;
+        if (v->type != KLY_KDL_STRING) {
+            warn(ctx, "%s: expected a string%s", sub, "");
+            return false;
+        }
+        size_t len = strlen(v->s);
+        if (len >= f->count) {
+            warn(ctx, "%s: text too long, cut%s", sub, "");
+            len = f->count - 1;
+        }
+        memset(p, 0, f->count);
+        memcpy(p, v->s, len);
+        return true;
+    }
     if (f->count == 1 && is_scalar(d)) {
         const KlyKdlValue *v = kly_kdl_get_prop(node, f->name);
         if (!v) return true;

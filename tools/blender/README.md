@@ -110,14 +110,53 @@ so its UI never waits):
 writes `FILE.blend.export/` beside it: one `.kanim` per clip (this
 add-on's conversion, +Y up, played on the object using the action; one
 per slot for a layered action with several, see "Layered actions") and
-`FILE.glb` (Blender's own glTF exporter: meshes, materials, armatures and
-skins, +Y up, no animation), which the asset database and the animation
+`FILE.glb` (Blender's own glTF exporter: meshes, materials, armatures,
+skins and the actions as the model's animations, +Y up, custom properties
+as extras, modifiers not applied), which the asset database and the animation
 library import like any other source. A `.stamp` there (size, mtime,
 content hash, the script's hash) skips files exported before. Blender is
 `$KLY_BLENDER`, else `blender` on PATH (3.6 or newer); without it the
 file is reported once (until it changes) and nothing of it is imported.
 The script is `$KLY_BLENDER_SCRIPT`, else `tools/blender/blend_export.py`
 under the project or the working directory (or up to three levels above).
+
+## Character parts
+
+`parts/` writes the character creator's proof parts,
+`assets/character/parts/<id>/part.kpart` and `<id>.glb` (the source
+format: docs/character-formats.md, "Parts"). The geometry is made
+procedurally with bmesh from the base's ring loops and joints, never
+sculpted, so after a change to the base's shape they are regenerated
+rather than edited (a base only moved or scaled as a whole needs nothing:
+each glb names the body vertices it was built on, `_BODY`, and the
+compiler fits the part to them):
+
+    klyto-charbase --base share/klytotech/character --emit-part-guide guide.json
+    blender -b --factory-startup --python-exit-code 1 \
+            --python tools/blender/parts/build_parts.py -- guide.json assets/character/parts [ID ...]
+
+(From WSL, pass Blender's paths through `wslpath -w`.) One script per part
+beside `build_parts.py`, the shared code in `partlib.py`:
+
+- `ears_pointed.py`: replaces the left ear's ring, mirrored; at rest it is
+  the base's own ear (copied from the guide), and `point` draws the rim up
+  into a point (old `.kchar` files' `ear_point` becomes it).
+- `horns.py`: an addon on the crown, mirrored, in its own colour; `length`
+  and `curl`.
+- `tail.py`: replaces the sacrum's ring (flat skin above the cleft); a
+  skirt on the body's surface rounds the ring's corners, the root rises
+  from there and follows the body's surface (`blend`), then moves with the
+  sacrum; bones `Tail1` to `Tail8`, one verlet chain from `Hips`.
+- `goat_legs.py`: replaces the legs below the knees, mirrored; starts with
+  copies of the shin's first edge loops (`follow`, so the knee shows no
+  step), then calf, hock, cannon, fetlock and a cloven hoof, following
+  the shin at first and the ankle farther down (`blend`); moves the
+  foot and toe joints to the hock and fetlock; can't be worn with shoes.
+
+`zig build charbase` compiles the committed sources and never runs
+Blender. The scripts are the project's (GPL-3.0-or-later, like the rest of
+this folder); the parts they write are CC0 1.0
+(`assets/character/parts/CREDITS.md`).
 
 ## Layout and tests
 

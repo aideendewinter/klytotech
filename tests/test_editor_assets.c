@@ -399,6 +399,102 @@ KLY_TEST(editor_assets_move_gltf_with_its_files) {
     edt_fini(&t);
 }
 
+/* <dir>/<stem>.glb from the fixture's <stem>.gltf: its buffer and the PNG
+ * it names (`png`) packed into the GLB's binary chunk, the image named by
+ * a buffer view (as Blender exports a .glb). */
+static bool pack_glb(const char *dir, const char *stem, const char *png) {
+    char path[800];
+    snprintf(path, sizeof path, "%s/%s.gltf", dir, stem);
+    char *json = kly_fs_read(path, NULL);
+    snprintf(path, sizeof path, "%s/%s.bin", dir, stem);
+    size_t bn = 0, pn = 0;
+    char *bin = kly_fs_read(path, &bn);
+    snprintf(path, sizeof path, "%s/%s", dir, png);
+    char *img = kly_fs_read(path, &pn);
+    if (!json || !bin || !img) return false;
+    size_t off = (bn + 3) & ~(size_t)3, total = (off + pn + 3) & ~(size_t)3;
+    uint32_t views = 0;
+    for (const char *q = strstr(json, "\"bufferViews\":["); q && (q = strstr(q + 1, "{\"buffer\":0")); views++) {}
+    KlyStrBuf js = { 0 };
+    for (const char *q = json; *q;) {
+        char from[200];
+        snprintf(from, sizeof from, "{\"uri\":\"%s.bin\",\"byteLength\":%u}", stem, (unsigned)bn);
+        char img_uri[200];
+        snprintf(img_uri, sizeof img_uri, "{\"uri\":\"%s\"}", png);
+        if (!strncmp(q, from, strlen(from))) {
+            kly_sb_appendf(&js, "{\"byteLength\":%u}", (unsigned)total);
+            q += strlen(from);
+        } else if (!strncmp(q, "],\"accessors\"", 13)) {
+            kly_sb_appendf(&js, ",{\"buffer\":0,\"byteOffset\":%u,\"byteLength\":%u}],\"accessors\"", (unsigned)off,
+                           (unsigned)pn);
+            q += 13;
+        } else if (!strncmp(q, img_uri, strlen(img_uri))) {
+            kly_sb_appendf(&js, "{\"name\":\"paint\",\"bufferView\":%u,\"mimeType\":\"image/png\"}", views);
+            q += strlen(img_uri);
+        } else {
+            kly_sb_append_char(&js, *q++);
+        }
+    }
+    while (js.len % 4) kly_sb_append_char(&js, ' ');
+    uint32_t jl = (uint32_t)js.len, bl = (uint32_t)total, len = 12 + 8 + jl + 8 + bl;
+    uint8_t *glb = kly_alloc(len);
+    memset(glb, 0, len);
+    uint32_t hdr[5] = { 0x46546C67u, 2, len, jl, 0x4E4F534Au };
+    memcpy(glb, hdr, 20);
+    memcpy(glb + 20, kly_sb_cstr(&js), jl);
+    uint32_t bh[2] = { bl, 0x004E4942u };
+    memcpy(glb + 20 + jl, bh, 8);
+    memcpy(glb + 28 + jl, bin, bn);
+    memcpy(glb + 28 + jl + off, img, pn);
+    snprintf(path, sizeof path, "%s/%s.glb", dir, stem);
+    bool ok = kly_fs_write(path, glb, len);
+    kly_free(glb);
+    kly_sb_free(&js);
+    kly_free(json);
+    kly_free(bin);
+    kly_free(img);
+    return ok;
+}
+
+/* Import Assets unpacks a .glb with an embedded image into its own folder:
+ * a .gltf, its .bin and the image as a file, so the image is an asset and
+ * the model cooks textured, without the "embedded image" warning. */
+KLY_TEST(editor_assets_import_glb_unpacks_images) {
+    EdT t;
+    edt_init(&t, "assets_glb", 640, 480, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Packed", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    char src[700];
+    snprintf(src, sizeof src, "%s/outside", t.dir);
+    static const float white[4] = { 1, 1, 1, 1 };
+    write_png(src, "wood.png", 0x8a5a30ff);
+    write_cube(src, "box", white, "wood.png");
+    KLY_REQUIRE(pack_glb(src, "box", "wood.png"));
+    char glb[800];
+    snprintf(glb, sizeof glb, "%s/box.glb", src);
+    const char *one[1] = { glb };
+    KLY_EXPECT_EQ_INT(kly_editor_import_assets(t.ed, one, 1, NULL), 1);
+    char dir[700], p[900];
+    assets_dir(&t, dir, sizeof dir);
+    snprintf(p, sizeof p, "%s/box/box.gltf", dir);
+    KLY_EXPECT(kly_fs_exists(p));
+    snprintf(p, sizeof p, "%s/box/box.bin", dir);
+    KLY_EXPECT(kly_fs_exists(p));
+    snprintf(p, sizeof p, "%s/box/paint.png", dir);
+    KLY_EXPECT(kly_fs_exists(p));
+    snprintf(p, sizeof p, "%s/box.glb", dir);
+    KLY_EXPECT(!kly_fs_exists(p)); /* not copied as it was */
+    kly_editor_assets_poll(t.ed);
+    kly_editor_assets_wait(t.ed);
+    KlyAssetDb *db = kly_editor_assets(t.ed);
+    KlyAssetRef model = kly_assets_find(db, "box/box.gltf");
+    KLY_REQUIRE(model && kly_assets_find(db, "box/paint.png"));
+    KLY_EXPECT_EQ_INT(cook_state(db, model), KLY_COOK_READY);
+    KlyAssetInfo info;
+    KLY_REQUIRE(kly_assets_info(db, model, &info));
+    KLY_EXPECT_EQ_INT(info.warnings, 0);
+    edt_fini(&t);
+}
+
 /* A .blend is exported in the background: with a stand-in for Blender
  * that takes over a second (it writes the export folder only at its end,
  * as Blender would after its work), editor frames don't wait for it; the
@@ -469,6 +565,7 @@ KLY_TEST(editor_assets_blend_export_runs_in_the_background) {
 #endif
 }
 
+#ifndef _WIN32 /* the tests that use it are skipped on Windows */
 /* A stand-in Blender (a shell script): its export copies src into the
  * export folder as name, as Blender writes its .glb. */
 static bool fake_blender(const char *dir, const char *src, const char *name, char *fake, size_t cap) {
@@ -489,6 +586,7 @@ static bool fake_blender(const char *dir, const char *src, const char *name, cha
     kly_sb_free(&out);
     return ok;
 }
+#endif
 
 /* Blender's location is an editor preference (Tools > Blender Location,
  * kept in editor.kdl): exports run the Blender it names; empty finds one
@@ -679,5 +777,187 @@ KLY_TEST(editor_assets_double_click_opens_each_kind_in_its_editor) {
         edt_frames(&t, 5);
         KLY_EXPECT(kly_editor_panel_open(t.ed, "UI Layout"));
     }
+    edt_fini(&t);
+}
+
+/* The Other filter lists everything that isn't a model, image or audio:
+ * materials, characters, graphs and files of no known type. */
+KLY_TEST(editor_assets_other_filter_lists_materials_characters_and_graphs) {
+    EdT t;
+    edt_init(&t, "assets_other", 1280, 800, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Other", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    char dir[700], p[800];
+    assets_dir(&t, dir, sizeof dir);
+    write_png(dir, "tex.png", 0xd04030ff);
+    static const char *const others[] = { "stone.kmat", "hero.kchar", "walk.kgraph", "notes.txt" };
+    for (uint32_t i = 0; i < KLY_ARRAY_COUNT(others); i++) {
+        snprintf(p, sizeof p, "%s/%s", dir, others[i]);
+        KLY_REQUIRE(kly_fs_write(p, "x", 1));
+    }
+    kly_editor_assets_wait(t.ed);
+    kly_editor_show_panel(t.ed, "Assets", true);
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "assets.filter", false));
+    edt_frames(&t, 3); /* a combo's popup is placed on its second frame */
+    KLY_REQUIRE(edt_click(&t, "Other", false));
+    edt_frames(&t, 3);
+    char an[300];
+    for (uint32_t i = 0; i < KLY_ARRAY_COUNT(others); i++) {
+        snprintf(an, sizeof an, "asset.%s", others[i]);
+        KLY_EXPECT(anchor(&t, an));
+    }
+    KLY_EXPECT(!anchor(&t, "asset.tex.png"));
+    edt_fini(&t);
+}
+
+/* Rename / Move is one undo step: undo moves the file and its sidecar back
+ * (GUID kept), redo moves it again. Reimport asks first. */
+KLY_TEST(editor_assets_move_is_undoable_and_reimport_confirms) {
+    EdT t;
+    edt_init(&t, "assets_move_undo", 1280, 800, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "MoveUndo", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    char dir[700], p[800];
+    assets_dir(&t, dir, sizeof dir);
+    write_png(dir, "logo.png", 0x3050e0ff);
+    kly_editor_assets_wait(t.ed);
+    KlyAssetDb *db = kly_editor_assets(t.ed);
+    KlyAssetRef logo = kly_assets_find(db, "logo.png");
+    KLY_REQUIRE(logo != 0);
+    KLY_REQUIRE(kly_editor_asset_move(t.ed, logo, "ui/logo2.png"));
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "ui/logo2.png"), logo);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "logo.png"), logo);
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "ui/logo2.png"), 0);
+    snprintf(p, sizeof p, "%s/logo.png.kmeta", dir);
+    KLY_EXPECT(kly_fs_exists(p));
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "ui/logo2.png"), logo);
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "logo.png"), 0);
+
+    /* Reimport shows a confirmation before it cooks */
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    kly_editor_show_panel(t.ed, "Assets", true);
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "asset.logo.png", false));
+    edt_frames(&t, 2);
+    KLY_EXPECT(!anchor(&t, "asset.reimport_confirm"));
+    /* the details are below the tiles: scrolled into the panel first */
+    KLY_REQUIRE(edt_scroll_to_bottom_panel(&t, "asset.reimport"));
+    KLY_REQUIRE(edt_click(&t, "asset.reimport", false));
+    edt_frames(&t, 2);
+    KLY_EXPECT(anchor(&t, "asset.reimport_confirm"));
+    KLY_REQUIRE(edt_scroll_to_bottom_panel(&t, "asset.reimport_confirm"));
+    KLY_REQUIRE(edt_click(&t, "asset.reimport_confirm", false));
+    edt_frames(&t, 3); /* the click's own frame still draws the row */
+    KLY_EXPECT(!anchor(&t, "asset.reimport_confirm"));
+    edt_fini(&t);
+}
+
+/* An asset tile's right-click menu: Delete moves the file and its sidecar
+ * to .klyto/trash as one undo step; undo brings it back with its GUID. */
+KLY_TEST(editor_assets_context_menu_deletes_to_the_trash) {
+    EdT t;
+    edt_init(&t, "assets_delete", 1280, 800, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Delete", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    char dir[700], p[900];
+    assets_dir(&t, dir, sizeof dir);
+    write_png(dir, "crate.png", 0x60a040ff);
+    kly_editor_assets_wait(t.ed);
+    KlyAssetDb *db = kly_editor_assets(t.ed);
+    KlyAssetRef crate = kly_assets_find(db, "crate.png");
+    KLY_REQUIRE(crate != 0);
+    kly_editor_show_panel(t.ed, "Assets", true);
+    edt_frames(&t, 3);
+    /* right-click the tile, then Delete */
+    KlyEditorRect r;
+    KLY_REQUIRE(kly_editor_ui_find(t.ed, "asset.crate.png", &r));
+    KlyEvent m = { .type = KLY_EVENT_MOUSE_MOTION };
+    m.motion.x = r.x + r.w * 0.5f;
+    m.motion.y = r.y + r.h * 0.5f;
+    kly_editor_feed(t.ed, &m);
+    KlyEvent d = { .type = KLY_EVENT_MOUSE_BUTTON_DOWN };
+    d.button.button = KLY_MOUSE_RIGHT;
+    d.button.x = m.motion.x;
+    d.button.y = m.motion.y;
+    d.button.clicks = 1;
+    kly_editor_feed(t.ed, &d);
+    edt_frames(&t, 1);
+    d.type = KLY_EVENT_MOUSE_BUTTON_UP;
+    kly_editor_feed(t.ed, &d);
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "asset.menu.delete", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "crate.png"), 0);
+    snprintf(p, sizeof p, "%s/.klyto/trash/crate.png", kly_editor_project_root(t.ed));
+    KLY_EXPECT(kly_fs_exists(p));
+    snprintf(p, sizeof p, "%s/.klyto/trash/crate.png.kmeta", kly_editor_project_root(t.ed));
+    KLY_EXPECT(kly_fs_exists(p));
+    KLY_EXPECT(!anchor(&t, "asset.crate.png"));
+    /* undo: back, same GUID; redo: gone again */
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "crate.png"), crate);
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "crate.png"), 0);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    /* a second delete of the same name doesn't overwrite the first in the trash */
+    KLY_REQUIRE(kly_editor_asset_delete(t.ed, crate));
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "crate.png"), crate);
+    edt_fini(&t);
+}
+
+/* Deleting a .gltf takes the .bin and the image it names to the trash with
+ * it (one undo step that brings all three back); an image another .gltf in
+ * the folder also names stays. */
+KLY_TEST(editor_assets_delete_gltf_takes_its_files) {
+    EdT t;
+    edt_init(&t, "assets_delete_gltf", 1280, 800, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "DeleteGltf", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    char dir[700], p[900];
+    assets_dir(&t, dir, sizeof dir);
+    const float red[4] = { 1, 0, 0, 1 };
+    write_png(dir, "box_paint.png", 0xc03030ff);
+    write_png(dir, "shared.png", 0x30c030ff);
+    write_cube(dir, "box", red, "box_paint.png");
+    write_cube(dir, "other", red, "shared.png");
+    write_cube(dir, "third", red, "shared.png"); /* box names box_paint.png only */
+    kly_editor_assets_wait(t.ed);
+    KlyAssetDb *db = kly_editor_assets(t.ed);
+    KlyAssetRef box = kly_assets_find(db, "box.gltf");
+    KlyAssetRef paint = kly_assets_find(db, "box_paint.png");
+    KLY_REQUIRE(box && paint);
+    KLY_REQUIRE(kly_editor_asset_delete(t.ed, box));
+    snprintf(p, sizeof p, "%s/box.bin", dir);
+    KLY_EXPECT(!kly_fs_exists(p));
+    snprintf(p, sizeof p, "%s/box_paint.png", dir);
+    KLY_EXPECT(!kly_fs_exists(p));
+    snprintf(p, sizeof p, "%s/.klyto/trash/box.bin", kly_editor_project_root(t.ed));
+    KLY_EXPECT(kly_fs_exists(p));
+    snprintf(p, sizeof p, "%s/.klyto/trash/box_paint.png", kly_editor_project_root(t.ed));
+    KLY_EXPECT(kly_fs_exists(p));
+    snprintf(p, sizeof p, "%s/.klyto/trash/box_paint.png.kmeta", kly_editor_project_root(t.ed));
+    KLY_EXPECT(kly_fs_exists(p));
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "box_paint.png"), 0);
+    /* the others keep theirs */
+    snprintf(p, sizeof p, "%s/other.bin", dir);
+    KLY_EXPECT(kly_fs_exists(p));
+    KLY_EXPECT(kly_assets_find(db, "shared.png") != 0);
+    /* undo: all three back, the image with its GUID */
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "box.gltf"), box);
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "box_paint.png"), paint);
+    snprintf(p, sizeof p, "%s/box.bin", dir);
+    KLY_EXPECT(kly_fs_exists(p));
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "box_paint.png"), 0);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    /* a file another .gltf in the folder names stays */
+    KlyAssetRef other = kly_assets_find(db, "other.gltf");
+    KLY_REQUIRE(other);
+    KLY_REQUIRE(kly_editor_asset_delete(t.ed, other));
+    snprintf(p, sizeof p, "%s/other.bin", dir);
+    KLY_EXPECT(!kly_fs_exists(p));
+    snprintf(p, sizeof p, "%s/shared.png", dir);
+    KLY_EXPECT(kly_fs_exists(p));
     edt_fini(&t);
 }

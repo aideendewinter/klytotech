@@ -71,6 +71,7 @@ struct KlyAudioDevice {
     uint32_t channels;
     float *scratch;
     uint32_t scratch_frames;
+    bool own_subsystem; /* opened without a platform: SDL's audio part is ours */
 };
 
 static bool g_platform_live;
@@ -928,8 +929,18 @@ static void SDLCALL audio_callback(void *user, SDL_AudioStream *stream, int addi
 
 KlyAudioDevice *kly_platform_audio_open(KlyPlatform *p, uint32_t sample_rate, uint32_t channels,
                                         KlyAudioDeviceFn fn, void *user) {
-    (void)p;
+    bool own = false;
+    if (!p) {
+        const char *env = getenv("KLY_HEADLESS");
+        if (env && env[0] == '1') SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
+        if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+            kly_log_warn("platform: no audio: %s", SDL_GetError());
+            return NULL;
+        }
+        own = true;
+    }
     KlyAudioDevice *dev = KLY_NEW(KlyAudioDevice);
+    dev->own_subsystem = own;
     dev->fn = fn;
     dev->user = user;
     dev->channels = channels ? channels : 2;
@@ -941,6 +952,7 @@ KlyAudioDevice *kly_platform_audio_open(KlyPlatform *p, uint32_t sample_rate, ui
         kly_log_error("platform: can't open audio device: %s", SDL_GetError());
         kly_free(dev->scratch);
         kly_free(dev);
+        if (own) SDL_QuitSubSystem(SDL_INIT_AUDIO);
         return NULL;
     }
     SDL_ResumeAudioStreamDevice(dev->stream);
@@ -950,8 +962,10 @@ KlyAudioDevice *kly_platform_audio_open(KlyPlatform *p, uint32_t sample_rate, ui
 void kly_platform_audio_close(KlyAudioDevice *dev) {
     if (!dev) return;
     SDL_DestroyAudioStream(dev->stream); /* stops the callback before returning */
+    bool own = dev->own_subsystem;
     kly_free(dev->scratch);
     kly_free(dev);
+    if (own) SDL_QuitSubSystem(SDL_INIT_AUDIO);
 }
 
 /* ---- gamepads ---- */

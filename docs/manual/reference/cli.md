@@ -22,7 +22,7 @@ A flag that takes a value takes the next argument (`--ticks 600`, not
 The editor.
 
 ```text
-klyto-editor [PROJECT | --project DIR] [--safe-mode] [--light] [--theme FILE]
+klyto-editor [PROJECT | --project DIR] [--safe-mode] [--light | --dark] [--theme FILE]
 klyto-editor --build-game PROJECT [klyto-build options]
 klyto-editor --self-test WORK_DIR
 klyto-editor --screenshot OUT.png [--project DIR] [--frames N]
@@ -33,8 +33,8 @@ klyto-editor --version
 | --- | --- | --- |
 | `PROJECT`, `--project DIR` | none: the welcome screen | Open this project at start. `PROJECT` may also be the path of its `project.kproj` (what opening the file from a file manager passes). |
 | `--safe-mode` | off | Load no editor extensions. The welcome screen says *Safe mode: extensions are disabled*. |
-| `--light` | dark | Start with the light theme. **Tools > Toggle Light / Dark** switches at any time; the choice is kept, and once kept it wins over `--light`. |
-| `--theme FILE` | the built-in theme | A theme file ([.kstyle](reference/formats#kstyle) with `theme` nodes) to use instead. A missing or broken file logs why and the built-in theme is used. |
+| `--light`, `--dark` | the theme you chose last (dark at first) | Use the light or the dark theme for this session, whatever theme you chose last. The kept choice doesn't change: the next start without the argument uses it again. **Tools > Toggle Light / Dark** still switches at any time, and a switch made there is kept. |
+| `--theme FILE` | the theme saved from **Preferences**, else the built-in one | A theme file ([.kstyle](reference/formats#kstyle) with `theme` nodes) to use for this session instead. It sets colours, rounding, spacing, font sizes and, with `fonts ui="FILE" mono="FILE"`, the fonts (relative to the theme file; the built-in Inter and JetBrains Mono otherwise). A missing or broken file logs why and the built-in theme is used. The saved theme doesn't change. |
 | `--build-game PROJECT ...` | | Build a game, exactly as [klyto-build](#klyto-build) does, with the same options. This is what **File > Build Game...** runs in a separate process. |
 | `--self-test WORK_DIR` | | Checks an installed editor end to end without a window: finds the bundled toolchain, headers, players and example; opens a copy of the example in `WORK_DIR`, compiles its scripts, plays it, builds it as a game, runs the game and compares its state with the editor's, then makes a new project with a script. Prints a line per step; exits 0 when everything passed. |
 | `--screenshot OUT.png` | off | Render the editor offscreen (no window) at 1280 x 800 after `--frames` frames, write a PNG and print frame statistics. Exits 1 without a Vulkan device. |
@@ -47,7 +47,7 @@ Where the editor keeps its files:
 
 | What | Where |
 | --- | --- |
-| Recent projects, theme choice, the Code panel's external editor | `editor.kdl` in the config folder: `$XDG_CONFIG_HOME/klytotech` (else `~/.config/klytotech`) on Linux, `%APPDATA%\Klytotech` on Windows |
+| Recent projects, theme choice and file, the Code panel's external editor and word wrap, the Console's history, extensions turned off | `editor.kdl` in the config folder: `$XDG_CONFIG_HOME/klytotech` (else `~/.config/klytotech`) on Linux, `%APPDATA%\Klytotech` on Windows |
 | New projects and your copy of the example | `Klytotech Projects` in your Documents folder (else your home folder) |
 | Extensions | `extensions/` next to the `bin/` folder |
 | Extension copies while loaded | `ext-cache` in the config folder |
@@ -57,7 +57,10 @@ Where the editor keeps its files:
 
 Builds a game from a project: the same build as **File > Build Game...**
 in the editor, for scripts and CI. The result is described in
-[Game builds](reference/build#game-builds).
+[Game builds](reference/build#game-builds). Like the editor, it
+compiles the project's character part and wear sources in `assets/`
+that changed since their last compile; one that doesn't compile fails
+the build with an error naming its source.
 
 ```text
 klyto-build PROJECT [-o DIR] [--target linux|windows] [--debug] [--zip]
@@ -194,23 +197,40 @@ to install, `2` a malformed `DEP=PATH`.
 
 ### klyto-charbase {#klyto-charbase}
 
-Generates the character creator's base files. `zig build charbase` runs
-it and installs the result into `zig-out/share/klytotech/character`; the
-installed editor ships them.
+Compiles the character creator's base files from the MakeHuman assets
+(CC0 packages pinned in `build.zig.zon`), with the starter wear and the
+body parts. `zig build charbase` runs it with the engine's own lists and
+installs the result into `zig-out/share/klytotech/character`; the
+installed editor ships them. With `--base`, it compiles a project's own
+parts and wear against a base already built, as the editor does for
+sources in `assets/` (`klyto-build` compiles changed sources itself). See
+[Make a character part in
+Blender](look/blender-parts) and [Make clothes for
+characters](look/blender-clothes).
 
 ```text
-klyto-charbase OUT_DIR [--seed N] [--variation MM]
+klyto-charbase OUT_DIR --mh DIR --faceunits DIR --system DIR [--wear-list FILE [--licences DIR]] [--parts DIR] [--emit-proxy-table FILE]
+klyto-charbase --base DIR [--parts SRC] [--wear SRC] [--out DIR] [--emit-proxy-table FILE] [--emit-part-guide FILE]
 ```
 
 | Argument | Default | What it does |
 | --- | --- | --- |
-| `OUT_DIR` | required | Created if missing. Receives `humanoid.kcbase` (the template, skeleton and shape targets) and `humanoid_anatomy.kcbase` (anatomy targets, loaded only by games that allow nudity). |
-| `--seed N` | 0 | Seed of the template's surface variation (decimal, or hexadecimal with `0x`). |
-| `--variation MM` | 0 | Amplitude of that variation in millimetres. |
+| `OUT_DIR` | required | Created if missing. Receives `humanoid.kcbase` (mesh, skeleton, skin and core targets), `humanoid_anatomy.kcbase` (anatomy targets, loaded only when a body needs them) and `humanoid_young.kcbase` (the youngest ages, loaded only when young ages are on), and the `wear/` and `parts/` folders below. |
+| `--mh`, `--faceunits`, `--system` | required | The MakeHuman package, its face units and its system assets. |
+| `--wear-list FILE` | none | Converts the listed MakeHuman clothes and hair from the `--system` package into `OUT_DIR/wear/` (`<id>.kwear` and its textures). One item per line, `<id> <kind> <asset>`: an id of `a-z`, `0-9` and `_`; a kind of `clothing`, `hair`, `eyebrows` or `eyelashes`; the `.mhclo` path under the package's `assets/` folder without the extension. `#` starts a comment. The engine's list is `tools/charbase/wear.list`. At most 16 items are worn at once. |
+| `--licences DIR` | none | With `--wear-list`: writes `DIR/makehuman-assets.txt`, crediting the base's packages, the system meshes and every converted item (label, author and licence from the package's `manifest.json`). |
+| `--parts DIR` | none | Building a base: compiles each part folder in `DIR` (`<id>/part.kpart` and its glb) against it, into `OUT_DIR/parts/<id>.kpb`. The engine's parts are `assets/character/parts/`. With `--base`: one part folder, or a folder of them, compiled against that base into `--out`. A part that doesn't fit the base stops the run with a message naming it. |
+| `--emit-proxy-table FILE` | none | Also writes the stand-ins' rest table (`engine/character/char_proxy_rest.inc`, committed) from the base. |
+| `--base DIR` | none | Reads an existing base from `DIR` instead of building one, for `--parts`, `--wear`, `--emit-proxy-table` or `--emit-part-guide`. Not with `OUT_DIR`, `--mh`, `--faceunits`, `--system`, `--wear-list` or `--licences`. |
+| `--wear SRC` | none | With `--base`: searches `SRC` and its folders for `.mhclo` files and compiles each (its file name is the item's id; an optional `licence` file beside it gives `licence:`, `author:`, `label:` and `kind:`) into `--out`. |
+| `--out DIR` | none | With `--base` and `--parts` or `--wear` (and needed by them): receives `parts/`, `wear/`, `licences.txt` (each item's label, author, licence and source) and `credits.txt` (a line per item). A project's folder is `.klyto/cooked/character/project/`. |
+| `--emit-part-guide FILE` | none | With `--base`: writes the template body, its rings and its joints as JSON, which the part scripts in `tools/blender/parts/` read. The editor writes the same file with **Tools > Export Part Guide...**. |
 
-It prints the vertex, triangle, joint and target counts and a hash; the
-same seed gives the same bytes on every platform. Exit codes: `0`
-written, `1` couldn't write, `2` usage error.
+It prints the vertex, face and target counts, the file sizes and a hash;
+the same packages give the same bytes on every platform. Exit codes: `0`
+written, `1` failed (a missing package, an unwritable file, a wear item or
+part that doesn't convert), `2` usage error, including a combination of
+options that doesn't go together, with a message saying why.
 
 ### klyto-screenshots {#klyto-screenshots}
 
@@ -244,7 +264,7 @@ with an installed editor, which finds its toolchain next to itself.
 | `KLY_SLANGC` | shader graphs, custom shift effects, game builds | The Slang compiler. Default: the install's `toolchain/slang`, else `slangc` on `PATH`. Without one the Shader Graph panel says *slangc not found: set KLY_SLANGC to compile*. |
 | `KLY_PLAYERS_DIR` | game builds | A folder of players, `<target>/klyto-player[.exe]`. |
 | `KLY_LICENSES_DIR` | game builds | The engine licence folder a build ships. |
-| `KLY_CHAR_BASE_DIR` | runtime, editor | A folder holding `humanoid.kcbase`, used when the project has no cooked character base. Without either, the base is generated in the background. |
+| `KLY_CHAR_BASE_DIR` | runtime, editor | A folder holding `humanoid.kcbase` (and its anatomy and young files), used when the project has no cooked character base. Without either, the install's `share/klytotech/character`; with none at all, characters stay stand-ins and one error is logged. |
 | `KLY_BLENDER` | asset import | The Blender executable that exports `.blend` files when the editor's **Tools > Blender Location...** is empty. Default: found on `PATH` and in the usual install places. |
 | `KLY_BLENDER_SCRIPT` | asset import | The export script. Default: the install's `share/klytotech/blender/blend_export.py`, or `tools/blender/blend_export.py` in a checkout. |
 | `CC` | module builds with clang | Used when it names clang. Builds use `zig cc`, so this rarely matters. |

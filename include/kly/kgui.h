@@ -216,6 +216,10 @@ typedef struct KlyGuiStyle {
 const KlyGuiStyle *kly_gui_style_defaults(void);
 const char *kly_gui_prop_name(KlyGuiProp p);
 bool kly_gui_prop_from_name(const char *name, KlyGuiProp *out);
+/* The values an enum property takes, by name ("row", "space-between"), in
+ * their order: writes up to cap names and returns how many there are (0 for
+ * a property that isn't an enum). The editor lists them in a combo. */
+uint32_t kly_gui_prop_values(KlyGuiProp p, const char **names, uint32_t cap);
 /* Parses one property (or a shorthand: padding, margin, inset) from KDL
  * values into `style`, setting its bits. Several values are accepted where
  * meaningful (padding 4 8). Strings with spaces are split ("4 8"). */

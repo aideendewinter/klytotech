@@ -1,7 +1,8 @@
 /* Klytotech — GPU skinning and morph targets.
  *
  * Each animated mesh instance (KlySkinInstance) owns GPU copies of its rest
- * vertices, skin weights and vertex-major morph entries (anim_mesh.h), a
+ * vertices, skin weights, centres of rotation (when the mesh has them) and
+ * vertex-major morph entries (anim_mesh.h), a
  * per-instance output vertex buffer in the renderer's KlyGpuVertex layout,
  * and a buffer of the previous frame's output positions (motion vectors).
  * The output feeds the normal mesh path unchanged: the instance is a
@@ -20,7 +21,11 @@
  * kly_skin_gpu_execute records, for every instance updated since the last
  * call: uploads (palette, morph weights, cluster bounds), a copy of the
  * current output positions into the previous-positions buffer, then one
- * compute dispatch (morphs, then linear-blend or dual-quaternion skinning)
+ * compute dispatch (morphs, then linear-blend, dual-quaternion or
+ * centre-of-rotation skinning; the palette goes up per mode: 64-byte
+ * matrices, 48-byte dual quaternions plus scale, or for centres of
+ * rotation 64 bytes per joint, the affine 3x4's rows then the joint's
+ * rotation quaternion; see shaders/skin.slang)
  * writing the output; barriers leave the vertex buffer readable by the
  * graphics stages and the cluster buffer by culling, so views submitted
  * after it on the graphics queue see this frame's vertices.

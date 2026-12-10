@@ -156,6 +156,39 @@ typedef struct KlyFrustum { KlyPlane planes[6]; } KlyFrustum;
 KlyFrustum kly_frustum_from_matrix(KlyMat4 view_proj);
 bool kly_frustum_test_aabb(const KlyFrustum *f, KlyAabb b);
 
+/* ---- Deterministic transcendentals ----
+ * libm's sin/cos/pow/... round differently between C libraries (glibc,
+ * mingw, the MSVC CRT), so anything a simulation, a save or a compared
+ * hash reads uses these instead: the same bits on every platform. They
+ * use only IEEE basic operations, floor/frexp/ldexp and fixed-order
+ * series in double. Accuracy: sin/cos about 1e-15 absolute for |x| up to
+ * a few thousand (the reduction to [-pi, pi] loses about |x| * 2e-16);
+ * atan, exp and log a few ulp of double; pow as exp(y log x). */
+double kly_dsin(double x);
+double kly_dcos(double x);
+double kly_dtan(double x);             /* sin / cos */
+double kly_datan(double x);
+double kly_datan2(double y, double x); /* (0, 0): 0 */
+double kly_dacos(double x);            /* x clamped to [-1, 1] */
+double kly_dasin(double x);            /* x clamped to [-1, 1] */
+double kly_dexp(double x);             /* x clamped to 700 above; 0 below -700 */
+double kly_dlog(double x);             /* x <= 0: -1e30 */
+/* x^y as exp(y log |x|): y = 0 gives 1; x = 0 gives 0 (y > 0) or
+ * infinity; x < 0 needs a whole y (its sign from y's parity), else NaN. */
+double kly_dpow(double x, double y);
+/* Their float faces (computed in double, rounded once). */
+static inline float kly_dsinf(float x) { return (float)kly_dsin(x); }
+static inline float kly_dcosf(float x) { return (float)kly_dcos(x); }
+static inline float kly_dtanf(float x) { return (float)kly_dtan(x); }
+static inline float kly_datanf(float x) { return (float)kly_datan(x); }
+static inline float kly_datan2f(float y, float x) { return (float)kly_datan2(y, x); }
+static inline float kly_dacosf(float x) { return (float)kly_dacos(x); }
+static inline float kly_dasinf(float x) { return (float)kly_dasin(x); }
+static inline float kly_dexpf(float x) { return (float)kly_dexp(x); }
+static inline float kly_dpowf(float x, float y) { return (float)kly_dpow(x, y); }
+/* sqrt(x^2 + y^2), exact squares in double: no overflow in float range. */
+static inline float kly_dhypotf(float x, float y) { return (float)sqrt((double)x * x + (double)y * y); }
+
 KLY_EXTERN_C_END
 
 #endif

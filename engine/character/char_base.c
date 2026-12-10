@@ -1,23 +1,28 @@
-/* The base: generation, the binary base files and their validated readers.
+/* The base: the public API over the KCB2 base files (char_base2.c) and the
+ * data derived from a loaded base.
  *
- * Core file ("KCB1"): template mesh, UVs, skin weights, skeleton,
- * landmarks, limb cut loops and the shape and expression targets. Anatomy
- * file ("KCA1"): the anatomy targets, tied to one core by its hash, read
- * only when a bake needs them. Little-endian, fixed field order: the same
- * base always gives the same bytes. Readers check every count and index,
- * so a truncated or corrupt file fails cleanly. */
+ * Three files (docs/character-formats.md), compiled from the MakeHuman
+ * assets by klyto-charbase: humanoid.kcbase (KCB2: mesh, UVs, skeleton,
+ * skin and the core targets), humanoid_anatomy.kcbase (KCA2: the anatomy
+ * targets, read only when a bake needs them) and humanoid_young.kcbase
+ * (KCY2: the baby-age corners, read only when ages below 11 are on). The
+ * engine only reads them; generating a base is a tool's job
+ * (kly/char_build.h). */
 #include "character_internal.h"
 #include "kly/fs.h"
+#include "kly/log.h"
 
 #include <math.h>
-#include "kly/log.h"
-#include "kly/serial.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
-#define CORE_MAGIC 0x3142434bu /* "KCB1" */
-#define ANAT_MAGIC 0x3141434bu /* "KCA1" */
+const char *const kly_char_base_file_names[3] = { "humanoid.kcbase", "humanoid_anatomy.kcbase", "humanoid_young.kcbase" };
 
 static void base_clear(CharBase *b) {
     kly_free(b->v0);
+    kly_free(b->bfit);
+    kly_free(b->bfit_corner);
     kly_free(b->quads);
     kly_free(b->ftag);
     kly_free(b->sj);
@@ -29,11 +34,170 @@ static void base_clear(CharBase *b) {
     kly_free(b->corner_r);
     kly_free(b->f_chart);
     for (int i = 0; i < CUT_COUNT; ++i) kly_vec_free(&b->loops[i]);
+    for (int i = 0; i < RING_COUNT; ++i) {
+        kly_vec_free(&b->rings[i].loop);
+        kly_vec_free(&b->rings[i].far);
+    }
     kly_free(b->targets);
     kly_vec_free(&b->t_idx);
     kly_vec_free(&b->t_d);
     kly_free(b->vf_start);
     kly_free(b->vf_list);
+    kly_free(b->vt_start);
+    kly_free(b->vt_t);
+    kly_free(b->vt_d);
+    char_field_free(b->field0);
+    b->field0 = NULL;
+    char_base_derived_free(b);
+    kly_free(b->chart_rect);
+    kly_free(b->c0);
+    kly_free(b->mh_map);
+    char_sys_free(b);
+}
+
+void char_base_derived_free(CharBase *b) {
+    char_shoe_template_free(b);
+    kly_free(atomic_exchange(&b->helper_body, NULL));
+    char_sculpt_scalp_free(b);
+    char_sculpt_cache_free(b);
+}
+
+/* The nearest body vertex to p: the least squared distance, the first by
+ * index among equals (each vertex's distance as a search of them all
+ * reckons it). Cells of side `cell` from lo, n[3] of them, the vertices
+ * of each in index order (start, list). */
+typedef struct HelperGrid {
+    KlyVec3 lo;
+    float cell;
+    int n[3];
+    uint32_t *start, *list;
+} HelperGrid;
+
+static int helper_cell(const HelperGrid *g, float x, float lo, int k) {
+    float f = floorf((x - lo) / g->cell);
+    return f < 0 ? 0 : f >= (float)g->n[k] ? g->n[k] - 1 : (int)f;
+}
+
+static uint32_t helper_nearest(const CharBase *b, const HelperGrid *g, KlyVec3 p) {
+    /* p's own cell (unclamped) and its distance to that cell's faces:
+     * every vertex in a cell r rings out is at least r cells plus that
+     * far */
+    float fc[3] = { floorf((p.x - g->lo.x) / g->cell), floorf((p.y - g->lo.y) / g->cell), floorf((p.z - g->lo.z) / g->cell) };
+    float pc[3] = { p.x, p.y, p.z }, lc[3] = { g->lo.x, g->lo.y, g->lo.z };
+    float m0 = 1e30f;
+    long c[3];
+    for (int k = 0; k < 3; ++k) {
+        float o = pc[k] - (lc[k] + fc[k] * g->cell);
+        m0 = fminf(m0, fminf(o, g->cell - o));
+        c[k] = (long)fc[k];
+    }
+    m0 = m0 > 0 ? m0 : 0;
+    float best = 1e30f;
+    uint32_t at = UINT32_MAX;
+    long far = 0;
+    for (int k = 0; k < 3; ++k) {
+        long d = c[k] < 0 ? -c[k] + g->n[k] : c[k] >= g->n[k] ? c[k] + 1 : g->n[k];
+        far = d > far ? d : far;
+    }
+    for (long ring = 0; ring <= far; ++ring) {
+        for (long z = c[2] - ring; z <= c[2] + ring; ++z)
+            for (long y = c[1] - ring; y <= c[1] + ring; ++y)
+                for (long x = c[0] - ring; x <= c[0] + ring; ++x) {
+                    if (ring && labs(x - c[0]) != ring && labs(y - c[1]) != ring && labs(z - c[2]) != ring) continue;
+                    if (x < 0 || y < 0 || z < 0 || x >= g->n[0] || y >= g->n[1] || z >= g->n[2]) continue;
+                    size_t ci = ((size_t)z * (size_t)g->n[1] + (size_t)y) * (size_t)g->n[0] + (size_t)x;
+                    for (uint32_t e = g->start[ci]; e < g->start[ci + 1]; ++e) {
+                        uint32_t v = g->list[e];
+                        float d = kly_v3_len2(kly_v3_sub(b->v0[v], p));
+                        if (d < best || (d == best && v < at)) best = d, at = v;
+                    }
+                }
+        /* (nothing outside the rings searched can be as near: with a
+         * margin for the rounding of the squares) */
+        float out = (float)ring * g->cell + m0;
+        if (at != UINT32_MAX && best < out * out * 0.999f) break;
+    }
+    return at == UINT32_MAX ? 0 : at;
+}
+
+static void helper_table(const CharBase *b, uint32_t *out) {
+    /* (a template with numbers that aren't finite: a search of every
+     * vertex) */
+    bool finite = b->nv > 0;
+    KlyVec3 lo = kly_v3(1e30f, 1e30f, 1e30f), hi = kly_v3(-1e30f, -1e30f, -1e30f);
+    for (uint32_t v = 0; v < b->nv + b->nh && finite; ++v) {
+        KlyVec3 p = b->v0[v];
+        finite = isfinite(p.x) && isfinite(p.y) && isfinite(p.z);
+        if (v < b->nv) lo = kly_v3_min(lo, p), hi = kly_v3_max(hi, p);
+    }
+    if (!finite) {
+        for (uint32_t h = 0; h < b->nh; ++h) {
+            KlyVec3 p = b->v0[b->nv + h];
+            float best = 1e30f;
+            uint32_t at = 0;
+            for (uint32_t v = 0; v < b->nv; ++v) {
+                float d = kly_v3_len2(kly_v3_sub(b->v0[v], p));
+                if (d < best) best = d, at = v;
+            }
+            out[h] = at;
+        }
+        return;
+    }
+    HelperGrid g;
+    g.lo = lo;
+    KlyVec3 ext = kly_v3_sub(hi, lo);
+    float span = fmaxf(fmaxf(ext.x, ext.y), fmaxf(ext.z, 1e-6f));
+    g.cell = span / 48.0f;
+    g.n[0] = (int)(ext.x / g.cell) + 1, g.n[1] = (int)(ext.y / g.cell) + 1, g.n[2] = (int)(ext.z / g.cell) + 1;
+    size_t nc = (size_t)g.n[0] * (size_t)g.n[1] * (size_t)g.n[2];
+    g.start = kly_calloc(nc + 1, sizeof(uint32_t));
+    g.list = kly_alloc(sizeof(uint32_t) * b->nv);
+    uint32_t *cell_of = kly_alloc(sizeof(uint32_t) * b->nv);
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        KlyVec3 p = b->v0[v];
+        size_t ci = ((size_t)helper_cell(&g, p.z, lo.z, 2) * (size_t)g.n[1] + (size_t)helper_cell(&g, p.y, lo.y, 1)) * (size_t)g.n[0] +
+                    (size_t)helper_cell(&g, p.x, lo.x, 0);
+        cell_of[v] = (uint32_t)ci;
+        g.start[ci + 1]++;
+    }
+    for (size_t i = 0; i < nc; ++i) g.start[i + 1] += g.start[i];
+    uint32_t *fill = kly_alloc(sizeof(uint32_t) * (nc ? nc : 1));
+    memcpy(fill, g.start, sizeof(uint32_t) * nc);
+    for (uint32_t v = 0; v < b->nv; ++v) g.list[fill[cell_of[v]]++] = v;
+    kly_free(fill);
+    kly_free(cell_of);
+    for (uint32_t h = 0; h < b->nh; ++h) out[h] = helper_nearest(b, &g, b->v0[b->nv + h]);
+#ifndef NDEBUG
+    /* (every 16th against a search of every vertex) */
+    for (uint32_t h = 0; h < b->nh; h += 16) {
+        KlyVec3 p = b->v0[b->nv + h];
+        float best = 1e30f;
+        uint32_t at = 0;
+        for (uint32_t v = 0; v < b->nv; ++v) {
+            float d = kly_v3_len2(kly_v3_sub(b->v0[v], p));
+            if (d < best) best = d, at = v;
+        }
+        KLY_ASSERT(out[h] == at);
+    }
+#endif
+    kly_free(g.start);
+    kly_free(g.list);
+}
+
+const uint32_t *char_helper_body(const CharBase *b) {
+    CharBase *mb = (CharBase *)(uintptr_t)b;
+    uint32_t *t = atomic_load(&mb->helper_body);
+    if (t || !b->nh) return t;
+    /* (made here; a bake on another thread asking meanwhile makes the
+     * same and keeps whichever was first) */
+    uint32_t *made = kly_alloc(sizeof(uint32_t) * b->nh);
+    helper_table(b, made);
+    uint32_t *none = NULL;
+    if (!atomic_compare_exchange_strong(&mb->helper_body, &none, made)) {
+        kly_free(made);
+        made = none;
+    }
+    return made;
 }
 
 void kly_char_base_free(KlyCharBase *kb) {
@@ -43,324 +207,81 @@ void kly_char_base_free(KlyCharBase *kb) {
     kly_free(b);
 }
 
-/* ---- writing ---- */
+/* ---- derived data ---- */
 
-static void put_v3s(KlyBinWriter *w, const KlyVec3 *v, uint32_t n) {
-    for (uint32_t i = 0; i < n; ++i) {
-        kly_bin_f32(w, v[i].x);
-        kly_bin_f32(w, v[i].y);
-        kly_bin_f32(w, v[i].z);
-    }
-}
-
-static void put_target(KlyBinWriter *w, const CharBase *b, const CharTarget *t) {
-    kly_bin_str(w, t->name);
-    kly_bin_u32(w, (uint32_t)(int32_t)t->param);
-    kly_bin_u8(w, (uint8_t)t->side);
-    kly_bin_u8(w, t->kind);
-    kly_bin_f32(w, t->at);
-    kly_bin_f32(w, t->deye);
-    if (t->kind == TK_CORRECTIVE) {
-        kly_bin_u8(w, t->drv_n);
-        for (uint32_t k = 0; k < t->drv_n; ++k) {
-            kly_bin_u8(w, (uint8_t)t->drv[k]);
-            kly_bin_f32(w, t->drv_lo[k]);
-            kly_bin_f32(w, t->drv_peak[k]);
-            kly_bin_f32(w, t->drv_hi[k]);
+void base_transpose(CharBase *b) {
+    kly_free(b->vt_start);
+    kly_free(b->vt_t);
+    kly_free(b->vt_d);
+    uint32_t nvh = b->nv + b->nh, nt = b->nt + b->nt_anatomy + b->nt_young;
+    b->ntt = nt;
+    b->vt_start = kly_calloc(nvh + 1, sizeof(uint32_t));
+    for (uint32_t t = 0; t < nt; ++t)
+        for (uint32_t i = 0; i < b->targets[t].count; ++i) b->vt_start[b->t_idx.data[b->targets[t].first + i] + 1]++;
+    for (uint32_t v = 0; v < nvh; ++v) b->vt_start[v + 1] += b->vt_start[v];
+    uint32_t total = b->vt_start[nvh];
+    b->vt_t = kly_alloc(sizeof(uint32_t) * (total ? total : 1));
+    b->vt_d = kly_alloc(sizeof(KlyVec3) * (total ? total : 1));
+    uint32_t *fill = kly_calloc(nvh + 1, sizeof(uint32_t));
+    /* targets in order, so every vertex lists them in target order */
+    for (uint32_t t = 0; t < nt; ++t)
+        for (uint32_t i = 0; i < b->targets[t].count; ++i) {
+            uint32_t v = b->t_idx.data[b->targets[t].first + i];
+            uint32_t at = b->vt_start[v] + fill[v]++;
+            b->vt_t[at] = t;
+            b->vt_d[at] = b->t_d.data[b->targets[t].first + i];
         }
-    }
-    put_v3s(w, t->dj, J_COUNT);
-    put_v3s(w, t->dl, L_COUNT);
-    kly_bin_u32(w, t->count);
-    for (uint32_t i = 0; i < t->count; ++i) kly_bin_u32(w, b->t_idx.data[t->first + i]);
-    put_v3s(w, &b->t_d.data[t->first], t->count);
+    kly_free(fill);
 }
 
-static void write_core(const CharBase *b, KlyBinWriter *w) {
-    kly_bin_u32(w, CORE_MAGIC);
-    kly_bin_u32(w, KLY_CHAR_BASE_VERSION);
-    kly_bin_u64(w, b->seed);
-    kly_bin_f32(w, b->variation);
-    kly_bin_u32(w, J_COUNT);
-    kly_bin_u32(w, L_COUNT);
-    kly_bin_u32(w, b->nv);
-    kly_bin_u32(w, b->nf);
-    kly_bin_u32(w, b->nr);
-    put_v3s(w, b->v0, b->nv);
-    for (uint32_t i = 0; i < 4 * b->nf; ++i) kly_bin_u32(w, b->quads[i]);
-    for (uint32_t f = 0; f < b->nf; ++f) {
-        kly_bin_u8(w, b->ftag[f].part);
-        kly_bin_u8(w, b->ftag[f].band);
-        kly_bin_u32(w, b->ftag[f].flags);
-        kly_bin_u8(w, b->f_chart[f]);
-    }
-    for (uint32_t v = 0; v < b->nv; ++v) {
-        for (int k = 0; k < 4; ++k) kly_bin_u8(w, (uint8_t)b->sj[v][k]);
-        for (int k = 0; k < 4; ++k) kly_bin_f32(w, b->sw[v][k]);
-        kly_bin_u32(w, b->mirror[v]);
-        kly_bin_u8(w, b->vfixed[v]);
-    }
-    for (uint32_t r = 0; r < b->nr; ++r) {
-        kly_bin_u32(w, b->r_geo[r]);
-        kly_bin_f32(w, b->r_uv[r].x);
-        kly_bin_f32(w, b->r_uv[r].y);
-    }
-    for (uint32_t i = 0; i < 4 * b->nf; ++i) kly_bin_u32(w, b->corner_r[i]);
-    put_v3s(w, b->j0, J_COUNT);
-    put_v3s(w, b->jt0, J_COUNT);
-    put_v3s(w, b->l0, L_COUNT);
-    kly_bin_f32(w, b->eye_r0);
-    for (int l = 0; l < CUT_COUNT; ++l) {
-        kly_bin_u8(w, b->cut_band[l]);
-        kly_bin_u32(w, b->loops[l].len);
-        for (uint32_t i = 0; i < b->loops[l].len; ++i) kly_bin_u32(w, b->loops[l].data[i]);
-    }
-    kly_bin_u32(w, b->nt);
-    for (uint32_t t = 0; t < b->nt; ++t) put_target(w, b, &b->targets[t]);
+void base_finish(CharBase *b) {
+    memcpy(b->rest0.joint, b->j0, sizeof b->rest0.joint);
+    memcpy(b->rest0.tail, b->jt0, sizeof b->rest0.tail);
+    memcpy(b->rest0.land, b->l0, sizeof b->rest0.land);
+    b->rest0.eye_radius = b->eye_r0;
+    uint8_t *group = kly_alloc(b->nf ? b->nf : 1);
+    char_field_groups(b->ftag, b->nf, group);
+    char_field_free(b->field0);
+    b->field0 = char_field_build(b->v0, b->quads, b->nf, group);
+    char_base_derived_free(b); /* (made again from this template when asked for) */
+    kly_free(group);
+    base_transpose(b);
 }
 
-static void write_anatomy(const CharBase *b, KlyBinWriter *w) {
-    kly_bin_u32(w, ANAT_MAGIC);
-    kly_bin_u32(w, KLY_CHAR_BASE_VERSION);
-    kly_bin_u64(w, b->hash);
-    kly_bin_u32(w, b->nt_anatomy);
-    for (uint32_t t = 0; t < b->nt_anatomy; ++t) put_target(w, b, &b->targets[b->nt + t]);
+float char_young_height(const CharBase *b, float gender) {
+    static const float at[MACRO_AXES] = { 0, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f };
+    float f[MACRO_AXES][4];
+    for (int a = 0; a < MACRO_AXES; ++a) char_macro_factors(a, a == MACRO_GENDER ? gender : at[a], f[a]);
+    float y = b->l0[L_HEAD_TOP].y;
+    for (uint32_t t = 0; t < b->nt; ++t)
+        if (b->targets[t].kind == TK_MACRO) y += char_macro_weight(&b->targets[t], (const float(*)[4])f) * b->targets[t].dl[L_HEAD_TOP].y;
+    return y;
 }
 
-bool kly_char_base_save(const KlyCharBase *kb, KlyCharBytes *core, KlyCharBytes *anatomy) {
+/* ---- files ---- */
+
+bool kly_char_base_save(const KlyCharBase *kb, KlyCharBytes *core, KlyCharBytes *anatomy, KlyCharBytes *young) {
     const CharBase *b = (const CharBase *)kb;
     if (!b) return false;
-    if (core) {
-        KlyBinWriter w = { 0 };
-        write_core(b, &w);
-        kly_vec_free(core);
-        core->data = w.bytes.data, core->len = w.bytes.len, core->cap = w.bytes.cap;
-    }
-    if (anatomy) {
-        kly_vec_free(anatomy);
-        if (b->has_anatomy) {
-            KlyBinWriter w = { 0 };
-            write_anatomy(b, &w);
-            anatomy->data = w.bytes.data, anatomy->len = w.bytes.len, anatomy->cap = w.bytes.cap;
-        }
-    }
-    return true;
+    if (anatomy) kly_vec_free(anatomy);
+    if (young) kly_vec_free(young);
+    return char_base2_save(b, core, b->has_anatomy ? anatomy : NULL, b->has_young ? young : NULL);
 }
 
-bool kly_char_base_write(const KlyCharBase *kb, const char *core_path, const char *anatomy_path) {
-    KlyCharBytes core = { 0 }, anat = { 0 };
-    if (!kly_char_base_save(kb, core_path ? &core : NULL, anatomy_path ? &anat : NULL)) return false;
+bool kly_char_base_write(const KlyCharBase *kb, const char *core_path, const char *anatomy_path, const char *young_path) {
+    KlyCharBytes core = { 0 }, anat = { 0 }, young = { 0 };
+    if (!kly_char_base_save(kb, core_path ? &core : NULL, anatomy_path ? &anat : NULL, young_path ? &young : NULL)) return false;
     bool ok = true;
     if (core_path) ok = kly_fs_write(core_path, core.data, core.len) && ok;
     if (anatomy_path && anat.len) ok = kly_fs_write(anatomy_path, anat.data, anat.len) && ok;
+    if (young_path && young.len) ok = kly_fs_write(young_path, young.data, young.len) && ok;
     kly_vec_free(&core);
     kly_vec_free(&anat);
+    kly_vec_free(&young);
     return ok;
 }
 
-/* ---- derived data ---- */
-
-void base_finish(CharBase *b) {
-    kly_free(b->vf_start);
-    kly_free(b->vf_list);
-    b->vf_start = kly_calloc(b->nv + 1, sizeof(uint32_t));
-    for (uint32_t f = 0; f < b->nf; ++f)
-        for (int k = 0; k < 4; ++k) b->vf_start[b->quads[4 * f + k] + 1]++;
-    for (uint32_t v = 0; v < b->nv; ++v) b->vf_start[v + 1] += b->vf_start[v];
-    b->vf_list = kly_alloc(sizeof(uint32_t) * (4 * b->nf + 1));
-    uint32_t *fill = kly_calloc(b->nv + 1, sizeof(uint32_t));
-    for (uint32_t f = 0; f < b->nf; ++f)
-        for (int k = 0; k < 4; ++k) {
-            uint32_t v = b->quads[4 * f + k];
-            b->vf_list[b->vf_start[v] + fill[v]++] = f;
-        }
-    kly_free(fill);
-    float sp[SP_COUNT];
-    body_default_params(sp);
-    body_eval(sp, &b->body0);
-    KlyBinWriter w = { 0 };
-    write_core(b, &w);
-    b->hash = kly_hash_bytes(w.bytes.data, w.bytes.len, 0x6b63686172626173ull);
-    kly_bin_free(&w);
-}
-
-KlyCharBase *kly_char_base_generate(const KlyCharBaseDesc *desc) {
-    CharBase *b = KLY_NEW(CharBase);
-    base_build_template(b, desc);
-    base_build_targets(b);
-    base_build_expressions(b);
-    if (desc && desc->anatomy) base_build_anatomy_targets(b);
-    base_apply_variation(b);
-    base_finish(b);
-    return (KlyCharBase *)b;
-}
-
-/* ---- reading ---- */
-
-typedef struct Rd {
-    KlyBinReader r;
-} Rd;
-
-static bool get_v3s(KlyBinReader *r, KlyVec3 *v, uint32_t n) {
-    for (uint32_t i = 0; i < n && !r->failed; ++i) {
-        v[i].x = kly_bin_read_f32(r);
-        v[i].y = kly_bin_read_f32(r);
-        v[i].z = kly_bin_read_f32(r);
-        if (!isfinite(v[i].x) || !isfinite(v[i].y) || !isfinite(v[i].z)) r->failed = true;
-    }
-    return !r->failed;
-}
-
-static bool get_target(KlyBinReader *r, CharBase *b, bool anatomy) {
-    CharTarget t;
-    memset(&t, 0, sizeof t);
-    KlyStr name = kly_bin_read_str(r);
-    if (r->failed || name.len == 0 || name.len >= sizeof t.name) return false;
-    memcpy(t.name, name.ptr, name.len);
-    int32_t param = (int32_t)kly_bin_read_u32(r);
-    t.side = (int8_t)kly_bin_read_u8(r);
-    t.kind = kly_bin_read_u8(r);
-    t.at = kly_bin_read_f32(r);
-    t.deye = kly_bin_read_f32(r);
-    if (r->failed || param < -1 || param >= SP_COUNT || t.kind > TK_CORRECTIVE || !isfinite(t.at) || !isfinite(t.deye))
-        return false;
-    if (TK_IS_ANATOMY(t.kind) != anatomy) return false;
-    if (t.kind == TK_CORRECTIVE) {
-        t.drv_n = kly_bin_read_u8(r);
-        if (r->failed || t.drv_n < 1 || t.drv_n > 2) return false;
-        for (uint32_t k = 0; k < t.drv_n; ++k) {
-            uint8_t e = kly_bin_read_u8(r);
-            t.drv[k] = (int8_t)e;
-            t.drv_lo[k] = kly_bin_read_f32(r);
-            t.drv_peak[k] = kly_bin_read_f32(r);
-            t.drv_hi[k] = kly_bin_read_f32(r);
-            if (r->failed || e >= KLY_CHAR_EXPRESSION_COUNT || !isfinite(t.drv_lo[k]) || !isfinite(t.drv_peak[k]) || !isfinite(t.drv_hi[k]))
-                return false;
-        }
-    }
-    if (t.side < -1 || t.side > 1) return false;
-    t.param = (int16_t)param;
-    if (!get_v3s(r, t.dj, J_COUNT) || !get_v3s(r, t.dl, L_COUNT)) return false;
-    uint32_t count = kly_bin_read_u32(r);
-    if (r->failed || count > b->nv || (uint64_t)count * 16 > kly_bin_remaining(r)) return false;
-    t.first = b->t_idx.len;
-    t.count = count;
-    uint32_t prev = 0;
-    for (uint32_t i = 0; i < count; ++i) {
-        uint32_t v = kly_bin_read_u32(r);
-        if (r->failed || v >= b->nv || (i && v <= prev)) return false;
-        prev = v;
-        kly_vec_push(&b->t_idx, v);
-    }
-    for (uint32_t i = 0; i < count; ++i) {
-        KlyVec3 d;
-        if (!get_v3s(r, &d, 1)) return false;
-        kly_vec_push(&b->t_d, d);
-    }
-    uint32_t total = b->nt + b->nt_anatomy;
-    b->targets = kly_realloc(b->targets, sizeof(CharTarget) * (total + 1));
-    b->targets[total] = t;
-    if (anatomy) b->nt_anatomy++;
-    else b->nt++;
-    return true;
-}
-
-static bool read_core(CharBase *b, KlyBinReader *r) {
-    if (kly_bin_read_u32(r) != CORE_MAGIC || kly_bin_read_u32(r) != KLY_CHAR_BASE_VERSION) return false;
-    b->seed = kly_bin_read_u64(r);
-    b->variation = kly_bin_read_f32(r);
-    if (kly_bin_read_u32(r) != J_COUNT || kly_bin_read_u32(r) != L_COUNT) return false;
-    b->nv = kly_bin_read_u32(r);
-    b->nf = kly_bin_read_u32(r);
-    b->nr = kly_bin_read_u32(r);
-    if (r->failed || !b->nv || !b->nf || b->nv > 4000000 || b->nf > 4000000 || b->nr < b->nv || b->nr > 4 * b->nf)
-        return false;
-    /* sizes must fit in what is left before allocating */
-    uint64_t need = (uint64_t)b->nv * (12 + 4 + 16 + 4 + 1) + (uint64_t)b->nf * (16 + 7 + 16) + (uint64_t)b->nr * 12;
-    if (need > kly_bin_remaining(r)) return false;
-    b->v0 = kly_alloc(sizeof(KlyVec3) * b->nv);
-    if (!get_v3s(r, b->v0, b->nv)) return false;
-    b->quads = kly_alloc(sizeof(uint32_t) * 4 * b->nf);
-    for (uint32_t i = 0; i < 4 * b->nf; ++i) {
-        b->quads[i] = kly_bin_read_u32(r);
-        if (b->quads[i] >= b->nv) return false;
-    }
-    b->ftag = kly_alloc(sizeof(FaceTag) * b->nf);
-    b->f_chart = kly_alloc(b->nf);
-    for (uint32_t f = 0; f < b->nf; ++f) {
-        b->ftag[f].part = kly_bin_read_u8(r);
-        b->ftag[f].band = kly_bin_read_u8(r);
-        uint32_t fl = kly_bin_read_u32(r);
-        b->ftag[f].flags = (uint16_t)fl;
-        b->f_chart[f] = kly_bin_read_u8(r);
-        if (b->ftag[f].part >= G_COUNT || fl > 0xffff || b->f_chart[f] >= CH_COUNT) return false;
-    }
-    b->sj = kly_alloc(sizeof(*b->sj) * b->nv);
-    b->sw = kly_alloc(sizeof(*b->sw) * b->nv);
-    b->mirror = kly_alloc(sizeof(uint32_t) * b->nv);
-    b->vfixed = kly_alloc(b->nv);
-    for (uint32_t v = 0; v < b->nv; ++v) {
-        float sum = 0;
-        for (int k = 0; k < 4; ++k) {
-            b->sj[v][k] = kly_bin_read_u8(r);
-            if (b->sj[v][k] >= J_COUNT) return false;
-        }
-        for (int k = 0; k < 4; ++k) {
-            b->sw[v][k] = kly_bin_read_f32(r);
-            if (!(b->sw[v][k] >= 0 && b->sw[v][k] <= 1)) return false;
-            sum += b->sw[v][k];
-        }
-        if (fabsf(sum - 1.0f) > 1e-3f) return false;
-        b->mirror[v] = kly_bin_read_u32(r);
-        b->vfixed[v] = kly_bin_read_u8(r);
-        if (b->mirror[v] >= b->nv || b->vfixed[v] > 1) return false;
-    }
-    b->r_geo = kly_alloc(sizeof(uint32_t) * b->nr);
-    b->r_uv = kly_alloc(sizeof(KlyVec2) * b->nr);
-    for (uint32_t i = 0; i < b->nr; ++i) {
-        b->r_geo[i] = kly_bin_read_u32(r);
-        b->r_uv[i].x = kly_bin_read_f32(r);
-        b->r_uv[i].y = kly_bin_read_f32(r);
-        if (b->r_geo[i] >= b->nv || !(b->r_uv[i].x >= 0 && b->r_uv[i].x <= 1 && b->r_uv[i].y >= 0 && b->r_uv[i].y <= 1))
-            return false;
-    }
-    b->corner_r = kly_alloc(sizeof(uint32_t) * 4 * b->nf);
-    for (uint32_t i = 0; i < 4 * b->nf; ++i) {
-        b->corner_r[i] = kly_bin_read_u32(r);
-        if (b->corner_r[i] >= b->nr || b->r_geo[b->corner_r[i]] != b->quads[i]) return false;
-    }
-    if (!get_v3s(r, b->j0, J_COUNT) || !get_v3s(r, b->jt0, J_COUNT) || !get_v3s(r, b->l0, L_COUNT)) return false;
-    b->eye_r0 = kly_bin_read_f32(r);
-    if (!(b->eye_r0 > 0 && b->eye_r0 < 0.1f)) return false;
-    for (int l = 0; l < CUT_COUNT; ++l) {
-        b->cut_band[l] = kly_bin_read_u8(r);
-        uint32_t n = kly_bin_read_u32(r);
-        if (r->failed || n > b->nv || (uint64_t)n * 4 > kly_bin_remaining(r)) return false;
-        for (uint32_t i = 0; i < n; ++i) {
-            uint32_t v = kly_bin_read_u32(r);
-            if (v >= b->nv) return false;
-            kly_vec_push(&b->loops[l], v);
-        }
-    }
-    uint32_t nt = kly_bin_read_u32(r);
-    if (r->failed || nt > 4096) return false;
-    for (uint32_t t = 0; t < nt; ++t)
-        if (!get_target(r, b, false)) return false;
-    return !r->failed && kly_bin_remaining(r) == 0;
-}
-
-KlyCharBase *kly_char_base_load(const void *data, size_t size) {
-    if (!data) return NULL;
-    CharBase *b = KLY_NEW(CharBase);
-    KlyBinReader r = kly_bin_reader(data, size);
-    if (!read_core(b, &r)) {
-        kly_log_warn("character base: invalid core file");
-        kly_char_base_free((KlyCharBase *)b);
-        return NULL;
-    }
-    base_finish(b);
-    return (KlyCharBase *)b;
-}
+KlyCharBase *kly_char_base_load(const void *data, size_t size) { return (KlyCharBase *)char_base2_load(data, size); }
 
 KlyCharBase *kly_char_base_read(const char *path) {
     size_t size = 0;
@@ -371,28 +292,25 @@ KlyCharBase *kly_char_base_read(const char *path) {
     return b;
 }
 
-bool kly_char_base_load_anatomy(KlyCharBase *kb, const void *data, size_t size) {
+/* The extra file of one kind (its magic) for b. */
+static bool load_extra(KlyCharBase *kb, const void *data, size_t size, uint32_t magic) {
     CharBase *b = (CharBase *)kb;
-    if (!b || !data || b->has_anatomy) return false;
-    KlyBinReader r = kly_bin_reader(data, size);
-    if (kly_bin_read_u32(&r) != ANAT_MAGIC || kly_bin_read_u32(&r) != KLY_CHAR_BASE_VERSION) return false;
-    if (kly_bin_read_u64(&r) != b->hash) return false;
-    uint32_t n = kly_bin_read_u32(&r);
-    if (r.failed || n > 64) return false;
-    uint32_t keep_idx = b->t_idx.len, keep_nt = b->nt_anatomy;
-    for (uint32_t t = 0; t < n; ++t)
-        if (!get_target(&r, b, true)) goto fail;
-    if (r.failed || kly_bin_remaining(&r) != 0) goto fail;
-    b->has_anatomy = true;
-    return true;
-fail:
-    b->t_idx.len = keep_idx;
-    b->t_d.len = keep_idx;
-    b->nt_anatomy = keep_nt;
-    return false;
+    if (!b || !data || size < 4) return false;
+    uint32_t m;
+    memcpy(&m, data, 4);
+    return m == magic && char_base2_load_extra(b, data, size);
+}
+
+bool kly_char_base_load_anatomy(KlyCharBase *b, const void *data, size_t size) {
+    return load_extra(b, data, size, CHAR_KCA2_MAGIC);
+}
+
+bool kly_char_base_load_young(KlyCharBase *b, const void *data, size_t size) {
+    return load_extra(b, data, size, CHAR_KCY2_MAGIC);
 }
 
 bool kly_char_base_has_anatomy(const KlyCharBase *b) { return b && ((const CharBase *)b)->has_anatomy; }
+bool kly_char_base_has_young(const KlyCharBase *b) { return b && ((const CharBase *)b)->has_young; }
 uint64_t kly_char_base_hash(const KlyCharBase *b) { return b ? ((const CharBase *)b)->hash : 0; }
 
 void kly_char_base_info(const KlyCharBase *kb, KlyCharBaseInfo *out) {
@@ -400,11 +318,38 @@ void kly_char_base_info(const KlyCharBase *kb, KlyCharBaseInfo *out) {
     memset(out, 0, sizeof *out);
     if (!b) return;
     out->vertex_count = b->nv;
+    out->helper_count = b->nh;
     out->face_count = b->nf;
     out->triangle_count = 2 * b->nf;
     out->joint_count = J_COUNT;
     out->target_count = b->nt;
     out->anatomy_target_count = b->nt_anatomy;
-    out->seed = b->seed;
+    out->young_target_count = b->nt_young;
+    out->source_hash = b->source_hash;
     out->version = KLY_CHAR_BASE_VERSION;
+}
+
+/* ---- finding the files ---- */
+
+bool kly_char_base_find(const char *project_root, const char *install_dir, char *dir, size_t cap) {
+    char buf[1024];
+    const char *cand[3] = { NULL, NULL, install_dir };
+    if (project_root && project_root[0]) {
+        snprintf(buf, sizeof buf, "%s/.klyto/cooked/character", project_root);
+        cand[0] = buf;
+    }
+    const char *env = getenv("KLY_CHAR_BASE_DIR");
+    if (env && env[0]) cand[1] = env;
+    for (int i = 0; i < 3; ++i) {
+        if (!cand[i] || !cand[i][0]) continue;
+        KlyStrBuf p = { 0 };
+        kly_path_join(&p, cand[i], kly_char_base_file_names[0]);
+        bool ok = kly_fs_exists(kly_sb_cstr(&p));
+        kly_sb_free(&p);
+        if (ok) {
+            snprintf(dir, cap, "%s", cand[i]);
+            return true;
+        }
+    }
+    return false;
 }

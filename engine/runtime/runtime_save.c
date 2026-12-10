@@ -436,6 +436,7 @@ static bool after_load(KlyRuntime *rt, bool ok) {
     if (rt->portals) kly_portal_sync(rt->portals);
     rt_physics_after_load(rt);
     rt_char_after_load(rt);
+    rt_sound_after_load(rt);
     return settled;
 }
 
@@ -443,6 +444,7 @@ bool kly_runtime_load_mem(KlyRuntime *rt, const void *data, size_t size, KlySave
     rt->loading = true;
     bool ok = after_load(rt, kly_save_read_mem(rt->save, data, size, report));
     rt->loading = false;
+    rt_slots_note_load(rt, ok, report ? report->error : NULL); /* the next tick's scripts see it */
     return ok;
 }
 
@@ -450,5 +452,6 @@ bool kly_runtime_load(KlyRuntime *rt, const char *path, KlySaveReport *report) {
     rt->loading = true;
     bool ok = after_load(rt, kly_save_read_file(rt->save, path, report));
     rt->loading = false;
+    rt_slots_note_load(rt, ok, report ? report->error : NULL); /* the next tick's scripts see it */
     return ok;
 }

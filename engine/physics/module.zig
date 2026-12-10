@@ -4,6 +4,7 @@ pub const name = "physics";
 pub const files = [_][]const u8{
     "engine/physics/physics_ecs.c",
     "engine/physics/physics_jobs.c",
+    "engine/physics/physics_layers.c",
 };
 /// Compiled with third_party/jolt/build_jolt.zig's flags and include path.
 pub const jolt_files = [_][]const u8{

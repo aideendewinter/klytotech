@@ -52,6 +52,12 @@ uint32_t kly_editor_layout_add(KlyEditor *ed, uint32_t parent, const char *kind,
 bool kly_editor_layout_remove(KlyEditor *ed, uint32_t node);
 /* Moves a widget among its siblings by delta places. Returns its new index. */
 uint32_t kly_editor_layout_move(KlyEditor *ed, uint32_t node, int32_t delta);
+/* Moves a widget (with its children) under another parent: a container
+ * widget (box, button, list, scroll), or 0 for the top level, at a position
+ * among its children (UINT32_MAX = last). Refused (0) when the parent isn't
+ * a container or is the widget itself or one of its descendants. One undo
+ * step; returns the widget's new index. */
+uint32_t kly_editor_layout_reparent(KlyEditor *ed, uint32_t node, uint32_t parent, uint32_t at);
 /* A property (reserved or inline style); value NULL removes it. */
 bool kly_editor_layout_set(KlyEditor *ed, uint32_t node, const char *key, const char *value);
 /* The widget's text argument (text, button, edit); NULL removes it. */

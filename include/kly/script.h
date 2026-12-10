@@ -36,18 +36,23 @@
  *   on_trigger_enter/stay/exit(s, self, KlyEntity other)       sensor contacts
  *   on_collision_enter/stay/exit(s, self, const KlyCollision *c) solid contacts
  *   on_shift(s, self, const KlyShiftEvent *ev)                  world shift events
+ *   on_timer(s, self, const KlyTimerEvent *t)  one of its timers fired (kly_timer_start)
+ *   on_event(s, self, const KlyScriptEvent *ev)      an event a script sent (kly_send, kly_broadcast)
  *
  * Order (the same in every run, whatever the worker count): every callback
  * runs on the main thread. Within a tick:
  *   PreUpdate    scripts with .player are added to the player
  *   Update       on_shift (last tick's shift events, in order), then for
  *                every script: on_awake / on_enable / on_disable, then
- *                on_start, then on_fixed_update, then on_update
+ *                on_start, then on_timer (timers due this tick), then
+ *                on_fixed_update, then on_update; then on_event (events
+ *                sent so far this tick)
  *   PostUpdate   on_late_update
  *   PhysicsSync  after every world has stepped: contacts, world by world
  *                (by world key), each pair in the physics' sorted order,
  *                the first entity's scripts, then the second's; then
- *                character controllers (by entity GUID) and what they touch
+ *                character controllers (by entity GUID) and what they touch;
+ *                then on_event (events sent since the Update delivery)
  * Each pass goes script by script (by KlyScriptOptions.order, then by
  * name) and, within a script, entity by entity in GUID order. on_destroy
  * runs when the component is removed (its entity deleted, its zone
@@ -72,7 +77,7 @@
  *       player  added to the player when it appears (as if the player's
  *               prefab had it)
  *
- * `enabled` and `script_flags` are reserved field names.
+ * `enabled`, `script_flags` and `script_timers` are reserved field names.
  *
  * Script files reach the engine through this header only: a script module
  * links no engine symbols (kly/module.h), so use the functions below (or
@@ -138,6 +143,19 @@ typedef void (*KlyScriptTriggerFn)(KlyScript *s, void *self, KlyEntity other);
 typedef void (*KlyScriptCollisionFn)(KlyScript *s, void *self, const KlyCollision *c);
 typedef void (*KlyScriptShiftFn)(KlyScript *s, void *self, const KlyShiftEvent *ev);
 
+/* A timer's handle (kly_timer_start): unique to the entity's script for
+ * the whole game, 0 = none. */
+typedef uint64_t KlyTimer;
+/* What on_timer gets when one of the script's timers fires. */
+typedef struct KlyTimerEvent {
+    KlyTimer timer;      /* the handle kly_timer_start returned */
+    const char *name;    /* the name it was started with ("" none) */
+    uint32_t count;      /* times it has fired, this one included */
+    bool repeating;      /* it fires again (kly_timer_repeat) */
+} KlyTimerEvent;
+typedef void (*KlyScriptTimerFn)(KlyScript *s, void *self, const KlyTimerEvent *t);
+typedef void (*KlyScriptEventFn)(KlyScript *s, void *self, const KlyScriptEvent *ev);
+
 typedef struct KlyScriptOptions {
     int32_t order;   /* execution order: lower first, then by name */
     bool player;     /* added to the player entity when it appears */
@@ -164,6 +182,10 @@ struct KlyScriptDef {
     KlyScriptTriggerFn on_trigger_enter, on_trigger_stay, on_trigger_exit;
     KlyScriptCollisionFn on_collision_enter, on_collision_stay, on_collision_exit;
     KlyScriptShiftFn on_shift;
+    /* Appended: timers and events (KLY_SCRIPT fills these in). */
+    uint32_t timers_offset;        /* KlyVec(KlyScriptTimer) script_timers */
+    KlyScriptTimerFn on_timer;
+    KlyScriptEventFn on_event;
 };
 
 /* ======================================================================
@@ -190,6 +212,7 @@ struct KlyScriptDef {
         FIELDS(KLY_DECL_FIELD_)                                                                  \
         bool enabled;                                                                            \
         uint8_t script_flags;                                                                    \
+        KlyVec(KlyScriptTimer) script_timers;                                                    \
     } T;                                                                                         \
     extern KlyTypeId T##__kly_type;
 #define KLY_SCRIPT_DEFINE(T, ...) KLY__SCRIPT_BODY(T, __VA_ARGS__, kly__end)
@@ -206,7 +229,8 @@ struct KlyScriptDef {
         typedef T KLY_CUR_TYPE_;                                                                 \
         static const KlyFieldDesc fields[] = { FIELDS(KLY_DESC_FIELD_)                           \
                                                KLY_DESC_FIELD_(bool, enabled, KLY_NONE)          \
-                                               KLY_DESC_FIELD_(uint8_t, script_flags, KLY_HIDDEN) }; \
+                                               KLY_DESC_FIELD_(uint8_t, script_flags, KLY_HIDDEN)  \
+                                               KLY_DESC_FIELD_(KlyVec(KlyScriptTimer), script_timers, KLY_HIDDEN) }; \
         static const KlyTypeDesc desc = {                                                        \
             .name = #T, .kind = KLY_KIND_STRUCT, .size = sizeof(T), .align = _Alignof(T),        \
             .fields = fields, .field_count = KLY_ARRAY_COUNT(fields),                            \
@@ -219,6 +243,7 @@ struct KlyScriptDef {
         .size = sizeof(KlyScriptDef), .name = #T, .desc = T##__kly_desc, .type = &T##__kly_type, \
         .enabled_offset = (uint32_t)offsetof(T, enabled),                                        \
         .flags_offset = (uint32_t)offsetof(T, script_flags), .options = &T##__kly_options,       \
+        .timers_offset = (uint32_t)offsetof(T, script_timers),                                   \
         KLY__EACH(KLY__CB_SET, T, __VA_ARGS__) };
 
 /* New values: the defaults (heap fields left empty: the module can't
@@ -321,7 +346,8 @@ static inline void kly_script_construct_(void *p, uint32_t n, const KlyTypeDesc 
     X(KlyPlayer) X(KlyCharacterBody) X(KlyCamera) X(KlyCameraFocus) X(KlyLight) X(KlyStaticMesh) \
     X(KlyEnvironment) X(KlyRigidBody) X(KlyCollider) X(KlyPortal) X(KlyPortalTraveller)          \
     X(KlyCharacterAsset) X(KlyDirector) X(KlyAnimPlayer) X(KlyVisibility) X(KlyFollowPath)       \
-    X(KlyAnimator) X(KlyVirtualCamera) X(KlyCameraBrain) X(KlyAgent) X(KlyWater) X(KlyBuoyancy)
+    X(KlyAnimator) X(KlyVirtualCamera) X(KlyCameraBrain) X(KlyAgent) X(KlyWater) X(KlyBuoyancy)          \
+    X(KlySoundEmitter)
 
 /* Registers the scripts: through the runtime when there is a game (its
  * callbacks then run), as plain components in a types-only host (the
@@ -547,7 +573,9 @@ static inline bool kly_action_pressed(KlyScript *s, const char *action) {
 
 typedef KlyGameHit KlyHit;
 /* Closest hit along origin + t * dir (dir normalised here), t <= max_dist,
- * ignoring self. Character controllers aren't bodies: rays pass them. */
+ * ignoring self. Rays pass character controllers (kly_raycast_all's
+ * .characters hits them), but not bodies on the Character layer, such as
+ * the runtime player's kinematic body. */
 static inline bool kly_raycast(KlyScript *s, KlyVec3 origin, KlyVec3 dir, float max_dist, KlyHit *hit) {
     return s->game->raycast(s->game->rt, s->entity, origin, dir, max_dist, hit);
 }
@@ -855,6 +883,15 @@ static inline bool kly_copy_look(KlyScript *s, KlyEntity dst, KlyEntity src) {
     return s->game->char_copy_look(s->game->rt, dst, src);
 }
 static inline bool kly_open_character_creator(KlyScript *s, KlyEntity e) { return s->game->char_creator(s->game->rt, e); }
+/* An expression on a character entity: one of the 52 expression shapes by
+ * name (kly_char_expression_name: "jawOpen", "eyeBlinkLeft",
+ * "mouthSmileRight"), weight 0..1 (clamped), NaN to give it back to the
+ * clips and graphs. It holds until set again and plays the same in a
+ * replay (ticks set it). False for an unknown name, an entity without a
+ * character, or before its first bake has landed (try the next tick). */
+static inline bool kly_set_expression(KlyScript *s, KlyEntity e, const char *name, float weight) {
+    return s->game->char_set_expression(s->game->rt, e, name, weight);
+}
 /* Whether the creator closed this tick (*done: Done rather than Cancel). */
 static inline bool kly_character_created(KlyScript *s, bool *done) {
     KlyGameUiEvent e;
@@ -864,6 +901,488 @@ static inline bool kly_character_created(KlyScript *s, bool *done) {
             return true;
         }
     return false;
+}
+
+/* ---- sounds (kly/sound.h) ----
+ * Play an audio asset from a script: once or looping, in both ears or from
+ * an entity or a point, on one of the buses (effects, music, ambience,
+ * voice, interface). Each call returns a handle to stop the sound or
+ * change its volume and pitch:
+ *
+ *     uint64_t ding = kly_asset_of(s, "sounds/ding.wav");
+ *     kly_sound_play(s, ding, 1.0f);                       // once, 2D
+ *     kly_sound_play_on(s, kly_self(s), ding, 0.8f);       // from this entity
+ *     self->music = kly_music_play(s, kly_asset_of(s, "music/hall.ogg"), 0.5f);
+ *     kly_sound_set_volume(s, self->music, 0.2f);
+ *     kly_sound_stop(s, self->music);
+ *
+ * A call is part of the simulation: a replay makes the same calls at the
+ * same ticks and gets the same handles (keep them in fields: a save keeps
+ * looping sounds playing, and the handle with them). The mixer only plays
+ * what the ticks asked for. Volumes are linear: 1 as recorded, 0 silent. */
+static inline KlySound kly_sound_play_desc(KlyScript *s, const KlySoundDesc *d) {
+    return s->game->sound_play(s->game->rt, s->entity, d);
+}
+/* Once, in both ears, on the effects bus. */
+static inline KlySound kly_sound_play(KlyScript *s, uint64_t asset, float volume) {
+    return kly_sound_play_desc(s, &(KlySoundDesc){ .asset = asset, .volume = volume });
+}
+/* Looping, in both ears, on the effects bus (ambience: kly_sound_play_desc). */
+static inline KlySound kly_sound_loop(KlyScript *s, uint64_t asset, float volume) {
+    return kly_sound_play_desc(s, &(KlySoundDesc){ .asset = asset, .volume = volume, .loop = true });
+}
+/* Looping, in both ears, on the music bus. */
+static inline KlySound kly_music_play(KlyScript *s, uint64_t asset, float volume) {
+    return kly_sound_play_desc(s, &(KlySoundDesc){ .asset = asset, .bus = KLY_SOUND_MUSIC, .volume = volume, .loop = true });
+}
+/* Once, from entity e (it follows e while it plays). */
+static inline KlySound kly_sound_play_on(KlyScript *s, KlyEntity e, uint64_t asset, float volume) {
+    return kly_sound_play_desc(s, &(KlySoundDesc){ .asset = asset, .volume = volume, .place = KLY_SOUND_ON_ENTITY, .entity = e });
+}
+/* Once, from a point in self's zone (zone-local metres). */
+static inline KlySound kly_sound_play_at(KlyScript *s, KlyVec3 pos, uint64_t asset, float volume) {
+    return kly_sound_play_desc(s, &(KlySoundDesc){ .asset = asset, .volume = volume, .place = KLY_SOUND_AT_POINT, .point = pos });
+}
+static inline bool kly_sound_stop(KlyScript *s, KlySound h) { return s->game->sound_set(s->game->rt, h, 0, 0); }
+static inline bool kly_sound_set_volume(KlyScript *s, KlySound h, float volume) {
+    return s->game->sound_set(s->game->rt, h, 1, volume);
+}
+static inline bool kly_sound_set_pitch(KlyScript *s, KlySound h, float pitch) {
+    return s->game->sound_set(s->game->rt, h, 2, pitch);
+}
+/* Whether a looping sound still plays (false for one-shots). */
+static inline bool kly_sound_looping(KlyScript *s, KlySound h) { return s->game->sound_set(s->game->rt, h, 3, 0); }
+/* A bus's volume (KlySoundBus; 1 to start with, saved with the game). */
+static inline void kly_sound_set_bus_volume(KlyScript *s, uint32_t bus, float volume) {
+    s->game->sound_bus(s->game->rt, bus, volume < 0 ? 0 : volume);
+}
+static inline float kly_sound_bus_volume(KlyScript *s, uint32_t bus) { return s->game->sound_bus(s->game->rt, bus, -1.0f); }
+/* Start or stop the Sound Emitter on e (at the end of this tick). */
+static inline bool kly_sound_emitter_play(KlyScript *s, KlyEntity e) {
+    KlySoundEmitter *em = (KlySoundEmitter *)kly_script_get_mut_id_(s, e, KLY_ID(KlySoundEmitter));
+    if (em) em->playing = true;
+    return em != NULL;
+}
+static inline bool kly_sound_emitter_stop(KlyScript *s, KlyEntity e) {
+    KlySoundEmitter *em = (KlySoundEmitter *)kly_script_get_mut_id_(s, e, KLY_ID(KlySoundEmitter));
+    if (em) em->playing = false;
+    return em != NULL;
+}
+
+/* ---- save slots (kly/save_slots.h) ----
+ * A game's own save menu: save to a named or numbered slot with a line of
+ * text of its own, list the slots, load one, delete one. A request is
+ * carried out at the end of the tick that asks; the next tick sees how it
+ * went:
+ *
+ *     if (kly_ui_clicked(s, "menu.save")) kly_save_slot(s, 1, "Entrance Hall");
+ *     KlySaveStatus st;
+ *     if (kly_save_finished(s, &st) && !st.ok) kly_ui_set_text(s, "menu.error", st.error);
+ *
+ *     KlySaveSlot slots[8];
+ *     uint32_t n = kly_save_list(s, slots, 8);   // newest first
+ *
+ * A load replaces the whole game at the end of the tick, scripts' fields
+ * included (they are saved like every component), so the next tick runs
+ * the loaded game; kly_save_finished tells its scripts it happened. A
+ * replay repeats saves and loads from its recording, files untouched. */
+static inline bool kly_save_game(KlyScript *s, const char *slot, const char *meta) {
+    return s->game->save_request(s->game->rt, KLY_SAVE_OP_SAVE, slot, meta);
+}
+static inline bool kly_load_game(KlyScript *s, const char *slot) {
+    return s->game->save_request(s->game->rt, KLY_SAVE_OP_LOAD, slot, NULL);
+}
+static inline bool kly_delete_game(KlyScript *s, const char *slot) {
+    return s->game->save_request(s->game->rt, KLY_SAVE_OP_DELETE, slot, NULL);
+}
+/* Numbered slots: "slot1", "slot2", ... */
+static inline bool kly_save_slot(KlyScript *s, uint32_t n, const char *meta) {
+    char name[KLY_SAVE_SLOT_NAME_MAX];
+    kly_save_slot_numbered(n, name);
+    return kly_save_game(s, name, meta);
+}
+static inline bool kly_load_slot(KlyScript *s, uint32_t n) {
+    char name[KLY_SAVE_SLOT_NAME_MAX];
+    kly_save_slot_numbered(n, name);
+    return kly_load_game(s, name);
+}
+static inline bool kly_delete_slot(KlyScript *s, uint32_t n) {
+    char name[KLY_SAVE_SLOT_NAME_MAX];
+    kly_save_slot_numbered(n, name);
+    return kly_delete_game(s, name);
+}
+/* The slots, newest first: writes up to cap, returns how many there are. */
+static inline uint32_t kly_save_list(KlyScript *s, KlySaveSlot *out, uint32_t cap) {
+    return s->game->save_slots(s->game->rt, out, cap);
+}
+static inline void kly_save_status(KlyScript *s, KlySaveStatus *out) { s->game->save_status(s->game->rt, out); }
+/* A request is waiting for the end of this tick. */
+static inline bool kly_save_busy(KlyScript *s) {
+    KlySaveStatus st;
+    kly_save_status(s, &st);
+    return st.pending != 0;
+}
+/* A save, load or delete finished at the end of the last tick (true in
+ * this tick only); *out says which and how. */
+static inline bool kly_save_finished(KlyScript *s, KlySaveStatus *out) {
+    KlySaveStatus st;
+    kly_save_status(s, &st);
+    if (out) *out = st;
+    return st.finished;
+}
+/* The game was loaded at the end of the last tick (a slot, or the
+ * player's --load before the first tick). */
+static inline bool kly_game_loaded(KlyScript *s) {
+    KlySaveStatus st;
+    return kly_save_finished(s, &st) && st.op == KLY_SAVE_OP_LOAD && st.ok;
+}
+
+/* ---- physics queries: every hit, shapes, layer masks, characters ----
+ * Like kly_raycast (self's world, zone-local positions, self ignored),
+ * with a filter (NULL: every layer but Sensor, no characters):
+ *   KlyHitFilter f = { .mask = KLY_LAYER_BIT(KLY_LAYER_STATIC) | KLY_LAYER_BIT(kly_layer(s, "Enemies")),
+ *                      .characters = true };
+ * Casts return every hit, nearest first (equal distances: by entity GUID,
+ * terrain and tiles last), each entity once at its nearest; write up to
+ * cap; return how many there are (cap 1: the nearest). A shape that
+ * starts inside something hits it at distance 0. Overlaps return the
+ * entities touching a shape, by GUID (terrain and tiles left out).
+ * .characters adds character controllers (the player), which rays and
+ * shapes otherwise pass through, on the Character layer. */
+typedef KlyGameFilter KlyHitFilter;
+typedef KlyGameShape KlyCastShape;
+static inline KlyCastShape kly_cast_sphere(float radius) { return (KlyCastShape){ .type = KLY_SHAPE_SPHERE, .radius = radius }; }
+/* A capsule whose axis is rot's y: half_height from the centre to each of
+ * its end spheres' centres. */
+static inline KlyCastShape kly_cast_capsule(float half_height, float radius, KlyQuat rot) {
+    return (KlyCastShape){ .type = KLY_SHAPE_CAPSULE, .rot = rot, .radius = radius, .half_height = half_height };
+}
+static inline KlyCastShape kly_cast_box(KlyVec3 half_extents, KlyQuat rot) {
+    return (KlyCastShape){ .type = KLY_SHAPE_BOX, .rot = rot, .half_extents = half_extents };
+}
+static inline uint32_t kly_raycast_all(KlyScript *s, KlyVec3 origin, KlyVec3 dir, float max_dist, const KlyHitFilter *f,
+                                       KlyHit *hits, uint32_t cap) {
+    return s->game->cast(s->game->rt, s->entity, NULL, origin, dir, max_dist, f, hits, cap);
+}
+static inline uint32_t kly_shape_cast(KlyScript *s, KlyCastShape shape, KlyVec3 center, KlyVec3 dir, float max_dist,
+                                      const KlyHitFilter *f, KlyHit *hits, uint32_t cap) {
+    return s->game->cast(s->game->rt, s->entity, &shape, center, dir, max_dist, f, hits, cap);
+}
+static inline uint32_t kly_sphere_cast(KlyScript *s, KlyVec3 center, float radius, KlyVec3 dir, float max_dist,
+                                       const KlyHitFilter *f, KlyHit *hits, uint32_t cap) {
+    return kly_shape_cast(s, kly_cast_sphere(radius), center, dir, max_dist, f, hits, cap);
+}
+static inline uint32_t kly_capsule_cast(KlyScript *s, KlyVec3 center, float half_height, float radius, KlyQuat rot,
+                                        KlyVec3 dir, float max_dist, const KlyHitFilter *f, KlyHit *hits, uint32_t cap) {
+    return kly_shape_cast(s, kly_cast_capsule(half_height, radius, rot), center, dir, max_dist, f, hits, cap);
+}
+static inline uint32_t kly_box_cast(KlyScript *s, KlyVec3 center, KlyVec3 half_extents, KlyQuat rot, KlyVec3 dir,
+                                    float max_dist, const KlyHitFilter *f, KlyHit *hits, uint32_t cap) {
+    return kly_shape_cast(s, kly_cast_box(half_extents, rot), center, dir, max_dist, f, hits, cap);
+}
+static inline uint32_t kly_overlap(KlyScript *s, KlyCastShape shape, KlyVec3 center, const KlyHitFilter *f,
+                                   KlyEntity *out, uint32_t cap) {
+    return s->game->overlap(s->game->rt, s->entity, &shape, center, f, out, cap);
+}
+static inline uint32_t kly_overlap_box(KlyScript *s, KlyVec3 center, KlyVec3 half_extents, KlyQuat rot,
+                                       const KlyHitFilter *f, KlyEntity *out, uint32_t cap) {
+    return kly_overlap(s, kly_cast_box(half_extents, rot), center, f, out, cap);
+}
+static inline uint32_t kly_overlap_capsule(KlyScript *s, KlyVec3 center, float half_height, float radius, KlyQuat rot,
+                                           const KlyHitFilter *f, KlyEntity *out, uint32_t cap) {
+    return kly_overlap(s, kly_cast_capsule(half_height, radius, rot), center, f, out, cap);
+}
+/* A layer by name, as Project Settings > Physics Layers names it ("Enemies")
+ * or built in ("Static", "Character"); -1 if none. A mask of no layer (0)
+ * means every layer, so check for -1. */
+static inline int32_t kly_layer(KlyScript *s, const char *name) { return s->game->physics_layer(s->game->rt, name); }
+
+/* ---- input rebinding (an options screen's controls) ----
+ * Bindings belong to the player: changes go into input.user beside the
+ * player's settings.user, not into saves, and a recording keeps the
+ * bindings it started with and each change, so a replay is exact.
+ *   kly_input_listen(s, "jump", 0, 0)   the next key, button, stick or
+ *       mouse motion pressed becomes jump's first binding (slot ==
+ *       kly_input_binding_count: a new one); a later tick sees
+ *       kly_input_rebound. Escape cancels. sources: KLY_LISTEN_* (0: all).
+ *   kly_input_rebind(s, "jump", 0, &b)  sets it from code (NULL removes it)
+ *   kly_input_reset(s, "jump")          the project's bindings (NULL: all)
+ * kly_input_binding / _label show what an action is bound to. */
+static inline bool kly_input_rebind(KlyScript *s, const char *action, uint32_t slot, const KlyBinding *b) {
+    return s->game->input_rebind(s->game->rt, action, slot, b);
+}
+static inline bool kly_input_listen(KlyScript *s, const char *action, uint32_t slot, uint32_t sources) {
+    return s->game->input_listen(s->game->rt, action, slot, sources);
+}
+/* Whether an action is listening (*action: which). */
+static inline bool kly_input_listening(KlyScript *s, const char **action) {
+    return s->game->input_listening(s->game->rt, action);
+}
+static inline bool kly_input_reset(KlyScript *s, const char *action) { return s->game->input_reset(s->game->rt, action); }
+static inline bool kly_input_binding(KlyScript *s, const char *action, uint32_t i, KlyBinding *out) {
+    return s->game->input_binding(s->game->rt, action, i, out);
+}
+static inline uint32_t kly_input_binding_count(KlyScript *s, const char *action) {
+    uint32_t n = 0;
+    while (kly_input_binding(s, action, n, NULL)) n++;
+    return n;
+}
+/* "Space", "Mouse Left", "Gamepad South", "Mouse X" (with a minus sign for
+ * a negative scale); false past the last binding. */
+static inline bool kly_input_binding_label(KlyScript *s, const char *action, uint32_t i, char *buf, uint32_t cap) {
+    KlyBinding b;
+    return kly_input_binding(s, action, i, &b) && s->game->input_binding_label(s->game->rt, &b, buf, cap);
+}
+/* Whether a listen ended this tick (*action: which; *bound: a control was
+ * taken rather than Escape pressed). */
+static inline bool kly_input_rebound(KlyScript *s, const char **action, bool *bound) {
+    KlyGameUiEvent e;
+    for (uint32_t i = 0; kly_ui_event(s, i, &e); i++)
+        if (e.type == KLY_GAME_UI_REBIND && (!strcmp(e.action, "input.bound") || !strcmp(e.action, "input.cancelled"))) {
+            if (action) *action = e.id;
+            if (bound) *bound = strcmp(e.action, "input.bound") == 0;
+            return true;
+        }
+    return false;
+}
+
+/* ======================================================================
+ * Timers, events and prefabs
+ * ====================================================================== */
+
+/* on_timer and on_event in a KLY_SCRIPT list. */
+#define KLY__CB_DECL_on_timer(T) KLY__CB1(T, on_timer, const KlyTimerEvent *)
+#define KLY__CB_DECL_on_event(T) KLY__CB1(T, on_event, const KlyScriptEvent *)
+#define KLY__CB_SET_on_timer(T) .on_timer = T##__kly_on_timer,
+#define KLY__CB_SET_on_event(T) .on_event = T##__kly_on_event,
+
+/* ---- timers ----
+ * A timer belongs to the script that starts it, on its entity: it fires
+ * as on_timer(s, self, t) on that script, and kly_timer_fired is true for
+ * it in that tick's callbacks:
+ *
+ *     KLY_SCRIPT(Bomb, BOMB_FIELDS, on_start, on_timer)
+ *     static void Bomb_on_start(KlyScript *s, Bomb *self) {
+ *         kly_timer_start(s, 3.0, "fuse");             // once, in 3 s
+ *         kly_timer_repeat(s, 0.5, "blink");           // every 0.5 s
+ *     }
+ *     static void Bomb_on_timer(KlyScript *s, Bomb *self, const KlyTimerEvent *t) {
+ *         if (kly_timer_is(t, "fuse")) kly_destroy(s, kly_self(s));
+ *     }
+ *
+ * Time is counted in ticks: seconds become the nearest whole number of
+ * ticks (at least one), the same in every run. A timer started in tick N
+ * for k ticks fires in tick N + k, in the Update phase after on_start and
+ * before on_fixed_update; a repeating one then every period. Within a
+ * tick, timers fire script by script (KlyScriptOptions.order, then name),
+ * entity by entity (GUID order) and, on one entity, by the tick they were
+ * due, then in the order they were started.
+ *
+ * Timers live in the script's hidden script_timers field, so they are
+ * saved with the entity, kept by a hot reload and checked by replays; a
+ * copy (kly_spawn) or a prefab instance starts without any. While the
+ * script is disabled, its timers keep counting, and one that comes due
+ * fires on the first tick the script runs again (a repeating one fires
+ * once for the beats it missed and keeps its beat). Removing the script
+ * or destroying the entity ends them. */
+static inline uint64_t kly_seconds_to_ticks(const KlyScript *s, double seconds) {
+    double t = s->dt > 0 ? seconds / (double)s->dt + 0.5 : 1.0;
+    return t >= 1.0 ? (t < 9.0e15 ? (uint64_t)t : (uint64_t)9.0e15) : 1u;
+}
+static inline KlyTimer kly_timer_start_ticks(KlyScript *s, uint64_t ticks, const char *name) {
+    return s->game->timer_start(s->game->rt, s, ticks, 0, name);
+}
+static inline KlyTimer kly_timer_repeat_ticks(KlyScript *s, uint64_t ticks, const char *name) {
+    return s->game->timer_start(s->game->rt, s, ticks, ticks ? ticks : 1, name);
+}
+/* Once, `seconds` from now. name may be NULL. */
+static inline KlyTimer kly_timer_start(KlyScript *s, double seconds, const char *name) {
+    return kly_timer_start_ticks(s, kly_seconds_to_ticks(s, seconds), name);
+}
+/* Every `seconds`, the first time `seconds` from now. */
+static inline KlyTimer kly_timer_repeat(KlyScript *s, double seconds, const char *name) {
+    return kly_timer_repeat_ticks(s, kly_seconds_to_ticks(s, seconds), name);
+}
+/* Stops a timer (false: it wasn't running). */
+static inline bool kly_timer_cancel(KlyScript *s, KlyTimer t) {
+    return t && s->game->timer_cancel(s->game->rt, s, t, NULL) > 0;
+}
+/* Stops every timer of this script named `name` (NULL: all of them). */
+static inline uint32_t kly_timer_cancel_named(KlyScript *s, const char *name) {
+    return s->game->timer_cancel(s->game->rt, s, 0, name);
+}
+/* Ticks until it fires (-1: not running). 1 means the next tick. */
+static inline int64_t kly_timer_left_ticks(KlyScript *s, KlyTimer t) {
+    return t ? s->game->timer_left(s->game->rt, s, t, NULL) : -1;
+}
+/* Seconds until it fires (-1: not running). */
+static inline double kly_timer_left(KlyScript *s, KlyTimer t) {
+    int64_t n = kly_timer_left_ticks(s, t);
+    return n < 0 ? -1.0 : (double)n * (double)s->dt;
+}
+/* The same for the first running timer named `name` (the soonest). */
+static inline double kly_timer_left_named(KlyScript *s, const char *name) {
+    int64_t n = s->game->timer_left(s->game->rt, s, 0, name ? name : "");
+    return n < 0 ? -1.0 : (double)n * (double)s->dt;
+}
+static inline bool kly_timer_running(KlyScript *s, const char *name) {
+    return s->game->timer_left(s->game->rt, s, 0, name ? name : "") >= 0;
+}
+/* Whether a timer named `name` of this script fired this tick (any
+ * callback of the tick can ask, on_timer or not). */
+static inline bool kly_timer_fired(KlyScript *s, const char *name) {
+    return s->game->timer_fired(s->game->rt, s, 0, name ? name : "");
+}
+static inline bool kly_timer_is(const KlyTimerEvent *t, const char *name) {
+    return t && t->name && name && strcmp(t->name, name) == 0;
+}
+
+/* ---- events ----
+ * A named event with a small payload, for another entity's scripts
+ * (kly_send) or every script (kly_broadcast); each script that lists
+ * on_event gets it:
+ *
+ *     kly_send(s, door, "open", &(KlyScriptEvent){ .value = 2.0 });
+ *     kly_broadcast(s, "alarm", NULL);
+ *
+ *     static void Door_on_event(KlyScript *s, Door *self, const KlyScriptEvent *ev) {
+ *         if (kly_event_is(ev, "open")) self->open_for = ev->value;
+ *     }
+ *
+ * Events are delivered in the tick they are sent, never at once: the ones
+ * sent up to and in on_update after every on_update (Update phase), later
+ * ones (on_late_update, contacts) after the contact callbacks. They arrive
+ * in the order they were sent; for each, the target's scripts in script
+ * order, or for a broadcast every running script with on_event by script
+ * order and then GUID. Events sent from on_event are delivered in the
+ * same round, after the ones already queued (up to KLY_EVENT_MAX_PER_TICK
+ * a tick; past it kly_send returns false). Only running scripts (started
+ * and enabled) receive them, and an entity made in this tick isn't there
+ * yet. Because nothing waits between ticks, saves and replays carry them
+ * without any state of their own. The name and text are copied (up to
+ * KLY_EVENT_TEXT_MAX - 1 bytes) and valid during on_event only. */
+#define KLY_EVENT_MAX_PER_TICK 4096u
+static inline bool kly_send(KlyScript *s, KlyEntity target, const char *name, const KlyScriptEvent *payload) {
+    return target && s->game->event_send(s->game->rt, s, target, false, name, payload);
+}
+static inline bool kly_broadcast(KlyScript *s, const char *name, const KlyScriptEvent *payload) {
+    return s->game->event_send(s->game->rt, s, 0, true, name, payload);
+}
+static inline bool kly_event_is(const KlyScriptEvent *ev, const char *name) {
+    return ev && ev->name && name && strcmp(ev->name, name) == 0;
+}
+
+/* ---- prefabs ----
+ * A .kprefab asset's entities (its root and the root's children, kly/
+ * prefab.h) made in self's zone with the root at a zone-local position,
+ * and the prefabs nested in it, each under its parent there so it moves
+ * with it; each entity gets a GUID from the game's sequence
+ * (deterministic: the prefab's own entities in file order, then its
+ * nested prefabs', depth first). They start from the values saved in the
+ * prefab file,
+ * never from another instance's current state; their scripts' on_awake
+ * and on_start run from the next group of callbacks on. Returns the
+ * root's handle (valid until the end of the phase, like kly_spawn's), 0
+ * when the asset isn't a prefab that loads. */
+static inline KlyEntity kly_spawn_prefab(KlyScript *s, uint64_t prefab, KlyVec3 pos) {
+    return s->game->spawn_prefab(s->game->rt, prefab, s->entity, pos);
+}
+/* The same by path under assets/ ("prefabs/crate.kprefab"). */
+static inline KlyEntity kly_spawn_prefab_path(KlyScript *s, const char *path, KlyVec3 pos) {
+    return kly_spawn_prefab(s, kly_asset_of(s, path), pos);
+}
+
+/* ---- the hierarchy ----
+ * Parents and children are ChildOf pairs; a child's transform is in its
+ * parent's space. Child order is the sibling order (the authored order:
+ * file order, the Outliner's; spawned children after the others), the
+ * same in every run, replay and load, so every lookup below is
+ * deterministic; the searches go depth first, an entity before its
+ * children.
+ *
+ * kly_parent(s, e)                 e's parent, 0 at the top
+ * kly_children(s, e, out, cap)     e's children: writes up to cap, returns how many there are
+ * kly_child(s, e, name)            e's first child named `name`, 0 none
+ * kly_find_child(s, e, path)       a descendant by a path of names, "Arm/Hand" (transform.Find), 0 none
+ * kly_get_in_children(s, e, T)     const T * on e or its first descendant with one (GetComponentInChildren),
+ *                                  *found (optional, kly_get_in_children_id) gets the entity
+ * kly_find_all_in_children(s, e, T, out, cap)
+ *                                  e and its descendants with T, in that order (GetComponentsInChildren):
+ *                                  writes up to cap entities, returns how many there are
+ * kly_get_in_parent(s, e, T)       const T * on e or the nearest entity above it with one (GetComponentInParent)
+ * kly_prefab_root(s, e)            the root of the prefab instance e is part of (a nested prefab's
+ *                                  instance is its own), 0 none */
+#define KLY_SCRIPT_MAX_CHILDREN 256u
+#define KLY_SCRIPT_MAX_DEPTH 32u
+static inline KlyEntity kly_parent(KlyScript *s, KlyEntity e) {
+    return e ? s->ctx->api->target(s->ecs, e, KLY_ID(ChildOf), 0) : KLY_ENTITY_NULL;
+}
+static inline uint32_t kly_children(KlyScript *s, KlyEntity e, KlyEntity *out, uint32_t cap) {
+    return e ? s->game->children(s->game->rt, e, out, cap) : 0;
+}
+static inline KlyEntity kly_child(KlyScript *s, KlyEntity e, const char *name) {
+    KlyEntity kids[KLY_SCRIPT_MAX_CHILDREN];
+    uint32_t n = kly_children(s, e, kids, KLY_SCRIPT_MAX_CHILDREN);
+    for (uint32_t i = 0; name && i < n && i < KLY_SCRIPT_MAX_CHILDREN; i++) {
+        const char *nm = kly_name(s, kids[i]);
+        if (nm && strcmp(nm, name) == 0) return kids[i];
+    }
+    return KLY_ENTITY_NULL;
+}
+static inline KlyEntity kly_find_child(KlyScript *s, KlyEntity e, const char *path) {
+    char part[128];
+    while (e && path && *path) {
+        size_t n = 0;
+        while (path[n] && path[n] != '/') n++;
+        if (n >= sizeof part) return KLY_ENTITY_NULL;
+        memcpy(part, path, n);
+        part[n] = 0;
+        if (n) e = kly_child(s, e, part);
+        path += n + (path[n] == '/');
+    }
+    return path ? e : KLY_ENTITY_NULL;
+}
+/* Depth first from e: every entity with `id`, up to cap into out (and
+ * stops at the first with stop_first); returns how many were found. */
+static inline uint32_t kly_script_walk_(KlyScript *s, KlyEntity e, KlyId id, KlyEntity *out, uint32_t cap, uint32_t n,
+                                        bool stop_first, uint32_t depth) {
+    if (!e || depth > KLY_SCRIPT_MAX_DEPTH) return n;
+    if (kly_script_has_id_(s, e, id)) {
+        if (n < cap) out[n] = e;
+        n++;
+        if (stop_first) return n;
+    }
+    KlyEntity kids[KLY_SCRIPT_MAX_CHILDREN];
+    uint32_t k = kly_children(s, e, kids, KLY_SCRIPT_MAX_CHILDREN);
+    for (uint32_t i = 0; i < k && i < KLY_SCRIPT_MAX_CHILDREN; i++) {
+        n = kly_script_walk_(s, kids[i], id, out, cap, n, stop_first, depth + 1);
+        if (stop_first && n) return n;
+    }
+    return n;
+}
+static inline const void *kly_get_in_children_id(KlyScript *s, KlyEntity e, KlyId id, KlyEntity *found) {
+    KlyEntity at = KLY_ENTITY_NULL;
+    if (id) kly_script_walk_(s, e, id, &at, 1, 0, true, 0);
+    if (found) *found = at;
+    return at ? kly_script_get_id_(s, at, id) : NULL;
+}
+#define kly_get_in_children(s, e, T) ((const T *)kly_get_in_children_id((s), (e), KLY_ID(T), NULL))
+static inline uint32_t kly_find_all_in_children_id(KlyScript *s, KlyEntity e, KlyId id, KlyEntity *out, uint32_t cap) {
+    return id ? kly_script_walk_(s, e, id, out, cap, 0, false, 0) : 0;
+}
+#define kly_find_all_in_children(s, e, T, out, cap) kly_find_all_in_children_id((s), (e), KLY_ID(T), (out), (cap))
+static inline const void *kly_get_in_parent_id(KlyScript *s, KlyEntity e, KlyId id, KlyEntity *found) {
+    for (uint32_t d = 0; id && e && d <= KLY_SCRIPT_MAX_DEPTH; d++, e = kly_parent(s, e))
+        if (kly_script_has_id_(s, e, id)) {
+            if (found) *found = e;
+            return kly_script_get_id_(s, e, id);
+        }
+    if (found) *found = KLY_ENTITY_NULL;
+    return NULL;
+}
+#define kly_get_in_parent(s, e, T) ((const T *)kly_get_in_parent_id((s), (e), KLY_ID(T), NULL))
+static inline KlyEntity kly_prefab_root(KlyScript *s, KlyEntity e) {
+    return e ? s->game->prefab_root(s->game->rt, e) : KLY_ENTITY_NULL;
 }
 
 KLY_EXTERN_C_END

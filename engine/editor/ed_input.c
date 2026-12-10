@@ -5,7 +5,9 @@
  * (button or axis, clamped or not) and their bindings (keys, mouse
  * buttons, axes and wheel, gamepad buttons and axes, each with scale,
  * deadzone, threshold and pad slot) are edited in the panel; "Capture"
- * takes the next key, button or axis the editor sees as a binding. Each
+ * takes the next key, button, wheel, stick or mouse motion the editor
+ * sees as a binding. An action's header menu removes it or resets it to
+ * the default map's (for the default actions) or to no bindings. Each
  * change is one undo step (the file's text before and after). The file is
  * one of the editor's own serializations (ed_files.c): unsaved while the
  * text differs, written on save, and the project's default map is written
@@ -19,6 +21,9 @@
 #include <math.h>
 #include <stdio.h>
 
+/* Mouse motion (window pixels) that Capture takes as a binding. */
+#define ED_INPUT_MOTION_PX 100.0f
+
 struct EdInput {
     KlyInputMap *map;          /* NULL: the project has no input.kdl (the runtime's built-in map) */
     char *extras;              /* the file's nodes other than `action` (text), or NULL */
@@ -27,6 +32,7 @@ struct EdInput {
     bool capturing;
     uint32_t cap_action, cap_index;
     uint64_t cap_frame;        /* events from the frame after the click count */
+    float cap_motion_x, cap_motion_y; /* mouse motion since capture began */
     /* panel */
     uint32_t selected;
     char new_action[64];
@@ -294,6 +300,7 @@ bool kly_editor_input_capture(KlyEditor *ed, uint32_t action, uint32_t i) {
     in->cap_action = action;
     in->cap_index = i;
     in->cap_frame = ed->frame_index;
+    in->cap_motion_x = in->cap_motion_y = 0;
     return true;
 }
 
@@ -311,8 +318,11 @@ static void captured(KlyEditor *ed, KlyBindingSource src, int32_t code, float sc
     KlyBinding b = { .source = src, .code = code, .gamepad = -1, .scale = scale, .threshold = 0.5f };
     if (in->cap_index < kly_input_map_binding_count(m, in->cap_action)) {
         KlyBinding old = kly_input_map_binding(m, in->cap_action, in->cap_index);
-        /* the binding's settings stay; only the control changes */
-        b.gamepad = old.gamepad, b.scale = old.scale, b.deadzone = old.deadzone, b.threshold = old.threshold;
+        /* the binding's settings stay; only the control changes (and, for
+         * motion, the direction: the sign of its scale) */
+        bool motion = src == KLY_BIND_MOUSE_AXIS;
+        b.gamepad = old.gamepad, b.deadzone = old.deadzone, b.threshold = old.threshold;
+        if (!motion || old.source == KLY_BIND_MOUSE_AXIS) b.scale = motion ? copysignf(fabsf(old.scale), scale) : old.scale;
         if (src == KLY_BIND_GAMEPAD_AXIS && old.source != KLY_BIND_GAMEPAD_AXIS && b.deadzone == 0) b.deadzone = 0.2f;
         kly_input_map_set_binding(m, in->cap_action, in->cap_index, &b);
     } else {
@@ -353,8 +363,47 @@ bool ed_input_capture_event(KlyEditor *ed, const KlyEvent *ev) {
         if (fabsf(ev->gamepad.value) < 0.5f) return true; /* resting sticks don't count */
         captured(ed, KLY_BIND_GAMEPAD_AXIS, ev->gamepad.button, ev->gamepad.value < 0 ? -1.0f : 1.0f);
         return true;
+    case KLY_EVENT_MOUSE_MOTION:
+        /* a deliberate move (not the hand settling on the mouse): the axis
+         * it went furthest along, its scale 0.1 (as look_x), signed */
+        in->cap_motion_x += ev->motion.dx;
+        in->cap_motion_y += ev->motion.dy;
+        if (fabsf(in->cap_motion_x) >= ED_INPUT_MOTION_PX && fabsf(in->cap_motion_x) >= fabsf(in->cap_motion_y))
+            captured(ed, KLY_BIND_MOUSE_AXIS, 0, in->cap_motion_x < 0 ? -0.1f : 0.1f);
+        else if (fabsf(in->cap_motion_y) >= ED_INPUT_MOTION_PX)
+            captured(ed, KLY_BIND_MOUSE_AXIS, 1, in->cap_motion_y < 0 ? -0.1f : 0.1f);
+        return false; /* the editor still sees the pointer move */
     default: return false;
     }
+}
+
+/* Resets an action: the default map's bindings (kind and clamp too) for an
+ * action the default map has, no bindings for any other. */
+bool kly_editor_input_reset_action(KlyEditor *ed, uint32_t action) {
+    if (!ed->project) return false;
+    char *before = edit_begin(ed);
+    KlyInputMap *m = state(ed)->map;
+    if (action >= kly_input_map_action_count(m)) return fail(ed, before, "No such action");
+    while (kly_input_map_binding_count(m, action)) kly_input_map_remove_binding(m, action, kly_input_map_binding_count(m, action) - 1);
+    KlyInputMap *def = kly_input_map_create();
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    char err[128];
+    if (kly_kdl_parse(&doc, KLY_STR(k_default_map)) && kly_input_map_load_kdl(def, &doc.root, err, sizeof err)) {
+        uint32_t d = kly_input_map_find(def, kly_input_map_action_name(m, action));
+        if (d != KLY_ACTION_NONE) {
+            kly_input_map_set_kind(m, action, kly_input_map_action_kind(def, d));
+            kly_input_map_set_clamp(m, action, kly_input_map_action_clamp(def, d));
+            for (uint32_t i = 0; i < kly_input_map_binding_count(def, d); i++) {
+                KlyBinding b = kly_input_map_binding(def, d, i);
+                kly_input_map_bind(m, action, &b);
+            }
+        }
+    }
+    kly_kdl_free(&doc);
+    kly_input_map_destroy(def);
+    edit_end(ed, before, "Reset action");
+    return true;
 }
 
 /* ---- the panel ---- */
@@ -466,7 +515,7 @@ void ed_input_panel(KlyEditor *ed, void *user) {
         return;
     }
     if (!drag_before && igIsAnyItemActive()) drag_before = NULL;
-    if (in->capturing) kui_text_accent(KUI_ICON_CROSSHAIRS " Press a key, mouse button, wheel or gamepad control (Escape cancels)");
+    if (in->capturing) kui_text_accent(KUI_ICON_CROSSHAIRS " Press a key, mouse button, wheel or gamepad control, or move the mouse (Escape cancels)");
     for (uint32_t a = 0; a < kly_input_map_action_count(in->map); a++) {
         const char *name = kly_input_map_action_name(in->map, a);
         KlyActionKind kind = kly_input_map_action_kind(in->map, a);
@@ -475,16 +524,29 @@ void ed_input_panel(KlyEditor *ed, void *user) {
         char head[128];
         snprintf(head, sizeof head, "%s  (%s%s)###action", name, kind == KLY_ACTION_AXIS ? "axis" : "button",
                  kind == KLY_ACTION_AXIS && !clamp ? ", unclamped" : "");
-        KuiHeaderAction act = KUI_HEADER_NONE;
-        bool open = kui_component_header(head, kind == KLY_ACTION_AXIS ? KUI_ICON_MOVE : KUI_ICON_HAND, &act);
+        bool open = kui_component_header(head, kind == KLY_ACTION_AXIS ? KUI_ICON_MOVE : KUI_ICON_HAND, NULL);
         char anchor[128];
         snprintf(anchor, sizeof anchor, "input.%s", name);
         ed_kui_anchor(anchor);
-        if (act == KUI_HEADER_REMOVE) {
+        /* the header's menu (right click): an action's own words */
+        bool remove = false, reset = false;
+        if (igBeginPopupContextItem("##action_menu", ImGuiPopupFlags_MouseButtonRight)) {
+            remove = igMenuItem_Bool(KUI_ICON_TRASH "  Remove action", NULL, false, true);
+            snprintf(anchor, sizeof anchor, "input.%s.remove_action", name);
+            ed_kui_anchor(anchor);
+            reset = igMenuItem_Bool(KUI_ICON_UNDO "  Reset to defaults", NULL, false, true);
+            snprintf(anchor, sizeof anchor, "input.%s.reset", name);
+            ed_kui_anchor(anchor);
+            if (igIsItemHovered(0))
+                igSetTooltip("The default map's bindings for move_x, move_z, move_y, jump and look_x; none for other actions");
+            igEndPopup();
+        }
+        if (remove) {
             kly_editor_input_remove_action(ed, a);
             igPopID();
             break;
         }
+        if (reset) kly_editor_input_reset_action(ed, a);
         if (open) {
             if (in->renaming == (int32_t)a) {
                 igSetNextItemWidth(160);

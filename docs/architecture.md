@@ -148,8 +148,11 @@ Portal views and world-shift blends are subgraphs per view.
 
 ## Characters
 
-`character` generates the base (template mesh, skeleton, shape and
-expression targets) and bakes descriptions (`KlyCharacter`, the content of
+`character` loads the base (the MakeHuman-based mesh, skeleton, skin,
+shape and expression targets, compiled from the MakeHuman assets by
+`klyto-charbase`, whose importer in `engine/character/build/` is never
+linked into the runtime) and its parts and wear library, and bakes
+descriptions (`KlyCharacter`, the content of
 a `.kchar`) into skinned meshes; `kly/char_anim.h` turns a bake into the
 animation contract (`KlySkeleton`, `KlyAnimMesh` with skin, inverse binds
 and morph targets) and retargets clips. In the runtime
@@ -164,8 +167,12 @@ them) and live shape weights skip the mesh entirely. After the ECS
 phases of each tick the runtime runs the characters' secondary motion on
 their posed rigs (`kly_char_secondary_step`): legs that a pose crosses are
 turned apart at the hip or knee, and long hair's strand rig (bones under
-Head) is simulated as verlet chains (`kly/anim_chain.h`) against the
-body's capsules, so it is part of the tick and of the state hash. `.kchar` files are
+Head) and the chains of parts (a tail) are simulated as verlet chains
+(`kly/anim_chain.h`) against the body's capsules, so they are part of the
+tick and of the state hash. Parts (`parts/<id>.kpb`) and wear
+(`wear/<id>.kwear`) are read through a library (`kly_char_library_open`)
+that lists what is installed; a baker given the library binds them to the
+body, so they follow every slider, expression and live shape. `.kchar` files are
 assets cooked by an importer the character module registers with the
 asset database; the base files are cooked into the project so games ship
 them. Saves store parameters only. `charui` builds the creator screen in

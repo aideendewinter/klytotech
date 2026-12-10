@@ -214,3 +214,66 @@ KLY_TEST(editor_gen_several_generators_and_rebake_on_reload) {
     KLY_EXPECT_EQ_INT(kly_editor_generate_queued(t.ed), 0);
     edt_fini(&t);
 }
+
+/* Generate says it saves the project; a bake of more than 4096 objects is
+ * replaced whole by the next one (no scan limit); Parameters text that is
+ * refused stays in the field with the reason until fixed or reverted. */
+KLY_TEST(editor_gen_save_notice_large_bakes_and_refused_parameters) {
+    EdT t;
+    KlyEditorDesc d = { 0 };
+    edt_init_desc(&t, "gen3", 1280, 800, false, &d);
+    static char exe[1024];
+    static const char *args[1] = { "gen_child_entry" };
+    KLY_REQUIRE(kly_editor_self_exe(exe, sizeof exe));
+    d.play_child_exe = exe;
+    d.gen_child_args = args;
+    d.gen_child_arg_count = 1;
+    t.ed = kly_editor_create(&d);
+    KLY_REQUIRE(t.ed);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Gen3", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KlyWorld *w = kly_editor_world(t.ed);
+    KLY_REQUIRE(kly_editor_create_entity(t.ed, "Marker", kly_v3(1, 0, 1)));
+    KlyZoneKey zone = kly_editor_active_zone(t.ed);
+    KLY_REQUIRE(zone);
+    KLY_REQUIRE(kly_editor_world_set_generator(t.ed, "Main", "ruins", "pillars=4200", false));
+    /* unsaved edits: Generate saves them, and the toast says so */
+    KLY_EXPECT(ed_unsaved(t.ed, NULL, false) != 0);
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    uint64_t seed = kly_wfc_zone_seed(kly_world_seed(w), zone);
+    KLY_REQUIRE(kly_editor_zone_generate(t.ed, zone));
+    KLY_EXPECT(strstr(t.ed->toast, "Saved the project") != NULL);
+    KLY_EXPECT_EQ_INT(ed_unsaved(t.ed, NULL, false), 0);
+    KLY_REQUIRE(kly_editor_generate_wait(t.ed, 300000));
+    KLY_EXPECT_EQ_INT(pillars_in(ecs, seed, 4300), 4200);
+    /* fewer: the objects numbered above 4096 go too */
+    KLY_REQUIRE(kly_editor_world_set_generator(t.ed, "Main", "ruins", "pillars=4150", false));
+    KLY_REQUIRE(kly_editor_zone_generate(t.ed, zone));
+    KLY_REQUIRE(kly_editor_generate_wait(t.ed, 300000));
+    KLY_EXPECT_EQ_INT(pillars_in(ecs, seed, 4300), 4150);
+    KLY_EXPECT(kly_entity_by_guid(ecs, kly_zone_spawn_id(seed, 4199)) == 0);
+
+    /* World Settings > Generators: refused Parameters keep their text */
+    KLY_REQUIRE(kly_editor_show_panel(t.ed, "World Settings", true));
+    edt_frames(&t, 4);
+    KLY_REQUIRE(edt_scroll_to(&t, "generator.params"));
+    KLY_REQUIRE(edt_click(&t, "generator.params", false));
+    edt_frames(&t, 2);
+    kly_editor_ui_type(t.ed, " oops");
+    edt_frames(&t, 8);
+    edt_key(&t, KLY_KEY_RETURN, 0);
+    edt_frames(&t, 4);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "generator.error", NULL));
+    const KlyKdlNode *gn = kly_kdl_child(&kly_world_extras(w)->root, "generator");
+    KLY_REQUIRE(gn);
+    KLY_EXPECT_EQ_INT(kly_kdl_as_int(kly_kdl_get_prop(gn, "pillars"), 0), 4150); /* unchanged */
+    KLY_EXPECT(strstr(ed_gen_params_text(t.ed, 0), "oops") != NULL);                     /* still typed */
+    edt_frames(&t, 10);
+    KLY_EXPECT(strstr(ed_gen_params_text(t.ed, 0), "oops") != NULL);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "generator.error", NULL));
+    /* Revert brings back the world's values */
+    KLY_REQUIRE(edt_click(&t, "generator.revert", false));
+    edt_frames(&t, 4);
+    KLY_EXPECT(!kly_editor_ui_find(t.ed, "generator.error", NULL));
+    KLY_EXPECT(strstr(ed_gen_params_text(t.ed, 0), "oops") == NULL);
+    edt_fini(&t);
+}

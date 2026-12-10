@@ -49,6 +49,7 @@ struct EdTerrain {
     KlyWorld *stroke_world;
     double last_x, last_z;
     KlyDVec3 ramp_start;
+    bool pick_target;         /* the next click samples Flatten's target height */
     uint32_t stroke_changed, stroke_blocked;
     double stroke_ms;
     /* hover */
@@ -68,7 +69,8 @@ struct EdTerrain {
     KlyTerrain *read_terrain;
     KlyFoliageVec read_before;
     char status[160];
-    /* layer whose properties the Terrain panel shows */
+    /* the layer highlighted in the Terrain panel: the one whose properties
+     * it shows and the one Paint paints (the brush's layer follows it) */
     uint32_t layer_sel;
     /* a gesture's settings edit (a drag, a text field): live, then one undo
      * step (ed_terrain_edit.c) */

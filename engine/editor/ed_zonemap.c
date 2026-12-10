@@ -7,7 +7,8 @@
  * edit). Click the edge between two zones to cycle its level Full -> LOD ->
  * None (both directions; Shift edits only the direction away from the
  * active zone); overridden edges are drawn in their own colour so
- * overrides are easy to audit. Explicit links: with "Add link" on, drag
+ * overrides are easy to audit, and an edge whose two directions differ is
+ * drawn as two lines, each on the side of the zone that direction leaves. Explicit links: with "Add link" on, drag
  * from a zone to another zone on the map to link them; dropping anywhere
  * else (or clicking a zone) opens a picker listing every zone of every
  * world, so links can cross worlds. Explicit links are drawn as arrows in
@@ -16,9 +17,10 @@
  * (click to toggle Full / LOD) and a remove button. Every edge edit is one
  * undo step.
  *
- * Zone Settings: display name, overlap overrides per face, notes (kept in
- * the world file's extras), and Rebake HLOD. Name, edge and overlap edits
- * are undoable. */
+ * Zone Settings: display name, overlap overrides per face (with a reset
+ * back to the world's overlap), notes (kept in the world file's extras),
+ * and Rebake HLOD. Name, edge, overlap and notes edits are undoable: one
+ * step per drag of an overlap, per notes edit (when the field is left). */
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "kly/editor_links.h"
@@ -156,6 +158,37 @@ typedef struct OverlapCmd {
 static void overlap_undo(void *d) { OverlapCmd *c = d; kly_world_zone_set_overlap(c->w, c->z, (KlyFace)c->face, c->before); }
 static void overlap_redo(void *d) { OverlapCmd *c = d; kly_world_zone_set_overlap(c->w, c->z, (KlyFace)c->face, c->after); }
 
+/* A face's override, or -1 when it uses the world's overlap. */
+static float overlap_override(KlyWorld *w, KlyZoneKey z, uint32_t f) {
+    return kly_world_zone_overlap_overridden(w, z, (KlyFace)f) ? kly_world_zone_overlap(w, z, (KlyFace)f) : -1.0f;
+}
+
+/* Records a change already applied as one undo step (nothing if none). */
+static void overlap_record(KlyEditor *ed, KlyWorld *w, KlyZoneKey z, uint32_t f, float before) {
+    float after = overlap_override(w, z, f);
+    if (after == before) return;
+    OverlapCmd *c = KLY_NEW(OverlapCmd);
+    *c = (OverlapCmd){ w, z, f, before, after };
+    kly_undo_push(ed->undo, &(KlyUndoCommandDesc){ .label = after < 0 ? "Reset overlap" : "Overlap", .redo = overlap_redo,
+                                                   .undo = overlap_undo, .free = kly_free, .data = c });
+}
+
+/* Notes: applied as you type, one undo step when you leave the field. */
+typedef struct NotesCmd {
+    KlyWorld *w;
+    char id[KLY_ZONE_ID_MAX];
+    char *before, *after;
+} NotesCmd;
+static void set_notes(KlyWorld *w, const char *id, const char *text);
+static void notes_undo(void *d) { NotesCmd *c = d; set_notes(c->w, c->id, c->before); }
+static void notes_redo(void *d) { NotesCmd *c = d; set_notes(c->w, c->id, c->after); }
+static void notes_free(void *d) {
+    NotesCmd *c = d;
+    kly_free(c->before);
+    kly_free(c->after);
+    kly_free(c);
+}
+
 /* ---- map ---- */
 
 static KlyZoneKey zone_of(KlyWorld *w, int x, int y, int z) { return kly_world_zone_at_cell(w, kly_iv3(x, y, z)); }
@@ -177,17 +210,13 @@ static void cycle_edge(KlyEditor *ed, KlyZoneKey a, KlyZoneKey b, bool one_way) 
     ed_set_edge(ed, a, b, next, !one_way);
 }
 
-/* Draws the marker on the edge between cells and handles a click on it. */
-static void edge_marker(KlyEditor *ed, ImDrawList *dl, ImVec2 p0, ImVec2 p1, KlyZoneKey a, KlyZoneKey b, ImVec2 mouse,
-                        bool clicked, bool *consumed) {
-    uint8_t lvl = 0;
-    bool authored = edge_authored(ed->project, a, b, &lvl);
+/* One direction's marker: a line along the border (broken for None, with a
+ * ring for LOD), thicker in the override colour when authored. */
+static void edge_line(KlyEditor *ed, ImDrawList *dl, ImVec2 q0, ImVec2 q1, uint8_t lvl, bool authored) {
     ImU32 col = authored ? tc(ed, ED_COL_EDGE_OVERRIDE)
                 : lvl == KLY_EDGE_FULL ? tc(ed, ED_COL_TIER_FULL) : tc(ed, ED_COL_TIER_LOD);
     float thick = authored ? 4.0f : 2.0f;
-    ImVec2 m = ed_v2((p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f);
-    ImVec2 q0 = ed_v2(m.x + (p0.x - m.x) * 0.6f, m.y + (p0.y - m.y) * 0.6f);
-    ImVec2 q1 = ed_v2(m.x + (p1.x - m.x) * 0.6f, m.y + (p1.y - m.y) * 0.6f);
+    ImVec2 m = ed_v2((q0.x + q1.x) * 0.5f, (q0.y + q1.y) * 0.5f);
     if (lvl == KLY_EDGE_NONE) {
         /* dashed: cut off */
         ImDrawList_AddLine(dl, q0, ed_v2((q0.x + m.x) / 2, (q0.y + m.y) / 2), col, thick);
@@ -195,6 +224,39 @@ static void edge_marker(KlyEditor *ed, ImDrawList *dl, ImVec2 p0, ImVec2 p1, Kly
     } else {
         ImDrawList_AddLine(dl, q0, q1, col, thick);
         if (lvl == KLY_EDGE_LOD) ImDrawList_AddCircle(dl, m, 3.0f, col, 8, 1.5f);
+    }
+}
+
+/* A zone's name on the map's tooltips: its display name, else its ID. */
+static void zone_label(KlyEditor *ed, KlyZoneKey z, char *buf, size_t cap) {
+    KlyWorld *w = NULL;
+    snprintf(buf, cap, "?");
+    if (!kly_project_zone_resolve(ed->project, z, &w) || !w) return;
+    const char *dn = kly_world_zone_display_name(w, z);
+    if (dn && dn[0]) snprintf(buf, cap, "%s", dn);
+    else kly_zone_id_format(kly_world_zone_anchor(w, z), buf, cap);
+}
+
+/* Draws the marker on the edge between cells and handles a click on it.
+ * `toward_b` points from a's cell into b's. When the two directions
+ * differ, each is drawn on its own side of the border: the line in a's
+ * cell is what a loads of b, the one in b's cell what b loads of a. */
+static void edge_marker(KlyEditor *ed, ImDrawList *dl, ImVec2 p0, ImVec2 p1, ImVec2 toward_b, KlyZoneKey a,
+                        KlyZoneKey b, ImVec2 mouse, bool clicked, bool *consumed) {
+    uint8_t lvl = 0, lvl_ba = 0;
+    bool authored = edge_authored(ed->project, a, b, &lvl);
+    bool authored_ba = edge_authored(ed->project, b, a, &lvl_ba);
+    bool same = lvl == lvl_ba && authored == authored_ba;
+    ImVec2 m = ed_v2((p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f);
+    ImVec2 q0 = ed_v2(m.x + (p0.x - m.x) * 0.6f, m.y + (p0.y - m.y) * 0.6f);
+    ImVec2 q1 = ed_v2(m.x + (p1.x - m.x) * 0.6f, m.y + (p1.y - m.y) * 0.6f);
+    if (same) {
+        edge_line(ed, dl, q0, q1, lvl, authored);
+    } else {
+        float o = 4.0f;
+        ImVec2 da = ed_v2(-toward_b.x * o, -toward_b.y * o), db = ed_v2(toward_b.x * o, toward_b.y * o);
+        edge_line(ed, dl, ed_v2(q0.x + da.x, q0.y + da.y), ed_v2(q1.x + da.x, q1.y + da.y), lvl, authored);
+        edge_line(ed, dl, ed_v2(q0.x + db.x, q0.y + db.y), ed_v2(q1.x + db.x, q1.y + db.y), lvl_ba, authored_ba);
     }
     char an[96];
     snprintf(an, sizeof an, "zonemap.edge.%llx.%llx", (unsigned long long)a, (unsigned long long)b);
@@ -208,8 +270,19 @@ static void edge_marker(KlyEditor *ed, ImDrawList *dl, ImVec2 p0, ImVec2 p1, Kly
     }
     if (fabsf(mouse.x - m.x) < 6 && fabsf(mouse.y - m.y) < 6) {
         static const char *names[] = { "None", "LOD", "Full" };
-        snprintf(ed->tooltip, sizeof ed->tooltip, "Edge %s%s: click to cycle Full > LOD > None (Shift: one direction)",
-                 names[lvl], authored ? " (override)" : "");
+        if (same) {
+            snprintf(ed->tooltip, sizeof ed->tooltip,
+                     "Edge %s%s: click to cycle Full > LOD > None (Shift: one direction)", names[lvl],
+                     authored ? " (override)" : "");
+        } else {
+            char na[48], nb[48];
+            zone_label(ed, a, na, sizeof na);
+            zone_label(ed, b, nb, sizeof nb);
+            snprintf(ed->tooltip, sizeof ed->tooltip,
+                     "Edge %s > %s: %s%s, %s > %s: %s%s: click to cycle Full > LOD > None (Shift: one direction)", na,
+                     nb, names[lvl], authored ? " (override)" : "", nb, na, names[lvl_ba],
+                     authored_ba ? " (override)" : "");
+        }
         igSetTooltip("%s", ed->tooltip);
     }
 }
@@ -297,6 +370,15 @@ void ed_zonemap_panel(KlyEditor *ed, void *user) {
             if (igSelectable_Bool(levels[i], (ed->zone_link_lod ? 1 : 0) == i, 0, ed_v2(0, 0))) ed->zone_link_lod = i == 1;
         igEndCombo();
     }
+    /* every link of the project, portal links too, in a list (on the same
+     * row when the panel is wide enough for it) */
+    {
+        float end = igGetItemRectMax().x + 4 + igCalcTextSize("Links...", NULL, false, -1).x + igGetStyle()->FramePadding.x * 2;
+        if (end <= igGetWindowPos().x + igGetWindowWidth() - igGetStyle()->WindowPadding.x) igSameLine(0, 4);
+    }
+    if (kui_button("Links...")) kly_editor_show_panel(ed, "Links", true);
+    kui_tooltip("Opens the Links panel: every link and portal link of the project, to change or remove");
+    ed_kui_anchor("zonemap.links_panel");
     link_picker(ed);
     igSameLine(0, 12);
     ed_zonecells_toolbar(ed);
@@ -389,8 +471,8 @@ void ed_zonemap_panel(KlyEditor *ed, void *user) {
             if (!zk) continue;
             ImVec2 a = CELL_MIN(x, z), b = ed_v2(a.x + cs, a.y + cs);
             KlyZoneKey r = zone_of(w, x + 1, ay, z), d = zone_of(w, x, ay, z + 1);
-            if (r && r != zk) edge_marker(ed, dl, ed_v2(b.x, a.y), b, zk, r, mouse, clicked && !linking, &consumed);
-            if (d && d != zk) edge_marker(ed, dl, ed_v2(a.x, b.y), b, zk, d, mouse, clicked && !linking, &consumed);
+            if (r && r != zk) edge_marker(ed, dl, ed_v2(b.x, a.y), b, ed_v2(1, 0), zk, r, mouse, clicked && !linking, &consumed);
+            if (d && d != zk) edge_marker(ed, dl, ed_v2(a.x, b.y), b, ed_v2(0, 1), zk, d, mouse, clicked && !linking, &consumed);
         }
     }
     /* Explicit links of the zones on this layer: arrows in the override colour. */
@@ -645,22 +727,64 @@ void ed_zone_settings_panel(KlyEditor *ed, void *user) {
         kly_world_zone_cells(w, z, &nc);
         kui_prop_readonly("Cells", "%u", nc);
         static const char *faces[6] = { "Overlap -X", "Overlap +X", "Overlap -Y", "Overlap +Y", "Overlap -Z", "Overlap +Z" };
+        /* A drag applies live and is one undo step when it ends; an
+         * overridden face has a reset button back to the world's overlap. */
+        static KlyZoneKey drag_zone;
+        static uint32_t drag_face;
+        static float drag_before;
         for (uint32_t f = 0; f < 6; f++) {
             double v = kly_world_zone_overlap(w, z, (KlyFace)f);
-            double before = v;
-            if (kui_prop_float(faces[f], &v, 0.25, 0.0, 64.0, "m") && v != before) {
-                OverlapCmd *c = KLY_NEW(OverlapCmd);
-                *c = (OverlapCmd){ w, z, f, (float)before, (float)v };
-                overlap_redo(c);
-                kly_undo_push(ed->undo, &(KlyUndoCommandDesc){ .label = "Overlap", .redo = overlap_redo,
-                                                               .undo = overlap_undo, .free = kly_free, .data = c });
+            double shown_v = v;
+            float prior = overlap_override(w, z, f);
+            bool overridden = prior >= 0;
+            igPushID_Int((int)f);
+            kui_prop_label(faces[f], NULL);
+            if (overridden) igSetNextItemWidth(-(igGetFrameHeight() + 6));
+            bool changed = kui_prop_float(NULL, &v, 0.25, 0.0, 64.0, "m");
+            ed_kui_anchor(faces[f]);
+            if (kui_edit_started()) {
+                drag_zone = z;
+                drag_face = f;
+                drag_before = prior;
+            }
+            if (changed && v != shown_v) {
+                kly_world_zone_set_overlap(w, z, (KlyFace)f, (float)v);
                 ed_zones_mark_dirty(ed, z);
             }
+            if (kui_edit_finished()) {
+                overlap_record(ed, w, z, f, drag_zone == z && drag_face == f ? drag_before : prior);
+                drag_zone = 0;
+            }
+            if (overridden) {
+                igSameLine(0, 6);
+                char an[48];
+                snprintf(an, sizeof an, "%s.reset", faces[f]);
+                if (igButton(KUI_ICON_UNDO, ed_v2(igGetFrameHeight(), igGetFrameHeight()))) {
+                    kly_world_zone_set_overlap(w, z, (KlyFace)f, -1.0f);
+                    overlap_record(ed, w, z, f, prior);
+                    ed_zones_mark_dirty(ed, z);
+                }
+                ed_kui_anchor(an);
+                kui_tooltip("Back to the world's overlap");
+            }
+            igPopID();
         }
         kui_prop_label("Notes", NULL);
-        if (igInputTextMultiline("##notes", notes, sizeof notes, ed_v2(-FLT_MIN, igGetTextLineHeight() * 4), 0, NULL, NULL))
-            set_notes(w, id, notes);
+        static char notes_before[sizeof notes];
+        bool notes_changed =
+            igInputTextMultiline("##notes", notes, sizeof notes, ed_v2(-FLT_MIN, igGetTextLineHeight() * 4), 0, NULL, NULL);
         ed_kui_anchor("Notes");
+        if (igIsItemActivated()) snprintf(notes_before, sizeof notes_before, "%s", notes_of(w, id));
+        if (notes_changed) set_notes(w, id, notes);
+        if (igIsItemDeactivated() && strcmp(notes_before, notes_of(w, id)) != 0) {
+            NotesCmd *c = KLY_NEW(NotesCmd);
+            c->w = w;
+            snprintf(c->id, sizeof c->id, "%s", id);
+            c->before = kly_strdup(notes_before);
+            c->after = kly_strdup(notes_of(w, id));
+            kly_undo_push(ed->undo, &(KlyUndoCommandDesc){ .label = "Zone notes", .redo = notes_redo, .undo = notes_undo,
+                                                           .free = notes_free, .data = c });
+        }
         kui_props_end();
     }
     ed_zonecells_settings(ed);

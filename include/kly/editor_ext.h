@@ -167,6 +167,15 @@ bool kly_editor_ext_unload_library(KlyEditor *ed, uint32_t ext_id);
 uint32_t kly_editor_ext_poll(KlyEditor *ed);
 uint32_t kly_editor_ext_count(const KlyEditor *ed);
 KlyEditorExtInfo kly_editor_ext_info(const KlyEditor *ed, uint32_t i);
+/* Turns an extension off (unloads it; it stays listed, isn't watched, and
+ * isn't loaded at the next start: kept by name in editor.kdl) or on again
+ * (loads it now). False for an unknown id, in safe mode, or when loading
+ * fails (its error is in kly_editor_ext_info). */
+bool kly_editor_ext_set_enabled(KlyEditor *ed, uint32_t ext_id, bool enabled);
+bool kly_editor_ext_enabled(const KlyEditor *ed, uint32_t ext_id);
+/* Unloads an enabled extension and loads it again now, from its library
+ * as it is on disk (a new generation). False when it fails to load. */
+bool kly_editor_ext_reload(KlyEditor *ed, uint32_t ext_id);
 /* The loaded extension that registered a reflected type (register_type),
  * or 0. An unloaded extension's types stay registered, without hooks. */
 uint32_t kly_editor_ext_type_owner(const KlyEditor *ed, KlyTypeId type);

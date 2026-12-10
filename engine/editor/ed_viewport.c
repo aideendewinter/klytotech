@@ -31,6 +31,7 @@
 #include "kly/log.h"
 #include "kly/portal.h"
 #include "kly/runtime.h"
+#include "kly/sound.h"
 #include "kly/world.h"
 
 #include <float.h>
@@ -323,6 +324,7 @@ static void extract(KlyEditor *ed) {
     kly_vec_clear(&s->zones);
     kly_vec_clear(&s->boxes);
     kly_vec_clear(&g_pick);
+    ed->vp.sound_radius[0] = ed->vp.sound_radius[1] = 0;
     kly_vec_clear(&s->meshes);
     kly_vec_clear(&s->skins);
     kly_vec_clear(&s->skin_matrices);
@@ -395,6 +397,15 @@ static void extract(KlyEditor *ed) {
                     uint32_t c = entity_color(ed, e);
                     bool selected = e == ed->selected;
                     if (selected) c = mix_rgba(c, accent, 0.55f);
+                    const KlySoundEmitter *se = selected ? kly_get(ed->ecs, e, KlySoundEmitter) : NULL;
+                    if (se && se->spatial) {
+                        /* its spheres (overlays): where the game hears it */
+                        ed->vp.sound_pos = kly_v3_add(z.offset, kly_v3(full.m[12], full.m[13], full.m[14]));
+                        float lo = se->min_distance > 0 ? se->min_distance : 1.0f;
+                        float hi = se->max_distance > 0 ? se->max_distance : 100.0f;
+                        ed->vp.sound_radius[0] = lo;
+                        ed->vp.sound_radius[1] = KLY_MAX(hi, lo);
+                    }
                     KlyMat4 pick = m;
                     const KlyStaticMesh *sm = kly_get(ed->ecs, e, KlyStaticMesh);
                     KlyAabb skb;
@@ -683,8 +694,16 @@ static void camera_input(KlyEditor *ed, float dt) {
         float k = 0.05f;
         c->pos = kly_v3_add(c->pos, kly_v3_add(kly_v3_scale(r, -io->MouseDelta.x * k), kly_v3_scale(u, io->MouseDelta.y * k)));
     }
-    if (io->MouseWheel != 0.0f) c->pos = kly_v3_add(c->pos, kly_v3_scale(cam_forward(c), io->MouseWheel * 3.0f));
+    if (io->MouseWheel != 0.0f && igIsMouseDown_Nil(ImGuiMouseButton_Right)) {
+        /* while flying the wheel sets the fly speed: a fifth per notch */
+        c->speed = KLY_CLAMP(c->speed * powf(1.2f, io->MouseWheel), 1.0f, 500.0f);
+        ed->vp.speed_shown = 1.5f;
+    } else if (io->MouseWheel != 0.0f) {
+        c->pos = kly_v3_add(c->pos, kly_v3_scale(cam_forward(c), io->MouseWheel * 3.0f));
+    }
 }
+
+float kly_editor_fly_speed(const KlyEditor *ed) { return ed->vp.cam.speed; }
 
 /* ---- panel ---- */
 
@@ -774,6 +793,27 @@ static void overlays(KlyEditor *ed, ImDrawList *dl) {
             }
         }
     }
+    /* The selected Sound Emitter (spatial): full volume inside the solid
+     * sphere (min distance), silent past the dashed one (max distance);
+     * each as three circles. */
+    if (ed->vp.sound_radius[1] > 0) {
+        ImU32 sc = tc(ed, ED_COL_ACCENT);
+        static const KlyVec3 sax[3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+        for (int s = 0; s < 2; s++) {
+            float rad = ed->vp.sound_radius[s];
+            ImU32 col = ed_alpha(sc, s ? 0.45f : 0.8f);
+            for (int a = 0; a < 3; a++) {
+                KlyVec3 u = sax[a], v = sax[(a + 1) % 3], c = ed->vp.sound_pos;
+                KlyVec3 prev = kly_v3_add(c, kly_v3_scale(u, rad));
+                for (int k = 1; k <= 64; k++) {
+                    float t = 2.0f * KLY_PI * (float)k / 64.0f;
+                    KlyVec3 q = kly_v3_add(c, kly_v3_add(kly_v3_scale(u, rad * cosf(t)), kly_v3_scale(v, rad * sinf(t))));
+                    line3(ed, dl, prev, q, col, s ? 1.0f : 1.5f, s ? 6.0f : 0);
+                    prev = q;
+                }
+            }
+        }
+    }
     /* Selection outline and gizmo. */
     if (ed->selected && kly_entity_alive(ed->ecs, ed->selected)) {
         kly_vec_foreach(Pickable, p, &g_pick) {
@@ -803,7 +843,9 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
     vp->h = KLY_MAX(avail.y, 16.0f);
     ImDrawList *dl = igGetWindowDrawList();
 
-    /* Play mode shows the child's image here instead of the scene. */
+    /* Play mode shows the child's image here instead of the scene: no
+     * picking, gizmo, build or brush tools until Stop (the play overlay
+     * says so). */
     if (ed_play_running(ed) && ed_play_viewport(ed, vp->x, vp->y, vp->w, vp->h)) return;
 
     uint64_t t0 = kly_time_ns(); // determinism: editor scene timing (presentation only)
@@ -831,6 +873,7 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
     /* Snapping toolbar, top-left of the viewport. */
     igSetCursorScreenPos(ed_v2(pos.x + 8, pos.y + 8));
     igPushStyleVar_Vec2(ImGuiStyleVar_FramePadding, ed_v2(6, 3));
+    igBeginGroup(); /* its rect: a click there is the toolbar's (Input, below) */
     if (kui_icon_button(KUI_ICON_GRID, "Grid snapping", vp->snap.grid)) vp->snap.grid = !vp->snap.grid;
     igSameLine(0, 4);
     igSetNextItemWidth(70);
@@ -841,6 +884,14 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
     igSameLine(0, 4);
     igSetNextItemWidth(60);
     igDragFloat("##rot", &vp->snap.rotate_deg, 1.0f, 1.0f, 90.0f, "%.0f deg", 0);
+    ed_kui_anchor("snap.rotate_step");
+    igSameLine(0, 4);
+    if (kui_icon_button(KUI_ICON_SCALE, "Scale snapping", vp->snap.scale)) vp->snap.scale = !vp->snap.scale;
+    ed_kui_anchor("snap.scale");
+    igSameLine(0, 4);
+    igSetNextItemWidth(56);
+    igDragFloat("##scalestep", &vp->snap.scale_step, 0.01f, 0.01f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    ed_kui_anchor("snap.scale_step");
     igSameLine(0, 4);
     igSetNextItemWidth(84);
     static const char *modes[] = { "No object snap", "Vertex", "Edge", "Face", "Pivot" };
@@ -856,6 +907,15 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
     ed_kui_anchor("viewport.sky");
     igPopStyleVar(1);
     ed_ext_viewport_tools(ed);
+    igEndGroup();
+    bool over_tools = igIsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+    if (vp->speed_shown > 0.0f) { /* the fly speed, a moment after the wheel changed it */
+        char sp[48];
+        snprintf(sp, sizeof sp, "Fly speed %.0f m/s", vp->cam.speed);
+        ImDrawList_AddText_Vec2(dl, ed_v2(pos.x + 10, pos.y + vp->h - 24), tc(ed, ED_COL_TEXT), sp, NULL);
+        ed_kui_anchor_rect("viewport.fly_speed", pos.x + 10, pos.y + vp->h - 24, 140, 18);
+        vp->speed_shown -= igGetIO_Nil()->DeltaTime;
+    }
 
     /* Input. */
     EdAnim *anim = ed_anim(ed);
@@ -863,6 +923,13 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
     if ((!vp->hovered && !vp->dragging && !posing) || vp->drag_scripted) return;
     ImGuiIO *io = igGetIO_Nil();
     camera_input(ed, io->DeltaTime);
+    /* a click on the snapping toolbar (controls over the image) is the
+     * toolbar's: no pick, no deselect, no tool stroke. Its own rect, this
+     * frame: the hovered id can still be a control in another panel that
+     * the click just left (ImGui settles hover a frame late), which would
+     * swallow the click here. Not "any item active": a press on the image
+     * makes the window's move id active, and a handle drag goes on. */
+    if (!vp->dragging && !posing && over_tools) return;
     ImVec2 mouse = igGetMousePos();
     KlyVec3 ro, rd;
     ed_viewport_ray(ed, mouse.x, mouse.y, &ro, &rd);
@@ -938,6 +1005,23 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
 
 /* Automation: drives a gizmo drag along an axis by a world distance, through
  * the same code path as the mouse (begin / update / end). */
+void kly_editor_scale_selected(KlyEditor *ed, int axis, float ratio, bool end) {
+    const KlyTransform *t = kly_get(ed->ecs, ed->selected, KlyTransform);
+    if (!t || axis < 0 || axis > 2) return;
+    KlyVec3 ro = kly_v3_add(t->pos, kly_v3(3.0f, 7.0f, 11.0f));
+    if (!ed->vp.dragging) {
+        /* grabbed one metre out along the axis */
+        KlyVec3 rd = kly_v3_norm(kly_v3_sub(kly_v3_add(t->pos, axis_dir(axis)), ro));
+        ed->vp.gizmo = ED_GIZMO_SCALE;
+        drag_begin(ed, axis, ro, rd);
+        ed->vp.drag_scripted = true;
+    }
+    float grab = kly_v3_dot(kly_v3_sub(ed->vp.drag_grab, ed->vp.drag_start_pos), axis_dir(axis));
+    KlyVec3 target = kly_v3_add(ed->vp.drag_start_pos, kly_v3_scale(axis_dir(axis), grab * ratio));
+    drag_update(ed, ro, kly_v3_norm(kly_v3_sub(target, ro)), ed_v2(0, 0));
+    if (end) drag_end(ed);
+}
+
 void kly_editor_drag_selected(KlyEditor *ed, int axis, float distance, bool end) {
     const KlyTransform *t = kly_get(ed->ecs, ed->selected, KlyTransform);
     if (!t) return;

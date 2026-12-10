@@ -6,6 +6,7 @@
  * build's players and licences come from build.zig (--players=,
  * --licenses=). */
 #include "runtime_fixtures.h"
+#include "kly/char_build.h"
 #include "kly/gamebuild.h"
 #include "kly/kdl.h"
 #include "kly/module.h"
@@ -402,6 +403,99 @@ KLY_TEST_SLOW(gamebuild_example_runs_cooked_without_toolchain_and_replays_the_so
     kly_sb_free(&data);
     kly_sb_free(&why);
     kly_game_build_result_free(&r);
+}
+
+/* The project's own character parts compile in the build itself (the
+ * step kly/char_build.h registers, as klyto-build and the editor's
+ * --build-game do), through the editor's code: a part source added to the
+ * example ships compiled with its licence, without the editor or
+ * klyto-charbase having run; a build with nothing changed compiles
+ * nothing; a source that doesn't compile fails the build, naming it. */
+KLY_TEST_SLOW(gamebuild_compiles_the_projects_own_character_parts) {
+    if (!have_zig()) {
+        fprintf(stderr, "    skip: no zig (ZIG) or no players (--players=, --licenses=)\n");
+        return;
+    }
+    if (!test_char_base_prebuilt()) return;
+    use_engine_headers();
+    char root[512], out[600], src[600];
+    rf_copy_example(rf_dir("gb-own-parts", root, sizeof root));
+    {
+        KlyStr tests = kly_path_dirname(kly_str(__FILE__));
+        KlyStr repo = kly_path_dirname(tests);
+        snprintf(src, sizeof src, "%.*s%sassets/character/parts/horns", (int)repo.len, repo.ptr, repo.len ? "/" : "");
+    }
+    RfNameList files = { 0 };
+    rf_list_files(src, "", &files);
+    KLY_REQUIRE(files.len >= 2);
+    kly_vec_foreach(char *, f, &files) {
+        size_t n = 0;
+        char *d = rf_read_rel(src, *f, &n);
+        KLY_REQUIRE(d);
+        char rel[300];
+        snprintf(rel, sizeof rel, "assets/characters/parts/horns/%s", *f);
+        rf_write_n(root, rel, d, n);
+        kly_free(d);
+    }
+    rf_free_list(&files);
+    size_t kn = 0;
+    char *kpart = rf_read_rel(root, "assets/characters/parts/horns/part.kpart", &kn);
+    KLY_REQUIRE(kpart);
+    KlyStrBuf text = { 0 };
+    kly_sb_append(&text, (KlyStr){ kpart, kn });
+    kly_sb_append_c(&text, "licence \"CC0 1.0\" author=\"Build Test\"\n");
+    rf_write(root, "assets/characters/parts/horns/part.kpart", kly_sb_cstr(&text));
+    kly_char_build_register_game_build_step();
+    snprintf(out, sizeof out, "%s/builds", root);
+    const KlyGameBuildDesc desc = { .project = root, .output_dir = out, .target = kly_build_target_host(),
+                                    .config = KLY_BUILD_RELEASE, .workers = 2 };
+    KlyGameBuildResult r;
+    bool ok = kly_game_build(&desc, &r);
+    build_log_on_failure(&r);
+    KLY_EXPECT(ok);
+    KLY_EXPECT(strstr(kly_sb_cstr(&r.log), "1 character part and wear source(s) compiled") != NULL);
+    KLY_EXPECT(game_file(&r, "data/cooked/character/project/parts/horns.kpb"));
+    /* the compile record stays with the project: it names source paths */
+    {
+        char rec[800];
+        snprintf(rec, sizeof rec, "%s/.klyto/cooked/character/project/" KLY_CHAR_PROJECT_STATE_FILE, root);
+        KLY_EXPECT(kly_fs_exists(rec));
+    }
+    KLY_EXPECT(!game_has(&r, "data/cooked/character/project/" KLY_CHAR_PROJECT_STATE_FILE));
+    KLY_EXPECT(game_file(&r, "licenses/project/character-items.txt"));
+    KlyStrBuf p = { 0 };
+    kly_path_join(&p, kly_sb_cstr(&r.game_dir), "licenses/project/character-items.txt");
+    char *lic = kly_fs_read(kly_sb_cstr(&p), NULL);
+    KLY_EXPECT(lic && strstr(lic, "Horns (part): horns") && strstr(lic, "Build Test"));
+    kly_free(lic);
+    /* the same bytes as the project's own compile (what the editor reads) */
+    size_t na = 0, nb = 0;
+    char *own = rf_read_rel(root, ".klyto/cooked/character/project/parts/horns.kpb", &na);
+    kly_sb_clear(&p);
+    kly_path_join(&p, kly_sb_cstr(&r.game_dir), "data/cooked/character/project/parts/horns.kpb");
+    char *shipped = kly_fs_read(kly_sb_cstr(&p), &nb);
+    KLY_EXPECT(own && shipped && na == nb && !memcmp(own, shipped, na));
+    kly_free(own);
+    kly_free(shipped);
+    kly_game_build_result_free(&r);
+    /* nothing changed: nothing compiles (and still no record shipped) */
+    ok = kly_game_build(&desc, &r);
+    KLY_EXPECT(ok);
+    KLY_EXPECT(!game_has(&r, "data/cooked/character/project/" KLY_CHAR_PROJECT_STATE_FILE));
+    KLY_EXPECT(strstr(kly_sb_cstr(&r.log), "source(s) compiled") == NULL);
+    kly_game_build_result_free(&r);
+    /* broken: the build fails, naming the source and why */
+    kly_sb_append_c(&text, "wings 2\n");
+    rf_write(root, "assets/characters/parts/horns/part.kpart", kly_sb_cstr(&text));
+    ok = kly_game_build(&desc, &r);
+    KLY_EXPECT(!ok && r.errors > 0);
+    KLY_EXPECT(strstr(kly_sb_cstr(&r.log), "error: assets/characters/parts/horns/part.kpart:") != NULL);
+    KLY_EXPECT(strstr(kly_sb_cstr(&r.log), "unknown node") != NULL);
+    kly_game_build_result_free(&r);
+    kly_game_build_set_sources_step(NULL, NULL);
+    kly_sb_free(&p);
+    kly_sb_free(&text);
+    kly_free(kpart);
 }
 
 KLY_TEST_SLOW(gamebuild_example_cross_builds_for_the_other_target) {

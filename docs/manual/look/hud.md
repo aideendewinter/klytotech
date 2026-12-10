@@ -296,3 +296,4 @@ read.
 - [Settings and performance](ship/performance): the options screen every
   game gets
 - [Credits and attribution](ship/credits): what the credits line is for
+- See the reference: [UI Layout and UI Preview](editor-tools/ui-layout)

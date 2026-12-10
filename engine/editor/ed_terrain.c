@@ -9,7 +9,9 @@
  * Viewport: the brush ring follows the terrain under the mouse, in the
  * accent colour over editable columns and in the error colour elsewhere,
  * with the editable area outlined; Ramp drags from start to end; Flatten
- * takes its target height from where the stroke starts. Tiles are saved
+ * moves towards the panel's Target height, which a Ctrl-click (or the pick
+ * button, then a click) samples from the terrain without painting; Paint
+ * paints the layer highlighted in the Layers list. Tiles are saved
  * (atomically) with the project; foliage is stored in the zones it stands
  * in, so scattering marks those zones dirty. */
 #include "ed_imgui.h"
@@ -424,6 +426,8 @@ uint32_t kly_editor_terrain_stroke(KlyEditor *ed, const KlyTerrainBrush *b, cons
     KlyDVec3 o = ed_active_origin(ed);
     KlyTerrainBrush brush = *b;
     et->brush = brush;
+    /* one painted layer: a stroke's layer becomes the highlighted one */
+    if (brush.tool == KLY_TERRAIN_PAINT && brush.layer < kly_terrain_settings(t)->layer_count) et->layer_sel = brush.layer;
     stroke_begin(et, t);
     if (brush.tool == KLY_TERRAIN_RAMP && count >= 2) {
         float h0 = 0, h1 = 0;
@@ -487,13 +491,23 @@ bool ed_terrain_viewport_input(KlyEditor *ed, KlyVec3 origin, KlyVec3 dir, bool 
     et->hover_editable = kly_terrain_column_editable(t, kly_terrain_column_at(t, hit.point.x, hit.point.z));
     KlyTerrainBrush b = et->brush;
     b.tool = (KlyTerrainTool)et->tool;
+    b.layer = et->layer_sel; /* Paint: the highlighted layer */
+    if (pressed && b.tool == KLY_TERRAIN_FLATTEN && !et->stroke) {
+        ImGuiContext *ctx = igGetCurrentContext();
+        if (et->pick_target || (ctx && igGetIO_Nil()->KeyCtrl)) {
+            /* sample the target height; this click paints nothing */
+            et->brush.target_height = (float)hit.point.y;
+            et->pick_target = false;
+            snprintf(et->status, sizeof et->status, "Target height %.2f m (picked)", hit.point.y);
+            return true;
+        }
+    }
     if (pressed) {
         if (ed->zones.implicit) ed_zones_materialize_active(ed), ed_terrain_update(ed);
         stroke_begin(et, t);
         if (b.tool == KLY_TERRAIN_RAMP) {
             et->ramp_start = hit.point;
         } else {
-            if (b.tool == KLY_TERRAIN_FLATTEN) et->brush.target_height = (float)hit.point.y, b.target_height = (float)hit.point.y;
             dab(et, &b, hit.point.x, hit.point.z);
         }
     } else if (down && et->stroke && b.tool != KLY_TERRAIN_RAMP) {
@@ -631,6 +645,16 @@ void ed_terrain_panel(KlyEditor *ed, void *user) {
         if (et->tool == KLY_TERRAIN_FLATTEN) {
             double target = et->brush.target_height;
             if (kui_prop_float("Target height", &target, 0.1, s->height_min, s->height_max, "m")) et->brush.target_height = (float)target;
+            ed_kui_anchor("terrain.flatten.target");
+            kui_tooltip("Flatten moves the terrain towards this height. Ctrl-click the terrain (or use the pick button) to take it from there");
+            kui_prop_label("Pick target", NULL);
+            if (kui_icon_button(KUI_ICON_EYEDROPPER, "Pick the target height: the next click on the terrain samples it", et->pick_target))
+                et->pick_target = !et->pick_target;
+            ed_kui_anchor("terrain.flatten.pick");
+            if (et->pick_target) {
+                kui_same_line();
+                kui_text_dim("Click the terrain");
+            }
         }
         if (et->tool == KLY_TERRAIN_NOISE) {
             double scale = et->brush.noise_scale;

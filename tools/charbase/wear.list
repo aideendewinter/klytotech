@@ -1,0 +1,13 @@
+# The starter wear klyto-charbase converts from the MakeHuman system
+# assets package (CC0) into share/klytotech/character/wear: one item per
+# line, "<id> <kind> <asset>", the asset being its .mhclo path under the
+# package's assets folder, without the extension. Ids are a-z, 0-9 and _.
+# The whole set, textures included, stays within 30 MB.
+female_sportsuit01  clothing  clothes/female_sportsuit01/female_sportsuit01
+male_casualsuit06   clothing  clothes/male_casualsuit06/male_casualsuit06
+shoes02             clothing  clothes/shoes02/shoes02
+shoes03             clothing  clothes/shoes03/shoes03
+short03             hair      hair/short03/short03
+bob02               hair      hair/bob02/bob02
+long01              hair      hair/long01/long01
+ponytail01          hair      hair/ponytail01/ponytail01

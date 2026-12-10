@@ -1,7 +1,7 @@
 // GPU skinning and morph targets (include/kly/anim_gpu.h): one thread per
 // vertex. Morph entries (vertex-major, KlyMorphEntry) add their weighted
-// deltas to the rest vertex, then linear-blend or dual-quaternion skinning
-// moves it into the palette's space. The previous output position is kept
+// deltas to the rest vertex, then linear-blend, dual-quaternion or
+// centre-of-rotation skinning moves it into the palette's space. The previous output position is kept
 // for motion vectors before the vertex is overwritten. Mirrors
 // kly_anim_deform (engine/anim/anim_mesh.c).
 import bindless;
@@ -12,14 +12,16 @@ struct SkinPush {
     uint offsets;     // uint per vertex + 1
     uint entries;     // KlyMorphEntry, 40 B
     uint weights;     // float per morph target
-    uint palette;     // LBS: float4x4 column-major (64 B); DQ: real, dual, (scale, 0, 0, 0) (48 B)
+    uint palette;     // LBS: float4x4 column-major (64 B); DQ: real, dual, (scale, 0, 0, 0) (48 B);
+                      // CoR: rows 0-2 of the affine matrix, then the rotation quaternion (64 B)
     uint output;      // KlyGpuVertex, 32 B
     uint prev;        // float4 per vertex (kly_renderer_zone_prev_positions)
     uint vertex_count;
-    uint mode;        // 0 linear, 1 dual quaternion
+    uint mode;        // 0 linear, 1 dual quaternion, 2 centres of rotation
     uint first;       // 1: no previous output yet
     uint morph_count;
     uint skin2;       // influences 5-8, KlyVertexSkin (NONE: four)
+    uint centers;     // float4 per vertex: rest centre of rotation (mode 2)
 };
 [[vk::push_constant]] ConstantBuffer<SkinPush> pc;
 
@@ -117,6 +119,36 @@ void cs_skin(uint3 id: SV_DispatchThreadID) {
         p = qrot(br, p * sc) + tr;
         n = qrot(br, n);
         t = qrot(br, t);
+    } else if (pc.mode == 2) {
+        // v' = s R(q) (v - c) + (sum w M) c; s from the matrices' column
+        // lengths (kly_mat4_uniform_scale), q blended with signs aligned to
+        // the first influence's
+        RWByteAddressBuffer pal = buf(pc.palette);
+        float4 pivot = asfloat(pal.Load4(joints.x * 64 + 48));
+        float4 r0 = float4(0, 0, 0, 0), r1 = float4(0, 0, 0, 0), r2 = float4(0, 0, 0, 0), bq = float4(0, 0, 0, 0);
+        float sc = 0.0;
+        for (uint k = 0; k < 8; k++) {
+            float wk = k < 4 ? wts[k] : wts2[k - 4];
+            uint jk = k < 4 ? joints[k] : joints2[k - 4];
+            if (wk == 0.0) continue;
+            uint b = jk * 64;
+            float4 a0 = asfloat(pal.Load4(b)), a1 = asfloat(pal.Load4(b + 16)), a2 = asfloat(pal.Load4(b + 32));
+            float4 q = asfloat(pal.Load4(b + 48));
+            r0 += a0 * wk;
+            r1 += a1 * wk;
+            r2 += a2 * wk;
+            float s = length(float3(a0.x, a1.x, a2.x)) + length(float3(a0.y, a1.y, a2.y)) + length(float3(a0.z, a1.z, a2.z));
+            sc += s / 3.0 * wk;
+            if (dot(q, pivot) < 0.0) wk = -wk;
+            bq += q * wk;
+        }
+        float len = length(bq);
+        bq = len > 0.0 ? bq / len : float4(0, 0, 0, 1);
+        float3 c = asfloat(load3(buf(pc.centers), v * 16));
+        float3 lc = float3(dot(r0.xyz, c) + r0.w, dot(r1.xyz, c) + r1.w, dot(r2.xyz, c) + r2.w);
+        p = qrot(bq, (p - c) * sc) + lc;
+        n = qrot(bq, n);
+        t = qrot(bq, t);
     } else {
         float4x4 m = float4x4(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         for (uint k = 0; k < 8; k++) {

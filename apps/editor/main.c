@@ -1,7 +1,7 @@
 /* klyto-editor: the Klytotech editor executable.
  *
  *   klyto-editor --version
- *   klyto-editor [--project DIR] [--safe-mode] [--light] [--theme FILE]
+ *   klyto-editor [--project DIR] [--safe-mode] [--light | --dark] [--theme FILE]
  *   klyto-editor --screenshot OUT.png [--project DIR] [--frames N]
  *                     renders offscreen (no window) and writes a PNG
  *   klyto-editor --play-child SHM   the play-mode child (started by the editor)
@@ -15,6 +15,7 @@
  * loop. Preferences and recent projects live in the user config dir;
  * extensions are loaded from <exe dir>/../extensions. */
 #include "kly/audio.h"
+#include "kly/char_build.h"
 #include "kly/editor.h"
 #include "kly/fs.h"
 #include "kly/gamebuild.h"
@@ -33,7 +34,7 @@ int self_test(const char *work); /* self_test.c: --self-test */
 
 typedef struct Args {
     const char *project, *theme, *screenshot, *play_child, *self_test;
-    bool safe_mode, light;
+    bool safe_mode, light, dark;
     int frames;
 } Args;
 
@@ -212,7 +213,10 @@ int main(int argc, char **argv) {
             return 0;
         }
         /* the rest are klyto-build's arguments (argv[i] stands in for its name) */
-        if (strcmp(argv[i], "--build-game") == 0) return kly_game_build_main(argc - i, argv + i);
+        if (strcmp(argv[i], "--build-game") == 0) {
+            kly_char_build_register_game_build_step(); /* the project's own character parts and wear */
+            return kly_game_build_main(argc - i, argv + i);
+        }
         if (strcmp(argv[i], "--play-child") == 0 && i + 1 < argc) a.play_child = argv[++i];
         else if (strcmp(argv[i], "--generate-child") == 0 && i + 1 < argc) return kly_editor_gen_child_main(argv[++i]);
         else if (strcmp(argv[i], "--project") == 0 && i + 1 < argc) a.project = argv[++i];
@@ -220,11 +224,14 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) a.screenshot = argv[++i];
         else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) a.frames = atoi(argv[++i]);
         else if (strcmp(argv[i], "--safe-mode") == 0) a.safe_mode = true;
-        else if (strcmp(argv[i], "--light") == 0) a.light = true;
+        else if (strcmp(argv[i], "--light") == 0 || strcmp(argv[i], "--dark") == 0) {
+            a.light = argv[i][2] == 'l'; /* the last one given wins */
+            a.dark = !a.light;
+        }
         else if (strcmp(argv[i], "--self-test") == 0 && i + 1 < argc) a.self_test = argv[++i];
         else if (argv[i][0] != '-' && !a.project) a.project = argv[i]; /* a folder or its project.kproj (file association) */
         else {
-            fprintf(stderr, "usage: klyto-editor [PROJECT | --project DIR] [--safe-mode] [--light] [--theme FILE]\n"
+            fprintf(stderr, "usage: klyto-editor [PROJECT | --project DIR] [--safe-mode] [--light | --dark] [--theme FILE]\n"
                             "       klyto-editor --screenshot OUT.png [--project DIR] [--frames N]\n"
                             "       klyto-editor --self-test WORK_DIR\n"
                             "       klyto-editor --version\n");
@@ -252,6 +259,7 @@ int main(int argc, char **argv) {
         dirs[ndirs++] = ext;
     }
     KlyEditorDesc desc = { .config_dir = cfg, .safe_mode = a.safe_mode, .theme_path = a.theme, .light_theme = a.light,
+                           .dark_theme = a.dark,
                            .extension_dirs = dirs, .extension_dir_count = ndirs };
     return a.screenshot ? screenshot(&a, &desc) : windowed(&a, &desc);
 }

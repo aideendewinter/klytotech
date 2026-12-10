@@ -30,11 +30,12 @@ engine can't check them for you. This chest follows all of them:
 | Part of the simulation (deterministic) | Not part of it (presentation) |
 | --- | --- |
 | Every component field of every entity | Rendering, frame rate, smoothing between ticks |
-| Physics, contacts and character controllers | Audio mixing |
+| Physics, contacts and character controllers | Audio mixing (what the speakers play) |
 | Animation, timelines, cameras | UI animation (kgui transitions) |
 | Which zones are loaded, decided at tick boundaries | How long loading takes |
-| World shifts, portals, offscreen NPC agents | Graphics settings (`settings.user`) |
+| World shifts, portals, offscreen NPC agents | Graphics and audio settings (`settings.user`; the master volume) |
 | Tile solving, zone generators, foliage scatter, terrain brushes | The GUIDs the editor gives new entities |
+| Sound calls and Sound Emitters (which sounds start, stop and change, at which tick) | What the save folder holds (a recording keeps what the game read from it) |
 
 Drawing any number of frames never changes the simulation. The
 guarantee is the same results with the same build on the same platform;
@@ -56,8 +57,9 @@ reload keeps (matched by field name).
 - **Don't** keep an entity handle from one tick to the next in your own
   memory: an entity can be destroyed or unloaded with its zone. Keep its
   GUID (`kly_guid`) in a `uint64_t` field and find it again with
-  `kly_by_guid`, or use a field tagged `KLY_ENTITY_REF`, which zone files
-  and saves store as the target's GUID.
+  `kly_by_guid` (tag the field `KLY_ENTITY_GUID` to get a picker in the
+  Inspector), or use a `KlyEntity` field tagged `KLY_ENTITY_REF`, which
+  zone files and saves store as the target's GUID.
 
 ### Use simulation time
 

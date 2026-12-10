@@ -26,7 +26,11 @@
 #include "kly/platform.h"
 #include "kly/world.h"
 
+#include <cgltf.h>
+#include <cgltf_write.h>
+
 #include <stdio.h>
+#include <stdlib.h>
 
 typedef enum Act { ACT_NONE, ACT_QUIT, ACT_CLOSE, ACT_OPEN, ACT_OPEN_DIALOG, ACT_NEW, ACT_CLOSE_CODE, ACT_OPEN_EFFECT } Act;
 
@@ -64,7 +68,10 @@ void ed_prompt_free(KlyEditor *ed) {
 static bool focused(const KlyEditor *ed, const char *panel) { return strcmp(ed->focused_panel, panel) == 0; }
 
 uint32_t ed_save_scope_focused(KlyEditor *ed) {
-    if (focused(ed, "Graph") || focused(ed, "Shader Graph") || focused(ed, "Anim Graphs") || focused(ed, "Timeline") ||
+    /* a cutscene's timeline, splines and cameras go with the zone its
+     * director and cameras live in: both are written */
+    if (focused(ed, "Timeline") || focused(ed, "Splines") || focused(ed, "Cameras")) return ED_SAVE_ALL;
+    if (focused(ed, "Graph") || focused(ed, "Shader Graph") || focused(ed, "Anim Graphs") ||
         focused(ed, "Animation") || focused(ed, "Dope Sheet") || focused(ed, "Graph Editor") || focused(ed, "Rig Setup") ||
         focused(ed, "Shape Keys") || focused(ed, "Character") || focused(ed, "Effects") || focused(ed, "Tileset"))
         return ED_SAVE_DOCS;
@@ -294,6 +301,7 @@ static const char *purpose_name(EdDialogPurpose p) {
     case ED_DIALOG_HEIGHTMAP: return "terrain_heightmap";
     case ED_DIALOG_BUILD_OUTPUT: return "build_output";
     case ED_DIALOG_UI_FONT: return "ui_font";
+    case ED_DIALOG_PART_GUIDE: return "part_guide";
     default: return "";
     }
 }
@@ -317,6 +325,10 @@ void ed_dialog_request(KlyEditor *ed, EdDialogPurpose purpose) {
     };
     static const KlyEditorDialogFilter font_filters[] = {
         { "Fonts (TrueType, OpenType)", "ttf;otf" },
+        { "All files", "*" },
+    };
+    static const KlyEditorDialogFilter guide_filters[] = {
+        { "Part guide (JSON)", "json" },
         { "All files", "*" },
     };
     static const KlyEditorDialogFilter heightmap_filters[] = {
@@ -369,6 +381,14 @@ void ed_dialog_request(KlyEditor *ed, EdDialogPurpose purpose) {
         req.filter_count = KLY_ARRAY_COUNT(font_filters);
         loc[0] = 0;
         break;
+    case ED_DIALOG_PART_GUIDE:
+        if (!ed->project) return;
+        req.kind = KLY_EDITOR_DIALOG_SAVE_FILE;
+        req.title = "Export Part Guide";
+        req.filters = guide_filters;
+        req.filter_count = KLY_ARRAY_COUNT(guide_filters);
+        ed_char_part_guide_path(ed, loc, sizeof loc);
+        break;
     case ED_DIALOG_BUILD_OUTPUT:
         if (!ed->project) return;
         req.kind = KLY_EDITOR_DIALOG_OPEN_FOLDER;
@@ -414,6 +434,10 @@ static void path_done(KlyEditor *ed, EdDialogPurpose purpose, const char *path) 
     case ED_DIALOG_NEW_LOCATION: snprintf(ed->new_location, sizeof ed->new_location, "%s", path); break;
     case ED_DIALOG_HEIGHTMAP: ed_terrain_heightmap_picked(ed, path); break;
     case ED_DIALOG_BUILD_OUTPUT: ed_gamebuild_output_picked(ed, path); break;
+    case ED_DIALOG_PART_GUIDE:
+        if (ed_char_export_part_guide(ed, path)) ed_toast(ed, "Wrote the part guide to %s", path);
+        else ed_toast(ed, "Could not write the part guide (see the Console)");
+        break;
     case ED_DIALOG_UI_FONT:
         if (kly_editor_ui_add_font(ed, path)) ed_toast(ed, "Added the font to ui/fonts/");
         else ed_toast(ed, "Could not add %s", path);
@@ -490,6 +514,113 @@ static void gltf_uris(const char *json, KlyVec(char *) *out) {
     }
 }
 
+/* An image's file name in an unpacked model: its name (or the model's
+ * stem and its index), kept to letters, digits, '-' and '_', with the
+ * extension its MIME type gives; one no other image of the model has. */
+static void image_file(const cgltf_data *d, cgltf_size i, const char *stem, char *out, size_t cap) {
+    const cgltf_image *img = &d->images[i];
+    const char *ext = img->mime_type && strstr(img->mime_type, "jpeg") ? "jpg" : "png";
+    if (img->uri && !strncmp(img->uri, "data:image/jpeg", 15)) ext = "jpg";
+    char base[96];
+    size_t n = 0;
+    for (const char *c = img->name ? img->name : ""; *c && n + 1 < sizeof base; c++)
+        if ((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || *c == '-' || *c == '_')
+            base[n++] = *c;
+    base[n] = 0;
+    if (!n) snprintf(base, sizeof base, "%s_image%u", stem, (unsigned)i);
+    snprintf(out, cap, "%s.%s", base, ext);
+    for (cgltf_size k = 0; k < i; k++) { /* an earlier image took the name */
+        char other[160];
+        image_file(d, k, stem, other, sizeof other);
+        if (!strcmp(other, out)) {
+            snprintf(out, cap, "%s_%u.%s", base, (unsigned)i, ext);
+            break;
+        }
+    }
+}
+
+/* A model whose images are embedded (a .glb, or a .gltf with data: URIs)
+ * written into dir as <stem>.gltf, its buffers as <stem>.bin (and
+ * <stem>_N.bin) and its images as files: the importer reads a model's
+ * images as image assets beside it. False (nothing written) when no
+ * image is embedded, or the file doesn't read. */
+static bool unpack_gltf(const char *src, const char *dir, const char *stem, KlyStrBuf *out_gltf) {
+    cgltf_options opt = { 0 };
+    cgltf_data *d = NULL;
+    if (cgltf_parse_file(&opt, src, &d) != cgltf_result_success) return false;
+    bool embedded = false;
+    for (cgltf_size i = 0; i < d->images_count; i++)
+        if (d->images[i].buffer_view || (d->images[i].uri && !strncmp(d->images[i].uri, "data:", 5))) embedded = true;
+    if (!embedded || cgltf_load_buffers(&opt, d, src) != cgltf_result_success) {
+        cgltf_free(d);
+        return false;
+    }
+    kly_fs_mkdirs(dir);
+    bool ok = true;
+    /* what cgltf owns, put back before it frees them */
+    char **buf_uri = KLY_NEW_ARRAY(char *, d->buffers_count + 1);
+    char **img_uri = KLY_NEW_ARRAY(char *, d->images_count + 1);
+    cgltf_buffer_view **img_view = KLY_NEW_ARRAY(cgltf_buffer_view *, d->images_count + 1);
+    for (cgltf_size i = 0; i < d->buffers_count; i++) buf_uri[i] = d->buffers[i].uri;
+    for (cgltf_size i = 0; i < d->images_count; i++) img_uri[i] = d->images[i].uri, img_view[i] = d->images[i].buffer_view;
+    KlyVec(char *) names = { 0 };
+    for (cgltf_size i = 0; i < d->buffers_count && ok; i++) {
+        cgltf_buffer *b = &d->buffers[i];
+        char name[160], path[1200];
+        if (i) snprintf(name, sizeof name, "%s_%u.bin", stem, (unsigned)i);
+        else snprintf(name, sizeof name, "%s.bin", stem);
+        snprintf(path, sizeof path, "%s/%s", dir, name);
+        ok = b->data && kly_fs_write(path, b->data, b->size);
+        char *u = kly_strdup(name);
+        kly_vec_push(&names, u);
+        b->uri = u;
+    }
+    for (cgltf_size i = 0; i < d->images_count && ok; i++) {
+        cgltf_image *img = &d->images[i];
+        const void *bytes = NULL;
+        size_t size = 0;
+        void *decoded = NULL;
+        if (img->buffer_view && img->buffer_view->buffer->data) {
+            bytes = (const uint8_t *)img->buffer_view->buffer->data + img->buffer_view->offset;
+            size = img->buffer_view->size;
+        } else if (img->uri && !strncmp(img->uri, "data:", 5)) {
+            const char *comma = strchr(img->uri, ',');
+            if (comma) {
+                size_t len = strlen(comma + 1);
+                size = len / 4 * 3;
+                if (len && comma[len] == '=') size--;
+                if (len > 1 && comma[len - 1] == '=') size--;
+                if (cgltf_load_buffer_base64(&opt, size, comma + 1, &decoded) == cgltf_result_success) bytes = decoded;
+            }
+        } else {
+            continue; /* a file already */
+        }
+        char name[160], path[1200];
+        image_file(d, i, stem, name, sizeof name);
+        snprintf(path, sizeof path, "%s/%s", dir, name);
+        ok = bytes && kly_fs_write(path, bytes, size);
+        free(decoded); /* cgltf's default allocator */
+        char *u = kly_strdup(name);
+        kly_vec_push(&names, u);
+        img->uri = u;
+        img->buffer_view = NULL;
+    }
+    kly_sb_clear(out_gltf);
+    kly_sb_appendf(out_gltf, "%s/%s.gltf", dir, stem);
+    if (ok) ok = cgltf_write_file(&opt, kly_sb_cstr(out_gltf), d) == cgltf_result_success;
+    for (cgltf_size i = 0; i < d->buffers_count; i++)
+        d->buffers[i].uri = buf_uri[i];
+    for (cgltf_size i = 0; i < d->images_count; i++) d->images[i].uri = img_uri[i], d->images[i].buffer_view = img_view[i];
+    cgltf_free(d);
+    kly_vec_foreach(char *, n, &names) kly_free(*n);
+    kly_vec_free(&names);
+    kly_free(buf_uri);
+    kly_free(img_uri);
+    kly_free(img_view);
+    if (!ok) kly_log_warn("editor: import: could not unpack the images of %s", src);
+    return ok;
+}
+
 uint32_t ed_import_assets(KlyEditor *ed, const char *const *paths, uint32_t count, const char *subdir) {
     return ed_import_assets_to(ed, paths, count, subdir, NULL);
 }
@@ -516,6 +647,28 @@ uint32_t ed_import_assets_to(KlyEditor *ed, const char *const *paths, uint32_t c
         snprintf(nm, sizeof nm, "%.*s", KLY_STR_ARG(name));
         KlyStrBuf to = { 0 };
         bool gltf = kly_str_eq_c(kly_path_extension(name), "gltf");
+        KlyStr mext = kly_path_extension(name);
+        if (gltf || kly_str_eq_c(mext, "glb")) {
+            /* embedded images: unpacked into the model's own folder as a
+             * .gltf, its .bin and image files, which become image assets */
+            KlyStr stem = kly_path_stem(name);
+            char sub[256];
+            snprintf(sub, sizeof sub, "%.*s", KLY_STR_ARG(stem));
+            KlyStrBuf gdir = { 0 };
+            free_name(kly_sb_cstr(&dir), sub, &gdir);
+            bool unpacked = unpack_gltf(paths[i], kly_sb_cstr(&gdir), sub, &to);
+            kly_sb_free(&gdir);
+            if (unpacked) {
+                n++;
+                if (rel) {
+                    size_t skip = strlen(ed->root) + strlen("/assets/");
+                    kly_vec_push(rel, kly_strdup(to.len > skip ? kly_sb_cstr(&to) + skip : ""));
+                }
+                kly_sb_free(&to);
+                continue;
+            }
+            kly_sb_clear(&to);
+        }
         if (gltf) {
             /* its own folder, so the files it names keep their relative paths */
             KlyStr stem = kly_path_stem(name);
@@ -744,7 +897,8 @@ static void draw_path(KlyEditor *ed) {
     if (!igBeginPopupModal(id, NULL, ImGuiWindowFlags_AlwaysAutoResize)) return;
     ed_kui_anchor("prompt.path");
     static const char *what[] = { "", "Project folder to open", "Folder to create the project in", "File to import", "Heightmap to import",
-                                  "Folder to build the game in", "Font to add" };
+                                  "Folder to build the game in", "Font to add", "Folder to export the part guide to" };
+    _Static_assert(sizeof what / sizeof what[0] == ED_DIALOG_COUNT, "a label per path dialog");
     kui_text_accent(KUI_ICON_FOLDER_OPEN "  %s", what[p->path_purpose]);
     kui_text_dim("No system file dialog is available here: type or paste the path.");
     igSetNextItemWidth(520);

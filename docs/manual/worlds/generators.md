@@ -137,6 +137,8 @@ solved from both zones' seeds. The world's tileset must fit its cells.
 | *The generator failed (or none is registered for this world)* | Generate found no generator for the zone's cells, or it returned `false`. Check the name and world key it registers with. |
 | Objects move between runs | Something depends on more than the input: a global, the clock, or random numbers drawn in an unfixed order. |
 
+See the reference: [Generators](editor/generators) lists every control.
+
 ## Next
 
 - [Build rooms with the tile tools](worlds/rooms): tilesets a generator can use.

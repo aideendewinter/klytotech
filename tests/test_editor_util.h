@@ -230,4 +230,51 @@ static inline bool edt_scroll_to(EdT *t, const char *anchor) {
     return false;
 }
 
+/* Scrolls a panel docked at the bottom (under the viewport, above the
+ * status bar) in small wheel steps until the anchor is inside that panel:
+ * edt_scroll_to's whole-window test passes there for rows scrolled above
+ * the panel's top. */
+static inline bool edt_scroll_to_bottom_panel(EdT *t, const char *anchor) {
+    KlyEditorRect r, vp, st;
+    for (int i = 0; i < 200; i++) {
+        if (!kly_editor_ui_find(t->ed, anchor, &r) || !kly_editor_ui_find(t->ed, "viewport.image", &vp) ||
+            !kly_editor_ui_find(t->ed, "status.zone", &st))
+            return false;
+        float top = vp.y + vp.h + 32, bottom = st.y - 6; /* under the panel's tabs, above the status bar */
+        if (r.y >= top && r.y + r.h <= bottom) return true;
+        KlyEvent ev = { .type = KLY_EVENT_MOUSE_MOTION };
+        ev.motion.x = r.x + r.w * 0.5f;
+        ev.motion.y = bottom - 4; /* the panel's lowest row: under a child region at its top (the Assets grid) */
+        kly_editor_feed(t->ed, &ev);
+        KlyEvent w = { .type = KLY_EVENT_MOUSE_WHEEL };
+        w.wheel.y = r.y + r.h > bottom ? -0.25f : 0.25f;
+        kly_editor_feed(t->ed, &w);
+        edt_frames(t, 1);
+    }
+    return false;
+}
+
+/* The same, the wheel turned in the column of another anchor `over`, at
+ * its height kept within the window's lower three quarters: for an anchor
+ * scrolled above a panel whose top is below the window's top edge, where
+ * edt_scroll_to's mouse (at y 60) is over something else. */
+static inline bool edt_scroll_to_over(EdT *t, const char *anchor, const char *over) {
+    KlyEditorRect r, o;
+    for (int i = 0; i < 80; i++) {
+        if (!kly_editor_ui_find(t->ed, anchor, &r) || !kly_editor_ui_find(t->ed, over, &o)) return false;
+        if (r.y > 40 && r.y + r.h < (float)t->h - 40) return true;
+        KlyEvent ev = { .type = KLY_EVENT_MOUSE_MOTION };
+        ev.motion.x = o.x + o.w * 0.5f;
+        /* (kept on the window's lower part as the content moves) */
+        float y = o.y + o.h * 0.5f, lo = (float)t->h * 0.25f, hi = (float)t->h - 60;
+        ev.motion.y = y < lo ? lo : y > hi ? hi : y;
+        kly_editor_feed(t->ed, &ev);
+        KlyEvent w = { .type = KLY_EVENT_MOUSE_WHEEL };
+        w.wheel.y = r.y > 40 ? -5.0f : 5.0f;
+        kly_editor_feed(t->ed, &w);
+        edt_frames(t, 1);
+    }
+    return false;
+}
+
 #endif
