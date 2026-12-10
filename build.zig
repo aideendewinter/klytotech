@@ -169,6 +169,8 @@ pub fn build(b: *std.Build) void {
             const run = b.addRunArtifact(exe);
             // game modules a driven project builds use this zig
             run.setEnvironmentVariable("ZIG", b.graph.zig_exe);
+            // and these engine headers (the run isn't in the checkout, so they aren't found beside it)
+            run.addPrefixedDirectoryArg("--include-dir=", b.path("include"));
             // never a window (klyto-drive also clears these itself)
             run.removeEnvironmentVariable("DISPLAY");
             run.removeEnvironmentVariable("WAYLAND_DISPLAY");

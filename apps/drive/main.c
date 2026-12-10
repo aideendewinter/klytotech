@@ -81,6 +81,14 @@ int main(int argc, char **argv) {
         }
         if (!strcmp(a, "--play-child") && more) return kly_editor_play_child_main(argv[i + 1]);
         if (!strcmp(a, "--generate-child") && more) return kly_editor_gen_child_main(argv[i + 1]);
+        if (!strncmp(a, "--include-dir=", 14)) { /* zig build drive: the checkout's engine headers */
+#if defined(_WIN32)
+            _putenv_s("KLY_INCLUDE_DIR", a + 14);
+#else
+            setenv("KLY_INCLUDE_DIR", a + 14, 1);
+#endif
+            continue;
+        }
         if (!strcmp(a, "--project") && more) o.project = argv[++i];
         else if (!strcmp(a, "--out") && more) o.out_dir = argv[++i];
         else if (!strcmp(a, "--config") && more) o.config_dir = argv[++i];
