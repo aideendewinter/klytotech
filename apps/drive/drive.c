@@ -381,8 +381,31 @@ static bool parse_line(ParseCtx *c, const char *file, const char *base_dir, uint
         }
     }
     if (ok && !strcmp(words[0], "include")) {
-        if (n != 2) ok = perr(c, file, line, "include takes one file: include FILE");
+        /* include FILE [NAME=VALUE...]: the values are variables inside FILE only */
+        DriveVar params[DRIVE_MAX_ARGS];
+        uint32_t np = 0;
+        for (uint32_t i = 2; ok && i < n; i++) {
+            char *eq = strchr(words[i], '=');
+            if (!eq || eq == words[i]) {
+                ok = perr(c, file, line, "include's arguments are NAME=VALUE, not '%s': include FILE [NAME=VALUE...]", words[i]);
+                break;
+            }
+            *eq = 0; /* the word becomes the name, the rest the value */
+            params[np++] = (DriveVar){ words[i], eq + 1 };
+        }
+        if (!ok) {
+        } else if (n < 2) ok = perr(c, file, line, "include takes a file: include FILE [NAME=VALUE...]");
         else {
+            const DriveVar *outer = c->vars;
+            uint32_t outer_n = c->var_count;
+            DriveVar *scope = NULL;
+            if (np) { /* the parameters first: they shadow the outer variables */
+                scope = kly_alloc(sizeof *scope * (np + outer_n));
+                memcpy(scope, params, sizeof *scope * np);
+                if (outer_n) memcpy(scope + np, outer, sizeof *scope * outer_n);
+                c->vars = scope;
+                c->var_count = np + outer_n;
+            }
             char *path = path_resolve(base_dir, words[1]);
             size_t used = strlen(c->include_trail);
             char saved[1024];
@@ -406,6 +429,9 @@ static bool parse_line(ParseCtx *c, const char *file, const char *base_dir, uint
             }
             if (ok) snprintf(c->include_trail, sizeof c->include_trail, "%s", saved);
             kly_free(path);
+            c->vars = outer;
+            c->var_count = outer_n;
+            kly_free(scope);
         }
     } else if (ok) {
         int v = find_verb(words[0]);

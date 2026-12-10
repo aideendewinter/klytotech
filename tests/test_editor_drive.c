@@ -90,6 +90,26 @@ KLY_TEST(drive_parse_include) {
     KLY_EXPECT(strstr(s.error, "included from") && strstr(s.error, "main.steps:2"));
     drive_script_free(&s);
 
+    /* parameters: variables inside the included file only, shadowing outer ones */
+    const char *pmain = "include parts/inc.steps WHO=Pebble \"AT=1 2\" NAME=Inner\ntype ${NAME}\n";
+    const char *pinc = "type \"${WHO} at ${AT}, ${NAME}\"\n";
+    KLY_REQUIRE(kly_fs_write(main_path, pmain, strlen(pmain)));
+    KLY_REQUIRE(kly_fs_write(inc_path, pinc, strlen(pinc)));
+    static const DriveVar outer[] = { { "NAME", "Outer" } };
+    memset(&s, 0, sizeof s);
+    KLY_REQUIRE(drive_parse_file(&s, main_path, outer, 1));
+    KLY_REQUIRE(s.steps.len == 2);
+    KLY_EXPECT_STR(s.steps.data[0].argv[0], "Pebble at 1 2, Inner");
+    KLY_EXPECT_STR(s.steps.data[1].argv[0], "Outer"); /* gone after the include */
+    drive_script_free(&s);
+    const char *pbad = "include parts/inc.steps WHO\n";
+    KLY_REQUIRE(kly_fs_write(main_path, pbad, strlen(pbad)));
+    memset(&s, 0, sizeof s);
+    KLY_EXPECT(!drive_parse_file(&s, main_path, NULL, 0));
+    KLY_EXPECT(strstr(s.error, "main.steps:1: include's arguments are NAME=VALUE, not 'WHO'") != NULL);
+    drive_script_free(&s);
+    KLY_REQUIRE(kly_fs_write(main_path, main_text, strlen(main_text)));
+
     /* a file that includes itself stops */
     const char *loop = "include inc.steps\n";
     KLY_REQUIRE(kly_fs_write(inc_path, loop, strlen(loop)));

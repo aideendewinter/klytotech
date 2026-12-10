@@ -187,7 +187,7 @@ Steps that start, wait and check:
 | `expect-no-problems` | Fails if the Problems panel lists any problem. |
 | `expect-saved` | Fails if the project has unsaved changes (the title's `*`), listing them. |
 | `list-anchors [PREFIX]` | Prints the anchors on screen (to standard output). |
-| `include FILE` | Performs the steps of another file here. |
+| `include FILE [NAME=VALUE...]` | Performs the steps of another file here. Each `NAME=VALUE` is a variable, `${NAME}`, inside that file only: one file can place a door, a wall and a plinth with different values. Quote the whole argument when its value has spaces (`"AT=1 2"`). |
 | `quit` | Closes the editor's window, as its close button does. With unsaved changes the editor asks first: answer with `click prompt.save` or `click prompt.discard`. Saving is a step of its own (`key CTRL+S`, `menu "File/Save"`). |
 
 ## Failures {#failures}

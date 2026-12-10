@@ -19,7 +19,7 @@
 
 #include <stdio.h>
 
-#define DRIVE_MAX_ARGS 8
+#define DRIVE_MAX_ARGS 16
 
 typedef enum DriveVerb {
     DRIVE_START,
