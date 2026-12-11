@@ -43,5 +43,6 @@ run=("$iscc")
 if [[ "$(uname -s)" == Linux && "$iscc" == *.exe ]] && ! grep -qi microsoft /proc/version 2>/dev/null; then run=(wine "$iscc"); fi
 args=("/DTree=$(winpath "$(cd "$tree" && pwd)")" "/DVersion=$version" "/DOutDir=$(winpath "$(cd "$out" && pwd)")" /Q)
 if [[ -n "${KLY_SIGN_CMD:-}" ]]; then args+=(/DSign "/Skly=$KLY_SIGN_CMD \$f"); fi
-"${run[@]}" "${args[@]}" "$(winpath "$here/windows/klytotech.iss")"
+# Git Bash (MSYS) would turn /DSign and /Q into paths (C:/Program Files/Git/DSign).
+MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "${run[@]}" "${args[@]}" "$(winpath "$here/windows/klytotech.iss")"
 echo "wrote $out/Klytotech-$version-windows-x64-setup.exe"
