@@ -32,6 +32,7 @@
 #include "kly/character.h"
 #include "kly/editor.h"
 #include "kly/editor_anim.h"
+#include "kly/editor_modules.h"
 #include "kly/editor_shader.h"
 #include "kly/fs.h"
 #include "kly/log.h"
@@ -619,6 +620,9 @@ bool editor_open(Ctx *c, Ed *e, const char *name, uint32_t w, uint32_t h) {
     kly_fs_mkdirs(e->cfg);
     e->ed = kly_editor_create(&(KlyEditorDesc){ .config_dir = e->cfg, .rhi = e->rhi });
     if (!kly_editor_open_project(e->ed, c->example)) return false;
+    /* the example's script components come from its game module: without
+     * waiting for its build, the inspector shows them as unknown */
+    if (!kly_editor_modules_wait(e->ed, 600000)) fprintf(stderr, "klyto-screenshots: the example's game module didn't load\n");
     kly_editor_assets_wait(e->ed);
     kly_editor_show_panel(e->ed, "Viewport", true); /* the project keeps the layout of the shot before */
     return true;
@@ -741,6 +745,15 @@ int main(int argc, char **argv) {
     if (!c.out) {
         fprintf(stderr, "usage: klyto-screenshots OUT_DIR [--set readme|docs] [--example DIR] [--only NAME] [--slangc=PATH] [--look VIEW]\n");
         return 2;
+    }
+    /* The example's furnished rooms use the art packs, which git doesn't
+     * hold: without them the shots render empty rooms without a word. */
+    char art[1024];
+    snprintf(art, sizeof art, "%s/assets/thirdparty/kaykit_furniture", example);
+    if (!kly_fs_exists(art)) {
+        fprintf(stderr, "klyto-screenshots: %s is missing; the example's furniture and props would be left out.\n"
+                        "Fetch the art packs first: zig build example-assets -Dfetch-art\n", art);
+        return 1;
     }
     kly_fs_mkdirs(c.out);
     /* game modules (runtime_with .build_modules) build against this checkout's headers */
