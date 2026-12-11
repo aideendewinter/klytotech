@@ -200,6 +200,9 @@ jobs:
         env:
           KLY_SIGN_PFX_BASE64: ${{ secrets.KLY_SIGN_PFX_BASE64 }}
           KLY_SIGN_PFX_PASSWORD: ${{ secrets.KLY_SIGN_PFX_PASSWORD }}
+          # Git Bash would turn ISCC's /Q and /DSign into paths (Q:/,
+          # C:/Program Files/Git/DSign), extra script names to ISCC.
+          MSYS_NO_PATHCONV: "1"
         run: |
           pfx="$RUNNER_TEMP/kly-sign.pfx"
           trap 'rm -f "$pfx"' EXIT
