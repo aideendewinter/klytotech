@@ -199,17 +199,16 @@ jobs:
         env:
           KLY_SIGN_PFX_BASE64: ${{ secrets.KLY_SIGN_PFX_BASE64 }}
           KLY_SIGN_PFX_PASSWORD: ${{ secrets.KLY_SIGN_PFX_PASSWORD }}
-          # Git Bash would turn ISCC's /DSign and /Q into paths
-          # (C:/Program Files/Git/DSign): pass the arguments as written.
-          MSYS_NO_PATHCONV: "1"
-          MSYS2_ARG_CONV_EXCL: "*"
         run: |
           pfx="$RUNNER_TEMP/kly-sign.pfx"
           trap 'rm -f "$pfx"' EXIT
           printf '%s' "$KLY_SIGN_PFX_BASE64" | base64 -d > "$pfx"
           signtool="$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin/"*/x64/signtool.exe | sort -V | tail -1)"
           # ISCC runs this for the uninstaller and the installer ($f is the file).
-          export KLY_SIGN_CMD="\"$(cygpath -w "$signtool")\" sign /f \"$(cygpath -w "$pfx")\" /p \"$KLY_SIGN_PFX_PASSWORD\" /fd sha256 /tr http://timestamp.digicert.com /td sha256 /d Klytotech /du https://klytotech.dev"
+          # Quotes inside it are Inno Setup's $q: ISCC's command line has no
+          # escaped quotes, a \" splits the /S switch into several arguments.
+          q='$q'
+          export KLY_SIGN_CMD="$q$(cygpath -w "$signtool")$q sign /f $q$(cygpath -w "$pfx")$q /p $q$KLY_SIGN_PFX_PASSWORD$q /fd sha256 /tr http://timestamp.digicert.com /td sha256 /d Klytotech /du https://klytotech.dev"
           tools/dist/make-installer.sh "tree/Klytotech-$VERSION-x86_64-windows" release
       - name: Check the installer's signature
         shell: pwsh
