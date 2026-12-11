@@ -183,9 +183,10 @@ jobs:
         with:
           name: release-linux
           path: release
+      # PowerShell's own unzip: Git Bash on the image may not have one.
       - name: Unpack the signed Windows tree
-        shell: bash
-        run: mkdir -p tree && unzip -q "release/Klytotech-$VERSION-windows-x64.zip" -d tree
+        shell: pwsh
+        run: Expand-Archive -Path "release/Klytotech-$env:VERSION-windows-x64.zip" -DestinationPath tree
       # A pinned Inno Setup, whatever the runner image has.
       - name: Inno Setup 6.5.4
         shell: pwsh
