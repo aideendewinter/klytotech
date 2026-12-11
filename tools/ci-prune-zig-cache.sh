@@ -38,9 +38,12 @@ if [[ -d "$cache/h" ]]; then
 fi
 if [[ -d "$cache/o" ]]; then
     # one find over every output directory (a process per directory is slow
-    # on Windows); by name only: on Windows every library has a .pdb beside it
+    # on Windows); by name only: on Windows every library has a .pdb beside it.
+    # Not the apps' generated .rc files and compiled .res resources: their
+    # manifests stay, and a manifest whose output is gone fails the build.
     find "$cache/o" -mindepth 2 -maxdepth 2 -type f \( \( -name 'test_*' ! -name '*.o' ! -name '*.obj' \) \
-        -o -name 'libklytotech*' -o -name 'klytotech*' -o -name '*kly_ext_*' -o -name 'klyto-*' \) -printf '%h\n' |
+        -o -name 'libklytotech*' -o -name 'klytotech*' -o -name '*kly_ext_*' \
+        -o \( -name 'klyto-*' ! -name '*.rc' ! -name '*.res' \) \) -printf '%h\n' |
         sort -u | while IFS= read -r d; do rm -rf "$d"; done
 fi
 
