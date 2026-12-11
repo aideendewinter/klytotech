@@ -750,6 +750,11 @@ bool rt_render_has_shift_shader(const RtRender *r, const char *name) {
     return r && r->renderer && kly_renderer_has_shift_shader(r->renderer, name);
 }
 
+static bool format_bgra(KlyFormat f);
+static bool format_8bit(KlyFormat f);
+static bool swapchain_attach(RtRender *r, KlyWindow *window);
+static bool present_formats(RtRender *r);
+
 RtRender *rt_render_create(KlyAssetDb *assets, KlyWindow *window) {
     KlyWindowNative nw = { 0 };
     if (window && !kly_window_native(window, &nw)) kly_log_warn("runtime: the window has no native handles");
@@ -761,8 +766,19 @@ RtRender *rt_render_create(KlyAssetDb *assets, KlyWindow *window) {
     RtRender *r = KLY_NEW(RtRender);
     r->rhi = rhi;
     r->assets = assets;
-    r->renderer = kly_renderer_create(rhi, &(KlyRendererDesc){ .texture_streaming = true });
+    /* The window's swapchain first, so the renderer draws in its format
+     * (usually BGRA) from the start: nothing made from a renderer has to
+     * follow it to a replacement (the probe system and skinning once kept
+     * a freed one). */
     r->renderer_format = KLY_FORMAT_RGBA8_UNORM;
+    bool windowed = window && nw.system && swapchain_attach(r, window);
+    if (window && nw.system && !windowed) kly_log_warn("runtime: no swapchain for the window");
+    if (windowed) {
+        KlyFormat fmt = kly_rhi_swapchain_format(r->swapchain);
+        if (format_8bit(fmt)) r->renderer_format = fmt;
+    }
+    r->bgra = format_bgra(r->renderer_format);
+    r->renderer = kly_renderer_create(rhi, &(KlyRendererDesc){ .color_format = r->renderer_format, .texture_streaming = true });
     r->graph = kly_rg_create(rhi);
     if (!r->renderer) {
         rt_render_destroy(r);
@@ -778,7 +794,10 @@ RtRender *rt_render_create(KlyAssetDb *assets, KlyWindow *window) {
     r->scene = kly_scene_assets_create(assets);
     r->ui = kly_ui_renderer_create(rhi);
     portals_create(r);
-    if (window && nw.system && !rt_render_attach_window(r, window)) kly_log_warn("runtime: no swapchain for the window");
+    if (windowed && !present_formats(r)) {
+        rt_render_destroy(r);
+        return NULL;
+    }
     return r;
 }
 
@@ -1205,7 +1224,8 @@ static bool present_route(KlyRhi *rhi, KlyFormat from, KlyFormat to, KlyFormat *
     return true;
 }
 
-bool rt_render_attach_window(RtRender *r, KlyWindow *window) {
+/* The window's swapchain (no format decisions). */
+static bool swapchain_attach(RtRender *r, KlyWindow *window) {
     int32_t w, h;
     kly_window_pixel_size(window, &w, &h);
     KlyWindowNative wn;
@@ -1217,33 +1237,28 @@ bool rt_render_attach_window(RtRender *r, KlyWindow *window) {
     r->window = window;
     r->sc_width = (uint32_t)w;
     r->sc_height = (uint32_t)h;
-    /* Swapchain images are usually BGRA: render in the swapchain's format so
-     * the copy below needs no conversion (only before zones exist). */
+    return true;
+}
+
+/* Frames to the swapchain: as they are when the formats agree, else
+ * converted on the way (the renderer, its pipelines and everything made
+ * from it stay). */
+static bool present_formats(RtRender *r) {
     KlyFormat fmt = kly_rhi_swapchain_format(r->swapchain);
-    bool keep = fmt != r->renderer_format && (r->live_zones || r->attached);
-    if (keep) {
-        /* A later window (after a reconnect) in another format, or zones
-         * already made for the renderer's: the renderer and its pipelines
-         * stay, frames are converted on their way to the swapchain. */
-        if (!present_route(r->rhi, r->renderer_format, fmt, &r->convert_format)) {
-            kly_log_error("runtime: the new window's swapchain format can't take the renderer's frames");
-            rt_render_detach_window(r);
-            return false;
-        }
-        if (r->convert_format) kly_log_info("runtime: frames are converted to the new window's swapchain format");
+    r->convert_format = KLY_FORMAT_UNDEFINED;
+    if (!present_route(r->rhi, r->renderer_format, fmt, &r->convert_format)) {
+        kly_log_error("runtime: the window's swapchain format can't take the renderer's frames");
+        rt_render_detach_window(r);
+        return false;
     }
+    if (r->convert_format) kly_log_info("runtime: frames are converted to the window's swapchain format");
     r->attached = true;
-    if (fmt != r->renderer_format && !keep) {
-        kly_view_history_destroy(r->renderer, r->history);
-        kly_renderer_destroy(r->renderer);
-        r->renderer = kly_renderer_create(r->rhi, &(KlyRendererDesc){ .color_format = fmt, .texture_streaming = true });
-        if (r->renderer) kly_renderer_set_async_uploads(r->renderer, true);
-        r->renderer_format = fmt;
-        r->history = r->renderer ? kly_view_history_create(r->renderer) : NULL;
-        r->bgra = fmt == KLY_FORMAT_BGRA8_UNORM || fmt == KLY_FORMAT_BGRA8_SRGB;
-        portals_create(r);
-    }
-    return r->renderer != NULL;
+    return true;
+}
+
+bool rt_render_attach_window(RtRender *r, KlyWindow *window) {
+    if (!r->renderer || !swapchain_attach(r, window)) return false;
+    return present_formats(r);
 }
 
 bool rt_render_present(RtRender *r, const RtFrame *frame) {
