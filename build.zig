@@ -878,10 +878,11 @@ const editor_notices = .{
 
 /// Dependencies the install tree bundles, fetched only with -Ddist (they
 /// are lazy: no other build downloads them).
-// The zig archives keep their top folder (a package path of its own).
+// The zig archives' single top folder is stripped when fetched: the
+// package root is the release's root.
 const dist_zig = .{
-    .{ "x86_64-linux", "zig_x86_64_linux", "zig-x86_64-linux-" ++ zig_version },
-    .{ "x86_64-windows", "zig_x86_64_windows", "zig-x86_64-windows-" ++ zig_version },
+    .{ "x86_64-linux", "zig_x86_64_linux" },
+    .{ "x86_64-windows", "zig_x86_64_windows" },
 };
 const zig_version = "0.17.1";
 const dist_slang = .{ .{ "x86_64-linux", "slang_linux_x86_64" }, .{ "x86_64-windows", "slang_windows_x86_64" } };
@@ -1019,7 +1020,7 @@ fn addDist(b: *std.Build, cfg: DistConfig) void {
     var all = true;
     inline for (dist_zig) |z| if (std.mem.eql(u8, z[0], g.name)) {
         if (b.lazyDependency(z[1], .{})) |dep| {
-            d.copy(dep.path(z[2]), "toolchain/zig", &zig_trim);
+            d.copy(dep.path("."), "toolchain/zig", &zig_trim);
         } else all = false;
     };
     const notices = b.addWriteFiles();
@@ -1093,11 +1094,11 @@ fn addDist(b: *std.Build, cfg: DistConfig) void {
     _ = notices.add("THIRD-PARTY-NOTICES.txt", index.items);
     inline for (dist_zig) |z| if (std.mem.eql(u8, z[0], g.name)) {
         if (b.lazyDependency(z[1], .{})) |dep| {
-            _ = notices.addCopyFile(dep.path(z[2] ++ "/LICENSE"), "third-party/zig/LICENSE.txt");
-            _ = notices.addCopyFile(dep.path(z[2] ++ "/lib/libcxx/LICENSE.TXT"), "third-party/zig/llvm-libcxx.txt");
-            _ = notices.addCopyFile(dep.path(z[2] ++ "/lib/libc/mingw/COPYING"), "third-party/zig/mingw-w64.txt");
-            _ = notices.addCopyFile(dep.path(z[2] ++ "/lib/libc/glibc/LICENSES"), "third-party/zig/glibc-LICENSES.txt");
-            _ = notices.addCopyFile(dep.path(z[2] ++ "/lib/libc/musl/COPYRIGHT"), "third-party/zig/musl.txt");
+            _ = notices.addCopyFile(dep.path("LICENSE"), "third-party/zig/LICENSE.txt");
+            _ = notices.addCopyFile(dep.path("lib/libcxx/LICENSE.TXT"), "third-party/zig/llvm-libcxx.txt");
+            _ = notices.addCopyFile(dep.path("lib/libc/mingw/COPYING"), "third-party/zig/mingw-w64.txt");
+            _ = notices.addCopyFile(dep.path("lib/libc/glibc/LICENSES"), "third-party/zig/glibc-LICENSES.txt");
+            _ = notices.addCopyFile(dep.path("lib/libc/musl/COPYRIGHT"), "third-party/zig/musl.txt");
         }
     };
     d.tree(notices.getDirectory(), "licenses");
