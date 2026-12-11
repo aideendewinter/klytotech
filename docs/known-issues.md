@@ -166,8 +166,10 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 
 **Platforms**
 - macOS (MoltenVK) builds but is untested. CI runs the macOS test jobs
-  without letting them fail the run (`continue-on-error`), so they report
-  but don't block. They stop at configure for now: there is no prebuilt
+  only when a manual run asks for them (`gh workflow run ci.yml -f
+  macos=true`), without letting them fail the run (`continue-on-error`);
+  they are out of the nightly run because GitHub often has no macOS
+  runner for them, and a job it cancels fails the run. They stop at configure for now: there is no prebuilt
   Slang for macOS in build.zig.zon, and the runner has no slangc on PATH.
 - WSLg (WSL2's Weston + Xwayland): a real X11 full-screen switch makes
   Weston's RDP rail shell crash (`/mnt/wslg/stderr.log`: weston "terminated

@@ -184,7 +184,7 @@ requirements above are what keeps main green.
 | checks | every push and pull request, docs-only included; nightly | determinism lint, executable scripts, dependencies unpack (`tools/check-deps.sh`) |
 | fast | every push and pull request (not docs-only) | Linux ReleaseSafe and Windows ReleaseFast: every suite, every case; windowed tests on Xvfb |
 | main | pushes to main, pull requests into main | fast, plus ASan + UBSan with check-symbols, windowed tests on Windows |
-| full | nightly (03:23 UTC), manual runs (`gh workflow run ci.yml`, tier selectable) | main, plus Debug on Linux and Windows, ReleaseFast on Linux, macOS Debug and ReleaseFast (non-blocking) |
+| full | nightly (03:23 UTC), manual runs (`gh workflow run ci.yml`, tier selectable) | main, plus Debug on Linux and Windows, ReleaseFast on Linux; macOS Debug and ReleaseFast (non-blocking) only on a manual run with `-f macos=true` |
 
 A pull request from a branch of this repository runs only what its tier
 adds (its branch's push run has the fast tier). A newer push cancels the

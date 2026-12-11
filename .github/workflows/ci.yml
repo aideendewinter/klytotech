@@ -7,9 +7,11 @@ name: ci
 #         request too, docs-only ones included (checks.yml).
 #   main  pushes to main and pull requests into main: fast, plus ASan +
 #         UBSan (tools/sanitize.sh) and the windowed tests on Windows.
-#   full  nightly and manual runs: main, plus Debug on Linux and Windows,
-#         ReleaseFast on Linux and macOS (macOS doesn't fail the run,
-#         docs/known-issues.md).
+#   full  nightly and manual runs: main, plus Debug on Linux and Windows
+#         and ReleaseFast on Linux. macOS Debug and ReleaseFast only on a
+#         manual run asking for them (macos: true): they don't fail the run
+#         (docs/known-issues.md), but a macOS job GitHub can't find a runner
+#         for is cancelled, and a cancelled job does.
 #
 # A pull request from a branch of this repository runs only what its tier
 # adds over fast: that branch's push run has the fast tier already.
@@ -28,6 +30,10 @@ on:
         type: choice
         options: [full, main, fast]
         default: full
+      macos:
+        description: "Also the macOS jobs (full tier; non-blocking, often no runner)"
+        type: boolean
+        default: false
 
 # A newer push to the same branch (or pull request) cancels the older run.
 concurrency:
@@ -53,6 +59,7 @@ jobs:
           REF: ${{ github.ref }}
           BASE: ${{ github.base_ref }}
           INPUT_TIER: ${{ inputs.tier }}
+          INPUT_MACOS: ${{ inputs.macos }}
           SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
           case "$EVENT" in
@@ -72,8 +79,10 @@ jobs:
           fi
           if [[ "$tier" == full ]]; then
             tests+=('{"os":"ubuntu-24.04","optimize":"Debug"}' '{"os":"windows-2022","optimize":"Debug"}'
-                    '{"os":"ubuntu-24.04","optimize":"ReleaseFast"}'
-                    '{"os":"macos-15","optimize":"Debug"}' '{"os":"macos-15","optimize":"ReleaseFast"}')
+                    '{"os":"ubuntu-24.04","optimize":"ReleaseFast"}')
+            if [[ "$INPUT_MACOS" == true ]]; then
+              tests+=('{"os":"macos-15","optimize":"Debug"}' '{"os":"macos-15","optimize":"ReleaseFast"}')
+            fi
           fi
           json="[$(IFS=,; echo "${tests[*]}")]"
           echo "tier $tier (fast jobs: $fast, main jobs: $main); tests: $json"
