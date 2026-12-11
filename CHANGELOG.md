@@ -6,6 +6,18 @@ editor, `klyto-player` and `klyto-build` (`build.zig.zon`, printed by
 [semantic versioning](https://semver.org): a game built with one 1.x
 release keeps working with later 1.x releases of the player.
 
+## 1.0.1
+
+A bug-fix release.
+
+- Fixed: a game that opened a window could crash on its first frame,
+  mostly on Windows. Attaching the window replaced the renderer while the
+  light probes and GPU skinning still used the old one. The renderer is
+  now made in the window's format from the start and never replaced.
+- The release build's packaging and signing steps were fixed (the
+  bundled Zig toolchain, the installer's signing); nothing in the
+  downloads changes because of them.
+
 ## 1.0.0
 
 The first release with an installer: download the editor, open the

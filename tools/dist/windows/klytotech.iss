@@ -2,7 +2,7 @@
 ; administrator rights, a Start menu entry, .kproj files opened by the
 ; editor, and an uninstaller. tools/dist/make-installer.sh runs it:
 ;
-;   ISCC.exe /DTree=<install tree> /DVersion=1.0.0 /DOutDir=<dir> klytotech.iss
+;   ISCC.exe /DTree=<install tree> /DVersion=1.0.1 /DOutDir=<dir> klytotech.iss
 ;
 ; With /DSign the installer and the uninstaller are signed through the
 ; sign tool named "kly" (ISCC /Skly=...; see make-installer.sh and the

@@ -29,7 +29,7 @@ art. You don't need Visual Studio, a Vulkan SDK or administrator rights.
 
 ### The installer
 
-1. Download `Klytotech-1.0.0-windows-x64-setup.exe`. If your browser
+1. Download `Klytotech-1.0.1-windows-x64-setup.exe`. If your browser
    warns that the file "isn't commonly downloaded", choose **Keep**.
 2. Run it. **Windows SmartScreen** shows *"Windows protected your PC"*:
    Klytotech is signed with its own certificate rather than one bought
@@ -49,7 +49,7 @@ Uninstall from **Settings > Apps > Installed apps > Klytotech**, or with
 
 ### The portable .zip
 
-Unzip `Klytotech-1.0.0-windows-x64.zip` anywhere you can write to (not
+Unzip `Klytotech-1.0.1-windows-x64.zip` anywhere you can write to (not
 into `C:\Program Files`) and run `bin\klyto-editor.exe`. Nothing is
 installed; delete the folder to remove it. SmartScreen may warn the first
 time you run it: **More info**, then **Run anyway**, as above. If Windows
@@ -58,13 +58,13 @@ choose **Properties**, tick **Unblock** and extract it again.
 
 ## Linux
 
-1. Download `Klytotech-1.0.0-x86_64.AppImage`.
+1. Download `Klytotech-1.0.1-x86_64.AppImage`.
 2. Make it executable and run it: tick *Allow executing file as program*
    in your file manager's properties and double-click it, or
 
    ```sh
-   chmod +x Klytotech-1.0.0-x86_64.AppImage
-   ./Klytotech-1.0.0-x86_64.AppImage
+   chmod +x Klytotech-1.0.1-x86_64.AppImage
+   ./Klytotech-1.0.1-x86_64.AppImage
    ```
 
    AppImages need FUSE 2: if it says `libfuse.so.2` is missing, install
@@ -88,7 +88,7 @@ page and on klytotech.dev.
 **Checksum, Windows (PowerShell):**
 
 ```powershell
-Get-FileHash .\Klytotech-1.0.0-windows-x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Klytotech-1.0.1-windows-x64-setup.exe -Algorithm SHA256
 ```
 
 Compare the `Hash` it prints with the line for that file in
@@ -103,7 +103,7 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 **Signature, Windows (PowerShell):**
 
 ```powershell
-$sig = Get-AuthenticodeSignature .\Klytotech-1.0.0-windows-x64-setup.exe
+$sig = Get-AuthenticodeSignature .\Klytotech-1.0.1-windows-x64-setup.exe
 $sig.SignerCertificate.Subject
 $sig.SignerCertificate.Thumbprint
 ```

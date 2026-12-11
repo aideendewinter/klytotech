@@ -184,7 +184,7 @@ The installed editor (`zig build dist`) is laid out the same way, with
 the toolchain bundled:
 
 ```text
-Klytotech-1.0.0-x86_64-linux/
+Klytotech-1.0.1-x86_64-linux/
   bin/                      klyto-editor, klyto-build
   extensions/               editor extensions
   include/kly/              the engine headers

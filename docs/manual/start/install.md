@@ -43,7 +43,7 @@ You can use the installer (recommended) or a portable `.zip`.
 
 :::steps
 ### Download the installer
-Download `Klytotech-1.0.0-windows-x64-setup.exe`. If your browser says the
+Download `Klytotech-1.0.1-windows-x64-setup.exe`. If your browser says the
 file "isn't commonly downloaded", choose **Keep**.
 
 ### Run it
@@ -67,7 +67,7 @@ projects (in `Documents\Klytotech Projects`) and your preferences stay.
 
 ### The portable .zip
 
-Unzip `Klytotech-1.0.0-windows-x64.zip` into any folder you can write to
+Unzip `Klytotech-1.0.1-windows-x64.zip` into any folder you can write to
 (not `C:\Program Files`) and run `bin\klyto-editor.exe`. Nothing is
 installed: delete the folder to remove it. SmartScreen may warn the first
 time; click **More info**, then **Run anyway**, as above. If Windows marks
@@ -78,18 +78,18 @@ the unzipped files as blocked, right-click the `.zip`, choose
 
 :::steps
 ### Download the AppImage
-Download `Klytotech-1.0.0-x86_64.AppImage`.
+Download `Klytotech-1.0.1-x86_64.AppImage`.
 
 ### Make it executable
 In your file manager, open the file's properties and tick *Allow
 executing file as program*. Or, in a terminal:
 
 ```sh
-chmod +x Klytotech-1.0.0-x86_64.AppImage
+chmod +x Klytotech-1.0.1-x86_64.AppImage
 ```
 
 ### Run it
-Double-click it (or run `./Klytotech-1.0.0-x86_64.AppImage`). You should
+Double-click it (or run `./Klytotech-1.0.1-x86_64.AppImage`). You should
 see the welcome screen.
 :::
 
@@ -159,7 +159,7 @@ code-signing certificate.
 **Checksum on Windows** (PowerShell):
 
 ```powershell
-Get-FileHash .\Klytotech-1.0.0-windows-x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Klytotech-1.0.1-windows-x64-setup.exe -Algorithm SHA256
 ```
 
 Compare the `Hash` it prints with that file's line in `SHA256SUMS.txt`
@@ -174,7 +174,7 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 **Signature on Windows** (PowerShell):
 
 ```powershell
-$sig = Get-AuthenticodeSignature .\Klytotech-1.0.0-windows-x64-setup.exe
+$sig = Get-AuthenticodeSignature .\Klytotech-1.0.1-windows-x64-setup.exe
 $sig.SignerCertificate.Subject
 $sig.SignerCertificate.Thumbprint
 ```

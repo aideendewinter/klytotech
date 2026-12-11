@@ -2,7 +2,7 @@
 # SHA256SUMS.txt and, for signed files, that the signer's thumbprint is the
 # published one (docs/install.md).
 #
-#   .\verify-signature.ps1 -File Klytotech-1.0.0-windows-x64-setup.exe `
+#   .\verify-signature.ps1 -File Klytotech-1.0.1-windows-x64-setup.exe `
 #       -Sums SHA256SUMS.txt -Thumbprint <published thumbprint>
 param(
     [Parameter(Mandatory = $true)][string]$File,
