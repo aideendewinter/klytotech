@@ -188,6 +188,8 @@ pub fn build(b: *std.Build) void {
     // ---- screenshots: the README's (docs/images) or the manual's
     // (-Dshot-set=docs: docs/manual/images), rendered offscreen ----
     const shots_step = b.step("screenshots", "Render the README screenshots into docs/images, or -Dshot-set=docs the manual's into docs/manual/images (tools/screenshots.sh also recompresses them)");
+    // the run, given the character base once the charbase step exists (below)
+    var shots_run: ?*std.Build.Step.Run = null;
     {
         const mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
         mod.addIncludePath(b.path("include"));
@@ -223,6 +225,7 @@ pub fn build(b: *std.Build) void {
         if (deps.slangc(b)) |sc| run.addPrefixedFileArg("--slangc=", sc);
         run.has_side_effects = true;
         shots_step.dependOn(&run.step);
+        shots_run = run;
     }
 
     // ---- documentation site: docs/manual -> HTML (tools/docs-site) ----
@@ -341,6 +344,9 @@ pub fn build(b: *std.Build) void {
         charbase_step.dependOn(&inst_lic.step);
         break :blk dir;
     };
+    // The characters in the shots need the generated base: without it they
+    // render as stand-ins (apps/screenshots/main.c sets KLY_CHAR_BASE_DIR).
+    if (shots_run) |r| r.addPrefixedDirectoryArg("--char-base=", charbase_dir);
 
     // ---- the install tree: zig build dist -Ddist -Dtarget=... ----
     addDist(b, .{

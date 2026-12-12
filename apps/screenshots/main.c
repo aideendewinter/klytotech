@@ -564,16 +564,17 @@ static void shot_characters(Ctx *c) {
         if (pose) clip = strcmp(pose, "wave") == 0 ? kly_char_pose_clip_id(KLY_CHAR_POSE_WAVE) : REVIEW_CLIP_ID;
         people_e[i] = character(rt, i, kly_v3(x, 0.0f, 30.0f), KLY_PI + 0.08f * ((float)i - 3.0f), clip, 0.13f * (float)i);
     }
-    /* The character base is generated in the background the first time
-     * (seconds); until it is in, characters bake as stand-ins. Waiting for
-     * it before the ticks that bake them keeps the picture independent of
-     * the machine's speed and load (bakes land on ticks, whatever the
-     * thread timing). */
+    /* The character base loads in the background; until it is in,
+     * characters bake as stand-ins. Waiting for it (kly_runtime_char_base
+     * finishes the load) before the ticks that bake them keeps the picture
+     * independent of the machine's speed and load. A sleeping wait would
+     * never see it: a finished load is only taken in on a tick. */
     kly_runtime_tick(rt);
-    for (int i = 0; i < 12000; ++i) {
-        KlyRuntimeCharStats st = kly_runtime_char_stats(rt);
-        if (st.base_loaded && !st.base_loading) break;
-        kly_thread_sleep_ms(10);
+    if (!kly_runtime_char_base(rt)) {
+        fprintf(stderr, "klyto-screenshots: no character base; the characters would be stand-ins\n");
+        c->failed++;
+        kly_runtime_destroy(rt);
+        return;
     }
     lineup_items(rt, people_e, PEOPLE);
     KlyEntity cam = look(rt, "Outdoors", kly_iv3(0, 0, 0), "shot_cam", kly_v3(32.0f, 1.6f, 35.6f), kly_v3(32.0f, 1.0f, 30.0f), 42.0f);
@@ -726,6 +727,13 @@ int main(int argc, char **argv) {
             _putenv_s("KLY_SLANGC", argv[i] + 9);
 #else
             setenv("KLY_SLANGC", argv[i] + 9, 1);
+#endif
+        } else if (strncmp(argv[i], "--char-base=", 12) == 0) {
+            /* the character base the build generated (zig build charbase) */
+#if defined(_WIN32)
+            _putenv_s("KLY_CHAR_BASE_DIR", argv[i] + 12);
+#else
+            setenv("KLY_CHAR_BASE_DIR", argv[i] + 12, 1);
 #endif
         } else if (strcmp(argv[i], "--example") == 0 && i + 1 < argc) {
             example = argv[++i];

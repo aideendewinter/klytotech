@@ -232,11 +232,9 @@ static bool people(Ctx *c, KlyRuntime *rt, const Person *ps, int n, KlyEntity *o
     }
     kly_char_fini(&jac);
     kly_runtime_tick(rt);
-    for (int i = 0; i < 12000; ++i) {
-        KlyRuntimeCharStats st = kly_runtime_char_stats(rt);
-        if (st.base_loaded && !st.base_loading) break;
-        kly_thread_sleep_ms(10);
-    }
+    /* finish the base's load before the ticks that bake (a sleeping wait
+     * never sees it: a finished load is only taken in on a tick) */
+    if (!kly_runtime_char_base(rt)) fprintf(stderr, "klyto-screenshots: no character base; the characters would be stand-ins\n");
     const KlyCharLibrary *lib = kly_runtime_char_library(rt);
     for (int i = 0; i < n; ++i)
         for (int k = 0; k < 3 && ps[i].items[k]; ++k) {
